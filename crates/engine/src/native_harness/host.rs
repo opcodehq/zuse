@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -29,8 +29,51 @@ pub(super) type Input =
     Arc<dyn Fn(Vec<UserInputQuestion>) -> oneshot::Receiver<Vec<UserInputAnswer>> + Send + Sync>;
 pub(super) struct Callbacks {
     pub input: Input,
+    attached_images: Mutex<VecDeque<(String, Image)>>,
+    image_manifest: OnceLock<PathBuf>,
 }
 impl Callbacks {
+    /// Retain the very bytes admitted as inline attachments, not authority to
+    /// reopen their paths later. Replacing a file or symlink cannot widen this.
+    /// Configure only from RootStore::directory while its lease is held.
+    pub fn restore_images(&self, directory: &std::path::Path) -> Result<(), Error> {
+        let path = directory.join("image-attachments.json");
+        let restored = super::image_snapshots::load(&path)?;
+        self.image_manifest.set(path).map_err(|_| Error::Storage)?;
+        *lock(&self.attached_images) = restored;
+        Ok(())
+    }
+    pub fn authorize_images(&self, paths: &[String], images: &[Image]) -> Result<(), Error> {
+        if paths.is_empty() || images.is_empty() {
+            return Ok(());
+        }
+        if paths.len() != images.len() {
+            return Err(Error::Storage);
+        }
+        let mut attached = lock(&self.attached_images);
+        let mut next = attached.clone();
+        for (path, image) in paths.iter().zip(images) {
+            next.retain(|(previous, _)| previous != path);
+            next.push_back((path.clone(), image.clone()));
+            // Bound retained encoded bytes and entry count across a warm
+            // conversation's many turns. Eviction revokes only tool rereads;
+            // the attachment's inline message remains in durable history.
+            while next.len() > super::image_snapshots::MAX_ENTRIES
+                || next
+                    .iter()
+                    .map(|(_, image)| image.data.len())
+                    .sum::<usize>()
+                    > super::image_snapshots::MAX_BYTES
+            {
+                next.pop_front();
+            }
+        }
+        if let Some(path) = self.image_manifest.get() {
+            super::image_snapshots::save(path, &next)?;
+        }
+        *attached = next;
+        Ok(())
+    }
     async fn ask(
         &self,
         question: UserInputQuestion,
@@ -45,6 +88,12 @@ impl Callbacks {
 }
 #[async_trait]
 impl NativeCallbacks for Callbacks {
+    fn attached_image(&self, path: &str) -> Option<Image> {
+        lock(&self.attached_images)
+            .iter()
+            .find(|(authorized, _)| authorized == path)
+            .map(|(_, image)| image.clone())
+    }
     fn approvals(&self) -> bool {
         true
     }
@@ -402,7 +451,8 @@ pub(super) fn tools(
             mcp.env.get("ZUSE_CONTROL_TOKEN").cloned(),
             mcp.env.contains_key("ZUSE_ZAPPER_ID"),
         )
-        .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID")),
+        .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID"))
+        .with_external_context(mcp.env.get("ZUSE_EXTERNAL_MCP_TOKEN").cloned()),
     );
     let tools = zuse_mcp::Tools::new(zuse)
         .with_cloud_computers(
@@ -427,15 +477,128 @@ pub(super) fn callbacks(controls: &mut RunControls) -> Arc<Callbacks> {
     );
     Arc::new(Callbacks {
         input: Arc::from(input),
+        attached_images: Mutex::new(VecDeque::new()),
+        image_manifest: OnceLock::new(),
     })
 }
 
 #[cfg(test)]
 mod simulator_tests {
     use super::*;
+
+    #[test]
+    fn persisted_image_callbacks_survive_restart_without_reopening_uploads() {
+        let profile = tempfile::tempdir().unwrap();
+        let callbacks = || Callbacks {
+            input: Arc::new(|_| panic!("image reads must not request input")),
+            attached_images: Mutex::new(VecDeque::new()),
+            image_manifest: OnceLock::new(),
+        };
+        let upload = profile.path().join("upload.png");
+        let path = upload.to_string_lossy().into_owned();
+        std::fs::write(&upload, b"original image").unwrap();
+        let image = Image {
+            media_type: "image/png".into(),
+            data: STANDARD.encode(b"original image"),
+        };
+        let store = zuse_harness::native::RootStore::acquire(profile.path(), "image-root").unwrap();
+        let first = callbacks();
+        first.restore_images(store.directory()).unwrap();
+        first
+            .authorize_images(&[path.clone()], &[image.clone()])
+            .unwrap();
+        drop(first);
+        drop(store);
+        // A restored capability reads only the persisted bytes, not the file
+        // now occupying the attachment's old pathname.
+        std::fs::remove_file(&upload).unwrap();
+        std::os::unix::fs::symlink(profile.path().join("unrelated-secret"), &upload).unwrap();
+        let store = zuse_harness::native::RootStore::acquire(profile.path(), "image-root").unwrap();
+        let restarted = callbacks();
+        restarted.restore_images(store.directory()).unwrap();
+        assert_eq!(restarted.attached_image(&path).unwrap().data, image.data);
+        assert!(restarted.attached_image("/some/other/upload.png").is_none());
+        let oversized_path = "x".repeat(4097);
+        assert!(
+            restarted
+                .authorize_images(&[oversized_path.clone()], &[image])
+                .is_err()
+        );
+        assert!(restarted.attached_image(&oversized_path).is_none());
+        std::fs::write(
+            store.directory().join("image-attachments.json"),
+            b"corrupt registry",
+        )
+        .unwrap();
+        let invalid = callbacks();
+        assert!(invalid.restore_images(store.directory()).is_err());
+        assert!(invalid.attached_image(&path).is_none());
+    }
+
+    #[test]
+    fn uploaded_image_callbacks_isolate_conversations_and_evict_old_snapshots() {
+        let callbacks = || Callbacks {
+            input: Arc::new(|_| panic!("image reads must not request input")),
+            attached_images: Mutex::new(VecDeque::new()),
+            image_manifest: OnceLock::new(),
+        };
+        let first = callbacks();
+        let other = callbacks();
+        let image = Image {
+            media_type: "image/png".into(),
+            data: "aW5pdGlhbA==".into(),
+        };
+        first
+            .authorize_images(&["/uploads/initial.png".into()], &[image.clone()])
+            .unwrap();
+        assert_eq!(
+            first.attached_image("/uploads/initial.png").unwrap().data,
+            image.data
+        );
+        assert!(other.attached_image("/uploads/initial.png").is_none());
+        assert!(first.attached_image("/uploads/../secrets.png").is_none());
+
+        let later = Image {
+            data: "bGF0ZXI=".into(),
+            ..image.clone()
+        };
+        first
+            .authorize_images(&["/uploads/later.png".into()], &[later.clone()])
+            .unwrap();
+        assert_eq!(
+            first.attached_image("/uploads/later.png").unwrap().data,
+            later.data
+        );
+        assert!(first.attached_image("/uploads/initial.png").is_some());
+        // Refreshing an exact path replaces its snapshot without growing the
+        // registry, then moves it to the most-recently-admitted position.
+        first
+            .authorize_images(&["/uploads/initial.png".into()], &[later])
+            .unwrap();
+        assert_eq!(lock(&first.attached_images).len(), 2);
+        assert_eq!(
+            first.attached_image("/uploads/initial.png").unwrap().data,
+            "bGF0ZXI="
+        );
+        for index in 0..64 {
+            first
+                .authorize_images(&[format!("/uploads/{index}.png")], &[image.clone()])
+                .unwrap();
+        }
+        assert_eq!(lock(&first.attached_images).len(), 64);
+        assert!(first.attached_image("/uploads/initial.png").is_none());
+        assert!(first.attached_image("/uploads/later.png").is_none());
+        assert!(first.attached_image("/uploads/63.png").is_some());
+        assert!(other.attached_image("/uploads/63.png").is_none());
+    }
     #[test]
     fn simulator_policy_keeps_mutations_out_of_plan_mode_and_screenshots_as_images() {
-        for name in ["device_open", "device_close", "device_input"] {
+        for name in [
+            "device_open",
+            "device_close",
+            "device_input",
+            "device_install",
+        ] {
             assert_eq!(
                 permission::decide(
                     RuntimeMode::FullAccess,

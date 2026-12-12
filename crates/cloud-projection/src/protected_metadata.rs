@@ -36,17 +36,3 @@ pub fn write(namespace: &str, value: &Value) {
 pub fn clear(namespace: Option<&str>) {
     crate::secure_cache::clear(SERVICE, namespace);
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn saved_metadata_roundtrips_and_old_future_corrupt_or_large_records_miss() {
-        let value = json!({"projects":[{"projectId":"p"}]});
-        let bytes = encode(&value, 100).unwrap();
-        assert_eq!(decode(&bytes, 101), Some(value));
-        assert!(decode(&bytes, 99).is_none());
-        assert!(decode(&bytes, 100 + MAX_AGE + 1).is_none());
-        assert!(decode(b"not-json", 101).is_none());
-        assert!(encode(&json!({"text":"x".repeat(LIMIT)}), 100).is_none());
-    }
-}

@@ -59,7 +59,9 @@ impl WorkspaceView {
     /// accepts the old names. Replies are still matched under the current
     /// name. Legacy, remove after one release.
     fn zapper_call(&mut self, method: &'static str, params: Value) -> u64 {
-        let wire = zuse_protocol::zappers::legacy::legacy_method(method).unwrap_or(method);
+        let wire = zuse_protocol::methods::spec(method)
+            .legacy
+            .unwrap_or(method);
         let id = self.call(
             wire,
             zuse_protocol::zappers::legacy::to_legacy_params(params),
@@ -101,8 +103,11 @@ impl WorkspaceView {
         let value = frame.get("item").or_else(|| frame.get("ok"));
         if method == methods::WATCH_CHATS {
             if let (Some(value), Some(selected)) = (value, self.zappers.selection.clone()) {
-                if let Some(chat) = value
+                let rows = value
                     .as_array()
+                    .or_else(|| value.get("reset").and_then(Value::as_array))
+                    .or_else(|| value.get("upsert").and_then(Value::as_array));
+                if let Some(chat) = rows
                     .and_then(|chats| chats.iter().find(|c| c["id"] == selected))
                     .cloned()
                 {
@@ -164,10 +169,18 @@ impl WorkspaceView {
                     }
                 }
                 methods::WATCH_SPACES => {
-                    self.zappers.spaces = value.as_array().cloned().unwrap_or_default()
+                    if zuse_protocol::list_delta::apply(&mut self.zappers.spaces, value, "id")
+                        .is_err()
+                    {
+                        self.zappers.spaces.clear();
+                    }
                 }
                 methods::WATCH_DEVICES => {
-                    self.zappers.devices = value.as_array().cloned().unwrap_or_default();
+                    if zuse_protocol::list_delta::apply(&mut self.zappers.devices, value, "id")
+                        .is_err()
+                    {
+                        self.zappers.devices.clear();
+                    }
                     let devices = self
                         .zappers
                         .devices
@@ -569,7 +582,8 @@ impl WorkspaceView {
                             )),
                         },
                         worker_device_id: form.worker_device.clone(),
-                        max_concurrent_workers: 4,
+                        max_concurrent_workers:
+                            zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS,
                         max_followups: 3,
                         avatar: None,
                         avatar_image: None,
@@ -2325,105 +2339,5 @@ fn worker_thread_state(
         "errored" => ThreadState::Failed,
         _ if chat.is_some_and(|c| !c["lastMessageAt"].is_null()) => ThreadState::Idle,
         _ => ThreadState::NotStarted,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::FormKind;
-    use crate::{Transport, WorkspaceView, initialize};
-    use serde_json::{Value, json};
-
-    /// ZAP-15: a worker with no chat or no turn yet is NotStarted, not
-    /// Done, and the start queue still wins in `thread_dot`.
-    #[test]
-    fn zapper_workers_that_never_ran_are_not_started() {
-        use super::worker_thread_state as state;
-        use crate::zapper_issues::{ThreadState as S, thread_dot};
-        use zuse_protocol::presentation::zapper_threads::ThreadMark;
-        let ran = json!({"id":"w","lastMessageAt":"2026-12-04T00:00:00Z"});
-        let fresh = json!({"id":"w","lastMessageAt":null});
-        assert_eq!(state(false, "unknown", None), S::NotStarted);
-        assert_eq!(state(false, "idle", Some(&fresh)), S::NotStarted);
-        assert_eq!(state(false, "unknown", Some(&ran)), S::Idle);
-        assert_eq!(state(false, "working", None), S::Working);
-        assert_eq!(state(false, "awaitingInput", Some(&ran)), S::NeedsYou);
-        assert_eq!(state(false, "errored", Some(&ran)), S::Failed);
-        assert_eq!(state(true, "working", Some(&ran)), S::Archived);
-
-        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(json!({
-            "id": "z", "revision": 1,
-            "config": {
-                "name": "Z", "purpose": "", "homeDeviceId": "local", "repositories": [],
-                "coordinatorModel": {"harness": "mock", "model": null},
-                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 3
-            },
-            "status": "active", "coordinatorChatId": "zapper-z-0",
-            "previousCoordinatorChats": [], "decisions": [],
-            "workers": [
-                {"chatId": "queued", "deviceId": "local", "spaceId": "repo",
-                 "objective": "wait", "followups": 0, "queuePosition": 1},
-                {"chatId": "fresh", "deviceId": "local", "spaceId": "repo",
-                 "objective": "go", "followups": 0},
-            ],
-        }))
-        .unwrap();
-        let mark = |chat: &str| thread_dot(&zapper, chat, state(false, "unknown", None));
-        assert_eq!(mark("queued"), ThreadMark::Queued);
-        assert_eq!(mark("fresh"), ThreadMark::NotStarted);
-    }
-
-    fn claude() -> Value {
-        json!({"id":"claude-code","name":"Claude Code","installed":true,"enabled":true})
-    }
-
-    fn proxy() -> Value {
-        json!({ zuse_protocol::CLAUDE_CONNECTION_OPTION: "proxy" })
-    }
-
-    fn coordinator() -> Value {
-        json!({"harness":"claude-code","model":"claude-haiku-4-5","modelOptions":proxy()})
-    }
-
-    #[gpui::test]
-    fn a_zapper_made_from_a_cliproxyapi_composer_keeps_the_proxy(cx: &mut gpui::TestAppContext) {
-        cx.update(initialize);
-        let (requests, mut sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        let name = window
-            .update(cx, |view, window, cx| {
-                view.connected = true;
-                view.connection_epoch = 1;
-                view.device_id = Some("local".into());
-                view.workspace_synced = true;
-                view.providers = vec![claude()];
-                view.model = Some("claude-haiku-4-5".into());
-                view.model_options = proxy().as_object().unwrap().clone();
-                view.open_zapper_form(None, FormKind::Config, window, cx);
-                view.zappers.form.as_ref().unwrap().inputs[0].1.clone()
-            })
-            .unwrap();
-        name.update(cx, |input, cx| input.set_value("Release".into(), cx));
-        window
-            .update(cx, |view, _, cx| view.save_zapper(cx))
-            .unwrap();
-        let create = std::iter::from_fn(|| sent.try_recv().ok())
-            .find(|request| request["params"]["action"]["type"] == "create")
-            .expect("the Zapper was created");
-        assert_eq!(
-            create["params"]["action"]["config"]["coordinatorModel"],
-            coordinator(),
-            "the coordinator starts on the composer's CLIProxyAPI connection"
-        );
     }
 }

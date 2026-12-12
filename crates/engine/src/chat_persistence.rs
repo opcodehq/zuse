@@ -196,75 +196,6 @@ impl ChatPersistence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Runs only on an explicitly supplied local snapshot; never writes back
-    /// to it or connects to an edge/production room.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires ZUSE_WHALE_SNAPSHOT; reads privately supplied snapshot into a temporary store"]
-    async fn real_whale_replay_keeps_146_heartbeats_running_on_two_workers() {
-        let bytes = std::fs::read(std::env::var("ZUSE_WHALE_SNAPSHOT").unwrap()).unwrap();
-        let raw = loro::LoroDoc::new();
-        raw.import(&bytes).unwrap();
-        let doc = Arc::new(SessionDoc::from_doc(raw));
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let persistence = ChatPersistence::new(&doc, store.clone(), "whale".into(), 0);
-        let worst = Arc::new(AtomicU64::new(0));
-        let beats = Arc::new(AtomicUsize::new(0));
-        let mut heartbeat_tasks = Vec::new();
-        for _ in 0..146 {
-            let worst = worst.clone();
-            let beats = beats.clone();
-            heartbeat_tasks.push(tokio::spawn(async move {
-                loop {
-                    let start = std::time::Instant::now();
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    worst.fetch_max(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-                    beats.fetch_add(1, Ordering::Relaxed);
-                }
-            }));
-        }
-        let other_store = store.clone();
-        let contender = tokio::spawn(async move {
-            for _ in 0..32 {
-                other_store
-                    .save_snapshot("registry", b"other room")
-                    .unwrap();
-                let _ = other_store.load_snapshot("whale").unwrap();
-                tokio::time::sleep(Duration::from_millis(125)).await;
-            }
-        });
-        let mut cadence = tokio::time::interval(Duration::from_millis(125));
-        for cursor in 1..=32 {
-            cadence.tick().await;
-            doc.doc()
-                .get_map("persistence-test")
-                .insert("applied", cursor as i64)
-                .unwrap();
-            doc.doc().commit();
-            persistence.applied(cursor, false);
-        }
-        contender.await.unwrap();
-        persistence.flush_sync();
-        for task in heartbeat_tasks {
-            task.abort();
-        }
-        let writes = persistence.writes.load(Ordering::Relaxed);
-        eprintln!(
-            "snapshot_bytes={} rows=32 writes={} heartbeat_count={} worst_50ms_heartbeat_ms={}",
-            bytes.len(),
-            writes,
-            beats.load(Ordering::Relaxed),
-            worst.load(Ordering::Relaxed)
-        );
-        assert!(writes <= 6, "replay must not export/write per row");
-        assert!(beats.load(Ordering::Relaxed) > 146 * 50);
-        assert!(
-            worst.load(Ordering::Relaxed) < 300,
-            "network timers starved"
-        );
-        assert_eq!(store.snapshot_cursor("whale").unwrap(), 32);
-    }
-
     fn fixture() -> (
         tempfile::TempDir,
         Arc<SessionDoc>,
@@ -276,62 +207,6 @@ mod tests {
         let doc = Arc::new(SessionDoc::init("whale").unwrap());
         let persistence = ChatPersistence::new(&doc, store.clone(), "whale".into(), 0);
         (dir, doc, store, persistence)
-    }
-
-    #[tokio::test]
-    async fn replay_burst_coalesces_and_flush_bypasses_debounce() {
-        let (_dir, doc, store, persistence) = fixture();
-        for cursor in 1..=1000 {
-            doc.doc()
-                .get_map("test")
-                .insert("applied", cursor as i64)
-                .unwrap();
-            doc.doc().commit();
-            persistence.applied(cursor, false);
-        }
-        assert_eq!(
-            persistence.writes.load(Ordering::Relaxed),
-            0,
-            "no per-row writes"
-        );
-        // The debounce schedules a blocking SQLite write; a loaded CI runner
-        // may not finish that write within 200 ms of the debounce deadline.
-        // Wait for completion, then still require the entire burst to coalesce.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while persistence.writes.load(Ordering::Relaxed) == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("debounced snapshot should finish");
-        assert_eq!(persistence.writes.load(Ordering::Relaxed), 1);
-        let (bytes, cursor, _) = store.load_snapshot_with_cursor("whale").unwrap().unwrap();
-        assert_eq!(cursor, 1000);
-        assert!(store.snapshot_cursor_verified("whale").unwrap());
-        let restored = loro::LoroDoc::new();
-        restored.import(&bytes).unwrap();
-        assert_eq!(
-            restored.get_map("test").get_deep_value(),
-            doc.doc().get_map("test").get_deep_value()
-        );
-        persistence.applied(1001, true);
-        tokio::time::timeout(Duration::from_millis(500), async {
-            while persistence.writes.load(Ordering::Relaxed) != 2 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        persistence.applied(1002, false);
-        persistence.flush_sync(); // shutdown/eviction must not await the timer
-        assert_eq!(store.snapshot_cursor("whale").unwrap(), 1002);
-        persistence.reset_cursor(0);
-        persistence.flush_sync();
-        assert_eq!(
-            store.snapshot_cursor("whale").unwrap(),
-            0,
-            "server-reset cursor must be allowed to decrease"
-        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

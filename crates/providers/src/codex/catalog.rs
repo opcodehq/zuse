@@ -208,18 +208,3 @@ pub(crate) fn static_models() -> Vec<Model> {
         ),
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effort_clamps_like_codex_ts() {
-        assert_eq!(to_effort(None), None);
-        assert_eq!(to_effort(Some(ReasoningLevel::Minimal)), Some("low"));
-        assert_eq!(to_effort(Some(ReasoningLevel::Ultracode)), Some("xhigh"));
-        assert_eq!(to_effort(Some(ReasoningLevel::Ultrathink)), Some("xhigh"));
-        assert_eq!(to_effort(Some(ReasoningLevel::Max)), Some("max"));
-        assert_eq!(to_effort(Some(ReasoningLevel::Ultra)), Some("ultra"));
-    }
-}

@@ -1,13 +1,46 @@
 //! Read-only catalog snapshots, never compute authority or agent credentials.
+use super::cache_scope::CacheScope;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 const PROJECTS: &str = zuse_protocol::methods::CLOUD_PROJECTS;
 const LIST: &str = zuse_protocol::methods::CLOUD_WORKSPACES;
-pub(super) fn supports(method: &str) -> bool {
-    matches!(method, PROJECTS | LIST)
-}
+const MAX_CACHE_BYTES: usize = 256 * 1024;
+const PROJECT_FIELDS: &[&str] = &[
+    "projectId",
+    "displayName",
+    "repositoryIdentity",
+    "repositoryUrl",
+    "name",
+    "title",
+    "defaultBranch",
+    "baseRef",
+    "providerId",
+    "environmentRevision",
+    "environmentConfigured",
+    "canCreate",
+];
+const WORKSPACE_FIELDS: &[&str] = &[
+    "workspaceId",
+    "projectId",
+    "title",
+    "branch",
+    "state",
+    "desiredState",
+    "runtimeState",
+    "initialSessionId",
+    "chatId",
+    "providerId",
+    "updatedAt",
+    "createdAt",
+    "lastTeammateMessageAt",
+    "rpcProtocol",
+    "statusCode",
+    // The agent id (never its connection) lets a saved row show
+    // the right agent icon before the fresh list arrives.
+    "agent",
+];
 fn namespace(origin: &str, account: &str, organization: Option<&str>, method: &str) -> String {
     zuse_cloud_projection::digest(
         &serde_json::to_vec(&(origin, account, organization, method)).unwrap(),
@@ -17,34 +50,35 @@ fn namespace(origin: &str, account: &str, organization: Option<&str>, method: &s
 /// started before the server recorded the archive can land afterwards; it
 /// must not put the row back on disk, where a restart would show it again.
 const ARCHIVED_HOLD: Duration = Duration::from_secs(10 * 60);
-static ARCHIVED: LazyLock<Mutex<HashMap<String, Instant>>> =
+static ARCHIVED: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-fn recently_archived(workspace: &str) -> bool {
+fn workspace_namespace(scope: CacheScope<'_>) -> String {
+    namespace(scope.origin, scope.account, scope.organization, LIST)
+}
+fn recently_archived(namespace: &str, workspace: &str) -> bool {
     let mut archived = ARCHIVED.lock().unwrap_or_else(|e| e.into_inner());
     archived.retain(|_, at| at.elapsed() < ARCHIVED_HOLD);
-    archived.contains_key(workspace)
+    archived.contains_key(&(namespace.to_owned(), workspace.to_owned()))
 }
 /// A task was archived: drop it from the saved list now and keep it out of
 /// lists saved over the next few minutes.
-pub(super) fn archived(origin: &str, account: &str, organization: Option<&str>, workspace: &str) {
-    ARCHIVED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(workspace.to_owned(), Instant::now());
-    let key = namespace(origin, account, organization, LIST);
-    if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
-        zuse_cloud_projection::protected_metadata::write(
-            &key,
-            &without_workspace(saved, workspace),
+pub(super) fn archived(scope: CacheScope<'_>, revision: u64, workspace: &str) {
+    scope.if_current(revision, || {
+        ARCHIVED.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            (workspace_namespace(scope), workspace.to_owned()),
+            Instant::now(),
         );
-    }
+        edit_workspaces(scope, |saved| without_workspace(saved, workspace))
+    });
 }
 /// A task came back from the archive; saved lists may list it again.
-pub(super) fn unarchived(workspace: &str) {
-    ARCHIVED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(workspace);
+pub(super) fn unarchived(scope: CacheScope<'_>, revision: u64, workspace: &str) {
+    scope.if_current(revision, || {
+        ARCHIVED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(workspace_namespace(scope), workspace.to_owned()));
+    });
 }
 fn without_workspace(mut saved: Value, workspace: &str) -> Value {
     if let Some(rows) = saved["workspaces"].as_array_mut() {
@@ -52,72 +86,40 @@ fn without_workspace(mut saved: Value, workspace: &str) -> Value {
     }
     saved
 }
-fn snapshot(method: &str, value: &Value) -> Value {
-    snapshot_without(method, value, &recently_archived)
+fn clean_row(row: &Value, fields: &[&str]) -> Value {
+    let mut clean = serde_json::Map::new();
+    for key in fields {
+        if let Some(value) = row.get(*key) {
+            if value.is_string() || value.is_boolean() || value.is_number() || value.is_null() {
+                clean.insert((*key).to_owned(), value.clone());
+            }
+        }
+    }
+    Value::Object(clean)
 }
 fn snapshot_without(method: &str, value: &Value, hidden: &dyn Fn(&str) -> bool) -> Value {
     let (rows, fields): (&Value, &[&str]) = if method == PROJECTS {
-        (
-            &value["data"]["projects"],
-            &[
-                "projectId",
-                "displayName",
-                "repositoryIdentity",
-                "repositoryUrl",
-                "name",
-                "title",
-                "defaultBranch",
-                "baseRef",
-                "providerId",
-                "environmentRevision",
-                "environmentConfigured",
-                "canCreate",
-            ],
-        )
+        (&value["data"]["projects"], PROJECT_FIELDS)
     } else {
-        (
-            &value["workspaces"],
-            &[
-                "workspaceId",
-                "projectId",
-                "title",
-                "branch",
-                "state",
-                "desiredState",
-                "runtimeState",
-                "initialSessionId",
-                "chatId",
-                "providerId",
-                "updatedAt",
-                "createdAt",
-                "rpcProtocol",
-                "statusCode",
-                // The agent id (never its connection) lets a saved row show
-                // the right agent icon before the fresh list arrives.
-                "agent",
-            ],
-        )
+        (&value["workspaces"], WORKSPACE_FIELDS)
     };
     let mut saved = vec![];
     let mut partial = false;
+    let mut total_bytes = 32usize;
     for row in rows.as_array().into_iter().flatten() {
         if method == LIST && row["workspaceId"].as_str().is_some_and(hidden) {
             continue;
         }
-        let mut clean = serde_json::Map::new();
-        for key in fields {
-            if let Some(value) = row.get(*key) {
-                if value.is_string() || value.is_boolean() || value.is_number() || value.is_null() {
-                    clean.insert((*key).to_owned(), value.clone());
-                }
-            }
-        }
-        saved.push(Value::Object(clean));
-        if serde_json::to_vec(&saved).map_or(true, |v| v.len() > 60000) {
-            saved.pop();
+        let clean = clean_row(row, fields);
+        let row_bytes = serde_json::to_vec(&clean)
+            .map(|v| v.len())
+            .unwrap_or(MAX_CACHE_BYTES + 1);
+        if total_bytes + row_bytes + 1 > MAX_CACHE_BYTES {
             partial = true;
             break;
         }
+        total_bytes += row_bytes + 1;
+        saved.push(clean);
     }
     if method == PROJECTS {
         json!({"data":{"projects":saved},"cachePartial":partial})
@@ -125,36 +127,119 @@ fn snapshot_without(method: &str, value: &Value, hidden: &dyn Fn(&str) -> bool) 
         json!({"workspaces":saved,"cachePartial":partial})
     }
 }
+fn is_hidden_workspace(row: &Value, hidden: &dyn Fn(&str) -> bool) -> bool {
+    let Some(id) = row["workspaceId"].as_str().filter(|id| !id.is_empty()) else {
+        return true;
+    };
+    hidden(id)
+        || matches!(row["desiredState"].as_str(), Some("archived" | "deleted"))
+        || matches!(row["state"].as_str(), Some("archived" | "deleted"))
+        || row["rpcProtocol"].as_str() != Some("zuse-rpc-v1")
+}
+fn apply_workspace_upsert(mut saved: Value, row: &Value, hidden: &dyn Fn(&str) -> bool) -> Value {
+    let Some(id) = row["workspaceId"].as_str().filter(|id| !id.is_empty()) else {
+        return saved;
+    };
+    if is_hidden_workspace(row, hidden) {
+        return without_workspace(saved, id);
+    }
+    let clean = clean_row(row, WORKSPACE_FIELDS);
+    let mut rows = saved["workspaces"].as_array().cloned().unwrap_or_default();
+    if let Some(existing) = rows
+        .iter_mut()
+        .find(|candidate| candidate["workspaceId"].as_str() == Some(id))
+    {
+        *existing = clean;
+    } else {
+        rows.insert(0, clean);
+    }
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut partial = saved["cachePartial"] == true;
+    let mut total_bytes = 32usize;
+    for entry in rows {
+        let entry_bytes = serde_json::to_vec(&entry)
+            .map(|v| v.len())
+            .unwrap_or(MAX_CACHE_BYTES + 1);
+        if total_bytes + entry_bytes + 1 > MAX_CACHE_BYTES {
+            partial = true;
+            break;
+        }
+        total_bytes += entry_bytes + 1;
+        kept.push(entry);
+    }
+    saved["workspaces"] = Value::Array(kept);
+    saved["cachePartial"] = json!(partial);
+    saved
+}
+pub(super) fn upsert_workspace(scope: CacheScope<'_>, revision: u64, row: &Value) {
+    scope.if_current(revision, || {
+        let key = workspace_namespace(scope);
+        edit_workspaces(scope, |saved| {
+            apply_workspace_upsert(saved, row, &|workspace| recently_archived(&key, workspace))
+        })
+    });
+}
+pub(super) fn remove_workspace(scope: CacheScope<'_>, revision: u64, workspace: &str) {
+    scope.if_current(revision, || {
+        edit_workspaces(scope, |saved| without_workspace(saved, workspace))
+    });
+}
+fn edit_workspaces(scope: CacheScope<'_>, edit: impl FnOnce(Value) -> Value) {
+    let key = workspace_namespace(scope);
+    if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
+        zuse_cloud_projection::protected_metadata::write(&key, &edit(saved));
+    }
+}
 pub(super) fn read(origin: &str, account: &str, organization: Option<&str>, method: &str) -> Value {
-    let mut value = zuse_cloud_projection::protected_metadata::read(&namespace(
+    let scope = CacheScope {
         origin,
         account,
         organization,
-        method,
-    ))
-    .unwrap_or_else(|| json!({"cacheMiss":true}));
+        hosted: false,
+    };
+    let mut value = scope
+        .if_current(scope.revision(), || {
+            zuse_cloud_projection::protected_metadata::read(&namespace(
+                origin,
+                account,
+                organization,
+                method,
+            ))
+        })
+        .flatten()
+        .unwrap_or_else(|| json!({"cacheMiss":true}));
     value["accountId"] = json!(account);
     value["organizationId"] = json!(organization);
     value["apiOrigin"] = json!(origin);
     value["provisional"] = json!(true);
     value
 }
-pub(super) fn store(
-    origin: &str,
-    account: &str,
-    organization: Option<&str>,
-    method: &str,
-    value: &Value,
-) {
-    if supports(method) {
-        zuse_cloud_projection::protected_metadata::write(
-            &namespace(origin, account, organization, method),
-            &snapshot(method, value),
-        );
+pub(super) fn store(scope: CacheScope<'_>, revision: u64, method: &str, value: &Value) {
+    scope.if_current(revision, || {
+        let key = namespace(scope.origin, scope.account, scope.organization, method);
+        let snapshot = snapshot_without(method, value, &|workspace| {
+            recently_archived(&key, workspace)
+        });
+        zuse_cloud_projection::protected_metadata::write(&key, &snapshot);
+    });
+}
+/// The caller holds the scope revision lock.
+pub(super) fn clear_scope(scope: CacheScope<'_>) {
+    let workspace_namespace = workspace_namespace(scope);
+    ARCHIVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(namespace, _), _| *namespace != workspace_namespace);
+    for method in [PROJECTS, LIST] {
+        let key = namespace(scope.origin, scope.account, scope.organization, method);
+        zuse_cloud_projection::protected_metadata::clear(Some(&key));
     }
 }
 pub(super) fn clear_all() {
-    zuse_cloud_projection::protected_metadata::clear(None);
+    super::cache_scope::invalidate_all(|| {
+        ARCHIVED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        zuse_cloud_projection::protected_metadata::clear(None)
+    });
 }
 #[cfg(test)]
 mod tests {
@@ -173,9 +258,10 @@ mod tests {
     }
     #[test]
     fn stored_catalog_has_no_credentials_authority_or_transcript_payloads() {
-        let v = snapshot(
+        let v = snapshot_without(
             PROJECTS,
             &json!({"data":{"projects":[{"projectId":"p","repositoryIdentity":"github.com/o/p","token":"secret","environment":{"secret":"hidden"}}]},"agentConnections":[{"credential":"secret"}]}),
+            &|_| false,
         );
         assert_eq!(v["data"]["projects"][0]["projectId"], "p");
         let text = v.to_string();
@@ -184,44 +270,83 @@ mod tests {
                 && !text.contains("credential")
                 && !text.contains("agentConnections")
         );
-        let v = snapshot(
+        let v = snapshot_without(
             LIST,
-            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
+            &json!({"workspaces":[{"workspaceId":"w","state":"paused","agent":"codex","lastTeammateMessageAt":123,"agentConnectionId":"connection-secret","bootstrap":{"secret":"hidden"},"messages":["private text"]}]}),
+            &|_| false,
         );
         assert_eq!(v["workspaces"][0]["state"], "paused");
         assert_eq!(v["workspaces"][0]["agent"], "codex");
+        assert_eq!(v["workspaces"][0]["lastTeammateMessageAt"], 123);
         assert!(!v.to_string().contains("private text"));
         assert!(!v.to_string().contains("connection-secret"));
     }
     #[test]
-    fn archived_tasks_leave_the_saved_list_and_stale_lists_cannot_save_them_again() {
-        let saved = snapshot(
-            LIST,
-            &json!({"workspaces":[{"workspaceId":"kept","state":"paused"},{"workspaceId":"gone","state":"paused"}]}),
+    fn sidebar_cache_retains_200_workspaces_and_upserts_without_secrets() {
+        let rows: Vec<Value> = (0..200)
+            .map(|i| {
+                json!({
+                    "workspaceId": format!("ws-{i:04}"),
+                    "projectId": "proj-1",
+                    "title": format!("Task {i} with a typical workspace summary title"),
+                    "branch": format!("nbr/task-{i}"),
+                    "state": "paused",
+                    "desiredState": "paused",
+                    "initialSessionId": "sess-1",
+                    "rpcProtocol": "zuse-rpc-v1",
+                    "updatedAt": 1733700000000i64 + i * 1000,
+                })
+            })
+            .collect();
+        let snap = snapshot_without(LIST, &json!({ "workspaces": rows }), &|_| false);
+        assert_eq!(snap["cachePartial"], false);
+        assert_eq!(snap["workspaces"].as_array().unwrap().len(), 200);
+
+        // Single-workspace upsert updates an existing row, inserts a new one, drops archived, and strips secrets.
+        let updated = apply_workspace_upsert(
+            snap,
+            &json!({
+                "workspaceId": "ws-0005",
+                "title": "Renamed Task 5",
+                "state": "ready",
+                "rpcProtocol": "zuse-rpc-v1",
+                "agentConnectionId": "secret-conn",
+            }),
+            &|_| false,
         );
-        // Archiving rewrites the saved list without the task, so a restart
-        // paints only the rows that are still listed.
-        let saved = without_workspace(saved, "gone");
-        assert_eq!(saved["workspaces"].as_array().unwrap().len(), 1);
-        assert_eq!(saved["workspaces"][0]["workspaceId"], "kept");
-        // A list read before the server recorded the archive still lists the
-        // task as paused; it is not saved back.
-        let stale = snapshot_without(
-            LIST,
-            &json!({"workspaces":[{"workspaceId":"kept","state":"paused"},{"workspaceId":"gone","state":"paused"}]}),
-            &|id| id == "gone",
-        );
-        assert_eq!(stale["workspaces"].as_array().unwrap().len(), 1);
-        assert_eq!(stale["workspaces"][0]["workspaceId"], "kept");
-    }
-    #[test]
-    fn unarchived_tasks_are_saved_again() {
-        ARCHIVED
-            .lock()
+        let row5 = updated["workspaces"]
+            .as_array()
             .unwrap()
-            .insert("restored-task".into(), Instant::now());
-        assert!(recently_archived("restored-task"));
-        unarchived("restored-task");
-        assert!(!recently_archived("restored-task"));
+            .iter()
+            .find(|r| r["workspaceId"] == "ws-0005")
+            .unwrap();
+        assert_eq!(row5["title"], "Renamed Task 5");
+        assert_eq!(row5["state"], "ready");
+        assert!(row5.get("agentConnectionId").is_none());
+
+        let with_new = apply_workspace_upsert(
+            updated,
+            &json!({
+                "workspaceId": "ws-new",
+                "title": "Brand New",
+                "state": "starting",
+                "rpcProtocol": "zuse-rpc-v1",
+            }),
+            &|_| false,
+        );
+        assert_eq!(with_new["workspaces"][0]["workspaceId"], "ws-new");
+        assert_eq!(with_new["workspaces"].as_array().unwrap().len(), 201);
+
+        let after_archive = apply_workspace_upsert(
+            with_new,
+            &json!({
+                "workspaceId": "ws-new",
+                "desiredState": "archived",
+                "state": "archived",
+                "rpcProtocol": "zuse-rpc-v1",
+            }),
+            &|_| false,
+        );
+        assert_eq!(after_archive["workspaces"].as_array().unwrap().len(), 200);
     }
 }

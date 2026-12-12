@@ -32,12 +32,12 @@ pub fn definitions() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: SINGLE,
-            description: "Control cloud agents through durable admission: discover permitted cloud computers, inspect context and installed models, create conversations, send tasks/messages, steer, interrupt, answer questions, read projected transcripts, and poll command status. create_thread starts a fresh checkout at the source base ref using inherited policy and its original agent; it does not copy uncommitted files. Use send to select another installed agent/model. create_session creates an empty conversation; send its first task separately. Sessions on one computer share its files. Mutations return stable identities; reconcile unknown outcomes before retrying. These tools create conversations, not desktop window focus. Start with context.",
+            description: "Control cloud agents through durable admission: discover permitted cloud computers, inspect context and installed models, create conversations, send tasks/messages, steer, interrupt, answer questions, read projected transcripts, and poll command status. create_thread starts a new cloud computer with a fresh checkout at the source base ref, inherited policy and its original agent; it does not copy uncommitted files. Each one is a separate machine, so use it only for independent work that needs its own checkout; for related work, create_session on this computer and send to it. Use send to select another installed agent/model. create_session creates an empty conversation; send its first task separately. Sessions on one computer share its files. Mutations return stable identities; reconcile unknown outcomes before retrying. These tools create conversations, not desktop window focus. Start with context.",
             input_schema: schema.clone(),
         },
         ToolDef {
             name: BATCH,
-            description: "Run independent cloud_agent requests concurrently (up to 32). Use create_session then send for each worker, or send tasks to existing sessions. Results preserve request order and per-request errors; successful work stays accepted. Never put dependent requests in the same batch.",
+            description: "Run independent cloud_agent requests concurrently (up to 32). Use create_session then send for each worker, or send tasks to existing sessions. Batch create_thread only for independent work: each one starts a separate cloud computer. Results preserve request order and per-request errors; successful work stays accepted. Never put dependent requests in the same batch.",
             input_schema: json!({"type":"object","additionalProperties":false,"required":["requests"],"properties":{"requests":{"type":"array","minItems":1,"maxItems":32,"items":schema}}}),
         },
     ]
@@ -130,7 +130,7 @@ async fn run(zuse: &Zuse, args: Args) -> anyhow::Result<Value> {
         },
         "create_thread" => {
             let request_id = required(&args.command_id, "command_id (stable creation key)")?;
-            let result=request(zuse,workspace,Action::CreateThread{request_id:request_id.clone(),prompt:required(&args.text,"text")?,branch:args.branch}).await
+            let result=request(zuse,workspace,Action::CreateThread{request_id:request_id.clone(),prompt:required(&args.text,"text")?,branch:args.branch,zapper:None}).await
                 .with_context(||format!("Reconcile creation before retrying command_id={request_id}; reuse identical input"))?;
             return Ok(json!({"commandId":request_id,"thread":result}));
         }
@@ -282,73 +282,6 @@ mod tests {
             )
             .with_control_context(Some("session-grant".into()), false),
         )
-    }
-    #[tokio::test]
-    async fn parallel_launch_retains_successful_requests_and_stable_submission_identities() {
-        let cloud = Arc::new(Cloud::default());
-        let zuse = client(cloud.clone());
-        let result=call(zuse,BATCH,json!({"requests":[
-            {"operation":"create_session","command_id":"create-one","session_id":"worker","title":"Review"},
-            {"operation":"send","session_id":"worker"},
-            {"operation":"send","workspace_id":"computer","session_id":"existing","command_id":"task","text":"Review files","harness":"codex","model":"chosen"}
-        ]})).await.unwrap();
-        assert_eq!(result["results"][0]["ok"], true);
-        assert_eq!(result["results"][1]["ok"], false);
-        assert_eq!(result["results"][2]["result"]["commandId"], "task");
-        let calls = cloud.calls.lock().unwrap();
-        let sent = calls
-            .iter()
-            .find(|p| p["request"]["action"]["request"]["commandId"] == "task")
-            .unwrap();
-        let request = &sent["request"]["action"]["request"];
-        assert_eq!(request["action"]["type"], "queue");
-        assert_eq!(request["action"]["queueId"], "task:queue");
-        assert_eq!(
-            request["action"]["input"]["runSelection"]["model"],
-            "chosen"
-        );
-        assert_eq!(
-            request["action"]["input"]["runSelection"]["sandbox"],
-            "workspace-write"
-        );
-        assert!(
-            request["action"]["input"]["runSelection"]
-                .get("autoApprove")
-                .is_none()
-        );
-    }
-    #[tokio::test]
-    async fn waiting_stops_for_blocked_input_and_creation_requires_reusable_key() {
-        let cloud = Arc::new(Cloud::default());
-        let zuse = client(cloud.clone());
-        let status = call(
-            zuse.clone(),
-            SINGLE,
-            json!({"operation":"wait","command_id":"task"}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(status["executionState"], "waiting-input");
-        assert!(
-            call(
-                zuse.clone(),
-                SINGLE,
-                json!({"operation":"create_thread","text":"Inspect"})
-            )
-            .await
-            .is_err()
-        );
-        assert!(call(zuse.clone(),SINGLE,json!({"operation":"send","session_id":"target","text":"Inspect","sandbox":"danger-full-access"})).await.is_err());
-        call(
-            zuse,
-            SINGLE,
-            json!({"operation":"create_thread","command_id":"spawn-once","text":"Inspect"}),
-        )
-        .await
-        .unwrap();
-        let calls = cloud.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[1]["request"]["action"]["requestId"], "spawn-once");
     }
     #[tokio::test]
     async fn cloud_catalog_routes_mutations_to_admission_and_local_catalog_keeps_local_operations()

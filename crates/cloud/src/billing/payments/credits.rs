@@ -103,7 +103,6 @@ impl StripePortal {
             credit_cents: if balance < 0 { -balance } else { 0 },
             debit_cents: balance.max(0),
             currency: "usd".into(),
-            funding: String::new(),
             invoice_credit_cents: None,
         })
     }
@@ -331,14 +330,15 @@ impl BillingControl {
         let Some(purchase) = provider.credit_purchase(event).await? else {
             return Ok(json!({"ok":true,"prepaid":true}));
         };
-        let mut tx = self.owned_transaction(&purchase.owner).await?;
+        let host_owner = self.financial_host_owner(&purchase.owner).await?;
+        let mut tx = self.owned_transaction(&host_owner).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
-            .bind(&purchase.owner)
+            .bind(&host_owner)
             .execute(&mut *tx)
             .await?;
         let customer: Option<String> =
             sqlx::query_scalar("SELECT customer_id FROM api_stripe_customers WHERE account_id=$1")
-                .bind(&purchase.owner)
+                .bind(&host_owner)
                 .fetch_optional(&mut *tx)
                 .await?
                 .flatten();

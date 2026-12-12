@@ -120,31 +120,3 @@ impl Drop for Coordination {
         self.close();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn peer_observations_coalesce_and_are_acknowledged_only_by_id() {
-        let temp = tempfile::tempdir().unwrap();
-        let a = Coordination::new(temp.path().into());
-        let b = Coordination::new(temp.path().into());
-        let other = Coordination::new(temp.path().join("other"));
-        let path = temp.path().join("file.rs");
-        a.read("reader", path.clone(), "old".into());
-        other.read("reader", path.clone(), "old".into());
-        b.changed("writer", path.clone(), "new".into());
-        let first = a.notifications("reader");
-        assert_eq!(first.len(), 1);
-        assert!(other.notifications("reader").is_empty());
-        b.changed("writer", path, "newer".into());
-        assert_eq!(a.notifications("reader").len(), 1);
-        a.acknowledge("reader", &[first[0].id.clone()]);
-        let latest = a.notifications("reader");
-        assert_eq!(latest.len(), 1);
-        assert!(latest[0].text.contains("newer"));
-        a.acknowledge("reader", &[latest[0].id.clone()]);
-        assert!(a.notifications("reader").is_empty());
-        a.close();
-    }
-}

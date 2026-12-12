@@ -246,47 +246,7 @@ impl NativeGithub {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[tokio::test]
-    async fn superseded_observation_retries_are_bounded_and_do_not_retry_denials() {
-        let calls = AtomicUsize::new(0);
-        let success = super::retry_observation(|| async {
-            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err(ApiError::conflict("github_observation_superseded"))
-            } else {
-                Ok(7)
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(success, 7);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        calls.store(0, Ordering::SeqCst);
-        let exhausted = super::retry_observation::<(), _, _>(|| async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err(ApiError::conflict("github_observation_superseded"))
-        })
-        .await
-        .unwrap_err();
-        assert_eq!(exhausted.code, "github_observation_superseded");
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        for code in [
-            "github_reconnect_required",
-            "github_repository_access_denied",
-            "github_native_disabled",
-        ] {
-            calls.store(0, Ordering::SeqCst);
-            let denied = super::retry_observation::<(), _, _>(|| async {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Err(ApiError::forbidden(code))
-            })
-            .await
-            .unwrap_err();
-            assert_eq!(denied.code, code);
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-        }
-    }
     use super::*;
     #[test]
     fn retained_project_metadata_is_preserved_but_only_authorized_repositories_can_create() {

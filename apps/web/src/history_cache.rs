@@ -186,6 +186,9 @@ pub(super) async fn outgoing(frame: &Value, events: &UnboundedSender<Value>) -> 
     if !still_authorized {
         return false;
     }
+    // Cached pages reach the viewport without passing the socket loop's
+    // CJK font check, so run it here.
+    crate::lazy_fonts::maybe_load_for_json(&value);
     let immutable_page =
         pending.params["beforeSequence"].is_number() || pending.params["toolBlobRef"].is_string();
     if immutable_page {

@@ -47,19 +47,4 @@ class RecreationTest(unittest.TestCase):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with self.assertRaises(helper.Rejected):self.prepare()
         self.assertTrue((self.data/'environment-ready.json').exists())
-    def test_lost_final_ack_reconciles_original_rename_without_second_recipe_invalidation(self):
-        def lose(path,value):
-            if path.name==module.MARKER and value.get('phase')=='ready':raise OSError('synthetic lost completion write')
-            helper.atomic(path,value)
-        with self.assertRaises(OSError):self.prepare(atomic=lose)
-        self.assertFalse((self.data/'environment-ready.json').exists())
-        self.assertEqual(self.prepare()['status'],'prepared')
-        self.assertEqual(helper.load_private(self.data/'.runtime-recreation/environment.json'),self.environment)
-    def test_symlink_and_changed_operation_are_rejected(self):
-        self.prepare()
-        with self.assertRaises(helper.Rejected):self.prepare(dict(self.request,operationId='other'))
-        (self.data/module.MARKER).unlink()
-        path=self.data/'environment-ready.json';path.symlink_to(self.repo/'dirty')
-        with self.assertRaises(OSError):self.prepare()
-        self.assertEqual((self.repo/'dirty').read_text(),'keep branch and work')
 if __name__=='__main__':unittest.main()

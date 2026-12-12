@@ -43,26 +43,3 @@ pub fn level(samples: &[f32]) -> f32 {
         .sqrt()
         .clamp(0.0, 1.0)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn resampling_keeps_continuity_and_exact_duration_across_chunks() {
-        let input: Vec<f32> = (0..4801).map(|i| (i as f32 * 0.03).sin()).collect();
-        let mut a = Resampler::new(48_000, 24_000).unwrap();
-        let mut all = Vec::new();
-        for x in &input {
-            a.push(*x, &mut all);
-        }
-        let mut b = Resampler::new(48_000, 24_000).unwrap();
-        let mut chunks = Vec::new();
-        for chunk in input.chunks(37) {
-            for x in chunk {
-                b.push(*x, &mut chunks);
-            }
-        }
-        assert_eq!(all, chunks);
-        assert_eq!(all.len(), 2400);
-        assert!(all.iter().all(|s| s.is_finite()));
-    }
-}

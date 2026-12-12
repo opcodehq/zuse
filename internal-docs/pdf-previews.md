@@ -42,30 +42,11 @@ path. Browser target changes invalidate in-flight reads before starting a save.
 
 ## Validation
 
-- `bun test src/features/workspace/files/pdf.test.ts`: chunk identity, size,
-  progress, cancellation and cross-snapshot refusal.
-- `ZUSE_CHROME=/path/to/chrome node e2e/pdf-preview.mjs`: actual PDF worker/canvas,
-  red/blue page pixels, bidirectional navigation, malformed-file retry, host
-  routing and view disposal. Set `PDF_PREVIEW_PRODUCTION=1` to test bundled assets.
-  Optional `PDF_PREVIEW_DOCUMENT=/path/to/document.pdf` also renders a supplied
-  document; the current optional scenario expects the 15-page roadmap artifact.
-- `ZUSE_CHROME=/path/to/chrome node e2e/file-download.mjs`: the actual Files pane,
-  byte-exact browser PDF/binary/empty downloads, cancellation, failure/retry and
-  host routing. Optional `PDF_PREVIEW_DOCUMENT` supplies a sample PDF and
-  `ZUSE_CAPTURE_DIR` selects the screenshot directory.
+- `bun test src/features/workspace/files/pdf.test.ts`: byte-exact downloads.
 - `python3 scripts/cargo_dev.py test -p zuse-ui --lib files::`:
   native raster pixels, owning-host reads, page reuse, suspension/reopen and
   existing image lifetime regressions, local Save-dialog cancellation, remote
   download routing, exact binary saves and preservation after failure.
-
-- `ZUSE_SERVER=/path/to/zuse-cli ZUSE_ASSETS=/path/to/web-build
-  ZUSE_CHROME=/path/to/chrome node e2e/file-download-live.mjs`: full production
-  application, a separately started real Rust engine and actual filesystem reads.
-  Creates a fresh profile and project/chat metadata, opens Files through the UI,
-  navigates PDF pages and verifies downloaded bytes against the host files. No
-  agents are run and no host responses are mocked. `ZUSE_LIVE_PDF`,
-  `ZUSE_LIVE_NOTE` and `ZUSE_CAPTURE_DIR` select existing workspace files and
-  screenshot output. The default PDF is the committed two-page test document.
 
 The committed screenshots show this real-engine application scenario using the
 workspace's generated roadmap PDF and Markdown. They are captures of the full

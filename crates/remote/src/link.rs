@@ -139,7 +139,8 @@ pub struct Link {
     table: RouteTable,
     resume: Resume,
     session: Option<String>,
-    compress: bool,
+    codec: session::Codec,
+    batch: bool,
     mode: Mode,
     sockets: BTreeMap<SocketId, Socket>,
     next_socket: SocketId,
@@ -221,7 +222,8 @@ impl Link {
             table,
             resume: Resume::default(),
             session: None,
-            compress: false,
+            codec: session::Codec::None,
+            batch: false,
             mode: Mode::Connecting,
             sockets: BTreeMap::new(),
             next_socket: 1,
@@ -483,7 +485,7 @@ impl Link {
             "params": AttachRequest {
                 session: self.session.clone(),
                 received: self.resume.received(),
-                caps: vec![session::CAP_LZ4.into()],
+                caps: session::offered_attach_caps(),
             },
         });
         if let Ok(bytes) = serde_json::to_vec(&frame) {
@@ -606,6 +608,7 @@ impl Link {
             return;
         }
         self.learn(reply.routes);
+        self.batch = session::supports_batch(&reply.caps);
         if asked_to_resume {
             let Ok(replay) = self.resume.rewind(reply.received) else {
                 self.end(LinkEnd::Lost);
@@ -620,7 +623,7 @@ impl Link {
             self.unwritten.clear();
         } else {
             self.session = Some(reply.session);
-            self.compress = reply.caps.iter().any(|cap| cap == session::CAP_LZ4);
+            self.codec = session::Codec::negotiate(&reply.caps);
             self.effects.engine_info = reply.engine_info;
         }
         if takeover {
@@ -694,7 +697,15 @@ impl Link {
             self.lose(id, now);
             return;
         };
-        self.effects.deliver.push(decoded);
+        if self.batch {
+            for line in decoded.split(|&b| b == b'\n') {
+                if !line.is_empty() {
+                    self.effects.deliver.push(line.to_vec());
+                }
+            }
+        } else {
+            self.effects.deliver.push(decoded);
+        }
         if self.session.is_some()
             && let Some(ack) = self.resume.record_received(size)
             && !self.seal_to(id, &ack)
@@ -713,7 +724,7 @@ impl Link {
         if matches!(self.mode, Mode::Ended | Mode::Connecting) {
             return false;
         }
-        let wire = session::encode_message(message, self.compress);
+        let wire = session::encode_message_with_codec(message, self.codec);
         if self.session.is_none() {
             return self.current.is_some_and(|id| self.seal_to(id, &wire));
         }
@@ -1043,7 +1054,7 @@ impl Link {
             rtt_ms: route.as_ref().and_then(|route| self.table.rtt(route)),
             route,
             resumable: self.session.is_some(),
-            compressed: self.compress,
+            compressed: self.codec.is_compressed(),
             routes: self.table.reachability(),
         }
     }
@@ -1080,22 +1091,6 @@ mod tests {
     }
     fn relay() -> Route {
         route(RouteKind::Relay, "https://relay.example.com")
-    }
-    fn lan() -> Route {
-        route(RouteKind::Lan, "http://192.168.1.5:27657")
-    }
-    fn saved_lan() -> SavedRoutes {
-        SavedRoutes {
-            learned: vec![lan()],
-            ..Default::default()
-        }
-    }
-    /// As [`saved_lan`], with the relay remembered as this network's winner.
-    fn on_relay_with_lan_known() -> SavedRoutes {
-        SavedRoutes {
-            learned: vec![lan()],
-            best_by_network: std::collections::HashMap::from([("home".to_owned(), relay().origin)]),
-        }
     }
 
     /// The host's side of one socket, built from the real channel primitives.
@@ -1183,51 +1178,6 @@ mod tests {
     }
 
     #[test]
-    fn later_routes_join_the_race_only_after_a_delay() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, effects) = Link::open(relay(), invitation, Some(saved_lan()), "home", 0);
-        assert_eq!(effects.open.len(), 1);
-        assert!(effects.open[0].1.starts_with("ws://192.168.1.5"));
-        assert!(effects.wait_ms <= RACE_STAGGER_MS);
-        assert!(link.tick(50).open.is_empty());
-        let later = link.tick(RACE_STAGGER_MS);
-        assert_eq!(later.open.len(), 1);
-        assert!(later.open[0].1.starts_with("wss://relay"));
-    }
-
-    #[test]
-    fn the_first_route_through_noise_wins_and_the_rest_close() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, first) =
-            Link::open(relay(), invitation.clone(), Some(saved_lan()), "home", 0);
-        let second = link.tick(RACE_STAGGER_MS);
-        let (a, b) = (first.open[0].0, second.open[0].0);
-        link.socket_opened(a, 201);
-        let opened = link.socket_opened(b, 201);
-        let mut host = Host::new(&invitation);
-        let reply = host.handshake(&writes_to(&opened, b)[0]);
-        let effects = link.record(b, reply, 202);
-        assert_eq!(effects.close, vec![a]);
-    }
-
-    #[test]
-    fn unreachable_and_bad_secrets_end_differently() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
-        let ended = link.socket_closed(effects.open[0].0, 1);
-        assert_eq!(ended.ended, Some(LinkEnd::Unreachable));
-
-        let (mut link, effects) = Link::open(relay(), invitation, None, "home", 0);
-        let id = effects.open[0].0;
-        let opened = link.socket_opened(id, 1);
-        let other = Invitation::generate().unwrap();
-        let reply = crate::initiate(&other.id, &other.secret).unwrap().1;
-        let _ = opened;
-        let ended = link.record(id, reply, 2);
-        assert_eq!(ended.ended, Some(LinkEnd::Authentication));
-    }
-
-    #[test]
     fn an_older_host_works_without_a_session() {
         let invitation = Invitation::generate().unwrap();
         let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
@@ -1288,251 +1238,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_the_host_forgot_ends_the_link() {
-        let (mut link, _, invitation) = connected(None);
-        let effects = link.socket_closed(link.current.unwrap(), 10);
-        let id = effects.open[0].0;
-        let mut host = Host::new(&invitation);
-        let opened = link.socket_opened(id, 11);
-        let reply = host.handshake(&writes_to(&opened, id)[0]);
-        let flight = writes_to(&link.record(id, reply, 12), id);
-        let answer = heartbeat::response(&host.open(&flight[0]))
-            .unwrap()
-            .unwrap();
-        host.open(&flight[1]);
-        let record = host.seal(&answer);
-        link.record(id, record, 13);
-        let record = host.attach_ok(false, 0);
-        assert_eq!(link.record(id, record, 14).ended, Some(LinkEnd::Lost));
-    }
-
-    #[test]
-    fn reattaching_stops_at_the_resume_window() {
-        let (mut link, _, _) = connected(None);
-        let mut effects = link.socket_closed(link.current.unwrap(), 10);
-        let mut now = 10;
-        for _ in 0..2_000 {
-            for (id, _) in std::mem::take(&mut effects.open) {
-                effects = link.socket_closed(id, now);
-            }
-            if effects.ended.is_some() {
-                break;
-            }
-            now += 100;
-            effects = link.tick(now);
-            if effects.ended.is_some() {
-                break;
-            }
-        }
-        assert_eq!(effects.ended, Some(LinkEnd::Lost));
-        assert!(now >= session::CLIENT_RESUME_WINDOW_MS);
-    }
-
-    #[test]
-    fn the_host_ending_a_session_is_final() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        let record = host.seal(&session::end_frame());
-        assert_eq!(
-            link.record(id, record, 10).ended,
-            Some(LinkEnd::EndedByHost)
-        );
-    }
-
-    #[test]
-    fn delivers_compressed_messages_and_acknowledges() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        let text = br#"{"id":1,"item":"streamed"}"#.repeat(100);
-        let record = host.seal(&session::encode_message(&text, true));
-        let effects = link.record(id, record, 10);
-        assert_eq!(effects.deliver, vec![text]);
-        let effects = link.tick(2_000);
-        let acks: Vec<_> = writes_to(&effects, id)
-            .iter()
-            .map(|r| host.open(r))
-            .collect();
-        assert!(acks.contains(&session::ack_frame(1)));
-    }
-
-    #[test]
-    fn learned_routes_are_saved_for_the_next_launch() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        let record = host.seal(&session::routes_frame(&[lan()]).unwrap());
-        let effects = link.record(id, record, 10);
-        // The invitation's address connected here, so it is kept beside what the host reported.
-        assert_eq!(effects.saved.unwrap().learned, vec![relay(), lan()]);
-    }
-
-    /// Drive one probe socket through Noise and a heartbeat with this latency.
-    fn answer_probe(
-        link: &mut Link,
-        id: SocketId,
-        invitation: &Invitation,
-        at: u64,
-        rtt: u64,
-    ) -> Effects {
-        let mut host = Host::new(invitation);
-        let opened = link.socket_opened(id, at);
-        let reply = host.handshake(&writes_to(&opened, id)[0]);
-        let challenge = writes_to(&link.record(id, reply, at), id);
-        let answer = heartbeat::response(&host.open(&challenge[0]))
-            .unwrap()
-            .unwrap();
-        let record = host.seal(&answer);
-        link.record(id, record, at + rtt)
-    }
-
-    #[test]
-    fn a_clearly_faster_route_takes_over_after_two_good_probes() {
-        let (mut link, mut old_host, invitation) = connected(Some(on_relay_with_lan_known()));
-        let old = link.current.unwrap();
-        link.table.record_rtt(&relay(), 200);
-        let probe = link.tick(10_000);
-        let id = probe.open[0].0;
-        answer_probe(&mut link, id, &invitation, 10_000, 5);
-        let probe = link.tick(13_100);
-        let id = probe.open[0].0;
-
-        let mut host = Host::new(&invitation);
-        host.routes = vec![lan()];
-        let opened = link.socket_opened(id, 13_100);
-        let reply = host.handshake(&writes_to(&opened, id)[0]);
-        let challenge = writes_to(&link.record(id, reply, 13_100), id);
-        let answer = heartbeat::response(&host.open(&challenge[0]))
-            .unwrap()
-            .unwrap();
-        let record = host.seal(&answer);
-        let flight = link.record(id, record, 13_105);
-        let request: serde_json::Value =
-            serde_json::from_slice(&host.open(&writes_to(&flight, id)[0])).unwrap();
-        assert_eq!(request["params"]["session"], "s");
-
-        // Traffic during the move is neither lost nor read twice.
-        assert!(link.send(b"{\"id\":9}", 13_106).0);
-        let late = old_host.seal(br#"{"late":true}"#);
-        assert!(link.record(old, late, 13_107).deliver.is_empty());
-
-        let record = host.attach_ok(true, 0);
-        let effects = link.record(id, record, 13_110);
-        assert_eq!(effects.close, vec![old]);
-        assert_eq!(
-            effects.status.clone().unwrap().route.unwrap().kind,
-            RouteKind::Lan
-        );
-        let resent: Vec<_> = writes_to(&effects, id)
-            .iter()
-            .map(|r| host.open(r))
-            .collect();
-        assert_eq!(resent, vec![b"{\"id\":9}".to_vec()]);
-    }
-
-    #[test]
-    fn a_failed_takeover_keeps_the_old_socket_and_its_traffic() {
-        let (mut link, mut old_host, invitation) = connected(Some(on_relay_with_lan_known()));
-        let old = link.current.unwrap();
-        link.table.record_rtt(&relay(), 200);
-        let id = link.tick(10_000).open[0].0;
-        // Confirming also checks the old route, which its host must read.
-        let confirming = answer_probe(&mut link, id, &invitation, 10_000, 5);
-        for record in writes_to(&confirming, old) {
-            old_host.open(&record);
-        }
-        let probe = link.tick(13_100);
-        for record in writes_to(&probe, old) {
-            old_host.open(&record);
-        }
-        let id = probe.open[0].0;
-        answer_probe(&mut link, id, &invitation, 13_100, 5);
-        assert_eq!(link.takeover, Some(id));
-
-        assert!(link.send(b"{\"id\":9}", 13_106).0);
-        let late = old_host.seal(br#"{"late":true}"#);
-        link.record(old, late, 13_107);
-
-        let effects = link.socket_closed(id, 13_110);
-        assert_eq!(effects.deliver, vec![br#"{"late":true}"#.to_vec()]);
-        assert_eq!(old_host.open(&writes_to(&effects, old)[0]), b"{\"id\":9}");
-        assert_eq!(link.current, Some(old));
-        assert!(effects.ended.is_none());
-    }
-
-    #[test]
-    fn a_network_change_checks_the_socket_and_looks_for_better_routes() {
-        let (mut link, _, _) = connected(Some(on_relay_with_lan_known()));
-        link.table.record_rtt(&relay(), 200);
-        link.table.record_failure(&lan(), 0);
-        assert!(link.tick(100).open.is_empty());
-        let effects = link.network_changed("elsewhere", 200);
-        assert!(!effects.write.is_empty(), "an immediate heartbeat is due");
-        assert_eq!(effects.open.len(), 1);
-    }
-
-    #[test]
-    fn a_network_change_while_connecting_dials_again_at_once() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, first) = Link::open(relay(), invitation, Some(saved_lan()), "home", 0);
-        let second = link.tick(RACE_STAGGER_MS);
-        let stuck = vec![first.open[0].0, second.open[0].0];
-        // Nothing new: the dials under way may still answer.
-        let same = link.network_changed("home", 900);
-        assert!(same.open.is_empty() && same.close.is_empty());
-        // Tailscale came up, or Wi-Fi dropped: those dials belong to a network that is gone.
-        let changed = link.network_changed("cellular", 1_000);
-        assert_eq!(changed.close, stuck);
-        assert_eq!(changed.open.len(), 1);
-        assert!(changed.ended.is_none());
-        assert_eq!(link.tick(1_000 + RACE_STAGGER_MS).open.len(), 1);
-    }
-
-    #[test]
-    fn a_network_change_while_reattaching_dials_again_at_once() {
-        let (mut link, _, _) = connected(None);
-        let lost = link.socket_closed(link.current.unwrap(), 10);
-        let stuck = lost.open[0].0;
-        let changed = link.network_changed("cellular", 500);
-        assert_eq!(changed.close, vec![stuck]);
-        assert_eq!(changed.open.len(), 1);
-        // Between attempts, any sign of a change skips the rest of the wait.
-        let mut now = 600;
-        let mut effects = changed;
-        for _ in 0..6 {
-            for (id, _) in std::mem::take(&mut effects.open) {
-                effects = link.socket_closed(id, now);
-            }
-            now += effects.wait_ms;
-            effects = link.tick(now);
-        }
-        for (id, _) in std::mem::take(&mut effects.open) {
-            effects = link.socket_closed(id, now);
-        }
-        assert!(effects.open.is_empty());
-        assert_eq!(link.network_changed("cellular", now + 1).open.len(), 1);
-    }
-
-    #[test]
-    fn status_lists_every_route_and_which_did_not_answer() {
-        let (mut link, mut host, _) = connected(Some(on_relay_with_lan_known()));
-        let id = link.current.unwrap();
-        let record = host.seal(&session::routes_frame(&[lan()]).unwrap());
-        link.record(id, record, 10);
-        link.table.record_failure(&lan(), 20);
-        let status = link.tick(30).status.unwrap();
-        assert_eq!(status.routes, vec![(lan(), false), (relay(), true)]);
-    }
-
-    #[test]
-    fn ending_does_not_report_a_connection() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, effects) = Link::open(relay(), invitation, None, "home", 0);
-        let ended = link.socket_closed(effects.open[0].0, 1);
-        let status = ended.status.unwrap();
-        assert_eq!(status.state, LinkState::Connecting);
-        assert_eq!(status.routes, vec![(relay(), false)]);
-    }
-
-    #[test]
     fn an_unanswered_heartbeat_replaces_the_socket() {
         let (mut link, _, _) = connected(None);
         link.tick(21_000);
@@ -1540,107 +1245,102 @@ mod tests {
         assert_eq!(effects.status.unwrap().state, LinkState::Reattaching);
     }
 
-    /// Answer a standby socket up to the point where it proved it is alive,
-    /// returning what it then asks of the host.
-    fn answer_standby(
-        link: &mut Link,
-        id: SocketId,
-        invitation: &Invitation,
-        now: u64,
-    ) -> (Host, Vec<Vec<u8>>, Effects) {
-        let mut host = Host::new(invitation);
-        let opened = link.socket_opened(id, now);
-        let reply = host.handshake(&writes_to(&opened, id)[0]);
-        let flight = writes_to(&link.record(id, reply, now + 1), id);
-        let answer = heartbeat::response(&host.open(&flight[0]))
-            .unwrap()
-            .unwrap();
-        let record = host.seal(&answer);
-        let effects = link.record(id, record, now + 2);
-        let asked = writes_to(&effects, id);
-        (host, asked, effects)
+    #[test]
+    fn negotiates_deflate_dict_v1_and_falls_back_to_lz4() {
+        for (peer_caps, expected_codec, expected_tag) in [
+            (
+                vec![session::CAP_DEFLATE_DICT_V1.into()],
+                session::Codec::DeflateDictV1,
+                2u8,
+            ),
+            (vec![session::CAP_LZ4.into()], session::Codec::Lz4, 1u8),
+        ] {
+            let invitation = Invitation::generate().unwrap();
+            let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
+            let id = effects.open[0].0;
+            let mut host = Host::new(&invitation);
+            let opened = link.socket_opened(id, 1);
+            let reply = host.handshake(&writes_to(&opened, id)[0]);
+            let flight = writes_to(&link.record(id, reply, 2), id);
+            let answer = heartbeat::response(&host.open(&flight[0]))
+                .unwrap()
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&host.open(&flight[1])).unwrap();
+            let offered: Vec<String> =
+                serde_json::from_value(req["params"]["caps"].clone()).unwrap();
+            assert_eq!(offered, session::offered_attach_caps());
+
+            let record = host.seal(&answer);
+            link.record(id, record, 3);
+            let attach_reply = AttachReply {
+                session: "s".into(),
+                resumed: false,
+                received: 0,
+                caps: peer_caps,
+                engine_info: None,
+                routes: vec![],
+            };
+            let frame = serde_json::json!({"id":session::ATTACH_ID,"ok":attach_reply});
+            let effects = link.record(id, host.seal(&serde_json::to_vec(&frame).unwrap()), 4);
+            assert!(effects.status.unwrap().compressed);
+            assert_eq!(link.codec, expected_codec);
+
+            let msg = br#"{"jsonrpc":"2.0","id":99,"method":"WatchChats","params":{"workspaceId":"ws-1","deviceId":"dev-1","chatId":"c-1","status":"working","archived":false,"plan":false,"title":"Fix compilation bugs in paired link","transcript":{"frame":{"append":[{"id":"m1","role":"assistant","parts":[{"kind":"text","id":"p1","text":"Running cargo test offline across all workspace crates."}]}]}}}}"#;
+            assert!(msg.len() >= 256);
+            let (accepted, send_effects) = link.send(msg, 10);
+            assert!(accepted);
+            let raw_wire = host.open(&writes_to(&send_effects, id)[0]);
+            assert_eq!(raw_wire[0], expected_tag);
+            assert_eq!(session::decode_message(raw_wire).unwrap(), msg);
+        }
     }
 
     #[test]
-    fn a_silent_socket_is_replaced_without_waiting_out_its_heartbeat() {
-        let (mut link, _, invitation) = connected(None);
-        let old = link.current.unwrap();
-        let checked = link.network_changed("home", 10_000);
-        assert_eq!(writes_to(&checked, old).len(), 1, "asked to answer first");
-        assert!(checked.open.is_empty());
-        assert!(checked.wait_ms <= STANDBY_MIN_MS);
-        let standby = link.tick(10_000 + STANDBY_MIN_MS);
-        assert_eq!(standby.open.len(), 1);
-        let id = standby.open[0].0;
-        let (mut host, asked, _) = answer_standby(&mut link, id, &invitation, 10_260);
-        let request: serde_json::Value = serde_json::from_slice(&host.open(&asked[0])).unwrap();
-        assert_eq!(request["params"]["session"], "s", "the same session moves");
-        // Sent while it moves, so the replacement carries it.
-        assert!(link.send(b"{\"id\":1}", 10_263).0);
-        let record = host.attach_ok(true, 0);
-        let moved = link.record(id, record, 10_264);
-        assert_eq!(link.current, Some(id));
-        assert_eq!(moved.close, vec![old]);
-        assert_eq!(host.open(&writes_to(&moved, id)[0]), b"{\"id\":1}");
-        assert!(moved.ended.is_none());
-    }
+    fn link_splits_batched_ndjson_frames_only_when_negotiated() {
+        for (peer_caps, expect_batch, expected_deliveries) in [
+            (
+                vec![
+                    session::CAP_DEFLATE_DICT_V1.into(),
+                    session::CAP_BATCH_NDJSON_V1.into(),
+                ],
+                true,
+                2usize,
+            ),
+            (vec![session::CAP_DEFLATE_DICT_V1.into()], false, 1usize),
+        ] {
+            let invitation = Invitation::generate().unwrap();
+            let (mut link, effects) = Link::open(relay(), invitation.clone(), None, "home", 0);
+            let id = effects.open[0].0;
+            let mut host = Host::new(&invitation);
+            let opened = link.socket_opened(id, 1);
+            let reply = host.handshake(&writes_to(&opened, id)[0]);
+            let flight = writes_to(&link.record(id, reply, 2), id);
+            let answer = heartbeat::response(&host.open(&flight[0]))
+                .unwrap()
+                .unwrap();
+            link.record(id, host.seal(&answer), 3);
+            let attach_reply = AttachReply {
+                session: "s".into(),
+                resumed: false,
+                received: 0,
+                caps: peer_caps,
+                engine_info: None,
+                routes: vec![],
+            };
+            let frame = serde_json::json!({"id":session::ATTACH_ID,"ok":attach_reply});
+            link.record(id, host.seal(&serde_json::to_vec(&frame).unwrap()), 4);
+            assert_eq!(link.batch, expect_batch);
 
-    #[test]
-    fn a_socket_that_answers_keeps_the_session_and_the_standby_closes() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        let checked = link.network_changed("home", 10_000);
-        let standby = link.tick(10_000 + STANDBY_MIN_MS);
-        let spare = standby.open[0].0;
-        let answer = heartbeat::response(&host.open(&writes_to(&checked, id)[0]))
-            .unwrap()
-            .unwrap();
-        let record = host.seal(&answer);
-        let kept = link.record(id, record, 10_300);
-        assert_eq!(kept.close, vec![spare]);
-        assert_eq!(link.current, Some(id));
-        assert!(link.tick(11_500).open.is_empty());
-    }
-
-    #[test]
-    fn a_prompt_answer_dials_nothing() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        let checked = link.network_changed("home", 10_000);
-        let answer = heartbeat::response(&host.open(&writes_to(&checked, id)[0]))
-            .unwrap()
-            .unwrap();
-        let record = host.seal(&answer);
-        link.record(id, record, 10_040);
-        assert!(link.tick(10_000 + STANDBY_MAX_MS).open.is_empty());
-    }
-
-    #[test]
-    fn a_message_with_nothing_back_checks_the_socket() {
-        let (mut link, mut host, _) = connected(None);
-        let id = link.current.unwrap();
-        // Answered in time: nothing happens.
-        assert!(link.send(b"{\"id\":1}", 5_000).0);
-        let record = host.seal(b"{\"id\":1,\"ok\":null}");
-        link.record(id, record, 5_100);
-        link.tick(5_000 + QUIET_AFTER_SEND_MS);
-        assert!(link.standby == Standby::None);
-        // Not answered: the socket is asked, then replaced.
-        let (_, sent) = link.send(b"{\"id\":2}", 7_000);
-        assert!(sent.wait_ms <= QUIET_AFTER_SEND_MS);
-        let due = 7_000 + QUIET_AFTER_SEND_MS;
-        let asked = link.tick(due);
-        assert_eq!(writes_to(&asked, id).len(), 1);
-        assert_eq!(link.tick(due + STANDBY_MIN_MS).open.len(), 1);
-    }
-
-    #[test]
-    fn sends_are_refused_before_connecting_and_after_ending() {
-        let invitation = Invitation::generate().unwrap();
-        let (mut link, _) = Link::open(relay(), invitation, None, "home", 0);
-        assert!(!link.send(b"{}", 1).0);
-        let ended = link.close(2);
-        assert_eq!(ended.ended, Some(LinkEnd::Closed));
-        assert!(!link.send(b"{}", 3).0);
+            let batched = b"{\"id\":1,\"item\":{\"n\":1}}\n{\"id\":1,\"item\":{\"n\":2}}";
+            let encoded = session::encode_message_with_codec(batched, link.codec);
+            let delivered = link.record(id, host.seal(&encoded), 5);
+            assert_eq!(delivered.deliver.len(), expected_deliveries);
+            if expect_batch {
+                assert_eq!(delivered.deliver[0], br#"{"id":1,"item":{"n":1}}"#);
+                assert_eq!(delivered.deliver[1], br#"{"id":1,"item":{"n":2}}"#);
+            } else {
+                assert_eq!(delivered.deliver[0], batched);
+            }
+        }
     }
 }

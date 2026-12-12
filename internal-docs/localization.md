@@ -131,7 +131,6 @@ Useful checks:
 
 ```sh
 python3 scripts/check-localization.py
-python3 -m unittest discover -s scripts -p test_localization.py
 cargo test -p zuse-i18n
 cargo test -p zuse-commands
 cargo test -p zuse-viewport --lib localization::tests

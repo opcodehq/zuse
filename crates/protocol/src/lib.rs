@@ -10,6 +10,7 @@ pub mod branch_graph;
 pub mod change_request_assessment;
 pub mod chat_config;
 pub mod chat_mentions;
+pub mod chat_queue;
 pub mod cloud;
 pub mod cloud_billing;
 pub mod cloud_catalog;
@@ -19,7 +20,10 @@ pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_handoff;
 pub mod cloud_orchestration;
+pub mod cloud_phones;
+pub mod cloud_previews;
 pub mod cloud_task_commands;
+pub mod code_review;
 pub mod control;
 pub mod creation_source;
 pub mod custom_acp;
@@ -27,14 +31,17 @@ pub mod desktop;
 pub mod device_paths;
 pub mod entities;
 pub mod external_chat;
+pub mod failure_class;
 pub mod file_mentions;
 pub mod git_workspace;
+pub mod github;
 pub mod handoff;
 pub mod input_answers;
 pub mod invocation;
 pub mod machine_setup;
 pub mod managed_connection;
 pub mod methods;
+pub mod model_maker;
 pub mod motion;
 pub mod permission;
 pub mod plugin_mentions;
@@ -46,6 +53,7 @@ pub mod preview;
 pub mod project_creation;
 pub mod projectless;
 pub mod pull_request_links;
+pub mod pull_request_settings;
 pub mod recovery;
 pub mod rpc_probe;
 pub mod session_commands;
@@ -55,6 +63,9 @@ pub mod visual_session;
 pub mod voice;
 pub mod workflow;
 pub mod workspace;
+pub mod workspace_account;
+pub use workspace_account::ChatOwnership;
+pub mod workspace_agreement;
 pub mod zappers;
 
 pub use agent::*;
@@ -107,6 +118,7 @@ pub mod cloud_runtime_updates;
 pub mod cloud_projects;
 
 pub mod cloud_assets;
+pub mod drive;
 
 pub mod usage;
 
@@ -116,6 +128,7 @@ pub mod simulators;
 pub mod slack;
 
 pub mod computer_tasks;
+pub mod workspace_automation;
 
 pub mod activity;
 pub mod attention;
@@ -123,3 +136,6 @@ pub use attention::{
     AttentionChange, AttentionEntry, AttentionPolicy, AttentionRequest, AttentionState,
     AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
 };
+
+pub mod publications;
+pub mod usage_limit;

@@ -138,9 +138,22 @@ impl WorkspaceView {
         };
         let mut seen: std::collections::HashSet<String> =
             self.messages.iter().map(|m| m.id.clone()).collect();
+        // Only messages that may be missing from the transcript show from the
+        // server's record. A finished one is in the transcript, maybe on an
+        // earlier page that isn't loaded; appending it here would put it,
+        // without its reply, after the latest turn.
+        let older_unloaded = self.cloud.older_before.is_some();
+        let first_loaded_at = self.messages.first().map(|m| m.created_at);
         let mut pending = Vec::new();
         for row in admissions.iter().take(256) {
             if row["sessionId"].as_str().is_some_and(|id| id != session) {
+                continue;
+            }
+            if !zuse_protocol::cloud_task_commands::admission_shown(
+                row,
+                older_unloaded,
+                first_loaded_at,
+            ) {
                 continue;
             }
             let Some(id) = row["messageId"]

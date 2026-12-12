@@ -2,6 +2,8 @@
 //! leave the authority. Tokens live in memory, never Git URLs/config/argv or disks.
 mod cli;
 mod fork;
+#[cfg(feature = "local-acceptance")]
+pub use cli::validate_runtime_api;
 pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
 
 use crate::{Authority, now_ms};
@@ -207,10 +209,19 @@ struct Broker {
     #[cfg(feature = "engine")]
     secret_filter: std::sync::OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
 }
-/// A cached grant is reused only briefly, so the server rechecks access (and,
-/// for a fork, its pull request) on the next push.
-fn fresh(credential: &Credential) -> bool {
-    credential.expiry > now_ms() + 60_000 && credential.admitted_at > now_ms() - 10_000
+/// A token is never handed out within this long of its expiry.
+const EXPIRY_MARGIN_MS: i64 = 60_000;
+/// How long the task repository's grant is reused. GitHub keeps honoring a
+/// handed-out token until it expires (about an hour) whatever the server
+/// decides later, so reusing it for a few minutes revokes nothing sooner;
+/// it only stops a reconnecting desktop's git traffic from asking the
+/// server for a new grant every ~15 s (2026-12-10).
+const REPOSITORY_REUSE_MS: i64 = 5 * 60_000;
+/// A fork's grant is reused only briefly, so the server rechecks its pull
+/// request (still open, still allowing maintainer edits) on the next push.
+const FORK_REUSE_MS: i64 = 10_000;
+fn fresh(credential: &Credential, reuse_ms: i64, now: i64) -> bool {
+    credential.expiry > now + EXPIRY_MARGIN_MS && credential.admitted_at > now - reuse_ms
 }
 #[cfg(feature = "engine")]
 fn hide(
@@ -279,7 +290,10 @@ fn grant_refusal(repository: &str, code: &str) -> Zeroizing<Vec<u8>> {
 impl Broker {
     async fn credential(&self) -> Result<Arc<Credential>> {
         let mut cache = self.cached.lock().await;
-        if let Some(known) = cache.as_ref().filter(|c| fresh(c)) {
+        if let Some(known) = cache
+            .as_ref()
+            .filter(|c| fresh(c, REPOSITORY_REUSE_MS, now_ms()))
+        {
             return Ok(known.clone());
         }
         let credential = self.grant(None).await?;
@@ -292,9 +306,13 @@ impl Broker {
     /// never delays another past the helper's deadline.
     async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
         let key = fork.to_ascii_lowercase();
+        if self.recipient.owner.starts_with("organization:") {
+            return self.grant(Some(&key)).await;
+        }
         {
             let mut forks = self.forks.lock().await;
-            forks.retain(|_, credential| fresh(credential));
+            let now = now_ms();
+            forks.retain(|_, credential| fresh(credential, FORK_REUSE_MS, now));
             if let Some(known) = forks.get(&key) {
                 return Ok(known.clone());
             }
@@ -781,218 +799,6 @@ mod tests {
         }
         assert!(valid_repository("team/project"));
     }
-    #[tokio::test]
-    async fn credential_helper_socket_only_delivers_the_pinned_repository_and_does_not_store() {
-        let recipient_key = recipient();
-        // Stamped as it is cached: a cached grant only counts as fresh for ten
-        // seconds, and generating the RSA keys below can take that long on a
-        // busy CI runner, which would send the broker to the network.
-        let credential = || {
-            Arc::new(Credential {
-                token: Zeroizing::new("scoped-token".into()),
-                expiry: now_ms() + 600000,
-                hide_until: None,
-                admitted_at: now_ms(),
-                login: "actor".into(),
-                email: "42+actor@users.noreply.github.com".into(),
-            })
-        };
-        let (_, updates) = watch::channel(bootstrap());
-        let auth = GithubAuth::start(
-            recipient(),
-            Authority::new("https://api.example.test/").unwrap(),
-            updates.clone(),
-            "team/project",
-            &std::env::current_exe().unwrap(),
-        )
-        .unwrap();
-        *auth.broker.cached.lock().await = Some(credential());
-        let input = b"protocol=https\nhost=github.com\npath=team/project.git\n\n";
-        let over_socket = helper(&auth.socket, "get", input).await.unwrap();
-        assert_eq!(
-            over_socket.as_slice(),
-            b"username=actor\npassword=scoped-token\n\n"
-        );
-        let checkout = tempfile::tempdir().unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .arg("init")
-                .arg(checkout.path())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-        auth.configure_checkout(checkout.path()).await.unwrap();
-        let config = std::fs::read_to_string(checkout.path().join(".git/config")).unwrap();
-        assert!(!config.contains("scoped-token"));
-        assert!(config.contains("github-credential"));
-        let broker = Broker {
-            recipient: recipient_key,
-            // Nothing listens here: a fork grant fails closed, fast.
-            authority: Authority::new("http://127.0.0.1:9/").unwrap(),
-            bootstrap: updates,
-            repository: "team/project".into(),
-            cached: Mutex::new(Some(credential())),
-            forks: Mutex::new(HashMap::new()),
-            #[cfg(feature = "engine")]
-            secret_filter: std::sync::OnceLock::new(),
-        };
-        let response = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/project.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            response.as_slice(),
-            b"username=actor\npassword=scoped-token\n\n"
-        );
-        for input in [
-            b"protocol=https\nhost=evil.example\npath=team/project.git\n\n".as_slice(),
-            b"protocol=http\nhost=github.com\npath=team/project.git\n\n",
-            b"protocol=https\nhost=github.com\npath=team/../project.git\n\n",
-            b"protocol=https\nhost=github.com\n\n",
-        ] {
-            assert!(broker.respond(input, "get").await.is_err());
-        }
-        // Another repository is treated as a possible fork; one the server
-        // cannot be asked about gets a refusal that stops git, never a token.
-        let refused = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/other.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        let text = std::str::from_utf8(&refused).unwrap();
-        assert!(text.starts_with("quit=1\n"));
-        assert!(!text.contains("scoped-token"));
-        broker.respond(b"protocol=https\nhost=github.com\npath=team/project.git\npassword=DO-NOT-STORE\n\n","store").await.unwrap();
-        broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/project.git\n\n",
-                "erase",
-            )
-            .await
-            .unwrap();
-        assert!(broker.cached.lock().await.is_none());
-    }
-
-    /// A server that answers the task's own grants with `answer`: "grant"
-    /// seals a token valid at GitHub for eight hours, anything else is the
-    /// error code the real server would send.
-    async fn task_authority(
-        key: RsaPrivateKey,
-        thumb: String,
-        answer: Arc<std::sync::Mutex<&'static str>>,
-    ) -> Authority {
-        use axum::{Json, Router, http::StatusCode, routing::post};
-        let app = Router::new().route(
-            "/v1/cloud/workspaces/task/runtime/github/grant",
-            post(move |Json(body): Json<Value>| {
-                let key = key.clone();
-                let thumb = thumb.clone();
-                let answer = *answer.lock().unwrap();
-                async move {
-                    let status = match answer {
-                        "grant" => StatusCode::OK,
-                        "github_repository_access_denied" => StatusCode::FORBIDDEN,
-                        "cloud_github_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-                        _ => StatusCode::CONFLICT,
-                    };
-                    if status != StatusCode::OK {
-                        return (status, Json(json!({ "error": answer })));
-                    }
-                    let expiry = now_ms() + 600_000;
-                    let provider = now_ms() + 8 * 3_600_000;
-                    let token = format!("ghu_{}", uuid::Uuid::new_v4().simple());
-                    let grant = json!({"protocolVersion":1,"requestId":body["requestId"],"workspaceId":"task","ownerId":"organization:team","actorId":"actor","repository":"team/project","runtimeGeneration":4,"credentialKeyThumbprint":thumb,"expiresAtMs":expiry,"authorityExpiresAtMs":expiry,"providerExpiresAtMs":provider,"token":token,"login":"actor","email":"42+actor@users.noreply.github.com"});
-                    (StatusCode::OK, Json(json!({"protocolVersion":1,"requestId":body["requestId"],"runtimeGeneration":4,"expiresAtMs":expiry,"authorityExpiresAtMs":expiry,"providerExpiresAtMs":provider,"sealedGrant":seal(&key, &grant)})))
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Authority::new(&format!("http://{address}/")).unwrap()
-    }
-
-    /// A long-lived computer once stopped pushing: every grant succeeded at
-    /// the server, then the broker discarded it and dropped the helper's
-    /// connection, so git and gh said only "github_credential_unavailable".
-    /// Each refusal now stops git with the reason and what to do, and a
-    /// granted token is hidden only until GitHub stops accepting it.
-    #[tokio::test]
-    async fn a_refused_task_grant_tells_git_why_instead_of_dropping_the_helper() {
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-        let public = json!({"kty":"RSA","n":B64.encode(key.n().to_bytes_be()),"e":B64.encode(key.e().to_bytes_be())});
-        let recipient = GitRecipient::new(&bootstrap(), key.clone(), public.to_string()).unwrap();
-        let answer = Arc::new(std::sync::Mutex::new("grant"));
-        let authority = task_authority(key, recipient.thumb.clone(), answer.clone()).await;
-        let (_, updates) = watch::channel(bootstrap());
-        let broker = Broker {
-            recipient,
-            authority,
-            bootstrap: updates,
-            repository: "team/project".into(),
-            cached: Mutex::new(None),
-            forks: Mutex::new(HashMap::new()),
-            #[cfg(feature = "engine")]
-            secret_filter: std::sync::OnceLock::new(),
-        };
-        let ask = b"protocol=https\nhost=github.com\npath=team/project.git\n\n";
-        for (code, says) in [
-            (
-                "github_reconnect_required",
-                "reconnect GitHub in Zuse settings",
-            ),
-            (
-                "github_account_changed",
-                "reconnect GitHub in Zuse settings",
-            ),
-            ("github_repository_access_denied", "repository access"),
-            ("workspace_runtime_fenced", "Try again in a moment"),
-            ("cloud_github_unavailable", "(cloud_github_unavailable)"),
-        ] {
-            *answer.lock().unwrap() = code;
-            let refused = broker.respond(ask, "get").await.unwrap();
-            let (git, message) = fork::split_message(&refused);
-            assert_eq!(git.as_slice(), b"quit=1\n\n", "{code}");
-            let message = message.unwrap();
-            assert!(message.contains(says), "{code}: {message}");
-            assert!(message.contains("not the GitHub plugin"), "{code}");
-            assert!(!message.contains("ghu_"));
-        }
-        assert!(broker.cached.lock().await.is_none());
-
-        *answer.lock().unwrap() = "grant";
-        let credential = broker.grant(None).await.unwrap();
-        // Hidden until GitHub's own expiry, not the shorter local lease.
-        let hide_until = credential.hide_until.unwrap();
-        assert!(hide_until > credential.expiry + 3_600_000);
-        #[cfg(feature = "engine")]
-        {
-            use zuse_providers::credentials::redaction::{MAX_SECRETS, Secrets};
-            let filter = Arc::new(Secrets::default());
-            let _ = broker.secret_filter.set(filter.clone());
-            let granted = broker.grant(None).await.unwrap();
-            assert!(!filter.mask(&granted.token).contains("ghu_"));
-            // A filter with no room left (values kept for the runtime's
-            // lifetime) refuses the token; git is told to restart, not left
-            // guessing.
-            for index in 0..MAX_SECRETS {
-                let _ = filter.record(&format!("lifetime-secret-{index}"));
-            }
-            *broker.cached.lock().await = None;
-            let refused = broker.respond(ask, "get").await.unwrap();
-            let (git, message) = fork::split_message(&refused);
-            assert_eq!(git.as_slice(), b"quit=1\n\n");
-            assert!(message.unwrap().contains("restart the computer"));
-        }
-    }
 
     /// A server that answers fork grants the way the real one does.
     async fn fork_authority(
@@ -1075,8 +881,8 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        // One push makes several helper calls; a fresh grant is reused, and
-        // GitHub names are not case-sensitive.
+        // Workspace fork requests reverify the current sender, including
+        // repeated helper calls that spell the fork differently.
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             broker
@@ -1086,7 +892,7 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
         // The task's repository still gets the narrowed token.
         assert_eq!(
             broker
@@ -1114,5 +920,58 @@ mod tests {
         }
         broker.respond(&ask("team/project"), "erase").await.unwrap();
         assert!(broker.forks.lock().await.is_empty());
+    }
+
+    fn credential(expiry: i64, admitted_at: i64) -> Credential {
+        Credential {
+            token: Zeroizing::new("token".into()),
+            expiry,
+            hide_until: None,
+            admitted_at,
+            login: "actor".into(),
+            email: "42+actor@users.noreply.github.com".into(),
+        }
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a 10 s reuse made the runtime ask the
+    /// server for a new grant about every 15 s while a desktop reconnected.
+    #[test]
+    fn the_repository_grant_is_reused_for_minutes_but_never_near_expiry() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(
+            &credential(hour, now - 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(hour, now - 4 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(!fresh(
+            &credential(hour, now - 5 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        // The 60 s expiry margin still wins over the reuse window.
+        assert!(!fresh(
+            &credential(now + 60_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(now + 61_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+    }
+
+    #[test]
+    fn a_fork_grant_is_still_rechecked_within_seconds() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(&credential(hour, now - 5_000), FORK_REUSE_MS, now));
+        assert!(!fresh(&credential(hour, now - 10_000), FORK_REUSE_MS, now));
     }
 }

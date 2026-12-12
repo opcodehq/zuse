@@ -67,6 +67,42 @@ impl SessionCommandPayload {
     }
 }
 
+/// `QueueCommand`: a durable command into the chat doc, which the host
+/// device drains.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueCommandParams {
+    pub chat_id: String,
+    pub command: SessionCommandPayload,
+    /// Queued attachments (bytes already committed locally as `pending://`
+    /// refs) the engine delivers to a remote host AFTER the command is
+    /// durably queued — never as a gate in front of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<AttachmentTransfer>,
+    /// Sent by agent tooling (the Zuse MCP server), not a person: it never
+    /// reopens a snoozed or settled thread.
+    #[serde(default)]
+    pub automated: bool,
+}
+
+/// One queued attachment a `QueueCommand` asks the engine to deliver: the
+/// bytes are already committed to THIS device's uploads dir under
+/// `{id8}-{sanitize(file_name)}`; the transfer pushes them to the chat's
+/// host device by upload identity (never by arbitrary path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentTransfer {
+    pub upload_id: String,
+    pub file_name: String,
+}
+
+/// `QueueCommand` → `{commandId}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedCommand {
+    pub command_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandBasedOn {

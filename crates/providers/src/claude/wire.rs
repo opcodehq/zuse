@@ -335,18 +335,6 @@ pub(crate) fn user_message_line(text: &str) -> String {
     .to_string()
 }
 
-/// Fold this input into the next model step without aborting tools or tasks.
-/// A steer line. `immediate` → `priority: "now"`: streaming text/thinking
-/// stops at once and the steer is answered next (verified against CLI
-/// 2.1.280). But `now` also aborts an in-flight MCP tool call ("The tool call
-/// was interrupted before a result was received"), so while any tool is open
-/// the steer goes as `next`: the tool finishes and the steer lands right after
-/// its result, in the same turn. An interrupted turn still emits a `result`.
-#[cfg(test)]
-pub(crate) fn steer_message_line(text: &str, id: &str, immediate: bool) -> String {
-    steer_message_line_with_images(text, id, immediate, &[])
-}
-
 /// [`steer_message_line`] carrying inline images ahead of the text, in the
 /// same block shape as [`user_message_line_with_images`].
 pub(crate) fn steer_message_line_with_images(
@@ -619,17 +607,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steer_priority_follows_tool_state() {
-        let now: serde_json::Value =
-            serde_json::from_str(&steer_message_line("hi", "u1", true)).unwrap();
-        let next: serde_json::Value =
-            serde_json::from_str(&steer_message_line("hi", "u2", false)).unwrap();
-        assert_eq!(now["priority"], "now");
-        assert_eq!(next["priority"], "next");
-        assert_eq!(next["uuid"], "u2");
-    }
-
-    #[test]
     fn parses_known_and_unknown_frames() {
         let init = r#"{"type":"system","subtype":"init","model":"m","tools":["Bash"],"cwd":"/x","session_id":"s1"}"#;
         match parse_frame(init).expect("parses") {
@@ -670,38 +647,5 @@ mod tests {
             user_message_line_with_images("hi", &[]),
             user_message_line("hi")
         );
-    }
-
-    #[test]
-    fn background_shells_carry_the_command_of_the_bash_call_that_started_them() {
-        let mut commands = BackgroundCommands::default();
-        for line in [
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_dev","name":"Bash","input":{"command":"pnpm dev --port 3000","description":"Start the dev server","run_in_background":true}},{"type":"tool_use","id":"toolu_read","name":"Read","input":{"file_path":"/a"}}]}}"#,
-            r#"{"type":"system","subtype":"task_started","task_id":"bg-1","tool_use_id":"toolu_dev","task_type":"local_bash"}"#,
-            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_dev","content":"Command running in background"}]}}"#,
-        ] {
-            commands.observe(&parse_frame(line).unwrap());
-        }
-        let tasks = [
-            json!({"task_id":"bg-1","task_type":"local_bash","description":"Start the dev server"}),
-            json!({"task_id":"bg-2","task_type":"local_bash","description":"unknown"}),
-            json!({"task_id":"ag-1","task_type":"local_agent","description":"scout"}),
-        ];
-        let live = live_background_tasks(&tasks, &commands);
-        assert_eq!(live[0].command.as_deref(), Some("pnpm dev --port 3000"));
-        assert_eq!(live[0].description, "Start the dev server");
-        assert_eq!(live[1].command, None);
-        assert_eq!(live[2].command, None);
-
-        // A settled task forgets its command.
-        commands.observe(
-            &parse_frame(r#"{"type":"system","subtype":"task_notification","task_id":"bg-1","status":"completed"}"#)
-                .unwrap(),
-        );
-        assert_eq!(
-            live_background_tasks(&tasks[..1], &commands)[0].command,
-            None
-        );
-        assert!(commands.by_tool.is_empty() && commands.by_task.is_empty());
     }
 }

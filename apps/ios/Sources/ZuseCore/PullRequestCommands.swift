@@ -58,6 +58,18 @@ public enum PullRequestCommands {
   public struct Request: Sendable, Equatable {
     public let method: String
     public let payload: [String: JSONValue]
+
+    /// Only portable reads may leave the computer route. In particular, never send a
+    /// checkout path, watch subscription, or a write to the fallback endpoint.
+    public var githubReadBody: JSONValue? {
+      switch method {
+      case "ListChangeRequestPage", "GetChangeRequest": break
+      case "GetChangeRequestDiff":
+        guard payload["headRefOid"] != nil, payload["baseRefOid"] != nil else { return nil }
+      default: return nil
+      }
+      return .object(["method": .string(method), "payload": .object(payload)])
+    }
   }
 
   public static func validHead(_ oid: String) -> Bool {

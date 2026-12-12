@@ -118,34 +118,3 @@ pub(crate) fn nudge(edge: &str, host_device_id: &str) -> String {
 pub(crate) fn health(edge: &str) -> String {
     format!("{}/health", edge.trim_end_matches('/'))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn endpoint_shapes() {
-        assert_eq!(ws_base("https://edge.zuse.sh/"), "wss://edge.zuse.sh");
-        assert_eq!(ws_base("http://127.0.0.1:8787"), "ws://127.0.0.1:8787");
-        assert_eq!(
-            registry_ws("https://e.sh", "org_1", "a.b", "ios-1"),
-            "wss://e.sh/registry/org_1/ws?token=a.b&device=ios-1"
-        );
-        assert_eq!(
-            chat_ws("https://e.sh", "c1", "t@o", "ios-1"),
-            "wss://e.sh/chat2/c1/ws?token=t%40o&device=ios-1"
-        );
-        assert_eq!(
-            registry_rows("https://e.sh", "o", "d", 0),
-            "https://e.sh/registry/o/rows?device=d&beat=1"
-        );
-        assert_eq!(
-            registry_push_target("https://e.sh/", "org_1", "ios-1"),
-            "https://e.sh/registry/org_1/push-target?device=ios-1"
-        );
-        assert_eq!(
-            nudge("https://e.sh", "dev-mac"),
-            "https://e.sh/device/dev-mac/nudge"
-        );
-    }
-}

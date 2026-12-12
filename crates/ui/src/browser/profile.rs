@@ -9,6 +9,14 @@ pub(crate) struct BrowserProfile {
 }
 
 impl BrowserProfile {
+    /// Native account profiles already include workspace, user and membership
+    /// in their immutable runtime identity. Never reuse the historical local
+    /// cookie store merely because their execution mode is still Local.
+    pub fn for_runtime_profile(data_dir: &Path, profile_id: Option<&str>) -> Option<Self> {
+        let profile_id = profile_id
+            .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
+        Some(Self::new(data_dir, &["workspace-runtime", profile_id]))
+    }
     pub fn for_workspace(
         data_dir: &Path,
         scope: Option<WorkspaceScope>,
@@ -70,6 +78,49 @@ impl BrowserProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_cookie_stores_follow_membership_identity_and_preserve_legacy_local() {
+        let data = tempfile::tempdir().unwrap();
+        let id = |identity: &str| format!("{:x}", Sha256::digest(identity.as_bytes()));
+        let alice = id("alice:workspace-one:membership-one");
+        let original = BrowserProfile::for_runtime_profile(data.path(), Some(&alice)).unwrap();
+        assert_eq!(
+            original,
+            BrowserProfile::for_runtime_profile(data.path(), Some(&alice)).unwrap()
+        );
+        for identity in [
+            "bob:workspace-one:membership-two",
+            "alice:workspace-two:membership-three",
+            "alice:workspace-one:membership-reinvited",
+        ] {
+            let next =
+                BrowserProfile::for_runtime_profile(data.path(), Some(&id(identity))).unwrap();
+            assert_ne!(original.root, next.root);
+            assert_ne!(
+                original.data_store_identifier(),
+                next.data_store_identifier()
+            );
+        }
+        let legacy = BrowserProfile::for_workspace(
+            data.path(),
+            Some(WorkspaceScope::Local),
+            None,
+            Some("device"),
+        )
+        .unwrap();
+        assert_eq!(
+            legacy,
+            BrowserProfile::new(data.path(), &["local", "device"])
+        );
+        assert_ne!(original.root, legacy.root);
+        assert_ne!(
+            original.data_store_identifier(),
+            legacy.data_store_identifier()
+        );
+        assert!(BrowserProfile::for_runtime_profile(data.path(), None).is_none());
+        assert!(BrowserProfile::for_runtime_profile(data.path(), Some("unresolved")).is_none());
+    }
 
     #[test]
     fn identity_is_stable_and_scoped_to_account_organization_and_installation() {

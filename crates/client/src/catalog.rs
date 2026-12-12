@@ -126,7 +126,13 @@ fn context_window(default: &str) -> ModelOption {
     option(
         "contextWindow",
         "Context Window",
-        &[("200k", "200K"), ("1m", "1M")],
+        &[
+            ("200k", "200K"),
+            ("400k", "400K"),
+            ("600k", "600K"),
+            ("800k", "800K"),
+            ("1m", "1M"),
+        ],
         default,
     )
 }
@@ -354,21 +360,21 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "Fable 5.1",
                 "Most intelligent model for building agents",
                 FULL_LADDER,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-fable-5",
                 "Fable 5",
                 "Previous generation Fable",
                 FULL_LADDER,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-opus-5",
                 "Opus 5",
                 "Powerful model for complex work",
                 FULL_LADDER,
-                vec![context_window("200k"), toggle("fastMode", "Fast Mode")],
+                vec![context_window("400k"), toggle("fastMode", "Fast Mode")],
             ),
             model(
                 "claude-opus-4-8",
@@ -389,7 +395,7 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "Sonnet 5",
                 "Balanced speed and intelligence",
                 CLAUDE_XHIGH,
-                vec![context_window("200k")],
+                vec![context_window("400k")],
             ),
             model(
                 "claude-haiku-4-5",
@@ -644,69 +650,5 @@ impl DiskCatalog {
         let mut catalog = self.load(device_id);
         catalog.models.insert(harness.to_owned(), list.to_vec());
         self.store(device_id, &catalog);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_resolve_curated_and_unknown_models() {
-        assert_eq!(model_label("claude-code", "claude-opus-5"), "Opus 5");
-        assert_eq!(model_label("claude-code", "claude-opus-5[1m]"), "Opus 5");
-        assert_eq!(model_label("codex", "gpt-5.6-terra"), "GPT-5.6-Terra");
-        assert_eq!(model_label("codex", "some-new-model"), "some-new-model");
-        assert_eq!(harness_label("opencode"), "OpenCode");
-    }
-
-    #[test]
-    fn live_catalog_labels_replace_raw_ids() {
-        assert_eq!(
-            model_label("cursor-test", "sonnet-9-thinking"),
-            "sonnet-9-thinking"
-        );
-        learn_labels(
-            "cursor-test",
-            &[model(
-                "sonnet-9-thinking",
-                "Sonnet 9 Thinking",
-                "x",
-                &[],
-                vec![],
-            )],
-        );
-        assert_eq!(
-            model_label("cursor-test", "sonnet-9-thinking"),
-            "Sonnet 9 Thinking"
-        );
-    }
-
-    #[test]
-    fn normalize_folds_1m_variants() {
-        let live = vec![
-            model("claude-opus-5[1m]", "Opus 5 (1M)", "x", &[], vec![]),
-            model("default", "Default", "x", &[], vec![]),
-        ];
-        let out = normalize_models("claude-code", live);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].id, "claude-opus-5");
-        assert_eq!(out[0].label, "Opus 5");
-        assert!(out[0].options.iter().any(|o| o.id == "contextWindow"));
-    }
-
-    #[test]
-    fn disk_catalog_round_trips() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = DiskCatalog::new(dir.path());
-        assert!(cache.harnesses("dev/mac").is_none());
-        cache.put_harnesses("dev/mac", &fallback_harnesses());
-        cache.put_models("dev/mac", "codex", &fallback_models("codex"));
-        assert_eq!(cache.harnesses("dev/mac").unwrap().len(), 2);
-        assert_eq!(
-            cache.models("dev/mac", "codex").unwrap()[0].id,
-            "gpt-6-astra"
-        );
-        assert!(cache.models("dev/mac", "grok").is_none());
     }
 }

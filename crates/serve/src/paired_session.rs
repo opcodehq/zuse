@@ -7,7 +7,7 @@
 use super::paired::{Authorized, encrypted, send};
 use crate::BrowserServer;
 use axum::extract::ws::Message;
-use futures::{Sink, Stream, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -24,23 +24,29 @@ use zuse_remote::{
     heartbeat,
     session::{self, AttachReply, AttachRequest, Control, Resume},
 };
-use zuse_rpc::RpcReply;
+use zuse_rpc::{RpcReply, RpcService};
 
 const MAX_SESSIONS: usize = 128;
 const MAX_SESSIONS_PER_PAIR: usize = 8;
+
+struct OutboundQueue {
+    rx: mpsc::Receiver<zuse_rpc::OutputFrame>,
+    pending: Option<zuse_rpc::OutputFrame>,
+}
 
 struct Live {
     id: String,
     pair: String,
     created: Instant,
     in_tx: mpsc::Sender<String>,
-    out_rx: tokio::sync::Mutex<mpsc::Receiver<zuse_rpc::OutputFrame>>,
+    out_rx: tokio::sync::Mutex<OutboundQueue>,
     resume: Mutex<Resume>,
     /// Held by the socket currently serving this session.
     exchange: tokio::sync::Mutex<()>,
     takeover: Mutex<CancellationToken>,
     attached: watch::Sender<bool>,
     stop: CancellationToken,
+    actor_lifetime: Option<CancellationToken>,
     _dispatch: AbortOnDropHandle<()>,
 }
 impl Live {
@@ -107,10 +113,11 @@ fn open(
     let (out_tx, out_rx) = mpsc::channel::<zuse_rpc::OutputFrame>(crate::SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(16);
     let service = Arc::new(Authorized {
-        inner: server.service.clone(),
+        inner: server.gateway(),
         credentials: credentials.clone(),
         device,
     });
+    let actor_lifetime = service.connection_lifetime();
     let dispatch = AbortOnDropHandle::new(tokio::spawn(zuse_rpc::serve_connection_bounded(
         service,
         out_tx,
@@ -122,12 +129,16 @@ fn open(
         pair: credentials.id().as_str().into(),
         created: Instant::now(),
         in_tx,
-        out_rx: tokio::sync::Mutex::new(out_rx),
+        out_rx: tokio::sync::Mutex::new(OutboundQueue {
+            rx: out_rx,
+            pending: None,
+        }),
         resume: Mutex::default(),
         exchange: tokio::sync::Mutex::new(()),
         takeover: Mutex::new(CancellationToken::new()),
         attached: watch::Sender::new(true),
         stop: CancellationToken::new(),
+        actor_lifetime,
         _dispatch: dispatch,
     });
     if !server.paired_sessions.admit(live.clone()) {
@@ -154,6 +165,7 @@ async fn expire(sessions: Arc<PairedSessions>, live: Arc<Live>, credentials: Arc
         }
     };
     tokio::select! { biased;
+        _=async {if let Some(actor)=&live.actor_lifetime{actor.cancelled().await}else{std::future::pending::<()>().await}}=>{},
         _ = sessions.closed.cancelled() => {},
         _ = credentials.revoked() => {},
         _ = live.stop.cancelled() => {},
@@ -168,7 +180,7 @@ async fn expire(sessions: Arc<PairedSessions>, live: Arc<Live>, credentials: Arc
 
 async fn engine_info(server: &BrowserServer) -> Option<serde_json::Value> {
     match server
-        .service
+        .gateway()
         .handle(zuse_rpc::methods::ENGINE_INFO, serde_json::json!({}))
         .await
     {
@@ -236,7 +248,8 @@ pub(super) async fn run<R, W, E>(
         _ = takeover.cancelled() => { channel.close(); return; }
         guard = live.exchange.lock() => guard,
     };
-    let compress = request.caps.iter().any(|cap| cap == session::CAP_LZ4);
+    let codec = session::Codec::negotiate(&request.caps);
+    let batch = session::supports_batch(&request.caps);
     let (received, replay) = {
         let mut resume = live.resume();
         let replay = if resumed {
@@ -258,11 +271,7 @@ pub(super) async fn run<R, W, E>(
         session: live.id.clone(),
         resumed,
         received,
-        caps: if compress {
-            vec![session::CAP_LZ4.into()]
-        } else {
-            vec![]
-        },
+        caps: session::negotiated_reply_caps(codec, batch),
         engine_info: engine_info(&server).await,
         routes: routes.borrow_and_update().clone(),
     };
@@ -274,7 +283,7 @@ pub(super) async fn run<R, W, E>(
         }
         let mut last_encrypted = Instant::now();
         let mut ack_tick = tokio::time::interval(Duration::from_millis(session::ACK_INTERVAL_MS));
-        let mut out_rx = live.out_rx.lock().await;
+        let mut out_queue = live.out_rx.lock().await;
         loop {
             let can_send = live.resume().can_send();
             tokio::select! {
@@ -291,11 +300,34 @@ pub(super) async fn run<R, W, E>(
                         encrypted(&mut channel, &mut writer, &frame).await?;
                     }
                 },
-                data = out_rx.recv(), if can_send => {
-                    let Some(data) = data else { return Ok::<_, ()>(()); };
-                    let wire = session::encode_message(data.as_bytes(), compress);
+                data = async {
+                    match out_queue.pending.take() {
+                        Some(frame) => Some(frame),
+                        None => out_queue.rx.recv().await,
+                    }
+                }, if can_send => {
+                    let Some(mut first) = data else { return Ok::<_, ()>(()); };
+                    let mut payload = std::mem::take(&mut first.text);
+                    let mut held = vec![first];
+                    // Coalesce already-queued outbound RPC frames without timer delay.
+                    if batch {
+                        while payload.len() < 32 * 1024 {
+                            let Ok(next) = out_queue.rx.try_recv() else {
+                                break;
+                            };
+                            if payload.len() + next.len() + 1 > 64 * 1024 {
+                                out_queue.pending = Some(next);
+                                break;
+                            }
+                            payload.push('\n');
+                            payload.push_str(&next.text);
+                            held.push(next);
+                        }
+                    }
+                    let wire = session::encode_message_with_codec(payload.as_bytes(), codec);
                     live.resume().record_sent(wire.clone());
                     encrypted(&mut channel, &mut writer, &wire).await?;
+                    drop(held);
                 },
                 frame = reader.next() => match frame {
                     Some(Ok(Message::Binary(record))) => {
@@ -343,7 +375,19 @@ pub(super) async fn run<R, W, E>(
         _ = takeover.cancelled() => false,
         _ = exchange => false,
     };
-    if ended {
+    let actor_changed = live
+        .actor_lifetime
+        .as_ref()
+        .is_some_and(|actor| actor.is_cancelled());
+    if actor_changed {
+        let _ = writer
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "workspace_actor_changed".into(),
+            })))
+            .await;
+    }
+    if ended && !actor_changed {
         // Nothing can resume this; spare the client its retries.
         let _ = tokio::time::timeout(
             Duration::from_secs(2),

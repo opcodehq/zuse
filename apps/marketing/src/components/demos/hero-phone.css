@@ -1,0 +1,293 @@
+/* Zuse for iPhone, from apps/ios/App (NativePlatform AppTheme, TranscriptItems,
+   ChatHeaderTitle, the composer). Sizes are iOS points; the Phone scales them. */
+.zip .zip-screen {
+	--surface: #f7f7f5;
+	--label: #000;
+	--secondary: rgb(60 60 67 / 0.6);
+	--tertiary: rgb(60 60 67 / 0.3);
+	--bubble: #def4b4;
+	--bubble-text: #1a2905;
+	--send: #528304;
+	--added: #3a7a00;
+	--removed: #c4362c;
+	--code: rgb(0 0 0 / 0.045);
+	--fill: rgb(0 0 0 / 0.045);
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--surface);
+	color: var(--label);
+	font-family: -apple-system, "SF Pro Text", "Geist Variable", system-ui, sans-serif;
+	letter-spacing: -0.01em;
+}
+.zip .ss-stage[data-theme="dark"] .zip-screen {
+	--surface: #0f0f0f;
+	--label: #fff;
+	--secondary: rgb(235 235 245 / 0.6);
+	--tertiary: rgb(235 235 245 / 0.3);
+	--bubble: rgb(140 201 33 / 0.2);
+	--bubble-text: #eaf7d3;
+	--send: #487408;
+	--added: #8dc93c;
+	--removed: #ff786c;
+	--code: rgb(255 255 255 / 0.08);
+	--fill: rgb(255 255 255 / 0.06);
+}
+.zip .zip-nav {
+	display: grid;
+	grid-template-columns: 44px 1fr 44px;
+	align-items: center;
+	padding: 58px 8px 6px;
+}
+.zip .zip-back {
+	display: grid;
+	place-items: center;
+}
+.zip .zip-title {
+	display: grid;
+	justify-items: center;
+	gap: 1px;
+	min-width: 0;
+	text-align: center;
+}
+.zip .zip-title-main {
+	max-width: 240px;
+	overflow: hidden;
+	font-size: 17px;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.zip .zip-title-sub {
+	color: var(--secondary);
+	font-size: 13px;
+	white-space: nowrap;
+}
+.zip .zip-pr {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	font-weight: 500;
+}
+.zip .zip-dots {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	margin-top: 3px;
+}
+.zip .zip-dots i {
+	width: 5px;
+	height: 5px;
+	border-radius: 999px;
+	background: var(--label);
+	opacity: 0.25;
+}
+.zip .zip-dots i[data-on] {
+	width: 6px;
+	height: 6px;
+	opacity: 1;
+}
+.zip .zip-more {
+	display: flex;
+	justify-content: center;
+	gap: 3px;
+}
+.zip .zip-more i {
+	width: 4px;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--label);
+}
+.zip .zip-transcript {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 18px 20px 0;
+	font-size: 16px;
+	line-height: 1.38;
+}
+.zip .zip-user {
+	align-self: flex-end;
+	max-width: calc(100% - 36px);
+	padding: 10px 14px;
+	border-radius: 18px;
+	background: var(--bubble);
+	color: var(--bubble-text);
+}
+.zip .zip-activity {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	margin-top: 14px;
+	color: var(--secondary);
+	font-size: 14px;
+}
+.zip .zip-activity svg {
+	color: var(--tertiary);
+}
+.zip .zip-reply {
+	display: grid;
+	gap: 12px;
+	animation: zip-in 0.45s ease both;
+}
+@keyframes zip-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+.zip .zip-reply code {
+	padding: 1px 4px;
+	border-radius: 5px;
+	background: var(--code);
+	font-family: ui-monospace, "SF Mono", "Geist Mono Variable", monospace;
+	font-size: 0.88em;
+}
+.zip .zip-changes {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 34px;
+	padding: 0 12px;
+	border-radius: 12px;
+	background: var(--fill);
+	color: var(--secondary);
+}
+.zip .zip-file {
+	margin-right: auto;
+	color: var(--label);
+	font-size: 13.5px;
+	font-weight: 500;
+}
+.zip .zip-add,
+.zip .zip-del {
+	font-family: ui-monospace, "SF Mono", "Geist Mono Variable", monospace;
+	font-size: 12.5px;
+	font-weight: 500;
+}
+.zip .zip-add {
+	color: var(--added);
+}
+.zip .zip-del {
+	color: var(--removed);
+}
+.zip .zip-meta {
+	color: var(--secondary);
+	font-size: 12px;
+}
+.zip .zip-live {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 14px;
+}
+.zip .zip-spinner {
+	width: 13px;
+	height: 13px;
+	border: 1.6px solid var(--tertiary);
+	border-top-color: var(--label);
+	border-radius: 999px;
+	animation: zip-spin 0.9s linear infinite;
+}
+@keyframes zip-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.zip .zip-shimmer {
+	background: linear-gradient(90deg, var(--tertiary) 30%, var(--label) 50%, var(--tertiary) 70%) 0 0 / 300% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	animation: zip-shimmer 1.8s linear infinite;
+}
+@keyframes zip-shimmer {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: -100% 0;
+	}
+}
+.zip .zip-timer {
+	color: var(--tertiary);
+	font-size: 13px;
+}
+.zip .zip-fade {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	height: 150px;
+	background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--surface) 72%, transparent) 45%, color-mix(in srgb, var(--surface) 85%, transparent));
+	pointer-events: none;
+}
+.zip .zip-composer {
+	position: absolute;
+	right: 12px;
+	bottom: 40px;
+	left: 12px;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 48px;
+	padding: 0 6px 0 2px;
+	border-radius: 22px;
+	background: rgb(255 255 255 / 0.72);
+	box-shadow:
+		0 0 0 0.5px rgb(0 0 0 / 0.1),
+		0 8px 24px -8px rgb(0 0 0 / 0.18);
+	backdrop-filter: blur(20px) saturate(1.6);
+}
+.zip .ss-stage[data-theme="dark"] .zip-composer {
+	background: rgb(40 40 42 / 0.72);
+	box-shadow:
+		0 0 0 0.5px rgb(255 255 255 / 0.12),
+		0 8px 24px -8px rgb(0 0 0 / 0.6);
+}
+.zip .zip-plus {
+	display: grid;
+	place-items: center;
+	width: 40px;
+	color: var(--secondary);
+}
+.zip .zip-placeholder {
+	flex: 1;
+	color: var(--tertiary);
+	font-size: 17px;
+}
+.zip .zip-model {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 0 6px;
+	color: var(--secondary);
+	font-size: 15px;
+	font-weight: 500;
+}
+.zip .zip-send {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 999px;
+	background: var(--send);
+	color: #fff;
+}
+.zip .zip-send i {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+	background: #fff;
+}
+.zip-phone {
+	position: absolute;
+	top: 0;
+	left: 10px;
+	filter: drop-shadow(0 30px 40px rgb(30 40 20 / 0.28));
+}
+.zip .zip-pr-icon {
+	color: #299e4a;
+}

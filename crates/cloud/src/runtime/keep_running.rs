@@ -1,12 +1,11 @@
 //! Provider running limits must not end a computer that is still in use.
 //! E2B pauses a computer when its timeout ends, even mid-turn, and the
 //! staging plan caps that timeout at one hour. The worker resets it for every
-//! awake computer that is busy: a task queued or running, or user activity
-//! within the idle window. An abandoned computer keeps the provider's own
+//! awake computer that is busy: a task queued or running, user activity
+//! within the idle window, or background work that showed progress within it. An abandoned computer keeps the provider's own
 //! limit as a safety net; the idle scheduler governs everything else.
 use super::{RuntimeControl, activity::COALESCE_MS};
 use crate::{error::ApiError, providers::registry::Registry};
-use zuse_protocol::cloud_computers::ProviderId;
 
 /// Run well inside E2B's one-hour cap. Provider timeouts shorter than twice
 /// this interval are rejected at configuration (see `E2b::with_max_timeout`).
@@ -19,7 +18,7 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const CONCURRENCY: usize = 16;
 const PAGE: i64 = 500;
 
-pub(crate) const BUSY_COMPUTERS: &str = "SELECT w.workspace_id,w.provider,w.provider_sandbox_id FROM api_cloud_workspaces w WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online' AND w.provider_sandbox_id IS NOT NULL AND w.provider=ANY($2) AND w.workspace_id>$3 AND (COALESCE(w.last_activity_at,0)>=$1 OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id AND e.state IN('queued','starting','running','waiting-input'))) ORDER BY w.workspace_id LIMIT $4";
+pub(crate) const BUSY_COMPUTERS: &str = "SELECT w.workspace_id,w.provider,w.provider_sandbox_id FROM api_cloud_workspaces w WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online' AND w.provider_sandbox_id IS NOT NULL AND w.provider=ANY($2) AND w.workspace_id>$3 AND (COALESCE(w.last_activity_at,0)>=$1 OR (COALESCE((w.request_config#>>'{rustBackgroundWork,tasks}')::bigint,0)>0 AND COALESCE((w.request_config#>>'{rustBackgroundWork,progressAt}')::bigint,0)>=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id AND e.state IN('queued','starting','running','waiting-input'))) ORDER BY w.workspace_id LIMIT $4";
 
 impl RuntimeControl {
     /// Returns how many computers had their provider limit reset.
@@ -29,11 +28,15 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<usize, ApiError> {
         use futures::StreamExt as _;
-        let limited: Vec<String> = ProviderId::ALL
+        let adapters: std::collections::BTreeMap<&'static str, _> = self
+            .resolver(registry)
+            .sweep()
             .into_iter()
-            .filter(|id| registry.get(*id).is_some_and(|p| p.has_running_limit()))
-            .map(|id| id.as_str().to_owned())
+            .filter(|swept| crate::providers::manifest::manifest(swept.provider).running_limit)
+            .map(|swept| (swept.provider.as_str(), swept.adapter))
             .collect();
+        let limited: Vec<&str> = adapters.keys().copied().collect();
+        let by_provider = &adapters;
         if limited.is_empty() {
             return Ok(0);
         }
@@ -63,10 +66,7 @@ impl RuntimeControl {
             let full = rows.len() as i64 == PAGE;
             kept += futures::stream::iter(rows)
                 .map(|(_, provider, machine)| async move {
-                    let adapter = ProviderId::ALL
-                        .into_iter()
-                        .find(|id| id.as_str() == provider)
-                        .and_then(|id| registry.get(id))?;
+                    let adapter = by_provider.get(provider.as_str())?;
                     match tokio::time::timeout(REQUEST_TIMEOUT, adapter.keep_running(&machine))
                         .await
                     {

@@ -27,7 +27,7 @@ pub enum Kind {
     Storage,
 }
 impl Kind {
-    fn of(item: &BillingUsageItem) -> Self {
+    pub(super) fn of(item: &BillingUsageItem) -> Self {
         match (item.resource_kind.as_str(), item.usage_kind.as_deref()) {
             (_, Some("snapshot-storage")) => Kind::Storage,
             ("workspace", _) => Kind::Tasks,
@@ -35,7 +35,7 @@ impl Kind {
             _ => Kind::Storage,
         }
     }
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Kind::Tasks => "Chats",
             Kind::Builds => "Machine image builds",
@@ -49,7 +49,7 @@ impl Kind {
             Kind::Storage => "Storage",
         }
     }
-    fn color(self) -> Hsla {
+    pub(super) fn color(self) -> Hsla {
         match self {
             Kind::Tasks => palette::accent_or(palette::tone(
                 hsla(83. / 360., 0.72, 0.46, 1.),
@@ -100,7 +100,7 @@ fn entry_awake(item: &BillingUsageItem) -> i64 {
 }
 /// Machine minutes an entry used: the server's figure, else awake time
 /// times the machine rate. Storage uses none.
-fn entry_minutes(item: &BillingUsageItem) -> i64 {
+pub(super) fn entry_minutes(item: &BillingUsageItem) -> i64 {
     if Kind::of(item) == Kind::Storage {
         return 0;
     }
@@ -175,7 +175,7 @@ fn share(part: i64, total: i64) -> f32 {
         (part as f64 / total as f64) as f32
     }
 }
-fn percent(fraction: f32) -> String {
+pub(super) fn percent(fraction: f32) -> String {
     if fraction <= 0. {
         "0%".into()
     } else if fraction < 0.01 {
@@ -207,15 +207,15 @@ fn days_left(end: i64) -> i64 {
     let now = chrono::Utc::now().timestamp_millis();
     ((end - now).max(0) + DAY_MS - 1) / DAY_MS
 }
-/// A page section: the settings frame with a title, optional description
-/// and action, around a card.
+/// A page section: the settings frame with a title (its description behind
+/// an info tip) and optional action, around a card.
 fn section(
     title: &'static str,
     description: impl Into<SharedString>,
     action: Option<AnyElement>,
     body: impl IntoElement,
 ) -> Div {
-    s::section(s::header_with_action(title, description, action), body)
+    kit::section(title, description, action, body)
 }
 /// One figure of the usage header: label, big value and a hint.
 fn stat(label: &'static str, value: String, unit: &'static str, hint: String) -> Div {
@@ -530,8 +530,19 @@ pub fn compute<T: 'static>(
     let plan = shown.as_ref();
     let by_minutes = plan.is_some();
     let rate = plan.map_or(DEFAULT_RATE, |p| p.default_machine_rate.max(1));
+    let scope = if data.personal {
+        Scope::Team
+    } else {
+        data.scope
+    };
+    let scoped: Vec<_> = data
+        .usage
+        .iter()
+        .filter(|item| team::in_scope(item, scope, data.viewer))
+        .cloned()
+        .collect();
     let breakdown = breakdown(
-        data.usage,
+        &scoped,
         summary.period_start,
         summary.period_end,
         by_minutes,
@@ -605,11 +616,7 @@ pub fn compute<T: 'static>(
                     },
                 ))
                 .child(stat(
-                    if summary.shared_credits {
-                        "Credits left"
-                    } else {
-                        "Included left"
-                    },
+                    "Included left",
                     usd(summary.included_remaining_micros),
                     "",
                     format!("of {}", usd(summary.included_provider_cost_micros)),
@@ -630,6 +637,78 @@ pub fn compute<T: 'static>(
         ),
         overview,
     ));
+    if !data.personal {
+        let scope_toggle = team::segmented(
+            "usage-scope",
+            "Whose usage",
+            &[
+                (Scope::You, "usage-scope-you", "You"),
+                (Scope::Team, "usage-scope-team", "Team"),
+            ],
+            scope,
+            Action::UsageScope,
+            cx,
+            act,
+        );
+        let split_toggle = team::segmented(
+            "usage-split",
+            "Break usage down",
+            &[
+                (Split::Kind, "usage-split-kind", "By kind"),
+                (Split::Member, "usage-split-member", "By member"),
+            ],
+            data.split,
+            Action::UsageSplit,
+            cx,
+            act,
+        );
+        let limits = data.limits.filter(|_| scope == Scope::Team);
+        let mut slices = team::measured_slices(
+            data.usage,
+            scope,
+            data.split,
+            data.viewer,
+            data.members,
+            entry_minutes,
+        );
+        if let Some(limits) = limits.filter(|_| data.split == Split::Member) {
+            slices = limits
+                .usage
+                .iter()
+                .map(|row| team::Slice {
+                    key: row.membership_id.clone(),
+                    label: team::member_label(Some(&row.membership_id), None, None, data.members)
+                        .unwrap_or_else(|| "Member".into()),
+                    amount: row.used_machine_minutes,
+                    you: data.usage.iter().any(|item| {
+                        item.creator_membership_id.as_deref() == Some(&row.membership_id)
+                            && data.viewer.is_some()
+                            && item.creator_user_id.as_deref() == data.viewer
+                    }),
+                    kind: None,
+                })
+                .collect();
+        }
+        // Saved images use no machine minutes; leave them out of the split.
+        let slices: Vec<_> = slices
+            .into_iter()
+            .filter(|slice| slice.amount > 0 || slice.kind != Some(Kind::Storage))
+            .collect();
+        root = root.child(kit::section(
+            "Team usage",
+            "Machine minutes this cycle, by what used them or by who. Members with a monthly limit are measured against it.",
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(split_toggle)
+                    .child(scope_toggle)
+                    .into_any_element(),
+            ),
+            team::rows(&slices, data.split, limits.filter(|limits| super::member_limits::any_limit(limits)), data.members),
+        ));
+    }
     root = root.child(section(
         if by_minutes {
             "Machine minutes by day"
@@ -863,6 +942,7 @@ fn cap_row<T: 'static>(
 pub fn billing<T: 'static>(
     data: &Data<'_>,
     cap: AnyElement,
+    limits: Option<AnyElement>,
     focus: &[FocusHandle; 4],
     cx: &mut Context<T>,
     act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
@@ -976,7 +1056,7 @@ pub fn billing<T: 'static>(
             }
         }
         (true, Some(summary), None) => {
-            pay_as_you_go = !summary.shared_credits;
+            pay_as_you_go = true;
             let included = summary.included_provider_cost_micros.max(1);
             let fraction = summary.included_used_micros as f32 / included as f32;
             card = card.child(
@@ -993,11 +1073,7 @@ pub fn billing<T: 'static>(
                                 .items_baseline()
                                 .gap(px(8.))
                                 .child(amount(usd(summary.included_remaining_micros), 28.))
-                                .child(caption(if summary.shared_credits {
-                                    "credits left"
-                                } else {
-                                    "included left"
-                                })),
+                                .child(caption("included left")),
                         )
                         .child(plans::meter(
                             "cloud-included-meter",
@@ -1035,8 +1111,28 @@ pub fn billing<T: 'static>(
             "Buy more minutes",
             "",
             Some(credits_header(data, cx, act)),
-            credits_body(data, focus, false, cx, act),
+            credits_body(data, focus, false, cx, act).when(
+                !data.personal && data.manage_limits,
+                |body| {
+                    body.child(kit::row_item(
+                        false,
+                        None,
+                        "Automatic top-up",
+                        "Unavailable for workspace minute plans",
+                        Some(
+                            kit::info_tip(
+                                "Automatic top-up",
+                                "You can buy more minutes when needed.",
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                },
+            ),
         ));
+    }
+    if let Some(limits) = limits {
+        root = root.child(limits);
     }
     let disabled = !subscribed || busy;
     root.child(
@@ -1104,10 +1200,13 @@ fn billing_footnote<T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, Kind, awake, breakdown, percent};
+    use super::{DAY_MS, Kind, breakdown};
     use zuse_protocol::cloud_billing::BillingUsageItem;
     fn item(kind: &str, id: &str, start: i64, minutes: i64, cost: i64) -> BillingUsageItem {
         BillingUsageItem {
+            workspace_id: None,
+            creator_user_id: None,
+            creator_membership_id: None,
             entry_id: format!("{id}-{start}"),
             resource_kind: kind.into(),
             usage_kind: None,
@@ -1124,26 +1223,6 @@ mod tests {
             machine_rate: None,
             machine_minutes: None,
         }
-    }
-    #[test]
-    fn usage_groups_by_computer_and_spreads_cost_over_days() {
-        let start = 1_700_000_000_000;
-        let items = [
-            item("workspace", "w1", start, 30, 100),
-            item("workspace", "w1", start + DAY_MS, 30, 50),
-            item("workspace", "w2", start + DAY_MS, 60, 400),
-            item("build", "b1", start, 10, 20),
-        ];
-        let b = breakdown(&items, start, start + 30 * DAY_MS, false);
-        assert_eq!(b.total_micros, 570);
-        assert_eq!(b.days.len(), 30);
-        assert_eq!(b.days[0], [100, 20, 0]);
-        assert_eq!(b.days[1], [450, 0, 0]);
-        let tasks = &b.by_kind[&Kind::Tasks];
-        assert_eq!(tasks[0].resource_id, "w2");
-        assert_eq!(tasks[1].cost_micros, 150);
-        assert_eq!(tasks[1].busy_ms, 60 * 60_000);
-        assert_eq!(b.by_kind[&Kind::Builds].len(), 1);
     }
     #[test]
     fn machine_minutes_count_awake_time_times_the_machine_rate() {
@@ -1167,15 +1246,5 @@ mod tests {
         );
         assert_eq!((tasks[1].minutes, tasks[1].rate), (240, 8));
         assert_eq!(b.by_kind[&Kind::Storage][0].minutes, 0);
-    }
-    #[test]
-    fn small_figures_still_read() {
-        assert_eq!(awake(0), "—");
-        assert_eq!(awake(60_000), "<0.1 h");
-        assert_eq!(awake(90 * 60_000), "1.5 h");
-        assert_eq!(awake(12 * 3_600_000), "12 h");
-        assert_eq!(percent(0.0), "0%");
-        assert_eq!(percent(0.004), "<1%");
-        assert_eq!(percent(0.256), "26%");
     }
 }

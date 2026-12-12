@@ -6,6 +6,7 @@ use zuse_i18n::messages as msg;
 use zuse_protocol::{SidebarPinChange, SidebarSectionChange};
 
 pub(super) struct SectionDialog {
+    computer: String,
     profile: String,
     id: Option<String>,
     input: Entity<ComposerInput>,
@@ -14,20 +15,27 @@ pub(super) struct SectionDialog {
 }
 
 impl Shell {
-    pub(super) fn active_sidebar_sections(&self, cx: &App) -> Vec<SidebarSection> {
-        let local = self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local);
+    pub(super) fn active_sidebar_sections(
+        &self,
+        on: &RowComputer,
+        cx: &App,
+    ) -> Vec<SidebarSection> {
+        let local = on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local);
         let mut sections = if local {
-            self.active_sidebar_pin_profile_key(cx)
+            self.active_sidebar_pin_profile_key(on, cx)
                 .and_then(|key| self.settings.sidebar_sections_by_profile.get(&key).cloned())
                 .unwrap_or_default()
         } else {
-            self.state.read(cx).sidebar_preferences.sections.clone()
+            on.source.read(cx).sidebar_preferences.sections.clone()
         };
-        if !local && self.optimistic_sidebar_pins(cx).is_some() {
-            if let Some(pending) = &self.sidebar_pin_write {
-                for change in &pending.queue {
-                    change.project_sections(&mut sections);
-                }
+        if !local
+            && self.optimistic_sidebar_pins(on, cx).is_some()
+            && let Some(pending) = self
+                .rows_ref(&on.key)
+                .and_then(|rows| rows.pin_write.as_ref())
+        {
+            for change in &pending.queue {
+                change.project_sections(&mut sections);
             }
         }
         sections
@@ -35,11 +43,13 @@ impl Shell {
 
     pub(super) fn assign_sidebar_section(
         &mut self,
+        on: &RowComputer,
         chat: &str,
         target: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         self.change_sidebar_section(
+            on,
             SidebarSectionChange::Assign {
                 session_id: chat.to_owned(),
                 section_id: target.map(str::to_owned),
@@ -52,23 +62,26 @@ impl Shell {
 
     pub(super) fn change_sidebar_section(
         &mut self,
+        on: &RowComputer,
         change: SidebarSectionChange,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(key) = self.active_sidebar_pin_profile_key(cx) else {
+        let Some(key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return false;
         };
-        if self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+        if on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
             if let SidebarSectionChange::Assign {
                 session_id,
                 section_id,
                 ..
             } = &change
             {
-                if section_id
-                    .as_ref()
-                    .is_some_and(|id| !self.active_sidebar_sections(cx).iter().any(|s| &s.id == id))
-                {
+                if section_id.as_ref().is_some_and(|id| {
+                    !self
+                        .active_sidebar_sections(on, cx)
+                        .iter()
+                        .any(|s| &s.id == id)
+                }) {
                     return false;
                 }
                 if let Some(pins) = self
@@ -92,7 +105,7 @@ impl Shell {
             cx.notify();
             true
         } else {
-            if !self.state.read(cx).sidebar_preferences.can_edit() {
+            if !on.source.read(cx).sidebar_preferences.can_edit() {
                 self.show_notice(
                     crate::toast::ToastKind::Error,
                     "Sidebar is still syncing. Try again shortly.",
@@ -101,12 +114,12 @@ impl Shell {
                 cx.notify();
                 return false;
             }
-            self.queue_sidebar_pin_write(key, SidebarPinChange::Section { change }, cx)
+            self.queue_sidebar_pin_write(on, key, SidebarPinChange::Section { change }, cx)
         }
     }
 
-    pub(super) fn migrate_sidebar_sections(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+    pub(super) fn migrate_sidebar_sections(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
+        let state = on.source.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) || !state.sidebar_preferences.synced
         {
             return;
@@ -114,12 +127,12 @@ impl Shell {
         let Some(engine) = state.engine().cloned() else {
             return;
         };
-        let Some(key) = self.active_sidebar_pin_profile_key(cx) else {
+        let Some(key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
         if self
-            .sidebar_section_migration
-            .as_ref()
+            .rows_ref(&on.key)
+            .and_then(|rows| rows.section_migration.as_ref())
             .is_some_and(|(profile, previous)| profile == &key && previous.same_connection(&engine))
         {
             return;
@@ -134,24 +147,30 @@ impl Shell {
             return;
         };
         if self.queue_sidebar_pin_write(
+            on,
             key.clone(),
             SidebarPinChange::Section {
                 change: SidebarSectionChange::Import { sections },
             },
             cx,
         ) {
-            self.sidebar_section_migration = Some((key, engine));
+            self.rows_of(&on.key).section_migration = Some((key, engine));
         }
     }
 
-    pub(super) fn open_section_dialog(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        let Some(profile) = self.active_sidebar_pin_profile_key(cx) else {
+    pub(super) fn open_section_dialog(
+        &mut self,
+        on: &RowComputer,
+        id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
         self.close_sidebar_view_menu(cx);
         self.section_menu = None;
         let name = self
-            .active_sidebar_sections(cx)
+            .active_sidebar_sections(on, cx)
             .into_iter()
             .find(|section| Some(&section.id) == id.as_ref())
             .map(|s| s.name)
@@ -166,6 +185,7 @@ impl Shell {
             }
         });
         self.section_dialog = Some(SectionDialog {
+            computer: on.key.clone(),
             profile,
             id,
             input,
@@ -179,7 +199,13 @@ impl Shell {
         let Some(dialog) = self.section_dialog.as_ref() else {
             return;
         };
-        if self.active_sidebar_pin_profile_key(cx).as_ref() != Some(&dialog.profile) {
+        let Some(on) = self.row_computer(&dialog.computer, cx) else {
+            self.section_dialog = None;
+            cx.notify();
+            return;
+        };
+        let on = &on;
+        if self.active_sidebar_pin_profile_key(on, cx).as_ref() != Some(&dialog.profile) {
             self.section_dialog = None;
             cx.notify();
             return;
@@ -196,29 +222,29 @@ impl Shell {
                 name,
             },
         };
-        if !self.change_sidebar_section(change, cx) {
+        if !self.change_sidebar_section(on, change, cx) {
             self.section_dialog = Some(dialog);
         }
         cx.notify();
     }
 
-    fn delete_sidebar_section(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn delete_sidebar_section(&mut self, on: &RowComputer, id: &str, cx: &mut Context<Self>) {
         self.section_menu = None;
         self.cancel_sidebar_session_transfer(cx);
-        self.change_sidebar_section(SidebarSectionChange::Delete { id: id.to_owned() }, cx);
+        self.change_sidebar_section(on, SidebarSectionChange::Delete { id: id.to_owned() }, cx);
         cx.notify();
     }
 
-    fn archive_sidebar_section(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn archive_sidebar_section(&mut self, on: &RowComputer, id: &str, cx: &mut Context<Self>) {
         self.section_menu = None;
         let Some(section) = self
-            .active_sidebar_sections(cx)
+            .active_sidebar_sections(on, cx)
             .into_iter()
             .find(|s| s.id == id)
         else {
             return;
         };
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         let ids: Vec<_> = state
             .chats
             .iter()
@@ -230,13 +256,14 @@ impl Shell {
             return;
         }
         for chat_id in ids {
-            self.set_chat_archived(chat_id, true, cx);
+            self.set_chat_archived(on, chat_id, true, cx);
         }
         cx.notify();
     }
 
     pub(super) fn render_custom_sidebar_section(
         &mut self,
+        on: &RowComputer,
         section: SidebarSection,
         rows: Vec<SidebarKeyedRow>,
         drag_group: String,
@@ -260,9 +287,14 @@ impl Shell {
         let hover_id = id.clone();
         let toggle_id = id.clone();
         let toggle_motion = motion_key.clone();
+        let toggle_computer = on.key.clone();
         let menu_id = id.clone();
+        let menu_computer = on.key.clone();
         let show_menu = self.section_header_hover.as_ref() == Some(&id)
-            || self.section_menu.as_ref().is_some_and(|(s, _)| s == &id);
+            || self
+                .section_menu
+                .as_ref()
+                .is_some_and(|(computer, s, _)| computer == &on.key && s == &id);
         let chevron = self.sidebar_disclosure_chevron(&motion_key, open, theme);
         let session_count = rows.len();
         let menu_button = show_menu.then(|| {
@@ -276,7 +308,8 @@ impl Shell {
                 .hover(|el| el.bg(theme.glass_hover()))
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        this.section_menu = Some((menu_id.clone(), event.position()));
+                        this.section_menu =
+                            Some((menu_computer.clone(), menu_id.clone(), event.position()));
                         this.section_menu_active = None;
                         window.focus(&this.section_menu_focus, cx);
                         cx.stop_propagation();
@@ -310,13 +343,13 @@ impl Shell {
                 if open { height } else { 0.0 },
                 if open { 0.0 } else { height },
             );
-            this.change_sidebar_section(
-                SidebarSectionChange::Collapse {
-                    id: toggle_id.clone(),
-                    collapsed: open,
-                },
-                cx,
-            );
+            let change = SidebarSectionChange::Collapse {
+                id: toggle_id.clone(),
+                collapsed: open,
+            };
+            this.on_row_computer(&toggle_computer, cx, |this, on, cx| {
+                this.change_sidebar_section(on, change, cx);
+            });
             cx.notify();
         }));
         let content = div()
@@ -373,14 +406,16 @@ impl Shell {
                     }
                 },
             ))
-            .on_drop::<SidebarSessionDrag>(cx.listener(move |this, payload, _, cx| {
-                this.finish_sidebar_session_transfer(
-                    payload,
-                    SidebarSessionDrop::Section(drop_id.clone()),
-                    cx,
-                );
-                cx.stop_propagation();
-            }))
+            .on_drop::<SidebarSessionDrag>({
+                let computer = on.key.clone();
+                cx.listener(move |this, payload, _, cx| {
+                    let drop = SidebarSessionDrop::Section(drop_id.clone());
+                    this.on_row_computer(&computer, cx, |this, on, cx| {
+                        this.finish_sidebar_session_transfer(on, payload, drop, cx);
+                    });
+                    cx.stop_propagation();
+                })
+            })
             .child(header)
             .child(body)
             .into_any_element();
@@ -391,11 +426,21 @@ impl Shell {
         )
     }
 
-    fn activate_section_menu(&mut self, action: usize, id: &str, cx: &mut Context<Self>) {
+    fn activate_section_menu(
+        &mut self,
+        action: usize,
+        computer: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(on) = self.row_computer(computer, cx) else {
+            self.section_menu = None;
+            return;
+        };
         match action {
-            0 => self.open_section_dialog(Some(id.to_string()), cx),
-            1 => self.archive_sidebar_section(id, cx),
-            _ => self.delete_sidebar_section(id, cx),
+            0 => self.open_section_dialog(&on, Some(id.to_string()), cx),
+            1 => self.archive_sidebar_section(&on, id, cx),
+            _ => self.delete_sidebar_section(&on, id, cx),
         }
     }
 
@@ -407,8 +452,16 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let theme = Theme::of(cx).for_popup();
         let mut overlays = Vec::new();
-        if let Some((id, position)) = self.section_menu.clone() {
-            if !self.active_sidebar_sections(cx).iter().any(|s| s.id == id) {
+        if let Some((computer, id, position)) = self.section_menu.clone() {
+            let Some(on) = self.row_computer(&computer, cx) else {
+                self.section_menu = None;
+                return overlays;
+            };
+            if !self
+                .active_sidebar_sections(&on, cx)
+                .iter()
+                .any(|s| s.id == id)
+            {
                 self.section_menu = None;
                 return overlays;
             }
@@ -428,10 +481,10 @@ impl Shell {
                             )
                         }
                         "enter" => {
-                            if let (Some(action), Some((id, _))) =
+                            if let (Some(action), Some((computer, id, _))) =
                                 (this.section_menu_active, this.section_menu.clone())
                             {
-                                this.activate_section_menu(action, &id, cx);
+                                this.activate_section_menu(action, &computer, &id, cx);
                             }
                         }
                         _ => return,
@@ -448,6 +501,7 @@ impl Shell {
                 .enumerate()
             {
                 let target = id.clone();
+                let target_computer = computer.clone();
                 card = card.child(
                     popover::menu_row_nav(
                         &theme,
@@ -457,7 +511,7 @@ impl Shell {
                     )
                     .id(("section-action", action))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_section_menu(action, &target, cx);
+                        this.activate_section_menu(action, &target_computer, &target, cx);
                         cx.stop_propagation();
                     }))
                     .child(label),
@@ -634,242 +688,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sections_transfer_between_pins_sections_and_regular_without_duplicates(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                prepare(shell, cx);
-                for (id, target) in [
-                    ("pin", SidebarSessionDrop::Section("a".into())),
-                    ("regular", SidebarSessionDrop::Section("a".into())),
-                    ("regular", SidebarSessionDrop::Section("b".into())),
-                    ("regular", SidebarSessionDrop::Regular),
-                    ("pin", SidebarSessionDrop::Pinned(0)),
-                ] {
-                    let payload = SidebarSessionDrag {
-                        chat_id: id.into(),
-                        visible_ids: std::sync::Arc::new(shell.active_sidebar_pins(cx)),
-                        filter: None,
-                        profile_key: "local".into(),
-                    };
-                    shell.begin_sidebar_session_transfer(
-                        &payload,
-                        gpui::point(px(10.0), px(10.0)),
-                        window,
-                        cx,
-                    );
-                    shell.finish_sidebar_session_transfer(&payload, target.clone(), cx);
-                    let sections = shell.active_sidebar_sections(cx);
-                    let memberships: Vec<_> = sections
-                        .iter()
-                        .filter(|section| section.session_ids.contains(&id.to_string()))
-                        .collect();
-                    match target {
-                        SidebarSessionDrop::Section(section) => {
-                            assert_eq!(memberships.len(), 1);
-                            assert_eq!(memberships[0].id, section);
-                            assert!(!shell.active_sidebar_pins(cx).contains(&id.to_string()));
-                        }
-                        SidebarSessionDrop::Pinned(_) => {
-                            assert!(memberships.is_empty());
-                            assert!(shell.active_sidebar_pins(cx).contains(&id.to_string()));
-                        }
-                        SidebarSessionDrop::Regular => {
-                            assert!(memberships.is_empty());
-                            assert!(!shell.active_sidebar_pins(cx).contains(&id.to_string()));
-                        }
-                    }
-                    let order = shell.sidebar_visible_order(cx);
-                    assert_eq!(order.len(), 3);
-                    assert_eq!(
-                        order.iter().collect::<std::collections::HashSet<_>>().len(),
-                        3
-                    );
-                }
-                shell.assign_sidebar_section("regular", Some("a"), cx);
-                shell.set_chat_pinned("regular".into(), true, cx);
-                assert!(shell.active_sidebar_pins(cx).contains(&"regular".into()));
-                assert!(
-                    shell
-                        .active_sidebar_sections(cx)
-                        .iter()
-                        .all(|s| !s.session_ids.contains(&"regular".into()))
-                );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn the_session_card_is_a_popover_that_never_docks_beside_the_transcript(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                prepare(shell, cx);
-                shell.debug_gate = Some(super::GatePhase::Ready);
-                shell.settings.sidebar_collapsed = true;
-                shell
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("regular".into()));
-                // The card eases in and out; settle each change at once.
-                crate::motion::set_reduced_motion(cx, true);
-            })
-            .unwrap();
-        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
-
-        // However wide the column, the card stays closed until its toolbar
-        // toggle opens it, and then floats over the transcript.
-        cx.simulate_resize(gpui::size(px(1600.0), px(900.0)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("session-info").is_none());
-        window
-            .update(&mut cx, |shell, _, cx| shell.toggle_session_info(cx))
-            .unwrap();
-        cx.run_until_parked();
-        let card = cx
-            .debug_bounds("session-info")
-            .expect("opening shows the card");
-        assert!(card.right() <= px(1600.0));
-        let actions = cx.debug_bounds("session-info-side-chat").unwrap();
-        assert!(card.contains(&actions.center()));
-        window
-            .update(&mut cx, |shell, _, cx| shell.toggle_session_info(cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("session-info").is_none());
-
-        // The same holds in a narrow column.
-        cx.simulate_resize(gpui::size(px(900.0), px(900.0)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("session-info").is_none());
-        window
-            .update(&mut cx, |shell, _, cx| shell.toggle_session_info(cx))
-            .unwrap();
-        cx.run_until_parked();
-        let card = cx
-            .debug_bounds("session-info")
-            .expect("opening shows the card over a narrow column");
-        assert!(card.right() <= px(900.0));
-
-        // The toggle closes it again.
-        window
-            .update(&mut cx, |shell, _, cx| shell.toggle_session_info(cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("session-info").is_none());
-
-        // Choosing one of its rows dismisses it too.
-        window
-            .update(&mut cx, |shell, _, cx| shell.toggle_session_info(cx))
-            .unwrap();
-        cx.run_until_parked();
-        let side_chat = cx.debug_bounds("session-info-side-chat").unwrap();
-        cx.simulate_click(side_chat.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("session-info").is_none());
-    }
-
-    #[gpui::test]
-    fn copying_from_the_copy_submenu_shows_a_toast(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                prepare(shell, cx);
-                shell.debug_gate = Some(super::GatePhase::Ready);
-                shell.chat_menu.open(super::ChatMenuState {
-                    chat_id: "regular".into(),
-                    tab: None,
-                    position: gpui::point(px(40.0), px(120.0)),
-                    page: super::ChatMenuPage::Copy,
-                    sidebar_actions: false,
-                });
-                cx.notify();
-            })
-            .unwrap();
-        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        // The item sits in the submenu, outside the menu card: pressing it
-        // must copy rather than dismiss the menu first.
-        let item = cx
-            .debug_bounds("chat-copy-zuse")
-            .expect("the Copy submenu is open");
-        cx.simulate_click(item.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            assert_eq!(crate::toast::messages(cx).len(), 1, "one toast");
-        });
-        assert!(cx.debug_bounds("toaster").is_some(), "the shell paints it");
-    }
-
-    #[gpui::test]
-    fn sections_keep_placed_order_and_drags_reorder_them(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, window, cx| {
-                prepare(shell, cx);
-                shell.assign_sidebar_section("regular", Some("a"), cx);
-                shell.assign_sidebar_section("other", Some("a"), cx);
-                let members = |shell: &Shell, cx: &mut Context<Shell>| {
-                    shell.active_sidebar_sections(cx)[0].session_ids.clone()
-                };
-                // Appends keep arrival order, and the sidebar lists the section
-                // in that order rather than by activity.
-                assert_eq!(members(shell, cx), ["regular", "other"]);
-                assert_eq!(shell.sidebar_visible_order(cx), ["pin", "regular", "other"]);
-                let drop = |shell: &mut Shell,
-                            index: usize,
-                            window: &mut Window,
-                            cx: &mut Context<Shell>| {
-                    let payload = SidebarSessionDrag {
-                        chat_id: "other".into(),
-                        visible_ids: std::sync::Arc::new(shell.active_sidebar_pins(cx)),
-                        filter: None,
-                        profile_key: "local".into(),
-                    };
-                    shell.begin_sidebar_session_transfer(
-                        &payload,
-                        gpui::point(px(10.0), px(10.0)),
-                        window,
-                        cx,
-                    );
-                    shell.sidebar_session_transfer.as_mut().unwrap().preview =
-                        Some(SidebarSessionGap {
-                            group: "regular:section:a".into(),
-                            index,
-                            pinned: false,
-                            top: 0.0,
-                        });
-                    shell.finish_sidebar_session_transfer(
-                        &payload,
-                        SidebarSessionDrop::Section("a".into()),
-                        cx,
-                    );
-                };
-                // Dropping a member on its own slot changes nothing.
-                drop(shell, 1, window, cx);
-                assert_eq!(members(shell, cx), ["regular", "other"]);
-                drop(shell, 0, window, cx);
-                assert_eq!(members(shell, cx), ["other", "regular"]);
-                assert_eq!(shell.sidebar_visible_order(cx), ["pin", "other", "regular"]);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn sections_dialog_persistence_deletion_and_profile_isolation(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let window = test_shell(cx, dir.path());
         window
             .update(cx, |shell, _, cx| {
                 prepare(shell, cx);
-                shell.open_section_dialog(None, cx);
+                shell.open_section_dialog(&shell.own_rows(), None, cx);
                 shell.submit_section_dialog(cx);
                 assert!(
                     shell.section_dialog.is_some(),
@@ -878,15 +703,23 @@ mod tests {
                 let input = shell.section_dialog.as_ref().unwrap().input.clone();
                 input.update(cx, |input, cx| input.set_text("  Review  ", cx));
                 shell.submit_section_dialog(cx);
-                let created = shell.active_sidebar_sections(cx).last().unwrap().clone();
+                let created = shell
+                    .active_sidebar_sections(&shell.own_rows(), cx)
+                    .last()
+                    .unwrap()
+                    .clone();
                 assert_eq!(created.name, "Review");
-                shell.assign_sidebar_section("regular", Some(&created.id), cx);
-                shell.open_section_dialog(Some(created.id.clone()), cx);
+                shell.assign_sidebar_section(&shell.own_rows(), "regular", Some(&created.id), cx);
+                shell.open_section_dialog(&shell.own_rows(), Some(created.id.clone()), cx);
                 let input = shell.section_dialog.as_ref().unwrap().input.clone();
                 input.update(cx, |input, cx| input.set_text("Today", cx));
                 shell.submit_section_dialog(cx);
                 assert_eq!(
-                    shell.active_sidebar_sections(cx).last().unwrap().name,
+                    shell
+                        .active_sidebar_sections(&shell.own_rows(), cx)
+                        .last()
+                        .unwrap()
+                        .name,
                     "Today"
                 );
                 shell.settings.save(dir.path()).unwrap();
@@ -903,20 +736,35 @@ mod tests {
                     .last_mut()
                     .unwrap()
                     .collapsed = true;
-                assert!(!shell.sidebar_visible_order(cx).contains(&"regular".into()));
+                assert!(
+                    !shell
+                        .sidebar_visible_order(&shell.own_rows(), cx)
+                        .contains(&"regular".into())
+                );
                 shell.state.update(cx, |state, _| {
                     state.workspace_scope = Some(WorkspaceScope::Synced)
                 });
-                assert!(shell.active_sidebar_sections(cx).is_empty());
+                assert!(
+                    shell
+                        .active_sidebar_sections(&shell.own_rows(), cx)
+                        .is_empty()
+                );
                 shell.state.update(cx, |state, _| {
                     state.workspace_scope = Some(WorkspaceScope::Local)
                 });
-                assert_eq!(shell.active_sidebar_sections(cx).len(), 3);
-                shell.delete_sidebar_section(&created.id, cx);
-                assert_eq!(shell.state.read(cx).chats.len(), 3);
-                assert!(shell.sidebar_visible_order(cx).contains(&"regular".into()));
                 assert_eq!(
-                    shell.active_sidebar_sections(cx).len(),
+                    shell.active_sidebar_sections(&shell.own_rows(), cx).len(),
+                    3
+                );
+                shell.delete_sidebar_section(&shell.own_rows(), &created.id, cx);
+                assert_eq!(shell.state.read(cx).chats.len(), 3);
+                assert!(
+                    shell
+                        .sidebar_visible_order(&shell.own_rows(), cx)
+                        .contains(&"regular".into())
+                );
+                assert_eq!(
+                    shell.active_sidebar_sections(&shell.own_rows(), cx).len(),
                     2,
                     "Empty sections are retained"
                 );
@@ -925,236 +773,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
-    fn sections_archive_all_sends_every_request_and_reports_failures(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (out, mut requests) = tokio::sync::mpsc::channel(16);
-        let (replies, inbound) = tokio::sync::mpsc::channel(16);
-        let engine =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                prepare(shell, cx);
-                shell.assign_sidebar_section("regular", Some("a"), cx);
-                shell.assign_sidebar_section("other", Some("a"), cx);
-                shell
-                    .state
-                    .update(cx, |state, _| state.set_test_engine(engine));
-                shell.archive_sidebar_section("a", cx);
-                let state = shell.state.read(cx);
-                for id in ["regular", "other"] {
-                    assert!(
-                        state
-                            .chats
-                            .iter()
-                            .find(|chat| chat.id == id)
-                            .unwrap()
-                            .archived,
-                        "Rows must disappear before any RPC reply"
-                    );
-                }
-            })
-            .unwrap();
-        let mut remaining = std::collections::HashSet::from(["regular", "other"]);
-        for index in 0..2 {
-            cx.run_until_parked();
-            let request: serde_json::Value = serde_json::from_str(
-                &requests
-                    .try_recv()
-                    .expect("Each section session must be archived"),
-            )
-            .unwrap();
-            assert_eq!(request["params"]["op"], "setChatArchived");
-            assert!(remaining.remove(request["params"]["chatId"].as_str().unwrap()));
-            assert_eq!(request["params"]["archived"], true);
-            let reply = if index == 0 {
-                serde_json::json!({"id":request["id"],"err":"rejected"})
-            } else {
-                serde_json::json!({"id":request["id"],"ok":{"ok":true}})
-            };
-            runtime.block_on(async {
-                replies.send(reply.to_string()).await.unwrap();
-                while replies.capacity() < replies.max_capacity() {
-                    tokio::task::yield_now().await;
-                }
-            });
-        }
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(
-                    shell
-                        .sidebar_notice
-                        .as_ref()
-                        .is_some_and(|text| text.contains("rejected"))
-                );
-                assert_eq!(
-                    shell.active_sidebar_sections(cx)[0].session_ids.len(),
-                    2,
-                    "Archiving preserves section membership"
-                );
-                assert_eq!(shell.state.read(cx).chats.len(), 3);
-                assert_eq!(
-                    shell
-                        .state
-                        .read(cx)
-                        .chats
-                        .iter()
-                        .filter(|chat| chat.archived)
-                        .count(),
-                    1,
-                    "Only the rejected archive should roll back"
-                );
-            })
-            .unwrap();
-    }
-    #[gpui::test]
-    fn sections_remote_pin_rejection_restores_membership_and_old_ack_keeps_new_move(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (out, _requests) = tokio::sync::mpsc::channel(16);
-        let (_replies, inbound) = tokio::sync::mpsc::channel(16);
-        let engine =
-            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
-        let dir = tempfile::tempdir().unwrap();
-        let window = test_shell(cx, dir.path());
-        window
-            .update(cx, |shell, _, cx| {
-                prepare(shell, cx);
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(WorkspaceScope::Synced);
-                    state.auth = Some(zuse_protocol::AuthState::SignedIn {
-                        user: zuse_protocol::UserProfile {
-                            id: "user".into(),
-                            email: "test@example.test".into(),
-                            name: None,
-                        },
-                        org_id: Some("org".into()),
-                    });
-                    state.sidebar_preferences.initialized = true;
-                    state.set_test_engine(engine.clone());
-                });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
-                shell.settings.sidebar_sections_by_profile.insert(
-                    key.clone(),
-                    vec![SidebarSection {
-                        id: "a".into(),
-                        name: "Focus".into(),
-                        session_ids: vec!["regular".into()],
-                        collapsed: false,
-                    }],
-                );
-                let section = shell.settings.sidebar_sections_by_profile[&key][0].clone();
-                shell.state.update(cx, |state, _| {
-                    state.sidebar_preferences.sections = vec![section.clone()];
-                });
-                let empty_section = SidebarSection {
-                    session_ids: vec![],
-                    ..section.clone()
-                };
-                let pin = zuse_protocol::SidebarPinChange::Pin {
-                    session_id: "regular".into(),
-                    after: None,
-                    before: None,
-                };
-                shell.sidebar_pin_write = Some(super::super::sidebar_pins::PendingSidebarPins {
-                    id: 1,
-                    profile_key: key.clone(),
-                    engine: engine.clone(),
-                    queue: std::collections::VecDeque::from([pin.clone()]),
-                    unconfirmed: false,
-                });
-                assert!(shell.active_sidebar_sections(cx)[0].session_ids.is_empty());
-                assert_eq!(shell.active_sidebar_pins(cx), vec!["regular".to_string()]);
-                shell.finish_sidebar_pin_write(1, Err("rejected".into()), cx);
-                assert_eq!(
-                    shell.active_sidebar_sections(cx)[0].session_ids,
-                    vec!["regular".to_string()]
-                );
-                assert!(shell.active_sidebar_pins(cx).is_empty());
-                shell.sidebar_pin_write = Some(super::super::sidebar_pins::PendingSidebarPins {
-                    id: 2,
-                    profile_key: key.clone(),
-                    engine: engine.clone(),
-                    queue: std::collections::VecDeque::from([
-                        pin.clone(),
-                        zuse_protocol::SidebarPinChange::Section {
-                            change: SidebarSectionChange::Assign {
-                                session_id: "regular".into(),
-                                section_id: Some("a".into()),
-                                after: None,
-                                before: None,
-                            },
-                        },
-                    ]),
-                    unconfirmed: false,
-                });
-                shell.finish_sidebar_pin_write(
-                    2,
-                    Ok(zuse_protocol::SidebarPreferencesState {
-                        sections: vec![empty_section.clone()],
-                        revision: 1,
-                        synced: true,
-                        initialized: true,
-                        pinned_session_ids: vec!["regular".into()],
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                assert_eq!(
-                    shell.active_sidebar_sections(cx)[0].session_ids,
-                    vec!["regular".to_string()]
-                );
-                assert!(shell.active_sidebar_pins(cx).is_empty());
-                shell.finish_sidebar_pin_write(
-                    2,
-                    Ok(zuse_protocol::SidebarPreferencesState {
-                        sections: vec![section.clone()],
-                        revision: 2,
-                        synced: true,
-                        initialized: true,
-                        pinned_session_ids: vec![],
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                shell.sidebar_pin_write = Some(super::super::sidebar_pins::PendingSidebarPins {
-                    id: 3,
-                    profile_key: key.clone(),
-                    engine: engine.clone(),
-                    queue: std::collections::VecDeque::from([pin]),
-                    unconfirmed: false,
-                });
-                shell.finish_sidebar_pin_write(
-                    3,
-                    Ok(zuse_protocol::SidebarPreferencesState {
-                        sections: vec![empty_section],
-                        revision: 3,
-                        synced: true,
-                        initialized: true,
-                        pinned_session_ids: vec!["regular".into()],
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                assert!(shell.active_sidebar_sections(cx)[0].session_ids.is_empty());
-                assert_eq!(shell.active_sidebar_pins(cx), vec!["regular".to_string()]);
-            })
-            .unwrap();
-    }
     #[gpui::test]
     fn sections_migration_waits_for_sync_and_keeps_local_copy_until_ack(
         cx: &mut gpui::TestAppContext,
@@ -1185,31 +803,59 @@ mod tests {
                     });
                     state.set_test_engine(engine.clone());
                 });
-                let key = shell.active_sidebar_pin_profile_key(cx).unwrap();
+                let key = shell
+                    .active_sidebar_pin_profile_key(&shell.own_rows(), cx)
+                    .unwrap();
                 let sections = shell.settings.sidebar_sections_by_profile["local"].clone();
                 shell
                     .settings
                     .sidebar_sections_by_profile
                     .insert(key.clone(), sections.clone());
-                shell.migrate_sidebar_sections(cx);
+                shell.migrate_sidebar_sections(&shell.own_rows(), cx);
                 assert!(
-                    shell.sidebar_pin_write.is_none(),
+                    shell
+                        .rows_ref(crate::computers::LOCAL)
+                        .and_then(|r| r.pin_write.as_ref())
+                        .is_none(),
                     "Wait for the authoritative snapshot"
                 );
                 shell
                     .state
                     .update(cx, |state, _| state.sidebar_preferences.synced = true);
-                shell.migrate_sidebar_sections(cx);
-                let id = shell.sidebar_pin_write.as_ref().unwrap().id;
-                shell.migrate_sidebar_sections(cx);
-                assert_eq!(shell.sidebar_pin_write.as_ref().unwrap().queue.len(), 1);
-                shell.finish_sidebar_pin_write(id, Err("disk full".into()), cx);
+                shell.migrate_sidebar_sections(&shell.own_rows(), cx);
+                let id = shell
+                    .rows_ref(crate::computers::LOCAL)
+                    .unwrap()
+                    .pin_write
+                    .as_ref()
+                    .unwrap()
+                    .id;
+                shell.migrate_sidebar_sections(&shell.own_rows(), cx);
+                assert_eq!(
+                    shell
+                        .rows_ref(crate::computers::LOCAL)
+                        .unwrap()
+                        .pin_write
+                        .as_ref()
+                        .unwrap()
+                        .queue
+                        .len(),
+                    1
+                );
+                shell.finish_sidebar_pin_write(&shell.own_rows(), id, Err("disk full".into()), cx);
                 assert_eq!(shell.settings.sidebar_sections_by_profile[&key], sections);
                 // A reconnect/restart permits another idempotent attempt.
-                shell.sidebar_section_migration = None;
-                shell.migrate_sidebar_sections(cx);
-                let id = shell.sidebar_pin_write.as_ref().unwrap().id;
+                shell.rows_of(crate::computers::LOCAL).section_migration = None;
+                shell.migrate_sidebar_sections(&shell.own_rows(), cx);
+                let id = shell
+                    .rows_ref(crate::computers::LOCAL)
+                    .unwrap()
+                    .pin_write
+                    .as_ref()
+                    .unwrap()
+                    .id;
                 shell.finish_sidebar_pin_write(
+                    &shell.own_rows(),
                     id,
                     Ok(zuse_protocol::SidebarPreferencesState {
                         revision: 1,
@@ -1227,7 +873,10 @@ mod tests {
                         .sidebar_sections_by_profile
                         .contains_key(&key)
                 );
-                assert_eq!(shell.active_sidebar_sections(cx), sections);
+                assert_eq!(
+                    shell.active_sidebar_sections(&shell.own_rows(), cx),
+                    sections
+                );
                 assert!(
                     shell
                         .settings

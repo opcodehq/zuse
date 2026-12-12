@@ -1,6 +1,7 @@
 //! Compute-independent queue and admission projections. These are distinct from
 //! guest checkpoints: no runtime generation, stream epoch or cursor is invented.
 use super::*;
+use zuse_protocol::failure_class::FailureClass;
 impl RuntimeControl {
     pub(in crate::runtime) async fn task_read_workspace_tx(
         &self,
@@ -29,7 +30,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_task_session_invalid"));
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
@@ -39,7 +40,7 @@ impl RuntimeControl {
         let workspace = self.task_read_workspace_tx(&mut tx, id, authorized).await?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -78,7 +79,7 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("cloud_task_command_identity_invalid"));
         }
         let fresh = self
-            .scope_access(id, Some(&access.actor.account_id), false)
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
             .await?;
         let authorized = fresh.as_ref().map_or(access, |(access, _)| access);
         let mut tx = self.pool.begin().await?;
@@ -88,7 +89,7 @@ impl RuntimeControl {
         let workspace = self.task_read_workspace_tx(&mut tx, id, authorized).await?;
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -132,10 +133,11 @@ impl RuntimeControl {
             value["unknownReviewed"] = item["unknown_reviewed"].clone();
             value["errorCode"] = item["error_code"].clone();
             // Why a failed or unknown turn ended, from the fixed vocabulary
-            // only (see `failure_class`): apps explain it without the
-            // provider's text, which never leaves the computer.
+            // only: apps explain it without the provider's text, which never
+            // leaves the computer.
             if matches!(item["state"].as_str(), Some("failed" | "outcome-unknown")) {
-                value["failureClass"] = json!(wire::failure_class(item["error_code"].as_str()));
+                value["failureClass"] =
+                    json!(FailureClass::from_error_code(item["error_code"].as_str()));
             }
             result.push(value);
         }

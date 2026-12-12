@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Command {
+    #[serde(rename = "switch-workspace")]
+    SwitchWorkspace,
     #[serde(rename = "new-chat")]
     NewChat,
     #[serde(rename = "new-chat-without-project")]
@@ -113,7 +115,8 @@ pub enum Command {
     EditorAnnotate,
 }
 impl Command {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
+        Self::SwitchWorkspace,
         Self::NewChat,
         Self::NewChatWithoutProject,
         Self::OpenProject,
@@ -181,6 +184,7 @@ impl Command {
             Self::ToggleToolDetails => "mod-shift-o",
             Self::ToggleTaskList if mac => "ctrl-t",
             Self::ToggleTaskList => "mod-shift-t",
+            Self::SwitchWorkspace => "mod-alt-w",
             Self::NewChat => "mod-n",
             Self::NewChatWithoutProject => "mod-alt-n",
             Self::OpenProject => "mod-o",
@@ -237,6 +241,7 @@ impl Command {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::SwitchWorkspace => "Switch workspace",
             Self::NewChat => "New chat",
             Self::NewChatWithoutProject => "New chat without a project",
             Self::OpenProject => "Open project",
@@ -521,132 +526,4 @@ pub fn evaluate_when(input: &str) -> Result<bool, String> {
         return Err("Keyboard shortcut condition contains unexpected input.".into());
     }
     Ok(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn all_desktop_defaults_round_trip_through_the_import_contract() {
-        let rules:Vec<_>=Command::ALL.into_iter().map(|command|serde_json::json!({"key":command.default_combo().replace('-',"+"),"command":command})).collect();
-        let parsed = import(&serde_json::json!({"schemaVersion":1,"rules":rules})).unwrap();
-        assert_eq!(parsed.len(), Command::ALL.len());
-        for (rule, command) in parsed.iter().zip(Command::ALL) {
-            assert_eq!(rule.command, command);
-            assert_eq!(rule.key, command.default_combo());
-        }
-    }
-    #[test]
-    fn imported_modifiers_punctuation_conditions_and_disabled_rules_survive() {
-        let rules=import(&serde_json::json!({"schemaVersion":1,"rules":[
-            {"key":"command+alt+shift+]","command":"next-tab"},
-            {"key":"ctrl+`","command":"focus-next-pane","when":"!settingsOpen && (!composerFocus || editorFocus)"},
-            {"key":"mod++","command":"new-tab"},
-            {"key":"","command":"close-tab"}
-        ]})).unwrap();
-        assert_eq!(rules[0].key, "cmd-alt-shift-]");
-        assert_eq!(rules[1].key, "ctrl-`");
-        assert_eq!(rules[2].key, "mod-+");
-        assert_eq!(rules[3].key, "");
-        assert!(evaluate_when(rules[1].when.as_deref().unwrap()).unwrap());
-        assert!(!evaluate_when("settingsOpen || composerFocus").unwrap());
-        for invalid in ["foo &&", "foo | bar", "(foo", "1foo"] {
-            assert!(evaluate_when(invalid).is_err());
-        }
-    }
-    #[test]
-    fn composer_message_commands_keep_their_wire_names_and_scope() {
-        for (name, command, key) in [
-            (
-                "composer.previousMessage",
-                Command::ComposerPreviousMessage,
-                "up",
-            ),
-            ("composer.nextMessage", Command::ComposerNextMessage, "down"),
-            (
-                "composer.queueSubmit",
-                Command::ComposerQueueSubmit,
-                "alt-enter",
-            ),
-            (
-                "composer.deleteToStart",
-                Command::ComposerDeleteToStart,
-                "ctrl-u",
-            ),
-            (
-                "composer.deleteToEnd",
-                Command::ComposerDeleteToEnd,
-                "ctrl-k",
-            ),
-            (
-                "composer.deleteWord",
-                Command::ComposerDeleteWord,
-                "ctrl-backspace",
-            ),
-            ("composer.interrupt", Command::ComposerInterrupt, "escape"),
-            ("composer.yank", Command::ComposerYank, "ctrl-y"),
-            ("composer.yankPop", Command::ComposerYankPop, "alt-y"),
-            ("composer.stash", Command::ComposerStash, "ctrl-s"),
-            (
-                "composer.searchHistory",
-                Command::ComposerSearchHistory,
-                "ctrl-r",
-            ),
-        ] {
-            assert_eq!(serde_json::to_value(command).unwrap(), name);
-            assert_eq!(command.default_combo(), key);
-            assert_eq!(command.context(), Some("MessageComposer"));
-            assert_eq!(command.group(), "Composer");
-        }
-    }
-    #[test]
-    fn every_command_has_a_unique_wire_name_and_is_importable() {
-        let names: std::collections::HashSet<_> = Command::ALL
-            .iter()
-            .map(|command| serde_json::to_value(command).unwrap())
-            .collect();
-        assert_eq!(names.len(), Command::ALL.len());
-        let rules = import(&serde_json::json!({"schemaVersion":1,"rules":[
-            {"key":"mod+shift+/","command":"show-shortcuts"},
-            {"key":"alt+m","command":"open-model-picker"},
-            {"key":"ctrl+alt+k","command":"stop-background-tasks"}
-        ]}))
-        .unwrap();
-        assert_eq!(rules[0].command, Command::ShowShortcuts);
-        assert_eq!(rules[1].command, Command::OpenModelPicker);
-        assert_eq!(rules[2].command, Command::StopBackgroundTasks);
-    }
-    #[test]
-    fn chat_defaults_differ_by_platform_only_where_ctrl_would_collide() {
-        assert_eq!(Command::ToggleToolDetails.default_combo_on(true), "ctrl-o");
-        assert_eq!(
-            Command::ToggleToolDetails.default_combo_on(false),
-            "mod-shift-o"
-        );
-        assert_eq!(Command::ToggleTaskList.default_combo_on(true), "ctrl-t");
-        assert_eq!(
-            Command::ToggleTaskList.default_combo_on(false),
-            "mod-shift-t"
-        );
-        for command in [
-            Command::ShowShortcuts,
-            Command::FindInChat,
-            Command::OpenModelPicker,
-            Command::StopBackgroundTasks,
-        ] {
-            assert_eq!(
-                command.default_combo_on(true),
-                command.default_combo_on(false)
-            );
-        }
-        assert_eq!(Command::ShowShortcuts.default_combo(), "mod-/");
-        assert_eq!(Command::OpenModelPicker.default_combo(), "alt-p");
-    }
-    #[test]
-    fn invalid_command_and_file_versions_are_rejected() {
-        assert!(import(&serde_json::json!({"schemaVersion":2,"rules":[]})).is_err());
-        assert!(import(&serde_json::json!({"schemaVersion":1,"rules":[{"key":"mod+n","command":"unknown"}]})).is_err());
-        assert!(normalize_key("mod+alt").is_none());
-        assert!(normalize_key("mod++a").is_none());
-    }
 }

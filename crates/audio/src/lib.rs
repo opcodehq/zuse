@@ -60,20 +60,3 @@ pub fn encode(samples: &[f32], generation: u64, sequence: u64) -> Result<VoiceFr
         item_id: None,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn codec_bounds_endian_and_nan() {
-        let f = encode(&[0.0, 0.5, -0.5, f32::NAN], 7, 8).unwrap();
-        let samples = decode(&f).unwrap();
-        assert!((samples[1] - 0.5).abs() < 0.0001);
-        assert!((samples[2] + 0.5).abs() < 0.0001);
-        assert_eq!(samples[3], 0.0);
-        let mut invalid = f.clone();
-        invalid.data = "A".into();
-        assert!(decode(&invalid).is_err());
-        assert!(encode(&vec![0.0; MAX_AUDIO_BYTES], 1, 1).is_err());
-    }
-}

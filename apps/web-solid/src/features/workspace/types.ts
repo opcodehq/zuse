@@ -270,7 +270,9 @@ export interface ChangeRequestDetail {
   deletions: number;
   comments: ChangeRequestComment[];
   reviews: ChangeRequestComment[];
-  reviewThreads?: { id: string; isResolved: boolean; isOutdated: boolean; path: string; line?: number | null; comments: ChangeRequestComment[] }[] | null;
+  /** `diffSide`: `LEFT` when `line` counts in the base file, `RIGHT` in the head. `zuseFinding`: the Zuse Review
+   * finding the thread was posted for, parsed by the engine. */
+  reviewThreads?: { id: string; isResolved: boolean; isOutdated: boolean; path: string; line?: number | null; diffSide?: string; zuseFinding?: string | null; comments: ChangeRequestComment[] }[] | null;
   files: { path: string; additions: number; deletions: number }[];
   statusCheckRollup: ChangeRequestCheck[];
   autoMergeRequest?: { mergeMethod: string } | null;
@@ -311,6 +313,7 @@ export type ChangeRequestUpdate =
   | { kind: "reopen" };
 
 export interface PreviewService {
+  url?: string | null;
   id: string;
   projectId: string;
   projectName: string;
@@ -343,4 +346,41 @@ export interface BackgroundTask {
   endedAt?: string | null;
   outcome?: string | null;
   stoppable?: boolean;
+}
+
+/** Durable output served independently of the source computer's lifecycle. */
+export interface Publication {
+  id: string;
+  name: string;
+  url: string;
+  visibility: "private" | "public";
+  state: string;
+  revision: number;
+  versionId?: string | null;
+  recipients?: string[];
+  versions?: { id: string }[];
+}
+
+export interface PublicationVersion {
+  versionId: string;
+  state: string;
+  sizeBytes: number;
+}
+
+export interface CloudPreviewService {
+  id: string;
+  name: string;
+  url: string;
+  state: "ready" | "sleeping" | "starting" | "stopped" | "revoked" | "unavailable";
+  port: number;
+  startCommand?: string | null;
+  relativeCwd?: string | null;
+}
+
+export interface CloudPreviewList {
+  workspaceId: string;
+  state: string;
+  revision: number;
+  recipients: string[];
+  services: CloudPreviewService[];
 }

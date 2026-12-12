@@ -75,6 +75,9 @@ impl WorkspaceView {
             return true;
         }
         if frame.get("cloudViewport").is_some() {
+            if frame["cloudViewport"] != self.cloud.viewport {
+                self.recover_stale_attachment(frame);
+            }
             if frame["cloudViewport"] == self.cloud.viewport {
                 if let Some(events) = self
                     .cloud

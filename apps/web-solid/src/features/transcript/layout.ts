@@ -11,10 +11,23 @@ export type Item =
   | { kind: "image"; key: string; part: Part<"image"> }
   | { kind: "visual"; key: string; part: Part<"visual"> }
   | { kind: "uiBlock"; key: string; part: Part<"uiBlock"> }
-  | { kind: "input"; key: string; part: Part<"input"> }
+  | { kind: "input"; key: string; part: Part<"input">; answerTool?: ToolPart }
   | { kind: "error"; key: string; part: Part<"error"> }
   | { kind: "fork"; key: string; part: Part<"fork"> }
   | { kind: "workflow"; key: string; part: ToolPart };
+
+const toolName = (call: ReturnType<typeof callOf>) => (call.kind === "unknown" ? call.name : call.kind === "mcp" ? call.tool : undefined);
+const isQuestionTool = (name: string | undefined) => !!name && /ask.?user.?question|request.?user.?input/i.test(name);
+
+/** The nearest earlier question tool call that has settled; it holds the answer the agent received. */
+function answerToolBefore(parts: readonly MessagePart[], ix: number): ToolPart | undefined {
+  for (let i = ix - 1; i >= 0; i--) {
+    const part = parts[i]!;
+    if (part.kind === "input") return undefined;
+    if (part.kind === "tool" && isQuestionTool(toolName(callOf(part))) && part.resolved && !part.isError) return part;
+  }
+  return undefined;
+}
 
 const isApproval = (part: Part<"input">) =>
   (part.questions as { approvalPrompt?: unknown }[]).some((q) => q.approvalPrompt);
@@ -32,11 +45,12 @@ export function buildItems(
   filled: readonly boolean[],
   streaming: boolean,
   compact: boolean,
+  keepLiveReply = false,
 ): Item[] {
   const items: Item[] = [];
   const last = parts.length - 1;
   let replyStart: number | null = null;
-  if (compact && !streaming) {
+  if (compact && (!streaming || keepLiveReply)) {
     let start = -1;
     for (let i = last; i >= 0; i--) if (parts[i]!.kind === "text" && filled[i]) { start = i; break; }
     if (start >= 0) {
@@ -102,7 +116,7 @@ export function buildItems(
       case "fork": items.push({ kind: "fork", key, part }); return;
       case "input":
         // Approvals have their own surface above the composer.
-        if (!isApproval(part)) items.push({ kind: "input", key, part });
+        if (!isApproval(part)) items.push({ kind: "input", key, part, answerTool: part.resolved ? answerToolBefore(parts, ix) : undefined });
         return;
     }
   });

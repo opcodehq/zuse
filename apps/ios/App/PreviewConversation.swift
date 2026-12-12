@@ -119,6 +119,47 @@
             part("err", "error", ["message": .string("Snapshot server unavailable on port 4005.")]),
           ]),
       ]
+      // `--agents-preview`: a turn whose agents are done, and one whose are still working.
+      if ProcessInfo.processInfo.arguments.contains("--agents-preview") {
+        let start = Int(now.timeIntervalSince1970 * 1000) - 60_000
+        func agent(
+          _ id: String, _ title: String, _ status: String, model: String? = nil, note: String? = nil
+        ) -> JSONValue {
+          var extra: [String: JSONValue] = [
+            "subagentStatus": .string(status), "subagentRef": .string("preview--sub--\(id)"),
+          ]
+          extra["subagentTail"] = note.map(JSONValue.string)
+          return tool(
+            id,
+            [
+              "kind": .string("unknown"), "name": .string("Agent: \(title)"),
+              "input": model.map { .object(["model": .string($0)]) } ?? .null,
+            ], resolved: status != "running", extra: extra)
+        }
+        entries += [
+          entry(
+            "turn-a", "user", at: start, [text("t0", "Find out why sign-in is slow on phones.")]),
+          entry(
+            "reply-a", "assistant", at: start + 1_000, duration: 64_000,
+            [
+              agent("a1", "Profile the sign-in request", "done"),
+              text("a2", "The server answers in 80 ms, so the wait is on the phone."),
+            ]),
+          entry("turn-b", "user", at: start + 70_000, [text("t0", "Check every step of it.")]),
+          entry(
+            "reply-b", "assistant", at: start + 71_000, status: "streaming",
+            [
+              tool("b0", ["kind": .string("search"), "pattern": .string("signIn")], output: "9"),
+              agent("b1", "Trace what the app loads before its first screen", "done"),
+              agent(
+                "b2", "Measure the keychain and network calls", "running", model: "opus",
+                note: "Reading SessionStore.swift"),
+              agent("b3", "Try it on an older phone", "failed"),
+              agent("b4", "Compare with last month’s release", "running"),
+            ]),
+        ]
+        return entries
+      }
       // The App Store's screenshots end on the finished work.
       if ProcessInfo.processInfo.arguments.contains("--store-preview") { entries.removeLast(2) }
       if running {
@@ -148,6 +189,48 @@
         ]
       }
       return entries
+    }
+
+    static let cloudPrompt = "Add a dark mode to the pricing page and open a pull request"
+
+    /// The sample cloud chat once its computer is up: working, or finished.
+    static func cloudEntries(now: Date = Date(), finished: Bool) -> [JSONValue] {
+      let start = Int(now.timeIntervalSince1970 * 1000) - (finished ? 96_000 : 12_000)
+      let diff: [String: JSONValue] = [
+        "diffStats": .array([
+          .object([
+            "path": .string("src/styles/theme.css"), "additions": .number(38),
+            "deletions": .number(4),
+          ])
+        ])
+      ]
+      var parts = [
+        text("n1", "I’ll look at how the page gets its colors first."),
+        tool(
+          "s1", ["kind": .string("search"), "pattern": .string("--color")], output: "14 matches"),
+        tool(
+          "f1", ["kind": .string("readFile"), "path": .string("src/pages/pricing.tsx")],
+          output: "168 lines"),
+        tool(
+          "e1", ["kind": .string("editFile"), "path": .string("src/styles/theme.css")],
+          resolved: finished, extra: finished ? diff : [:]),
+      ]
+      if finished {
+        parts += [
+          tool(
+            "x1", ["kind": .string("exec"), "command": .string("bun test")], output: "42 passed"),
+          text(
+            "a1",
+            "The pricing page now follows your device’s light or dark setting, and the pull request is open.\n\n- The plan cards, table and buttons all have dark colors\n- Text contrast passes on every plan\n- All **42 tests** pass"
+          ),
+        ]
+      }
+      return [
+        entry("cloud-1", "user", at: start, [text("t0", cloudPrompt)]),
+        entry(
+          "cloud-2", "assistant", at: start + 1_000, duration: finished ? 84_000 : nil,
+          status: finished ? "complete" : "streaming", parts),
+      ]
     }
 
     private static func entry(

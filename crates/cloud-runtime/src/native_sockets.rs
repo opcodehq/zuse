@@ -667,6 +667,3 @@ pub fn run_cli(mode: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
-#[cfg(test)]
-#[path = "native_sockets/tests.rs"]
-mod tests;

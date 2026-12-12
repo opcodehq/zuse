@@ -2,6 +2,7 @@
 // Desktop shows these in place of the composer; here they dock at the transcript's foot, above the composer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
+import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import { isAnswered, respondInput, submitSecret } from "./actions";
@@ -60,7 +61,11 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
     const answers = questions().map((q, ix) => {
       if (choice?.page === ix) return { questionId: q.id, labels: [q.options[choice.option]!] };
       const text = q.multiline ? typed[ix] ?? "" : (typed[ix] ?? "").trim();
-      return { questionId: q.id, labels: text || q.multiline ? [text] : (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean) };
+      const selected = (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean);
+      const labels = q.multiSelect
+        ? (text ? (selected.includes(text) ? selected : [...selected, text]) : selected)
+        : (text || q.multiline ? [text] : selected);
+      return { questionId: q.id, labels };
     });
     void respondInput(props.chatId, props.part.requestId, answers);
   };
@@ -171,6 +176,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
   };
   return (
     <div ref={card} class="t-permission" role="group" aria-label={text()[0]} tabindex={-1} onKeyDown={onKey}>
+      <Show when={view.route.kind === "zappers"}><div class="zp-kicker">Needs your OK</div></Show>
       <div class="t-permission-head">
         <span class="t-permission-title">{text()[0]}</span>
         <Show when={props.remaining > 1}><span class="t-badge">+{props.remaining - 1} more</span></Show>
@@ -182,7 +188,7 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
           </div>
         )}
       </Show>
-      <Show when={!has(ALLOW_CHAT) && !has(ALLOW_PROJECT)}>
+      <Show when={view.route.kind !== "zappers" && !has(ALLOW_CHAT) && !has(ALLOW_PROJECT)}>
         <div class="t-permission-note">Only “Allow once” is available for this request.</div>
       </Show>
       <div class="t-permission-actions">
@@ -207,7 +213,18 @@ function QuestionTray(props: {
   onSubmit: () => void;
 }) {
   let editor!: HTMLTextAreaElement;
-  createEffect(() => props.page, () => editor.focus());
+  let panel!: HTMLDivElement;
+  const inline = () => view.route.kind === "zappers";
+  const [custom, setCustom] = createSignal<number | null>(null);
+  const optional = () => inline() && !!props.question.options.length && !props.question.multiline;
+  const keycap = (ix: number) => inline() && ix < 26 ? String.fromCharCode(65 + ix) : ix + 1;
+  const editing = () => !optional() || custom() === props.page || !!props.typed;
+  createEffect(() => [props.page, editing()] as const, ([, edit]) => {
+    const focused = document.activeElement;
+    if (inline() && focused && focused !== document.body && !panel.contains(focused)) return;
+    if (edit) editor.focus();
+    else panel.focus();
+  });
   const canSubmit = () => !!props.typed.trim() || props.picked.length > 0 || !!props.question.multiline;
   const last = () => props.page + 1 === props.count;
   const onKey = (event: KeyboardEvent) => {
@@ -221,7 +238,14 @@ function QuestionTray(props: {
     const inInput = event.target === editor;
     const empty = !props.typed;
     const modified = event.metaKey || event.ctrlKey || event.altKey;
-    if (/^[1-9]$/.test(event.key) && !modified && (!inInput || empty)) {
+    if (inline() && (event.isComposing || event.repeat || (inInput && event.key !== "Escape"))) return;
+    if (inline() && !modified && /^[a-z]$/i.test(event.key)) {
+      const ix = event.key.toUpperCase().charCodeAt(0) - 65;
+      if (ix < props.question.options.length) props.onPick(ix);
+      else if (optional() && ix === props.question.options.length) setCustom(props.page);
+      else return;
+      event.preventDefault();
+    } else if (/^[1-9]$/.test(event.key) && !modified && (!inInput || empty)) {
       if (Number(event.key) > props.question.options.length) return;
       event.preventDefault();
       props.onPick(Number(event.key) - 1);
@@ -232,7 +256,7 @@ function QuestionTray(props: {
   };
   const titleId = () => `question-${props.question.id}`;
   return (
-    <div class="t-question" role="group" aria-labelledby={titleId()} onKeyDown={onPanelKey}>
+    <div ref={panel} class="t-question" tabindex={-1} role="group" aria-labelledby={titleId()} onKeyDown={onPanelKey}>
       <div class="t-question-tray">
         <div class="t-question-head">
           <div id={titleId()} class="t-question-text">{props.question.question}</div>
@@ -262,7 +286,7 @@ function QuestionTray(props: {
                     data-picked={on() ? "true" : undefined}
                     onClick={() => props.onPick(ix())}
                   >
-                    <span class="t-option-key" aria-hidden="true">{on() ? "✓" : ix() + 1}</span>
+                    <span class="t-option-key" aria-hidden="true">{on() ? "✓" : keycap(ix())}</span>
                     <span class="t-option-label">{option}</span>
                   </button>
                 );
@@ -270,10 +294,17 @@ function QuestionTray(props: {
             </For>
           </div>
         </Show>
+        <Show when={optional() && !editing()}>
+          <button type="button" class="t-option zp-custom" onClick={() => setCustom(props.page)}>
+            <span class="t-option-key" aria-hidden="true">{keycap(props.question.options.length)}</span>
+            Something else
+          </button>
+        </Show>
       </div>
-      <div class="t-question-composer">
+      <div class="t-question-composer" hidden={!editing() && !props.question.multiSelect}>
         <textarea
           ref={editor}
+          hidden={!editing()}
           class="t-question-input"
           rows={props.question.multiline ? 4 : 2}
           placeholder="Type an answer…"
@@ -283,9 +314,9 @@ function QuestionTray(props: {
           onKeyDown={onKey}
         />
         <div class="t-question-foot">
-          <span>Type an answer or choose an option above</span>
+          <Show when={!inline()}><span>Type an answer or choose an option above</span></Show>
           <button type="button" class="t-primary" disabled={!canSubmit()} onClick={() => props.onSubmit()}>
-            {last() ? "Submit answer" : "Continue"}
+            {last() ? inline() ? "Send" : "Submit answer" : "Continue"}
           </button>
         </div>
       </div>

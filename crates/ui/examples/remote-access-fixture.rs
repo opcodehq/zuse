@@ -135,7 +135,7 @@ fn main() {
         composer::init(cx, settings.composer_send_behavior);
         terminal::panel::init(cx);
         app_menus::init(cx);
-        let state = cx.new(|_| {
+        let state = cx.new(|cx| {
             let mut s = state::AppState::new();
             s.connection = zuse_protocol::view::ConnectionStatus::Ready;
             s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
@@ -145,7 +145,7 @@ fn main() {
             s.spaces_synced = true;
             s.chats_synced = true;
             s.apply_cloud_account(json!({"user": null, "orgId": null}));
-            s.fixture_cloud_sidebar_catalog(client, &json!({}), &json!({}));
+            s.fixture_cloud_sidebar_catalog(client, &json!({}), &json!({}), cx);
             s
         });
         pair_alert::start(state.clone(), cx);

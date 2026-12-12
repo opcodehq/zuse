@@ -236,13 +236,16 @@ fn zuse_dark() -> ThemeVariant {
         name: "Zuse Dark",
         appearance: Appearance::Dark,
         treatment: SurfaceTreatment::Opaque,
-        background: "#151515",
-        shell: "#1e1e1e",
-        raised: "#222222",
-        card: "#181818",
-        text: "#e8e8e8",
-        muted: "#a3a3a3",
-        faint: "#6e6e6e",
+        // Neutral greys: a deep #101010 content pane beside a #161616 window
+        // and sidebar, #1c1c1c cards, #262626 pills and menus, soft #dfdfdf
+        // text with 70% and 50% tiers for metadata.
+        background: "#101010",
+        shell: "#161616",
+        raised: "#262626",
+        card: "#1c1c1c",
+        text: "#dfdfdf",
+        muted: "#b9b9b9",
+        faint: "#8b8b8b",
         accent: "#89ca21",
         danger: "#f87171",
         warning: "#facc15",
@@ -268,9 +271,9 @@ fn zuse_dark() -> ThemeVariant {
     zuse_code_roles(&mut palette);
     palette.colors.solid = c("#e8e8e8");
     palette.colors.on_solid = palette.colors.solid.best_on_color();
-    palette.colors.border = c("#272727");
-    palette.colors.border_strong = c("#323232");
-    palette.colors.input = c("#262626");
+    palette.colors.border = c("#282828");
+    palette.colors.border_strong = c("#333333");
+    palette.colors.input = c("#2e2e2e");
     palette.accent.primary = c("#89ca21");
     palette.accent.strong = c("#89ca21");
     palette.accent.on = c("#0c170f");
@@ -297,12 +300,12 @@ fn zuse_light() -> ThemeVariant {
         appearance: Appearance::Light,
         treatment: SurfaceTreatment::Opaque,
         background: "#ffffff",
-        shell: "#efefef",
-        raised: "#efefef",
+        shell: "#f9f9f9",
+        raised: "#f3f3f3",
         card: "#ffffff",
-        text: "#2a2a2a",
-        muted: "#737373",
-        faint: "#a3a3a3",
+        text: "#1b1b1b",
+        muted: "#606060",
+        faint: "#8e8e8e",
         accent: "#81bf1d",
         danger: "#dc2626",
         warning: "#a16207",
@@ -323,19 +326,19 @@ fn zuse_light() -> ThemeVariant {
             "MIT",
         ),
     });
-    // Neutrals: near-black #0f0f0f titles, #2a2a2a body copy, #737373
-    // metadata, #f0f0f0 selected rows and #e8e8e8 hairlines on a white
-    // content panel beside the grey #efefef sidebar.
+    // Neutrals: near-black #0f0f0f titles, #1b1b1b body copy, #606060
+    // metadata, #f0f0f0 selected rows and #ebebeb hairlines on a white
+    // content panel beside the near-white #f9f9f9 sidebar.
     zuse_code_roles(&mut palette);
     palette.colors.solid = c("#1a1a1a");
     palette.colors.on_solid = palette.colors.solid.best_on_color();
     palette.colors.text_strong = c("#0f0f0f");
-    palette.colors.text_muted = c("#737373");
+    palette.colors.text_muted = c("#606060");
     palette.colors.selected = c("#f0f0f0");
-    palette.colors.hover = c("#f4f4f4");
-    palette.colors.border = c("#e8e8e8");
+    palette.colors.hover = c("#f3f3f3");
+    palette.colors.border = c("#ebebeb");
     palette.colors.border_strong = c("#dcdcdc");
-    palette.colors.input = c("#e8e8e8");
+    palette.colors.input = c("#ededed");
     palette.colors.overlay = c("#ffffff");
     palette.colors.dialog = c("#ffffff");
     palette.accent.primary = c("#81bf1d");

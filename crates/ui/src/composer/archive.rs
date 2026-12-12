@@ -25,9 +25,13 @@ impl Composer {
         let id = chat.id;
         let params = serde_json::json!({"op":"setChatArchived","chatId":id,"archived":false,"targetDeviceId":chat.device_id});
         self.unarchiving = Some(id.clone());
+        let profile_epoch = self.profile_epoch;
         self.unarchive_task = Some(cx.spawn(async move |this, cx| {
             let result = engine.client().call(methods::MUTATE, params).await;
             let _ = this.update(cx, |this, cx| {
+                if this.profile_epoch != profile_epoch {
+                    return;
+                }
                 this.unarchiving = None;
                 match result {
                     Err(error) => {

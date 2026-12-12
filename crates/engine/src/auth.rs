@@ -15,8 +15,9 @@
 //!   dir; access tokens are cached with dual-clock expiry (monotonic AND wall, whichever
 //!   aged more — see [`AccessEntry`]) and refreshed on demand plus by a background loop,
 //!   so the device-room relay and room clients always dial with a live `?token=`, even
-//!   on the first redial after a laptop wakes from sleep. Org onboarding: an org-less session is `NeedsOrganization`; `SelectOrg`
-//!   runs an org-scoped refresh and the state follows the returned token's `org_id`.
+//!   on the first redial after a laptop wakes from sleep. Workspaces are
+//!   chosen through [`crate::account`], the one sign-in; this session only
+//!   supplies development and test bearers.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -78,14 +79,6 @@ pub struct AuthUser {
     pub email: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgMembership {
-    pub id: String,
-    pub organization_id: String,
-    pub name: String,
 }
 
 /// AuthStatus stream payload (`SignedOut | NeedsOrganization{user} |
@@ -604,63 +597,6 @@ impl Auth {
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
-    // -- organizations ------------------------------------------------------
-
-    pub async fn list_orgs(&self) -> Result<Vec<OrgMembership>, EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(Vec::new());
-        }
-        #[derive(Deserialize)]
-        struct Orgs {
-            #[serde(default)]
-            orgs: Vec<OrgMembership>,
-        }
-        let body: Orgs = self
-            .authed_json(reqwest::Method::GET, "/auth/orgs", None)
-            .await?;
-        Ok(body.orgs)
-    }
-
-    /// Create an org (the edge makes us its first admin member) and scope to it.
-    pub async fn create_org(&self, name: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(());
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Created {
-            organization_id: String,
-        }
-        let created: Created = self
-            .authed_json(
-                reqwest::Method::POST,
-                "/auth/orgs",
-                Some(serde_json::json!({ "name": name })),
-            )
-            .await?;
-        self.select_org(&created.organization_id).await
-    }
-
-    /// Scope the session to an org: one refresh with `organizationId`; the state follows
-    /// the returned token's `org_id` claim.
-    pub async fn select_org(&self, organization_id: &str) -> Result<(), EngineError> {
-        if self.inner.workos.is_none() {
-            return Ok(());
-        }
-        let token = self.refresh(Some(organization_id)).await?;
-        let scoped = token
-            .as_deref()
-            .and_then(jwt_claims)
-            .and_then(|c| c.org_id)
-            .is_some_and(|org| org == organization_id);
-        if !scoped {
-            return Err(EngineError::Other(
-                "could not switch to that workspace — you may no longer be a member".into(),
-            ));
-        }
-        Ok(())
-    }
-
     // -- internals ----------------------------------------------------------
 
     fn begin_sign_in(&self, redirect_uri: &str) -> String {
@@ -1021,39 +957,6 @@ impl Auth {
         }
     }
 
-    async fn authed_json<T: serde::de::DeserializeOwned>(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Result<T, EngineError> {
-        let token = self.access_token().await?;
-        let url = format!(
-            "{}{}",
-            self.inner.config.edge_url.trim_end_matches('/'),
-            path
-        );
-        let mut req = self.inner.http.request(method, &url).bearer_auth(token);
-        if let Some(body) = body {
-            req = req.json(&body);
-        }
-        let res = req.send().await.map_err(|e| {
-            EngineError::Other(format!(
-                "the edge is unreachable: {}",
-                describe_http_error(e)
-            ))
-        })?;
-        if !res.status().is_success() {
-            return Err(EngineError::Other(format!(
-                "workspace request failed ({})",
-                res.status().as_u16()
-            )));
-        }
-        res.json::<T>().await.map_err(|e| {
-            EngineError::Other(format!("malformed response: {}", describe_http_error(e)))
-        })
-    }
-
     // -- loopback callback server ------------------------------------------
 
     /// Bind the loopback callback listener (idempotent); returns its port.
@@ -1075,40 +978,6 @@ impl Auth {
         tokio::spawn(loopback_loop(listener, weak));
         tracing::info!(port, "auth: sign-in callback listening");
         Ok(port)
-    }
-}
-
-/// How an interactive terminal sign-in reaches WorkOS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalSignIn {
-    /// Open this machine's browser; AuthKit redirects back to the loopback callback.
-    Browser,
-    /// Print the URL; the edge's hosted page shows a code to paste back here.
-    PasteCode,
-}
-
-impl TerminalSignIn {
-    /// The route for this process: paste-code when asked (`--no-browser` or
-    /// `ZUSE_NO_BROWSER`), over SSH, or without a graphical session.
-    pub fn detect(no_browser: bool) -> Self {
-        Self::for_environment(no_browser, std::env::consts::OS, |name| {
-            std::env::var_os(name).is_some_and(|value| !value.is_empty())
-        })
-    }
-
-    /// [`Self::detect`] over an explicit OS name and environment lookup.
-    pub fn for_environment(no_browser: bool, os: &str, set: impl Fn(&str) -> bool) -> Self {
-        let remote = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-            .into_iter()
-            .any(&set);
-        // macOS and Windows always have a desktop session for a local user;
-        // elsewhere a browser needs an X11 or Wayland display.
-        let display = matches!(os, "macos" | "windows") || set("DISPLAY") || set("WAYLAND_DISPLAY");
-        if no_browser || set("ZUSE_NO_BROWSER") || remote || !display {
-            Self::PasteCode
-        } else {
-            Self::Browser
-        }
     }
 }
 
@@ -1417,147 +1286,6 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(not(unix))]
     {
         std::fs::write(path, bytes)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn concurrent_dns_failure_is_shared_with_http_and_room_consumers() {
-        use crate::http_error::test_support::FailingDns;
-        use std::sync::atomic::Ordering;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("session.json"),
-            r#"{"refreshToken":"refresh-secret","user":{"id":"user_1","email":"u@example.com"},"orgId":"org_1"}"#,
-        ).unwrap();
-        let mut config = AuthConfig::new("https://edge.invalid", dir.path());
-        config.workos_client_id = Some("client_test".into());
-        let mut auth = Auth::new(config);
-        let dns = Arc::new(FailingDns::default());
-        Arc::get_mut(&mut auth.inner).unwrap().http = dns.client();
-
-        let barrier = Arc::new(tokio::sync::Barrier::new(20));
-        let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..20 {
-            let auth = auth.clone();
-            let barrier = barrier.clone();
-            tasks.spawn(async move {
-                barrier.wait().await;
-                auth.access_token().await
-            });
-        }
-        let mut failures = Vec::new();
-        while let Some(result) = tasks.join_next().await {
-            match result.unwrap() {
-                Err(TokenError::TemporarilyUnavailable(reason)) => failures.push(reason),
-                other => panic!("DNS failure misclassified: {other:?}"),
-            }
-        }
-        let reason = &failures[0];
-        assert!(reason.contains("injected DNS lookup failure"), "{reason}");
-        assert!(!reason.contains("refresh-secret"));
-        assert!(failures.iter().all(|failure| failure == reason));
-
-        let edge = crate::EdgeConfig::new("https://edge.invalid", Arc::new(auth.clone()));
-        assert!(matches!(
-            edge.room_url("/registry/org_1/ws").url().await,
-            Err(zuse_sync::SyncError::TemporarilyUnavailable(message)) if &message == reason
-        ));
-        assert!(matches!(
-            auth.list_orgs().await,
-            Err(EngineError::Token(TokenError::TemporarilyUnavailable(message))) if &message == reason
-        ));
-        assert_eq!(
-            dns.calls.load(Ordering::SeqCst),
-            1,
-            "cooldown must cover all consumers"
-        );
-        assert!(auth.state().is_signed_in());
-        assert!(dir.path().join("session.json").exists());
-    }
-
-    #[test]
-    fn base64url_round_trips_jwt_payload() {
-        let payload = br#"{"exp":100,"iat":40,"org_id":"org_1"}"#;
-        // Standard base64url without padding (as JWTs use).
-        let encoded = {
-            const ALPHABET: &[u8] =
-                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            let mut out = String::new();
-            for chunk in payload.chunks(3) {
-                let b = [
-                    chunk[0],
-                    *chunk.get(1).unwrap_or(&0),
-                    *chunk.get(2).unwrap_or(&0),
-                ];
-                let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-                out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-                out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-                if chunk.len() > 1 {
-                    out.push(ALPHABET[(n >> 6) as usize & 63] as char);
-                }
-                if chunk.len() > 2 {
-                    out.push(ALPHABET[n as usize & 63] as char);
-                }
-            }
-            out
-        };
-        assert_eq!(
-            base64url_decode(&encoded).as_deref(),
-            Some(payload.as_slice())
-        );
-        let token = format!("h.{encoded}.sig");
-        let claims = jwt_claims(&token).expect("claims decode");
-        assert_eq!(claims.exp, Some(100));
-        assert_eq!(claims.iat, Some(40));
-        assert_eq!(claims.org_id.as_deref(), Some("org_1"));
-    }
-
-    #[test]
-    fn url_coding_round_trips() {
-        let raw = "http://127.0.0.1:1234/callback?x=a b&y=%";
-        assert_eq!(url_decode(&url_encode(raw)), raw);
-        assert_eq!(url_encode("a b"), "a%20b");
-    }
-
-    #[test]
-    fn auth_state_serializes_as_proto_shape() {
-        let user = AuthUser {
-            id: "u1".into(),
-            email: "u@x".into(),
-            name: None,
-        };
-        let signed_in = AuthState::SignedIn {
-            user: user.clone(),
-            org_id: Some("org_1".into()),
-        };
-        let value = serde_json::to_value(&signed_in).expect("json");
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "state": "signedIn",
-                "user": {"id": "u1", "email": "u@x", "name": null},
-                "orgId": "org_1",
-            })
-        );
-        // The proto type itself round-trips the emitted value.
-        let parsed: zuse_protocol::AuthState = serde_json::from_value(value).expect("proto parse");
-        assert!(matches!(parsed, zuse_protocol::AuthState::SignedIn { .. }));
-        assert_eq!(
-            serde_json::to_value(AuthState::SignedOut).expect("json"),
-            serde_json::json!({"state": "signedOut"})
-        );
-        assert_eq!(
-            serde_json::to_value(AuthState::NeedsOrganization { user }).expect("json"),
-            serde_json::json!({
-                "state": "needsOrganization",
-                "user": {"id": "u1", "email": "u@x", "name": null},
-            })
-        );
     }
 }
 

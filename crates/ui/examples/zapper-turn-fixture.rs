@@ -70,6 +70,7 @@ fn main() -> anyhow::Result<()> {
         name: "zappers stuff".into(),
         avatar: None,
         activity: false,
+        person: None,
     };
     let source = |text: &str| {
         json!({"id": "source", "kind": "messageSource",
@@ -127,7 +128,11 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_tokio::init(cx);
             gpui_base::init(cx);
-            let settings = settings::UiSettings::default();
+            let mut settings = settings::UiSettings::default();
+            settings.onboarding_completed = true;
+            settings
+                .experimental_zappers
+                .insert(format!("device:{device}"));
             settings::init(settings.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);
             typography::init(
@@ -161,6 +166,7 @@ fn main() -> anyhow::Result<()> {
             let state = cx.new(|_| {
                 let mut s = state::AppState::new();
                 s.fixture_attachment_engine(handle);
+                s.auth = Some(zuse_protocol::AuthState::SignedOut);
                 s.connection = zuse_protocol::view::ConnectionStatus::Ready;
                 s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Development);
                 s.local_device_id = Some(device.clone());

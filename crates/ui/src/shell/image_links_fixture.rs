@@ -113,13 +113,13 @@ impl Shell {
     /// Open the scripted cloud chat whose computer is asleep.
     pub fn fixture_open_sleeping_cloud_chat(&mut self, cx: &mut Context<Self>) {
         self.reduced_motion = true;
-        self.state.update(cx, |state, _| {
+        self.state.update(cx, |state, cx| {
             state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
             let project = json!({"projectId":"project","accountId":"owner",
                 "repositoryIdentity":"github.com/owner/repo","displayName":"repo"});
             state.apply_cloud_sidebar_catalog(
                 &json!({"accountId":"owner","organizationId":null,"ownerId":"owner","projects":[project]}),
-                &json!({"accountId":"owner","organizationId":null,"workspaces":[]}),
+                &json!({"accountId":"owner","organizationId":null,"workspaces":[]}), cx,
             );
         });
         let controller = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
@@ -139,10 +139,12 @@ impl Shell {
             cx,
         );
     }
+}
 
+impl ChatSurface {
     /// Click the reply's image link, as the transcript does.
     pub fn fixture_click_image_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.cloud_conversation.clone() else {
+        let Some(view) = self.chat.front.cloud().cloned() else {
             return;
         };
         let transcript = view.read(cx).transcript_for_test().clone();
@@ -161,12 +163,13 @@ impl Shell {
 
     /// The wake did not reach the computer.
     pub fn fixture_fail_wake(&mut self, cx: &mut Context<Self>) {
-        self.conversation_state(cx).update(cx, |state, cx| {
-            state.cloud_wake_failure = Some("Couldn't reach the computer.".into());
-            cx.notify();
-        });
+        if let Some(view) = self.chat.front.cloud().cloned() {
+            view.update(cx, |view, cx| view.fail_wake_for_fixture(cx));
+        }
     }
+}
 
+impl Shell {
     /// The computer wakes and its tools connect, serving `png`.
     pub fn fixture_wake_with_image(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
         let engine = crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(

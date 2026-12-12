@@ -30,66 +30,6 @@ pub(super) fn candidate() -> ManagedBaseCandidate {
         provenance_report_sha256: "f".repeat(64),
     }
 }
-#[test]
-fn command_receipt_matches_actual_candidate_runtime() {
-    let mut candidate = candidate();
-    let mut release = super::super::tests::release();
-    super::super::tests::enable_command_admission(&mut release);
-    candidate.manifest = release.manifest;
-    candidate.validate().unwrap();
-    candidate.runtime_sha256 = "0".repeat(64);
-    assert!(candidate.validate().is_err());
-}
-#[test]
-fn candidate_pins_require_staging_single_owner_and_exact_content() {
-    let c = candidate();
-    let p = c.pin("owner", 2000, true).unwrap();
-    p.deployment("staging", &["owner".into()], &["owner".into()], 1000)
-        .unwrap();
-    assert!(
-        p.deployment("production", &["owner".into()], &["owner".into()], 1000)
-            .is_err()
-    );
-    assert!(
-        p.deployment(
-            "staging",
-            &["owner".into(), "other".into()],
-            &["owner".into()],
-            1000
-        )
-        .is_err()
-    );
-    let mut changed = c.clone();
-    changed.harnesses[0].sha256 = "1".repeat(64);
-    assert!(p.matches(&changed, 1000).is_err());
-    changed = c.clone();
-    changed.manifest.plan_digest = "2".repeat(64);
-    assert!(p.matches(&changed, 1000).is_err());
-    assert!(p.matches(&c, 2000).is_err());
-    assert!(
-        serde_json::to_value(&c)
-            .unwrap()
-            .get("certificationReportSha256")
-            .is_none()
-    );
-}
-#[test]
-fn candidate_catalog_revision_reuses_clean_artifact_without_inventing_models() {
-    let c = candidate();
-    let mut claude = c.clone();
-    claude.harnesses.retain(|h| h.agent == AgentId::Claude);
-    claude.release_id = format!("{}-catalog-claude", c.manifest.build_id);
-    claude.validate().unwrap();
-    let p = claude.pin("owner", 2000, true).unwrap();
-    assert_eq!(claude.artifact_id, c.artifact_id);
-    assert_eq!(claude.manifest.build_id, c.manifest.build_id);
-    assert_eq!(claude.harness_release, c.harness_release);
-    assert_ne!(claude.release_id, c.release_id);
-    assert_eq!(claude.harnesses.len(), 1);
-    assert!(p.matches(&c, 1000).is_err());
-    claude.harnesses.clear();
-    assert!(claude.validate().is_err());
-}
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
 async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
@@ -139,6 +79,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             .unwrap();
     assert_eq!(state, ("preparing".into(), true));
     let connection = AgentConnection {
+        owner: None,
         connection_id: "selected".into(),
         agent: AgentId::Codex,
         method: ConnectionMethod::DeviceCode,
@@ -153,8 +94,9 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     let public = crate::store::Store::from_pool(pool.clone());
     assert!(
         public
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
@@ -162,16 +104,18 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     let store = public.with_staging_base_pin(Some(pin.clone()));
     assert!(
         store
-            .managed_launch_catalog_for("other", &[connection.clone()])
+            .provider_launch_catalogs_for("other", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
     );
     assert_eq!(
         store
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),
@@ -205,8 +149,9 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     assert!(enforced);
     assert_eq!(
         readonly
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),
@@ -248,7 +193,8 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
         !unpinned
             .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
-            .unwrap()["boxd"]
+            .map(|c| crate::routes::merged_launch_catalog(&c))
+            .unwrap()
             .providers
             .is_empty()
     );
@@ -279,14 +225,16 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             selected
                 .provider_launch_catalogs_for("owner", &[connection.clone()])
                 .await
-                .unwrap()["boxd"]
+                .map(|c| crate::routes::merged_launch_catalog(&c))
+                .unwrap()
                 .providers
                 .is_empty()
         );
         assert!(
             selected
-                .managed_launch_catalog_for("owner", &[connection.clone()])
+                .provider_launch_catalogs_for("owner", &[connection.clone()])
                 .await
+                .map(|c| crate::routes::merged_launch_catalog(&c))
                 .unwrap()
                 .providers
                 .is_empty()
@@ -386,16 +334,18 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
         .with_staging_base_pin(Some(revision_pin.clone()));
     assert!(
         revised
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
     );
     assert_eq!(
         revised
-            .managed_launch_catalog_for("owner", &[claude_connection])
+            .provider_launch_catalogs_for("owner", &[claude_connection])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),

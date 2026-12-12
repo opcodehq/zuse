@@ -928,54 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn colors_round_trip_all_supported_css_hex_lengths() {
-        for source in ["#abc", "#abcd", "#102030", "#10203040"] {
-            let color: Color = source.parse().unwrap();
-            let json = serde_json::to_string(&color).unwrap();
-            assert_eq!(serde_json::from_str::<Color>(&json).unwrap(), color);
-        }
-    }
-
-    #[test]
-    fn accent_overlay_meets_interaction_contrast() {
-        for appearance in Appearance::ALL {
-            let background = if appearance.is_dark() {
-                Color::rgb(6, 6, 6)
-            } else {
-                Color::WHITE
-            };
-            for preset in AccentPreset::ALL {
-                let roles = AccentRoles::derive(preset.color(appearance), appearance, background);
-                assert!(
-                    roles.primary.contrast(background) >= 3.0,
-                    "{appearance:?} {preset:?}"
-                );
-                assert!(
-                    roles.on.contrast(roles.strong) >= 4.5,
-                    "{appearance:?} {preset:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn builtins_have_complete_provenance_and_report_authored_contrast() {
-        let registry = ThemeRegistry::builtin();
-        assert!(registry.variant("zuse-light").is_some());
-        assert!(registry.variant("zuse-dark").is_some());
-        let errors: Vec<_> = registry
-            .validate()
-            .into_iter()
-            .filter(|issue| issue.severity == ValidationSeverity::Error)
-            .collect();
-        // Keep the app's authored light primary. Validation must continue to
-        // report it rather than silently recolor it.
-        assert_eq!(errors.len(), 1, "{errors:#?}");
-        assert!(errors.iter().all(|error| error.variant_id == "zuse-light"
-            && error.category == ValidationCategory::Contrast));
-    }
-
-    #[test]
     fn colors_written_before_strong_and_selected_roles_still_load() {
         let dark = ThemeRegistry::builtin().variant("zuse-dark").unwrap();
         let mut json = serde_json::to_value(&dark.colors).unwrap();

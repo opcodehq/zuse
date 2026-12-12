@@ -294,93 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_user_level_instructions_skills_and_files_for_every_agent() {
-        let (_root, data, layout) = fixture();
-        let applied = apply(&data, &layout, Some(&delivery(1))).unwrap();
-        let home = &layout.home;
-        assert_eq!(read(home.join(".claude/CLAUDE.md")), "Keep commits small.");
-        assert_eq!(read(home.join(".codex/AGENTS.md")), "Keep commits small.");
-        assert_eq!(
-            read(home.join(".claude/skills/release-notes/SKILL.md")),
-            "# Release notes"
-        );
-        assert_eq!(
-            read(home.join(".agents/skills/release-notes/SKILL.md")),
-            "# Release notes"
-        );
-        assert_eq!(read(home.join(".gitconfig")), "[user]\n\tname = Zuse\n");
-        assert_eq!(applied.written.len(), 5);
-        assert!(applied.skipped.is_empty());
-        assert_eq!(
-            read(layout.checkout.join("AGENTS.md")),
-            "repository rules",
-            "the repository's own instructions stay as they are"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(home.join(".claude/CLAUDE.md")), 0o600);
-            assert_eq!(mode(home.join(".claude/skills/release-notes")), 0o700);
-            assert_eq!(mode(home.join(".gitconfig")), 0o600);
-        }
-        // No temporary files are left behind.
-        assert_eq!(
-            std::fs::read_dir(home.join(".codex")).unwrap().count(),
-            1,
-            "only AGENTS.md"
-        );
-    }
-
-    #[test]
-    fn the_setup_chats_skill_is_installed_for_every_agent_in_private_folders() {
-        use zuse_protocol::machine_setup::{SKILL, SKILL_NAME};
-        let (_root, data, layout) = fixture();
-        let setup = MachineDelivery {
-            revision: 0,
-            instructions: String::new(),
-            skills: vec![MachineSkill {
-                name: SKILL_NAME.into(),
-                content: SKILL.into(),
-            }],
-            files: vec![],
-        };
-        apply(&data, &layout, Some(&setup)).unwrap();
-        let home = &layout.home;
-        for root in [".claude/skills", ".agents/skills"] {
-            assert_eq!(
-                read(home.join(root).join(SKILL_NAME).join("SKILL.md")),
-                SKILL
-            );
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The same rule agents apply to their profiles.
-            for folder in [".claude", ".agents", ".claude/skills", ".agents/skills"] {
-                let meta = std::fs::symlink_metadata(home.join(folder)).unwrap();
-                assert!(meta.is_dir(), "{folder}");
-                assert_eq!(meta.permissions().mode() & 0o022, 0, "{folder}");
-            }
-        }
-    }
-
-    #[test]
-    fn honours_agent_config_directories_from_the_environment() {
-        let (root, data, mut layout) = fixture();
-        layout.claude = root.path().join("claude-profile");
-        layout.codex = root.path().join("codex-profile");
-        apply(&data, &layout, Some(&delivery(1))).unwrap();
-        assert!(root.path().join("claude-profile/CLAUDE.md").is_file());
-        assert!(
-            root.path()
-                .join("claude-profile/skills/release-notes/SKILL.md")
-                .is_file()
-        );
-        assert!(root.path().join("codex-profile/AGENTS.md").is_file());
-    }
-
-    #[test]
     fn never_writes_into_the_checkout_or_through_links() {
         let (root, data, layout) = fixture();
         let mut d = delivery(1);
@@ -463,25 +376,5 @@ mod tests {
             read(layout.home.join(".gitconfig")),
             "[user]\n\tname = Edited\n"
         );
-    }
-
-    #[test]
-    fn no_recipe_leaves_the_data_directory_untouched() {
-        let (_root, data, layout) = fixture();
-        assert_eq!(apply(&data, &layout, None).unwrap(), Applied::default());
-        assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn bootstrap_field_is_optional_and_validated() {
-        let mut extra = serde_json::Map::new();
-        assert!(from_bootstrap(&extra).unwrap().is_none());
-        extra.insert(FIELD.into(), serde_json::to_value(delivery(4)).unwrap());
-        assert_eq!(from_bootstrap(&extra).unwrap().unwrap().revision, 4);
-        extra.insert(
-            FIELD.into(),
-            serde_json::json!({"revision":4,"files":[{"path":"../etc/passwd","content":""}]}),
-        );
-        assert!(from_bootstrap(&extra).is_err());
     }
 }

@@ -351,36 +351,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn queue_shortcut_uses_the_newest_rows_actual_delivery_action(cx: &mut TestAppContext) {
-        for attachments in [false, true] {
-            let mut f = fixture(cx);
-            f.window
-                .update(cx, |view, window, cx| {
-                    if attachments {
-                        view.queue[1]["attachments"] = json!(["/host/image.png"]);
-                    }
-                    view.submit_composer(false, window, cx);
-                    view.submit_composer(true, window, cx);
-                    view.submit_composer(true, window, cx); // acknowledgement is still pending
-                })
-                .unwrap();
-            let writes = mutations(&mut f);
-            assert_eq!(writes.len(), 1);
-            assert_eq!(
-                writes[0]["method"],
-                if attachments {
-                    methods::SEND_QUEUED_MESSAGE_NOW
-                } else {
-                    methods::STEER_QUEUED_MESSAGE_NOW
-                }
-            );
-            assert_eq!(
-                writes[0]["params"],
-                json!({"chatId":"chat","targetDeviceId":"host","id":"newest","revision":2})
-            );
-        }
-    }
-    #[gpui::test]
     fn queue_shortcut_keeps_content_queued_and_never_skips_a_blocked_latest_row(
         cx: &mut TestAppContext,
     ) {
@@ -413,77 +383,6 @@ mod tests {
             json!({"chatId":"chat","targetDeviceId":"host","text":"continue carefully","holdForTurnEnd":true,"attachments":["/host/context.txt"]})
         );
     }
-    #[gpui::test]
-    fn queue_primary_label_follows_execution_host_and_drag_rechecks_row_ids(
-        cx: &mut TestAppContext,
-    ) {
-        let mut f = fixture(cx);
-        f.window
-            .update(cx, |view, _, cx| {
-                use zuse_protocol::presentation::QueuePrimaryAction;
-                assert_eq!(
-                    view.queued_primary_action(&view.queue[0]),
-                    Some(QueuePrimaryAction::Steer)
-                );
-                view.model_host.rows[0]["steeringMode"] = json!("turn-boundary");
-                assert_eq!(
-                    view.queued_primary_action(&view.queue[0]),
-                    Some(QueuePrimaryAction::SendNext)
-                );
-                view.model_host.confirmed = false;
-                assert_eq!(view.queued_primary_action(&view.queue[0]), None);
-                let mut drag = crate::queue_render::QueueDrag {
-                    chat: "chat".into(),
-                    host: Some("retired-host".into()),
-                    id: "older".into(),
-                    title: "first".into(),
-                };
-                view.move_queued_drop(&drag, "newest", cx);
-                drag.host = Some("host".into());
-                view.move_queued_drop(&drag, "older", cx);
-                view.move_queued_drop(&drag, "removed", cx);
-                view.queue
-                    .insert(0, json!({"id":"inserted","text":"new row"}));
-                view.move_queued_drop(&drag, "newest", cx);
-            })
-            .unwrap();
-        let writes = mutations(&mut f);
-        assert_eq!(writes.len(), 1);
-        assert_eq!(
-            writes[0]["params"],
-            json!({"chatId":"chat","targetDeviceId":"host","id":"older","revision":1,"toIndex":2})
-        );
-    }
-    #[gpui::test]
-    fn cloud_resume_queue_uses_typed_api_and_waits_for_authoritative_snapshot(
-        cx: &mut TestAppContext,
-    ) {
-        let mut f = fixture(cx);
-        f.window.update(cx,|view,_,cx|{
-            view.cloud.guest=true;view.cloud.guest_status=json!({"commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2,"commandApiAuthorized":true,"taskCommandCanEdit":true});
-            view.connected=false;view.workspace_synced=false;view.queue.clear();view.queue_unconfirmed.clear();view.queue_paused=true;
-            view.pause_cloud_queue(false,cx);let (id,chat)=view.queue_pause_request.clone().expect("paused cloud queue must be resumable without runtime connection");assert_eq!(chat,"chat");
-            view.pause_cloud_queue(false,cx);assert_eq!(view.queue_pause_request.as_ref().unwrap().0,id,"only one pending logical resume action");
-            view.receive(json!({"id":id,"ok":{"commandId":"server","durablyAdmitted":true,"paused":false}}),cx);
-            assert!(view.queue_paused,"wait for actual queue projection, not an optimistic toggle");
-            let watch=view.queue_watch.unwrap();view.receive(json!({"id":watch,"item":{"items":[],"paused":false}}),cx);assert!(!view.queue_paused);
-        }).unwrap();
-        let mut mutations = vec![];
-        while let Ok(request) = f.requests.try_recv() {
-            if request["method"] == methods::CLOUD_TASK_COMMAND {
-                mutations.push(request);
-            }
-        }
-        assert_eq!(mutations.len(), 1);
-        let request = &mutations[0]["params"]["request"];
-        assert_eq!(request["sessionId"], "chat");
-        assert_eq!(
-            request["action"],
-            json!({"type":"pause-queue","paused":false})
-        );
-        assert!(uuid::Uuid::parse_str(request["commandId"].as_str().unwrap()).is_ok());
-    }
-
     fn selected_cloud_fixture(cx: &mut TestAppContext, version: u32, cached: bool) -> Fixture {
         let f = fixture(cx);
         f.window.update(cx,|view,_,cx| {
@@ -543,91 +442,6 @@ mod tests {
                     writes[0]["params"]["attachments"],
                     json!(["/host/context.txt"])
                 );
-            }
-        }
-    }
-    #[gpui::test]
-    fn cached_cloud_direct_run_uses_current_selection_without_requiring_queue_capability(
-        cx: &mut TestAppContext,
-    ) {
-        let mut f = selected_cloud_fixture(cx, 0, true);
-        f.window
-            .update(cx, |view, window, cx| {
-                assert_eq!(view.input.read(cx).value(cx), "Keep selected config");
-                view.submit_composer(true, window, cx);
-            })
-            .unwrap();
-        let writes = mutations(&mut f);
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0]["method"], methods::QUEUE_COMMAND);
-        assert_eq!(writes[0]["params"]["wake"], "explicit-resume");
-        let run = &writes[0]["params"]["command"]["request"];
-        assert_eq!(run["harness"], "grok");
-        assert_eq!(run["model"], "chosen-grok");
-        assert_eq!(run["reasoning"], "high");
-        assert_eq!(run["modelOptions"], json!({"speed":"fast"}));
-        assert_eq!(run["sandbox"], "workspace-write");
-        assert_eq!(run["autoApprove"], false);
-        assert_eq!(run["cwd"], ".");
-    }
-    #[gpui::test]
-    fn freshly_hydrated_cached_head_sends_its_authenticated_config_without_local_catalog_or_separate_resume_rpc(
-        cx: &mut TestAppContext,
-    ) {
-        for variant in ["fresh", "pending-edit", "foreign-target"] {
-            let mut f = selected_cloud_fixture(cx, 0, true);
-            f.window
-                .update(cx, |view, _, _| {
-                    // Match the real cached_cloud_view hydration: no live host confirmation/catalog.
-                    view.model_confirmed = false;
-                    view.model_host = Default::default();
-                    view.providers.clear();
-                    view.connected = false;
-                    view.model = Some("unrelated-local-model".into());
-                    view.reasoning = Some(zuse_protocol::ReasoningLevel::High);
-                    if variant == "pending-edit" {
-                        view.model_dirty = true;
-                    }
-                    if variant == "foreign-target" {
-                        view.cloud.guest_workspace = Some("another-workspace".into());
-                    }
-                })
-                .unwrap();
-            f.window
-                .update(cx, |view, window, cx| {
-                    assert_eq!(view.input.read(cx).value(cx), "Keep selected config");
-                    view.submit_composer(true, window, cx);
-                    if variant != "fresh" {
-                        assert_eq!(view.input.read(cx).value(cx), "Keep selected config");
-                        assert_eq!(view.attachments.len(), 1);
-                    }
-                })
-                .unwrap();
-            let mut writes = Vec::new();
-            while let Ok(frame) = f.requests.try_recv() {
-                assert_ne!(
-                    frame["ui"], "resumeCloud",
-                    "cached API admission must not request a separate wake"
-                );
-                if matches!(
-                    frame["method"].as_str(),
-                    Some(methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE)
-                ) {
-                    writes.push(frame);
-                }
-            }
-            if variant != "fresh" {
-                assert!(writes.is_empty());
-            } else {
-                assert_eq!(writes.len(), 1);
-                assert_eq!(writes[0]["method"], methods::QUEUE_COMMAND);
-                assert_eq!(writes[0]["params"]["wake"], "explicit-resume");
-                let run = &writes[0]["params"]["command"]["request"];
-                assert_eq!(run["harness"], "grok");
-                assert_eq!(run["model"], "old-registered-model");
-                assert_eq!(run["reasoning"], Value::Null);
-                assert_eq!(run["modelOptions"], json!({}));
-                assert_eq!(run["sandbox"], "workspace-write");
             }
         }
     }

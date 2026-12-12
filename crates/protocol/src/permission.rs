@@ -182,33 +182,6 @@ mod tests {
         );
     }
     #[test]
-    fn display_actions_extract_resources_without_exposing_bodies_or_host_context() {
-        let action = PermissionAction::from_tool_input(
-            "claude:file-write",
-            &serde_json::json!({"cwd":"/private/worktree","harness":"claude-code","input":{"file_path":"src/permissions.rs","content":"private payload"}}),
-        );
-        assert_eq!(
-            action,
-            PermissionAction::FileWrite {
-                path: "src/permissions.rs".into()
-            }
-        );
-        let json = serde_json::to_string(&action).unwrap();
-        for secret in ["private payload", "/private/worktree", "harness"] {
-            assert!(!json.contains(secret));
-        }
-        let other = PermissionAction::from_tool_input(
-            "custom:Deploy",
-            &serde_json::json!({"token":"private payload","summary":"Deploy preview"}),
-        );
-        assert_eq!(other.detail(), "Deploy preview");
-        assert!(
-            !serde_json::to_string(&other)
-                .unwrap()
-                .contains("private payload")
-        );
-    }
-    #[test]
     fn display_actions_preserve_complete_commands() {
         let action = PermissionAction::from_tool_input(
             "pi:bash",

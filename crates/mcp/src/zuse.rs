@@ -16,6 +16,8 @@ use tokio::sync::Mutex;
 use zuse_doc::{
     SessionCommandPayload, SessionMessageEntry, TranscriptFrame, apply_transcript_frame,
 };
+use zuse_protocol::chat_queue::{QueueMessageParams, Queued};
+use zuse_protocol::session_commands::{QueueCommandParams, QueuedCommand};
 use zuse_protocol::{
     Chat, Device, HarnessId, Model, ReasoningLevel, Session, SessionStatus, Space, SteeringMode,
 };
@@ -107,6 +109,7 @@ pub enum TurnOutcome {
 }
 
 pub struct Zuse {
+    external_token: Option<String>,
     control_token: Option<String>,
     coordinator: bool,
     worker: bool,
@@ -130,6 +133,7 @@ impl Zuse {
     /// mcp` starts (and answers `initialize`) even before the engine is up.
     pub fn new(url: String, origin: Origin) -> Self {
         Self {
+            external_token: std::env::var("ZUSE_EXTERNAL_MCP_TOKEN").ok(),
             control_token: std::env::var("ZUSE_CONTROL_TOKEN").ok(),
             coordinator: env_set(&["ZUSE_ZAPPER_ID", legacy::COORDINATOR_ENV]),
             worker: env_set(&["ZUSE_ZAPPER_WORKER_ID", legacy::WORKER_ENV]),
@@ -142,6 +146,7 @@ impl Zuse {
     /// Wrap an already-connected client (tests, in-process embedding).
     pub fn with_client(client: RpcClient, origin: Origin) -> Self {
         Self {
+            external_token: None,
             control_token: None,
             coordinator: false,
             worker: false,
@@ -153,6 +158,25 @@ impl Zuse {
 
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    pub fn with_external_context(mut self, token: Option<String>) -> Self {
+        self.external_token = token;
+        self
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.external_token.is_some()
+    }
+
+    fn operation(&self, method: &str, params: Value) -> (String, Value) {
+        match &self.external_token {
+            Some(token) => (
+                "ExternalMcpOperation".into(),
+                json!({"token":token,"method":method,"params":params}),
+            ),
+            None => (method.into(), params),
+        }
     }
 
     pub fn with_control_context(mut self, token: Option<String>, coordinator: bool) -> Self {
@@ -229,7 +253,20 @@ impl Zuse {
 
     /// Unary call with one reconnect on a closed socket (the engine
     /// restarted underneath a long-lived agent session).
+    /// A call whose params and reply have protocol types.
+    async fn call_typed<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> anyhow::Result<R> {
+        let params = serde_json::to_value(params).with_context(|| format!("{method}: params"))?;
+        let reply = self.call_once(method, params).await?;
+        serde_json::from_value(reply).with_context(|| format!("{method}: unexpected reply"))
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
         let client = self.client().await?;
         match client.call(method, params.clone()).await {
             Err(RpcError::Closed) => {
@@ -245,16 +282,21 @@ impl Zuse {
     }
 
     /// Mutating external tools cannot be retried after an uncertain transport failure.
+    /// A closed socket is dropped so the next call reconnects; this one is not replayed.
     pub async fn call_once(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        self.client()
-            .await?
-            .call_scoped(method, params)
-            .await
-            .map_err(|e| anyhow!("{method}: {e}"))
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
+        let reply = self.client().await?.call_scoped(method, params).await;
+        if matches!(reply, Err(RpcError::Closed)) {
+            self.forget_client().await;
+        }
+        reply.map_err(|e| anyhow!("{method}: {e}"))
     }
 
     /// Open a watch stream (reconnecting once if the socket is gone).
     pub async fn subscribe(&self, method: &str, params: Value) -> anyhow::Result<RpcSubscription> {
+        let (method, params) = self.operation(method, params);
+        let method = method.as_str();
         let client = self.client().await?;
         match client.subscribe_scoped(method, params.clone()).await {
             Err(RpcError::Closed) => {
@@ -414,7 +456,7 @@ impl Zuse {
     // ---- writes ------------------------------------------------------------
 
     pub async fn mutate(&self, params: Value) -> anyhow::Result<Value> {
-        self.call(methods::MUTATE, params).await
+        self.call_once(methods::MUTATE, params).await
     }
 
     /// Durable command into the chat doc; the host device drains it.
@@ -423,34 +465,28 @@ impl Zuse {
         chat_id: &str,
         payload: &SessionCommandPayload,
     ) -> anyhow::Result<String> {
-        let command = serde_json::to_value(payload).context("serialize command")?;
-        let reply = self
-            .call(
-                methods::QUEUE_COMMAND,
-                json!({ "chatId": chat_id, "command": command, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("commandId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueCommandParams {
+            chat_id: chat_id.to_owned(),
+            command: payload.clone(),
+            transfers: Vec::new(),
+            automated: true,
+        };
+        let reply: QueuedCommand = self.call_typed(methods::QUEUE_COMMAND, &params).await?;
+        Ok(reply.command_id)
     }
 
     /// Queue-row send for a busy chat whose harness cannot steer mid-turn:
     /// the host promotes it when the live turn ends.
     pub async fn queue_message(&self, chat_id: &str, text: &str) -> anyhow::Result<String> {
-        let reply = self
-            .call(
-                methods::QUEUE_MESSAGE,
-                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true, "automated": true }),
-            )
-            .await?;
-        Ok(reply
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned())
+        let params = QueueMessageParams {
+            chat_id: chat_id.to_owned(),
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            hold_for_turn_end: true,
+            automated: true,
+        };
+        let reply: Queued = self.call_typed(methods::QUEUE_MESSAGE, &params).await?;
+        Ok(reply.id)
     }
 
     // ---- resolution --------------------------------------------------------
@@ -740,155 +776,47 @@ pub fn short(id: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
+mod delivery_tests {
     use super::*;
-    use chrono::Utc;
+    use futures::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
-    async fn one_shot_reads_release_quiet_watches() {
-        use futures::StreamExt;
-        struct Service(tokio::sync::watch::Sender<()>);
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Service {
-            async fn handle(&self, method: &str, _: Value) -> Result<zuse_rpc::RpcReply, RpcError> {
-                let first = if method == methods::WATCH_DOC_MESSAGES {
-                    json!({"reset":[]})
-                } else {
-                    json!([])
-                };
-                let rx = self.0.subscribe();
-                Ok(zuse_rpc::RpcReply::Stream(
-                    futures::stream::unfold((Some(first), rx), |(first, mut rx)| async move {
-                        if let Some(item) = first {
-                            return Some((item, (None, rx)));
+    async fn lost_queue_reply_does_not_reconnect_and_replay_an_accepted_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                    while let Some(Ok(frame)) = ws.next().await {
+                        let frame: zuse_rpc::ClientFrame =
+                            serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                        // Connecting asks for the engine's profile binding first.
+                        if frame.method.as_deref() == Some(methods::ENGINE_INFO) {
+                            let reply = json!({"id":frame.id,"ok":{"capabilities":[]}});
+                            ws.send(reply.to_string().into()).await.unwrap();
+                            continue;
                         }
-                        rx.changed().await.ok()?;
-                        Some((json!([]), (None, rx)))
-                    })
-                    .boxed(),
-                ))
+                        assert_eq!(frame.method.as_deref(), Some(methods::QUEUE_MESSAGE));
+                        count.fetch_add(1, Ordering::SeqCst);
+                        // The row committed, but the reply never reaches the sender.
+                        drop(ws);
+                        break;
+                    }
+                });
             }
-        }
-        let (watched, _) = tokio::sync::watch::channel(());
-        let rpc = zuse_rpc::memory_client(Arc::new(Service(watched.clone())));
-        let client = Zuse::with_client(rpc, Origin::default());
-        for _ in 0..16 {
-            assert!(client.transcript("quiet").await.unwrap().is_empty());
-            client
-                .snapshot(methods::WATCH_CHATS, json!({}))
-                .await
-                .unwrap();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while watched.receiver_count() != 0 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("one-shot watch cancelled without another event");
-        }
-        // Keep the RPC connection alive throughout: disconnect must not be the cleanup.
-        client
-            .snapshot(methods::WATCH_DEVICES, json!({}))
-            .await
-            .unwrap();
-    }
-
-    fn chat(id: &str, title: Option<&str>) -> Chat {
-        Chat {
-            id: id.into(),
-            device_id: "dev".into(),
-            title: title.map(str::to_owned),
-            archived: false,
-            cwd: None,
-            branch: None,
-            checkout_id: None,
-            source_context: None,
-            config: None,
-            last_message_preview: None,
-            last_message_at: None,
-            created_at: Utc::now(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            parent_chat_id: None,
-            thread_id: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-        }
-    }
-
-    #[test]
-    fn chat_resolution_prefers_id_then_prefix_then_title() {
-        let chats = vec![
-            chat("aaaa1111-1", Some("Fix login")),
-            chat("aaaa2222-2", Some("Fix Login")),
-            chat("bbbb3333-3", Some("Docs")),
-        ];
-        assert_eq!(
-            resolve_chat_in(&chats, "bbbb3333-3").unwrap().id,
-            "bbbb3333-3"
-        );
-        assert_eq!(resolve_chat_in(&chats, "bbbb").unwrap().id, "bbbb3333-3");
-        assert_eq!(resolve_chat_in(&chats, "docs").unwrap().id, "bbbb3333-3");
-        let err = resolve_chat_in(&chats, "aaaa").unwrap_err().to_string();
-        assert!(err.contains("2 chats start with"), "{err}");
-        let err = resolve_chat_in(&chats, "fix login")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("2 chats are titled"), "{err}");
-        assert!(resolve_chat_in(&chats, "zzz").is_err());
-    }
-
-    fn space(id: &str, path: &str, name: Option<&str>) -> Space {
-        Space {
-            id: id.into(),
-            device_id: "dev".into(),
-            path: path.into(),
-            name: name.map(str::to_owned),
-            git_detected: true,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            remote_repository: None,
-            created_at: Utc::now(),
-        }
-    }
-
-    #[test]
-    fn repeated_exact_paths_and_names_do_not_select_the_first_project() {
-        let mut remote = space("s2", "/repo/zuse", Some("remote"));
-        remote.device_id = "other-device".into();
-        let spaces = [space("s1", "/repo/zuse", None), remote];
-        let err = resolve_space_in(&spaces, "/repo/zuse/")
-            .unwrap_err()
-            .to_string();
-        for candidate in ["s1", "s2", "dev", "other-device"] {
-            assert!(err.contains(candidate), "{err}");
-        }
-        // A unique path suffix must not override ambiguous display names.
-        let spaces = [
-            space("s1", "/repo/zuse", None),
-            space("s2", "/repo/other", Some("zuse")),
-        ];
-        assert!(resolve_space_in(&spaces, "zuse").is_err());
-    }
-
-    #[test]
-    fn space_resolution_accepts_id_path_name_or_suffix() {
-        let spaces = vec![
-            space("s1", "/home/u/GitHub/zuse", None),
-            space("s2", "/home/u/GitHub/zuse-ios", Some("iOS")),
-        ];
-        assert_eq!(resolve_space_in(&spaces, "s2").unwrap().id, "s2");
-        assert_eq!(
-            resolve_space_in(&spaces, "/home/u/GitHub/zuse").unwrap().id,
-            "s1"
-        );
-        assert_eq!(resolve_space_in(&spaces, "ios").unwrap().id, "s2");
-        assert_eq!(resolve_space_in(&spaces, "zuse-ios").unwrap().id, "s2");
-        // "zuse" is the exact display name of s1 even though it is also a
-        // substring of s2's path.
-        assert_eq!(resolve_space_in(&spaces, "zuse").unwrap().id, "s1");
-        assert!(resolve_space_in(&spaces, "GitHub").is_err());
+        });
+        let zuse = Zuse::new(url, Origin::default());
+        assert!(zuse.queue_message("chat", "one message").await.is_err());
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        // A different message afterwards reconnects instead of failing on the dead socket.
+        assert!(zuse.queue_message("chat", "next message").await.is_err());
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        server.abort();
     }
 }

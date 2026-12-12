@@ -190,7 +190,16 @@ impl Controller {
     async fn select_organization(&self, params: &Value) -> Result<RpcReply, RpcError> {
         let organization = match params.get("organizationId") {
             None | Some(Value::Null) => None,
-            Some(Value::String(id)) if self.organizations.contains(id) => Some(id.clone()),
+            Some(Value::String(id)) if id == "personal" => None,
+            Some(Value::String(id))
+                if !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') =>
+            {
+                Some(id.clone())
+            }
             _ => {
                 return Err(RpcError::BadParams(
                     "Choose an available organization.".into(),
@@ -206,12 +215,37 @@ impl Controller {
             .credential()
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if let Some(org) = &organization {
+            if !self.organizations.contains(org) {
+                let list = self
+                    .api
+                    .request_scoped(
+                        &credential.access_token,
+                        &["v1", "workspaces"],
+                        None,
+                        None,
+                        &[],
+                    )
+                    .await
+                    .map_err(cloud::rpc_error)?;
+                if !list["workspaces"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == *org))
+                {
+                    return Err(RpcError::Capability("workspace_access_denied".into()));
+                }
+            }
+        }
         // The existing API's membership and scope-admission gates remain the
         // authority. A failed check leaves the prior selection intact.
         self.api
             .request_scoped(
                 &credential.access_token,
-                &["v1", "cloud", "context"],
+                if organization.is_some() {
+                    &["v1", "workspace", "team"]
+                } else {
+                    &["v1", "cloud", "context"]
+                },
                 None,
                 organization.as_deref(),
                 &[],
@@ -266,7 +300,13 @@ impl RpcService for Controller {
         let reply = match method {
             methods::LOCAL_DEVICE | methods::ENGINE_INFO => RpcReply::value(&json!({"deviceId":self.controller_id,"workspaceScope":"local","capabilities":["cloud-controller-v1"]}))?,
             methods::AUTH_STATUS => RpcReply::value(&self.auth.state())?,
-            methods::CLOUD_ACCOUNT_STATUS => RpcReply::Stream(self.auth.status_stream()),
+            methods::CLOUD_ACCOUNT_STATUS => {
+                let origin = self.api.origin.as_str().to_owned();
+                RpcReply::Stream(self.auth.status_stream().map(move |mut value| {
+                    value["apiOrigin"] = json!(origin);
+                    value
+                }).boxed())
+            },
             methods::CLOUD_ACCOUNT_SIGN_IN => {
                 if before.0.is_some() { return Err(RpcError::BadParams("Sign out before signing in with another account.".into())); }
                 if let (Some(code), Some(state)) = (params["code"].as_str(), params["state"].as_str()) {
@@ -288,7 +328,7 @@ impl RpcService for Controller {
             methods::GET_TITLE_SETTINGS | methods::GET_WORKTREE_SETTINGS => RpcReply::value(&json!({"enabled":false}))?,
             methods::BROWSER_ACCESS_STATUS | methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running":false,"available":false}))?,
             methods::PLUGINS => RpcReply::value(&json!({"plugins":[],"available":false}))?,
-            _ if allowed(method) => {
+            _ if methods::spec(method).hosted => {
                 if before.0.is_none() { return Err(RpcError::Failed("Sign in to your Zuse account first.".into())); }
                 if params.get("targetDeviceId").is_some_and(|v| !v.is_null()) { return Err(RpcError::BadParams("Choose a cloud conversation on this controller.".into())); }
                 scoped = true;
@@ -313,62 +353,6 @@ impl RpcService for Controller {
         Ok(self.bounded(reply, permit, scoped.then_some(before)))
     }
 }
-fn allowed(method: &str) -> bool {
-    matches!(
-        method,
-        methods::CLOUD_CONTEXT
-            | methods::CLOUD_WORKSPACES
-            | methods::CLOUD_WORKSPACE
-            | methods::CLOUD_HISTORY
-            | methods::CLOUD_EVENTS
-            | methods::CLOUD_ENVIRONMENT
-            | methods::CLOUD_RPC
-            | methods::CLOUD_PAUSE
-            | methods::CLOUD_CREATE
-            | methods::CLOUD_DELETE
-            | methods::CLOUD_UNARCHIVE
-            | methods::CLOUD_ARCHIVE
-            | methods::CLOUD_TASK_COMMAND
-            | methods::CLOUD_TASK_ASSET
-            | methods::CLOUD_COMPUTER_RECREATION
-            | methods::CLOUD_RUNTIME_UPDATE_STATUS
-            | methods::CLOUD_ALLOCATION_RETRY
-            | methods::CLOUD_RUNTIME_REPAIR
-            | methods::CLOUD_PROJECTS
-            | methods::CLOUD_PROJECT_CONNECT
-            | methods::CLOUD_PROJECT_REMOVE
-            | methods::CLOUD_PROJECT_ENVIRONMENT
-            | methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
-            | methods::CLOUD_MACHINE
-            | methods::CLOUD_MACHINE_SAVE
-            | methods::CLOUD_MACHINE_REBUILD
-            | methods::CLOUD_MACHINE_SETUP_PROPOSAL
-            | methods::CLOUD_MACHINE_SETUP_APPLY
-            | methods::CLOUD_MACHINE_SETUP_DISCARD
-            | methods::CLOUD_PROJECT_SECRETS
-            | methods::CLOUD_PROJECT_SECRET_SAVE
-            | methods::CLOUD_PROJECT_SECRET_REVOKE
-            | methods::CLOUD_GITHUB
-            | methods::CLOUD_GITHUB_INSTALL
-            | methods::CLOUD_CAPABILITIES
-            | methods::CLOUD_AGENT_CONNECTIONS
-            | methods::CLOUD_AGENT_CONFIGURE
-            | methods::CLOUD_AGENT_LOGIN
-            | methods::CLOUD_AGENT_LOGIN_STATUS
-            | methods::CLOUD_AGENT_LOGIN_CANCEL
-            | methods::CLOUD_AGENT_DISCONNECT
-            | methods::CLOUD_BILLING_SUMMARY
-            | methods::CLOUD_BILLING_USAGE
-            | methods::CLOUD_AGENT_USAGE
-            | methods::CLOUD_BILLING_CAP
-            | methods::CLOUD_PREPAID_BALANCE
-            | methods::CLOUD_PREPAID_CHECKOUT
-            | methods::CLOUD_BILLING_ENTITLEMENTS
-            | methods::CLOUD_BILLING_CHECKOUT
-            | methods::CLOUD_BILLING_PORTAL
-    )
-}
-
 #[cfg(test)]
 #[path = "hosted_tests.rs"]
 mod hosted_tests;

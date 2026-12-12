@@ -177,7 +177,7 @@ impl Shell {
         action: PlayerAction,
         cx: &mut Context<Self>,
     ) {
-        if let Some(player) = self.computers.get_mut(key) {
+        if let Some(player) = self.desktop_players.get_mut(key) {
             match action {
                 PlayerAction::Minimize => {
                     player.minimized = true;
@@ -247,11 +247,11 @@ impl Shell {
         viewport: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !matches!(self.route, Route::Chat) || self.active_chat.is_empty() {
+        if !matches!(self.route, Route::Chat) || self.chat(cx).active_chat.is_empty() {
             return None;
         }
         let key = self.panel_key(cx);
-        let player = self.computers.get(&key)?;
+        let player = self.desktop_players.get(&key)?;
         let theme = Theme::of(cx).clone();
         if !player.visible {
             let reopen = key.clone();
@@ -294,7 +294,7 @@ impl Shell {
             );
         }
         let composer_top = self
-            .composer
+            .conversation_composer(cx)
             .read(cx)
             .surface_bounds()
             .get()
@@ -391,7 +391,7 @@ impl Shell {
                     "down" => (0., 16.),
                     _ => return,
                 };
-                if let Some(player) = this.computers.get_mut(&keyboard_key) {
+                if let Some(player) = this.desktop_players.get_mut(&keyboard_key) {
                     player.position = Some(gpui::point(px(rect.x + delta.0), px(rect.y + delta.1)));
                 }
                 cx.notify();
@@ -549,7 +549,7 @@ impl Shell {
         };
         let dx = f32::from(event.event.position.x - drag.pointer.x);
         let dy = f32::from(event.event.position.y - drag.pointer.y);
-        if let Some(player) = self.computers.get_mut(&drag.key) {
+        if let Some(player) = self.desktop_players.get_mut(&drag.key) {
             if drag.resize {
                 let delta = if dx.abs() > dy.abs() * 1.6 {
                     dx
@@ -573,8 +573,8 @@ impl Shell {
         let key = self.panel_key(cx);
         let next = presence(
             &activity,
-            self.computers.contains_key(&key),
-            self.state
+            self.desktop_players.contains_key(&key),
+            self.conversation_state(cx)
                 .read(cx)
                 .selected_chat_row()
                 .and_then(|chat| self.computer_dismissed.get(&chat.id))
@@ -582,7 +582,7 @@ impl Shell {
         );
         match next {
             Presence::None => {
-                if let Some(player) = self.computers.remove(&key) {
+                if let Some(player) = self.desktop_players.remove(&key) {
                     player
                         .pane
                         .update(cx, |pane, cx| pane.set_active(false, cx));
@@ -592,14 +592,15 @@ impl Shell {
             }
             Presence::Keep => {
                 // The end of the turn it was closed in may have gone unseen.
-                if let Some(player) = self.computers.get_mut(&key)
+                if let Some(player) = self.desktop_players.get_mut(&key)
                     && player.pane.read(cx).turn().1 != activity.turn
                 {
                     player.visible = true;
                 }
             }
             Presence::Open | Presence::Closed => {
-                let state = self.state.read(cx);
+                let source = self.conversation_state(cx);
+                let state = source.read(cx);
                 let (Some(engine), Some(chat)) =
                     (state.engine().cloned(), state.selected_chat_row())
                 else {
@@ -607,7 +608,7 @@ impl Shell {
                 };
                 let (chat, host) = (chat.id.clone(), chat.device_id.clone());
                 let pane = cx.new(|_| crate::computer::ComputerPane::new(engine, chat, host));
-                self.computers.insert(
+                self.desktop_players.insert(
                     key.clone(),
                     Player {
                         // The header shows the pane's title and status.
@@ -622,7 +623,7 @@ impl Shell {
                 );
             }
         }
-        if let Some(player) = self.computers.get(&key) {
+        if let Some(player) = self.desktop_players.get(&key) {
             player
                 .pane
                 .update(cx, |pane, cx| pane.set_state(activity, cx));
@@ -630,30 +631,20 @@ impl Shell {
         cx.notify();
     }
 
-    /// Workspaces of computers that are not on screen do not render, so they
-    /// cannot stop their own previews. The one on screen manages its own.
+    /// Stop capture for every panel outside the conversation on screen.
     pub(super) fn stop_hidden_computer_players(&self, cx: &mut Context<Self>) {
-        if self.active_remote_workspace.is_some() {
-            self.stop_computer_players(cx);
-        }
-        for (index, workspace) in self.remote_workspaces.iter().enumerate() {
-            if self.active_remote_workspace != Some(index) {
-                workspace
-                    .shell
-                    .update(cx, |shell, cx| shell.stop_computer_players(cx));
+        let key = self.panel_key(cx);
+        for (panel, player) in &self.desktop_players {
+            if !matches!(self.route, Route::Chat) || panel != &key {
+                player
+                    .pane
+                    .update(cx, |pane, cx| pane.set_active(false, cx));
             }
         }
     }
-    fn stop_computer_players(&self, cx: &mut Context<Self>) {
-        for player in self.computers.values() {
-            player
-                .pane
-                .update(cx, |pane, cx| pane.set_active(false, cx));
-        }
-    }
-
     pub(super) fn watch_computer_activity(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+        let source = self.conversation_state(cx);
+        let state = source.read(cx);
         let key = state
             .selected_chat_row()
             .map(|chat| (chat.id.clone(), chat.device_id.clone()));
@@ -702,7 +693,9 @@ impl Shell {
                 // The connection dropped: follow the engine that replaces it.
                 cx.background_executor().timer(wait).await;
                 wait = (wait * 2).min(Duration::from_secs(60));
-                match this.update(cx, |this, cx| this.state.read(cx).engine().cloned()) {
+                match this.update(cx, |this, cx| {
+                    this.conversation_state(cx).read(cx).engine().cloned()
+                }) {
                     Ok(Some(current)) => engine = current,
                     Ok(None) => {}
                     Err(_) => return,

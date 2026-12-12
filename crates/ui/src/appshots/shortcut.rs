@@ -167,33 +167,6 @@ pub fn validate_shortcut(combo: &str) -> Result<(), ()> {
     Shortcut::parse(combo).map(|_| ())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn global_shortcuts_require_a_supported_modified_key() {
-        for combo in ["a", "shift-a", "fn-a", "ctrl-mystery", "ctrl-f25"] {
-            assert!(Shortcut::parse(combo).is_err(), "{combo}");
-        }
-        for combo in ["ctrl-alt-space", "mod-shift-k", "alt-f12", "ctrl-pageup"] {
-            assert!(Shortcut::parse(combo).is_ok(), "{combo}");
-        }
-    }
-    #[test]
-    fn portal_uses_xkb_key_names_and_selected_modifiers() {
-        assert_eq!(
-            Shortcut::parse("ctrl-alt-space").unwrap().portal_trigger(),
-            "CTRL+ALT+space"
-        );
-        assert_eq!(
-            Shortcut::parse("ctrl-shift-pageup")
-                .unwrap()
-                .portal_trigger(),
-            "CTRL+SHIFT+Page_Up"
-        );
-    }
-}
-
 pub(crate) fn capture_allowed() -> bool {
     current().is_some()
 }

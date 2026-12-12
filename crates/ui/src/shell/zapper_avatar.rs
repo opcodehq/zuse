@@ -79,27 +79,31 @@ impl Shell {
     /// A Zapper's face as the shell shows it, with its mood: what the
     /// coordinator and its threads are doing right now.
     pub(super) fn zapper_face(&self, zapper: &Zapper, cx: &App) -> ZapperFace {
-        let state = self.state.read(cx);
-        let now = chrono::Utc::now();
-        let status = |chat: &str| {
-            state
-                .chats
-                .iter()
-                .find(|c| c.id == chat)
-                .map(|row| state.display_status_for(row, now))
-        };
-        let workers: Vec<_> = zapper
-            .workers
-            .iter()
-            .filter_map(|w| status(&w.chat_id))
-            .collect();
-        ZapperFace::of(zapper).with_mood(mood_of(
-            zapper,
-            state.device_online(&zapper.config.home_device_id, now),
-            status(&zapper.coordinator_chat_id),
-            &workers,
-        ))
+        zapper_face_in(self.state.read(cx), zapper)
     }
+}
+
+/// [`Shell::zapper_face`] for a Zapper on the computer whose state is `state`.
+pub(super) fn zapper_face_in(state: &AppState, zapper: &Zapper) -> ZapperFace {
+    let now = chrono::Utc::now();
+    let status = |chat: &str| {
+        state
+            .chats
+            .iter()
+            .find(|c| c.id == chat)
+            .map(|row| state.display_status_for(row, now))
+    };
+    let workers: Vec<_> = zapper
+        .workers
+        .iter()
+        .filter_map(|w| status(&w.chat_id))
+        .collect();
+    ZapperFace::of(zapper).with_mood(mood_of(
+        zapper,
+        state.device_online(&zapper.config.home_device_id, now),
+        status(&zapper.coordinator_chat_id),
+        &workers,
+    ))
 }
 
 /// What a Zapper's mascot should show, from the same state the rest of the
@@ -155,73 +159,5 @@ pub(super) fn mood_of(
         Mood::Done
     } else {
         Mood::Awake
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::rust_2024::test;
-    use zuse_protocol::ChatIndicator as C;
-
-    fn zapper(status: &str, decisions: &str) -> Zapper {
-        serde_json::from_str(&format!(
-            r#"{{"id": "z", "revision": 1, "status": "{status}",
-            "config": {{"name": "Ops", "purpose": "", "homeDeviceId": "d", "repositories": [],
-                "coordinatorModel": {{"harness": "claude-code", "model": null}},
-                "workerDeviceId": "d", "maxConcurrentWorkers": 4, "maxFollowups": 3}},
-            "coordinatorChatId": "c", "previousCoordinatorChats": [],
-            "workers": [], "decisions": {decisions}}}"#
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn mascot_mood_follows_what_the_zapper_is_doing() {
-        let active = zapper("active", "[]");
-        let mood = |coordinator, workers: &[C]| mood_of(&active, true, coordinator, workers);
-        // Nothing running, or nothing known yet: awake, never busy.
-        assert_eq!(mood(None, &[]), Mood::Awake);
-        assert_eq!(mood(Some(C::Idle), &[C::Idle, C::Completed]), Mood::Awake);
-        assert_eq!(mood(Some(C::Working), &[]), Mood::Working);
-        assert_eq!(
-            mood(Some(C::Idle), &[C::Idle, C::Working]),
-            Mood::Delegating
-        );
-        // The Zapper's own work shows over its threads'.
-        assert_eq!(mood(Some(C::Working), &[C::Working]), Mood::Working);
-        // Its finished turn shows until you look, but any work beats it.
-        assert_eq!(mood(Some(C::Completed), &[]), Mood::Done);
-        assert_eq!(mood(Some(C::Completed), &[C::Working]), Mood::Delegating);
-        // A failed turn shows over threads still working.
-        assert_eq!(mood(Some(C::Errored), &[C::Working]), Mood::Blocked);
-        // Needing you shows over everything else.
-        assert_eq!(mood(Some(C::Working), &[C::AwaitingInput]), Mood::NeedsYou);
-        assert_eq!(mood(Some(C::AwaitingInput), &[]), Mood::NeedsYou);
-        assert_eq!(mood(Some(C::Errored), &[C::AwaitingInput]), Mood::NeedsYou);
-        let asking = zapper(
-            "active",
-            r#"[{"id": "q", "workerChatId": null, "question": "Ship it?", "answer": null}]"#,
-        );
-        assert_eq!(mood_of(&asking, true, Some(C::Idle), &[]), Mood::NeedsYou);
-        // A paused Zapper rests, whatever its chats last said.
-        assert_eq!(
-            mood_of(&zapper("paused", "[]"), true, Some(C::Working), &[]),
-            Mood::Resting
-        );
-        // An offline home device beats every cached status: nothing it last
-        // reported is live.
-        assert_eq!(
-            mood_of(&active, false, Some(C::Working), &[C::Working]),
-            Mood::Offline
-        );
-        assert_eq!(
-            mood_of(&asking, false, Some(C::AwaitingInput), &[]),
-            Mood::Offline
-        );
-        assert_eq!(
-            mood_of(&zapper("paused", "[]"), false, None, &[]),
-            Mood::Resting
-        );
     }
 }

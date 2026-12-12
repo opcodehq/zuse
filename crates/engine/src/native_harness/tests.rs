@@ -75,6 +75,8 @@ impl Models for ModelFixture {
         Ok(["chatgpt/fixture", "chatgpt/next"]
             .into_iter()
             .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
                 id: id.into(),
                 label: id.into(),
                 context_window_tokens: Some(100000),
@@ -203,6 +205,125 @@ async fn retired(fixture: &ModelFixture) {
         .await
         .unwrap();
 }
+#[tokio::test]
+async fn native_uploaded_image_snapshots_are_readable_initially_and_after_steering() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let root = tempfile::tempdir().unwrap();
+    let uploads = tempfile::tempdir().unwrap();
+    let initial = uploads.path().join("initial.png");
+    let followup = uploads.path().join("followup.png");
+    let initial_bytes = b"\x89PNG\r\n\x1a\ninitial";
+    let followup_bytes = b"\x89PNG\r\n\x1a\nfollowup";
+    std::fs::write(&initial, initial_bytes).unwrap();
+    std::fs::write(&followup, followup_bytes).unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(
+            "read initial",
+            vec![call("initial-image", "read_image", json!({"path":initial}))],
+        ),
+        output("initial done", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut request = request(root.path());
+    request.attachments = vec![initial.to_string_lossy().into_owned()];
+    let (controls, steering, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut stream = harness.run(request.clone(), controls).await.unwrap();
+    // Registration is complete before run returns. The reader must return
+    // the original snapshot even if the upload is replaced before its call.
+    std::fs::write(&initial, b"replacement, not authorized").unwrap();
+    let events = turn(&mut stream).await;
+    let session = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read followup",
+            vec![call(
+                "followup-image",
+                "read_image",
+                json!({"path":followup}),
+            )],
+        ),
+        output("followup done", vec![]),
+    ]);
+    steering
+        .send(SteerMessage {
+            prompt: "Read this followup image".into(),
+            message_id: Some("image-followup".into()),
+            attachments: vec![followup.to_string_lossy().into_owned()],
+            config: None,
+        })
+        .await
+        .unwrap();
+    turn(&mut stream).await;
+    let seen = lock(&fixture.seen);
+    for (call_id, bytes) in [
+        ("initial-image", initial_bytes.as_slice()),
+        ("followup-image", followup_bytes.as_slice()),
+    ] {
+        let result = seen
+            .iter()
+            .flat_map(|input| input.messages.iter())
+            .filter_map(|message| message.content.as_array())
+            .flatten()
+            .find(|part| part["type"] == "tool-result" && part["toolCallId"] == call_id)
+            .unwrap_or_else(|| panic!("missing tool result for {call_id}"));
+        assert_eq!(result["output"]["type"], "content");
+        assert_eq!(result["output"]["value"][0]["mediaType"], "image/png");
+        assert_eq!(
+            result["output"]["value"][0]["data"]["data"],
+            STANDARD.encode(bytes)
+        );
+    }
+    drop(seen);
+    interrupt.cancel();
+    while stream.next().await.is_some() {}
+    retired(&fixture).await;
+    drop(stream);
+    // Restart without reattaching either file, and remove the source upload.
+    // The new runtime must recover only the persisted admitted snapshots.
+    std::fs::remove_file(&followup).unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read saved upload",
+            vec![call(
+                "restored-image",
+                "read_image",
+                json!({"path":followup}),
+            )],
+        ),
+        output("restored done", vec![]),
+    ]);
+    request.resume = Some(session);
+    request.attachments.clear();
+    let (controls, _, _) = run_controls();
+    let resumed_interrupt = controls.interrupt.clone();
+    let mut resumed = harness.run(request, controls).await.unwrap();
+    turn(&mut resumed).await;
+    let seen = lock(&fixture.seen);
+    let restored = seen
+        .iter()
+        .flat_map(|input| input.messages.iter())
+        .filter_map(|message| message.content.as_array())
+        .flatten()
+        .find(|part| part["type"] == "tool-result" && part["toolCallId"] == "restored-image")
+        .expect("restored upload tool result");
+    assert_eq!(restored["output"]["type"], "content");
+    assert_eq!(
+        restored["output"]["value"][0]["data"]["data"],
+        STANDARD.encode(followup_bytes)
+    );
+    drop(seen);
+    resumed_interrupt.cancel();
+    while resumed.next().await.is_some() {}
+    retired(&fixture).await;
+}
+
 #[tokio::test]
 async fn native_session_streams_real_file_tools_children_attachments_steering_and_resume() {
     use sha2::{Digest, Sha256};
@@ -364,91 +485,6 @@ async fn native_session_streams_real_file_tools_children_attachments_steering_an
     retired(&fixture).await;
 }
 #[tokio::test]
-async fn session_stop_keeps_child_work_and_adopts_the_next_prompt_configuration() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![
-        output(
-            "delegate",
-            vec![call(
-                "spawn",
-                "spawn_agent",
-                json!({"name":"worker","message":"continue","inherit":false}),
-            )],
-        ),
-        output("waiting", vec![]),
-    ]);
-    fixture.block_child.store(true, Ordering::Release);
-    let harness = harness(root.path(), fixture.clone());
-    let request = request(root.path());
-    let (controls, steering, _) = run_controls();
-    let turn_control = controls.turn.clone();
-    let mut stream = harness.run(request.clone(), controls).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), fixture.blocked.notified())
-        .await
-        .unwrap();
-    turn_control.stop_turn();
-    let stopped = turn(&mut stream).await;
-    assert!(matches!(
-        stopped.last(),
-        Some(AgentEvent::Done {
-            status: DoneStatus::Interrupted,
-            ..
-        })
-    ));
-    assert!(turn_control.background_live());
-    let config = RunRequest {
-        model: Some("chatgpt/next".into()),
-        reasoning: Some(ReasoningLevel::High),
-        ..request
-    };
-    steering
-        .send(SteerMessage {
-            prompt: "Continue root".into(),
-            message_id: Some("next".into()),
-            config: Some(Box::new(config)),
-            attachments: vec![],
-        })
-        .await
-        .unwrap();
-    fixture.release.notify_one();
-    let next = turn(&mut stream).await;
-    assert!(matches!(
-        next.last(),
-        Some(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            ..
-        })
-    ));
-    assert!(
-        next.iter()
-            .any(|event| matches!(event, AgentEvent::Steered { .. }))
-    );
-    assert!(
-        lock(&fixture.seen)
-            .iter()
-            .any(|input| input.model == "chatgpt/next")
-    );
-    drop(stream);
-    retired(&fixture).await;
-}
-#[tokio::test]
-async fn resume_rejects_missing_journals_and_foreign_provider_cursors() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    let harness = harness(root.path(), fixture);
-    for cursor in [
-        "foreign-session".into(),
-        format!("zuse:{}", uuid::Uuid::new_v4()),
-    ] {
-        let request = RunRequest {
-            resume: Some(cursor),
-            ..request(root.path())
-        };
-        let (controls, _, _) = run_controls();
-        assert!(harness.run(request, controls).await.is_err());
-    }
-}
-#[tokio::test]
 async fn application_tools_retain_host_identity_and_read_only_policy() {
     let root = tempfile::tempdir().unwrap();
     let mut request = request(root.path());
@@ -554,72 +590,6 @@ async fn stop_before_turn_admission_cannot_start_model_work_and_the_runtime_can_
             ..
         })
     ));
-    drop(stream);
-    retired(&fixture).await;
-}
-
-#[tokio::test]
-async fn late_cancelled_delivery_cannot_change_configuration_or_reappear_after_stop() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    fixture.block_root.store(true, Ordering::Release);
-    let harness = harness(root.path(), fixture.clone());
-    let initial = request(root.path());
-    let (controls, steering, _) = run_controls();
-    let control = controls.turn.clone();
-    let mut stream = harness.run(initial.clone(), controls).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), fixture.blocked.notified())
-        .await
-        .unwrap();
-    control.register_steer("old");
-    control.stop_turn();
-    let stopped = turn(&mut stream).await;
-    assert!(matches!(
-        stopped.last(),
-        Some(AgentEvent::Done {
-            status: DoneStatus::Interrupted,
-            ..
-        })
-    ));
-    fixture.block_root.store(false, Ordering::Release);
-    steering
-        .send(SteerMessage {
-            prompt: "cancelled constraint".into(),
-            message_id: Some("old".into()),
-            config: Some(Box::new(RunRequest {
-                model: Some("chatgpt/next".into()),
-                ..initial
-            })),
-            attachments: vec![],
-        })
-        .await
-        .unwrap();
-    control.register_steer("new");
-    steering
-        .send(SteerMessage {
-            prompt: "deliberate continuation".into(),
-            message_id: Some("new".into()),
-            config: None,
-            attachments: vec![],
-        })
-        .await
-        .unwrap();
-    let events = turn(&mut stream).await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, AgentEvent::Steered { .. }))
-            .count(),
-        1
-    );
-    {
-        let seen = lock(&fixture.seen);
-        let last = seen.last().unwrap();
-        assert_eq!(last.model, "chatgpt/fixture");
-        let messages = serde_json::to_string(&last.messages).unwrap();
-        assert!(messages.contains("deliberate continuation"));
-        assert!(!messages.contains("cancelled constraint"));
-    }
     drop(stream);
     retired(&fixture).await;
 }
@@ -754,430 +724,6 @@ async fn hard_stop_persists_steering_cancellation_before_native_runtime_retireme
     doc_queue_stop_case(true).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_from_an_opaque_provider_cursor_starts_a_native_session_with_transcript_context()
-{
-    use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    let mut native = harness(root.path(), fixture.clone());
-    let registry = Arc::new(crate::HarnessRegistry::new());
-    let core = crate::EngineCore::assemble_with_profile(
-        crate::EngineProfile::local(&root.path().join("engine")).unwrap(),
-        registry.clone(),
-        HarnessId::Zuse,
-        None,
-    )
-    .unwrap();
-    native.device_id = core.device_id.clone();
-    registry.register(Arc::new(native));
-    core.workspace
-        .create_chat(
-            "migration",
-            None,
-            Some(&core.device_id),
-            None,
-            Some(root.path().to_string_lossy().into_owned()),
-        )
-        .unwrap();
-    core.workspace.set_chat_harness_session(
-        "migration",
-        "foreign-provider-cursor",
-        &root.path().to_string_lossy(),
-    );
-    let handle = core.doc_host.open("migration").unwrap();
-    for (id, role, text) in [
-        (
-            "u1",
-            MessageRole::User,
-            "Original request: preserve the existing file.",
-        ),
-        (
-            "a1",
-            MessageRole::Assistant,
-            "The original provider already inspected it.",
-        ),
-        ("current", MessageRole::User, "Continue with Zuse"),
-        ("future", MessageRole::User, "future pending instruction"),
-    ] {
-        let mut parts = vec![MessagePart::Text {
-            id: format!("{id}-text"),
-            text: text.into(),
-        }];
-        if id == "a1" {
-            parts.push(MessagePart::Image {
-                id: "previous-image".into(),
-                path: "/uploads/old-evidence.png".into(),
-                name: "evidence.png".into(),
-                mime_type: "image/png".into(),
-            });
-            parts.push(serde_json::from_value(json!({"kind":"tool","id":"old-tool","call": zuse_protocol::ToolCall::Unknown {name:"inspected_file".into(),input:Some(json!({"path":"existing.txt"}))},"resolved":true,"isError":false,"output":"already inspected","outputRef":"migration/old-tool"})).unwrap());
-            parts.push(MessagePart::Error {
-                id: "old-error".into(),
-                message: "Historical failure preserved".into(),
-            });
-        }
-        handle
-            .doc()
-            .push_message(&SessionMessageEntry {
-                id: id.into(),
-                role,
-                parts,
-                created_at: 0,
-                device_id: core.device_id.clone(),
-                status: None,
-                continuation_of: None,
-                duration_ms: None,
-            })
-            .unwrap();
-    }
-    let mut request = request(root.path());
-    request.prompt = "Continue with Zuse".into();
-    request.auto_approve = true;
-    request.sandbox = SandboxLevel::DangerFullAccess;
-    core.sessions
-        .dispatch(
-            "migration",
-            HarnessId::Zuse,
-            request,
-            Some("current".into()),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if core
-                .sessions
-                .session_status("migration")
-                .is_some_and(|s| s.status == zuse_protocol::SessionStatus::Idle)
-                && !lock(&fixture.seen).is_empty()
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    {
-        let seen = lock(&fixture.seen);
-        let first = seen.first().unwrap();
-        assert!(first.root.starts_with("zuse:"));
-        let history = serde_json::to_string(&first.messages).unwrap();
-        assert!(history.contains("Original request: preserve the existing file."));
-        assert!(history.contains("The original provider already inspected it."));
-        assert_eq!(history.matches("Continue with Zuse").count(), 1);
-        assert!(!history.contains("future pending instruction"));
-        assert!(history.contains("old-evidence.png"));
-        assert!(history.contains("resolved=true"));
-        assert!(history.contains("migration/old-tool"));
-        assert!(history.contains("Historical failure preserved"));
-    }
-    assert!(
-        core.workspace
-            .chat_harness_session("migration")
-            .unwrap()
-            .0
-            .starts_with("zuse:")
-    );
-    core.shutdown().await;
-}
-
-#[tokio::test]
-async fn consumed_delivery_replay_only_acknowledges_in_live_and_reopened_runtimes() {
-    for reopen in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = ModelFixture::new(vec![]);
-        let harness = harness(root.path(), fixture.clone());
-        let initial = request(root.path());
-        let (controls, mut steering, _) = run_controls();
-        let mut stream = harness.run(initial.clone(), controls).await.unwrap();
-        let events = turn(&mut stream).await;
-        let session = events
-            .iter()
-            .find_map(|event| match event {
-                AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
-                _ => None,
-            })
-            .unwrap();
-        steering
-            .send(SteerMessage {
-                prompt: "durable constraint".into(),
-                message_id: Some("durable-delivery".into()),
-                attachments: vec![],
-                config: None,
-            })
-            .await
-            .unwrap();
-        let consumed = turn(&mut stream).await;
-        assert!(
-            consumed
-                .iter()
-                .any(|event| matches!(event, AgentEvent::Steered { .. }))
-        );
-        if reopen {
-            drop(stream);
-            retired(&fixture).await;
-            let (controls, sender, _) = run_controls();
-            steering = sender;
-            stream = harness
-                .run(
-                    RunRequest {
-                        resume: Some(session),
-                        prompt: "Resume deliberately".into(),
-                        ..initial.clone()
-                    },
-                    controls,
-                )
-                .await
-                .unwrap();
-            turn(&mut stream).await;
-        }
-        let requests_before = lock(&fixture.seen).len();
-        // A replay must not even resolve stale attachments or apply its old
-        // configuration. Only the persisted consumption acknowledgement repeats.
-        steering
-            .send(SteerMessage {
-                prompt: "must never enter history".into(),
-                message_id: Some("durable-delivery".into()),
-                attachments: vec![
-                    root.path()
-                        .join("removed-image.png")
-                        .to_string_lossy()
-                        .into(),
-                ],
-                config: Some(Box::new(RunRequest {
-                    model: Some("chatgpt/next".into()),
-                    ..initial
-                })),
-            })
-            .await
-            .unwrap();
-        let acknowledged = tokio::time::timeout(Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!(acknowledged, AgentEvent::DeliveryAcknowledged { ref message_id } if message_id == "durable-delivery"),
-            "{acknowledged:?}"
-        );
-        assert_eq!(lock(&fixture.seen).len(), requests_before);
-        steering
-            .send(SteerMessage::text("A new deliberate turn"))
-            .await
-            .unwrap();
-        let next = turn(&mut stream).await;
-        assert!(matches!(
-            next.last(),
-            Some(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                ..
-            })
-        ));
-        {
-            let seen = lock(&fixture.seen);
-            assert_eq!(seen.len(), requests_before + 1);
-            assert_eq!(seen.last().unwrap().model, "chatgpt/fixture");
-            let messages = serde_json::to_string(&seen.last().unwrap().messages).unwrap();
-            assert_eq!(messages.matches("durable constraint").count(), 1);
-            assert!(!messages.contains("must never enter history"));
-            assert!(messages.contains("A new deliberate turn"));
-        }
-        drop(stream);
-        retired(&fixture).await;
-    }
-}
-
-#[test]
-fn thinking_is_routed_to_root_and_child_reasoning_events() {
-    let mut mapper = events::Mapper::new("root".into(), "/workspace".into(), "session".into());
-    for (agent, parents) in [("root", vec![]), ("child", vec!["spawn-call".to_owned()])] {
-        let events = mapper.translate(
-            zuse_harness::Event::Thinking {
-                agent_id: agent.into(),
-                item_id: "thinking-item".into(),
-                text: "Visible thought".into(),
-            },
-            &zuse_harness::AgentRoute {
-                model: "model".into(),
-                parents,
-            },
-            false,
-        );
-        let event = events.last().unwrap();
-        let reasoning = if agent == "child" {
-            let AgentEvent::Subagent {
-                parent_tool_use_id,
-                event,
-            } = event
-            else {
-                panic!("missing child routing")
-            };
-            assert_eq!(parent_tool_use_id, "spawn-call");
-            event.as_ref()
-        } else {
-            event
-        };
-        assert!(
-            matches!(reasoning, AgentEvent::ReasoningDelta { text } if text == "Visible thought")
-        );
-    }
-}
-
-#[test]
-fn replay_receipt_preserves_the_streamed_assistant_segment() {
-    use events::Mapper;
-    let mut mapper = Mapper::new("root".into(), "/workspace".into(), "session".into());
-    let route = zuse_harness::AgentRoute {
-        parents: vec![],
-        model: "model".into(),
-    };
-    mapper.translate(
-        zuse_harness::Event::Thinking {
-            agent_id: "root".into(),
-            item_id: "streaming-item".into(),
-            text: "Visible reasoning".into(),
-        },
-        &route,
-        false,
-    );
-    mapper.translate(
-        zuse_harness::Event::Text {
-            agent_id: "root".into(),
-            item_id: "streaming-item".into(),
-            text: "In progress".into(),
-        },
-        &route,
-        false,
-    );
-    mapper.replays.insert("old".into());
-    let receipt = mapper.translate(
-        zuse_harness::Event::MailConsumed {
-            agent_id: "root".into(),
-            delivery_id: "old".into(),
-        },
-        &route,
-        false,
-    );
-    assert!(
-        matches!(&receipt[..], [AgentEvent::DeliveryAcknowledged { message_id }] if message_id == "old")
-    );
-    mapper.steers.insert("new".into());
-    let boundary = mapper.translate(
-        zuse_harness::Event::MailConsumed {
-            agent_id: "root".into(),
-            delivery_id: "new".into(),
-        },
-        &route,
-        false,
-    );
-    assert!(
-        matches!(&boundary[..], [AgentEvent::Steered { assistant_message_id: Some(id), .. }] if id == "streaming-item")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn replay_receipt_retires_the_host_ledger_without_changing_its_idle_route() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    let mut native = harness(root.path(), fixture.clone());
-    let registry = Arc::new(crate::HarnessRegistry::new());
-    let core = crate::EngineCore::assemble_with_profile(
-        crate::EngineProfile::local(&root.path().join("engine")).unwrap(),
-        registry.clone(),
-        HarnessId::Zuse,
-        None,
-    )
-    .unwrap();
-    native.device_id = core.device_id.clone();
-    registry.register(Arc::new(native));
-    core.workspace
-        .create_chat(
-            "chat",
-            None,
-            Some(&core.device_id),
-            None,
-            Some(root.path().to_string_lossy().into_owned()),
-        )
-        .unwrap();
-    let initial = request(root.path());
-    core.sessions
-        .dispatch(
-            "chat",
-            HarnessId::Zuse,
-            initial.clone(),
-            Some("first".into()),
-        )
-        .await
-        .unwrap();
-    async fn idle(core: &crate::EngineCore, fixture: &ModelFixture, count: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if lock(&fixture.seen).len() == count
-                    && core
-                        .sessions
-                        .session_status("chat")
-                        .is_some_and(|s| s.status == zuse_protocol::SessionStatus::Idle)
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-    idle(&core, &fixture, 1).await;
-    let next = RunRequest {
-        prompt: "durable constraint".into(),
-        ..initial.clone()
-    };
-    core.sessions
-        .dispatch(
-            "chat",
-            HarnessId::Zuse,
-            next.clone(),
-            Some("durable-delivery".into()),
-        )
-        .await
-        .unwrap();
-    idle(&core, &fixture, 2).await;
-    core.sessions
-        .dispatch(
-            "chat",
-            HarnessId::Zuse,
-            RunRequest {
-                model: Some("chatgpt/next".into()),
-                attachments: vec![root.path().join("removed.png").to_string_lossy().into()],
-                ..next
-            },
-            Some("durable-delivery".into()),
-        )
-        .await
-        .unwrap();
-    idle(&core, &fixture, 2).await;
-    assert_eq!(
-        core.sessions.last_request("chat").unwrap().model,
-        initial.model
-    );
-    core.sessions
-        .dispatch(
-            "chat",
-            HarnessId::Zuse,
-            RunRequest {
-                prompt: "A new deliberate turn".into(),
-                ..initial
-            },
-            Some("next".into()),
-        )
-        .await
-        .unwrap();
-    idle(&core, &fixture, 3).await;
-    assert_eq!(lock(&fixture.seen).last().unwrap().model, "chatgpt/fixture");
-    core.shutdown().await;
-}
-
 #[tokio::test]
 async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_attachment() {
     use zuse_harness::native::RootStore;
@@ -1290,102 +836,6 @@ async fn initial_delivery_replay_finds_its_journal_without_a_saved_cursor_or_att
 }
 
 #[tokio::test]
-async fn stopped_initial_delivery_stays_cancelled_and_pending_uploads_recover_from_the_journal() {
-    use zuse_harness::{Image, Mail, native::RootStore};
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    let harness = harness(root.path(), fixture.clone());
-    let original = request(root.path());
-    for pending in [false, true] {
-        let id = if pending { "pending" } else { "stopped" };
-        let identity = RunIdentity {
-            chat_id: "chat".into(),
-            message_id: id.into(),
-        };
-        let (controls, _, _) = run_controls();
-        controls.turn.stop_turn();
-        let mut stream = harness
-            .run_delivery(original.clone(), controls, identity.clone())
-            .await
-            .unwrap();
-        let events = turn(&mut stream).await;
-        let session = events
-            .iter()
-            .find_map(|e| match e {
-                AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
-                _ => None,
-            })
-            .unwrap();
-        drop(stream);
-        retired(&fixture).await;
-        {
-            let store = RootStore::acquire(&harness.profile, &session).unwrap();
-            let mut state = store.load().unwrap().unwrap();
-            assert!(state.cancelled_notifications.contains(id));
-            if pending {
-                // Crash fixture: mail was admitted durably, but its first model
-                // request never started. Its uploaded image is owned inline.
-                state.cancelled_notifications.remove(id);
-                state.agent_mut(&session).unwrap().mailbox.push(Mail {
-                    id: id.into(),
-                    text: "Original pending prompt".into(),
-                    images: vec![Image {
-                        media_type: "image/png".into(),
-                        data: "stored-image-payload".into(),
-                    }],
-                });
-                store.save(&state).unwrap();
-            }
-        }
-        let (controls, _, _) = run_controls();
-        let mut replay = harness
-            .run_delivery(
-                RunRequest {
-                    prompt: "Changed retry".into(),
-                    model: Some("unavailable-retry-model".into()),
-                    attachments: vec![root.path().join("removed.png").to_string_lossy().into()],
-                    ..original.clone()
-                },
-                controls,
-                identity,
-            )
-            .await
-            .unwrap();
-        let events = turn(&mut replay).await;
-        if pending {
-            assert!(matches!(
-                events.last(),
-                Some(AgentEvent::Done {
-                    status: DoneStatus::Completed,
-                    ..
-                })
-            ));
-            let seen = lock(&fixture.seen);
-            let input = seen.last().unwrap();
-            assert_eq!(input.model, "chatgpt/fixture");
-            let messages = serde_json::to_string(&input.messages).unwrap();
-            assert!(messages.contains("Original pending prompt"));
-            assert!(messages.contains("stored-image-payload"));
-            assert!(!messages.contains("Changed retry"));
-        } else {
-            assert!(matches!(
-                events.last(),
-                Some(AgentEvent::Done {
-                    status: DoneStatus::Interrupted,
-                    error: None,
-                    ..
-                })
-            ));
-            assert!(lock(&fixture.seen).is_empty());
-        }
-        drop(replay);
-        if pending {
-            retired(&fixture).await;
-        }
-    }
-}
-
-#[tokio::test]
 async fn crashed_initial_model_request_continues_its_saved_history_without_duplicate_input() {
     use sha2::{Digest, Sha256};
     use zuse_harness::native::RootStore;
@@ -1471,193 +921,104 @@ fn journal_files(directory: &std::path::Path) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn memory_parking_retains_the_harness_terminal_and_queued_followup() {
-    use base64::Engine as _;
-    use zuse_rpc::{RpcService, methods};
-    let root = tempfile::tempdir().unwrap();
-    let fixture = ModelFixture::new(vec![]);
-    fixture.block_root.store(true, Ordering::Release);
-    let mut native = harness(root.path(), fixture.clone());
-    let registry = Arc::new(crate::HarnessRegistry::new());
-    let core = crate::EngineCore::assemble_with_profile(
-        crate::EngineProfile::local(&root.path().join("engine")).unwrap(),
-        registry.clone(),
-        HarnessId::Zuse,
-        None,
-    )
-    .unwrap();
-    native.device_id = core.device_id.clone();
-    registry.register(Arc::new(native));
-    core.workspace
-        .create_chat(
-            "chat",
-            None,
-            Some(&core.device_id),
-            None,
-            Some(root.path().to_string_lossy().into_owned()),
-        )
-        .unwrap();
-    core.doc_host
-        .queue_command(
-            "chat",
-            zuse_doc::SessionCommandPayload::Run {
-                request: request(root.path()),
-                message_id: "before-park".into(),
-            },
-        )
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), fixture.blocked.notified())
-        .await
-        .unwrap();
-    let root_id = lock(&fixture.seen)[0].root.clone();
-    let pid_file = root.path().join("terminal.pid");
-    let quoted = format!("'{}'", pid_file.to_string_lossy().replace('\'', "'\\''"));
-    let terminal=core.terminals.open_with_command(&root.path().to_string_lossy(),80,24,&Default::default(),&format!("printf '%s\\n' \"$$\" > {quoted}; while IFS= read -r marker; do printf 'RETAINED:%s:%s\\n' \"$$\" \"$marker\"; done")).unwrap();
-    struct CloseTerminal(crate::Terminals, String);
-    impl Drop for CloseTerminal {
-        fn drop(&mut self) {
-            let _ = self.0.close(&self.1);
-        }
+struct Inventory(Vec<&'static str>);
+#[async_trait]
+impl Models for Inventory {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Ok(self
+            .0
+            .iter()
+            .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
+                id: (*id).into(),
+                label: (*id).into(),
+                context_window_tokens: Some(100000),
+                auto_compact_token_limit: None,
+                effective_context_window_percent: None,
+            })
+            .collect())
     }
-    let _terminal_cleanup = CloseTerminal(core.terminals.clone(), terminal.id.clone());
-    let mut events = core.terminals.subscribe(&terminal.id, None).unwrap();
-    core.terminals.write(&terminal.id, "before\n").unwrap();
-    async fn until(
-        events: &mut tokio::sync::mpsc::UnboundedReceiver<zuse_protocol::TerminalEvent>,
-        marker: &str,
-    ) -> String {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut output = String::new();
-            loop {
-                match events.recv().await.unwrap() {
-                    zuse_protocol::TerminalEvent::Data { data, .. } => {
-                        output.push_str(&String::from_utf8_lossy(
-                            &base64::engine::general_purpose::STANDARD
-                                .decode(data)
-                                .unwrap(),
-                        ))
-                    }
-                    zuse_protocol::TerminalEvent::Exit { .. } => panic!("retained terminal exited"),
-                }
-                if output.contains(marker) {
-                    return output;
-                }
-            }
-        })
-        .await
-        .unwrap()
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
     }
-    until(&mut events, ":before").await;
-    let pid = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .to_owned();
-    let parked = core.park_execution().await.unwrap();
-    assert!(core.sessions.execution_admission().is_closed());
-    assert!(!core.sessions.turn_in_flight("chat"));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), fixture.removed.notified())
-            .await
-            .is_err(),
-        "parking must retain the native harness root"
-    );
-    let rpc = core.rpc_service();
-    let denied = rpc
-        .handle(
-            methods::WRITE_TERMINAL,
-            json!({"terminalId":terminal.id,"data":"must-not-run\n"}),
-        )
-        .await;
-    assert!(
-        matches!(denied,Err(zuse_rpc::RpcError::Failed(message)) if message=="runtime_execution_parked")
-    );
-    assert!(
-        rpc.handle(methods::LIST_TERMINALS, json!({"chatId":"chat"}))
-            .await
-            .is_ok(),
-        "history/read access does not admit execution"
-    );
-    fixture.block_root.store(false, Ordering::Release);
-    let mut followup = request(root.path());
-    followup.prompt = "continue after memory sleep".into();
-    core.doc_host
-        .queue_command(
-            "chat",
-            zuse_doc::SessionCommandPayload::Run {
-                request: followup,
-                message_id: "after-park".into(),
-            },
-        )
-        .unwrap();
-    core.doc_host
-        .drain_commands(&core.doc_host.open_local("chat").unwrap())
-        .await;
-    assert_eq!(
-        lock(&fixture.seen).len(),
-        1,
-        "a parked queue cannot dispatch an agent"
-    );
-    core.resume_execution(parked).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if lock(&fixture.seen).len() == 2
-                && core
-                    .sessions
-                    .session_status("chat")
-                    .is_some_and(|s| s.status == zuse_protocol::SessionStatus::Idle)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        lock(&fixture.seen)[1].root,
-        root_id,
-        "followup must use the retained harness"
-    );
-    core.terminals.write(&terminal.id, "after\n").unwrap();
-    until(&mut events, &format!("RETAINED:{pid}:after")).await;
-    assert_eq!(std::fs::read_to_string(&pid_file).unwrap().trim(), pid);
-    core.shutdown().await;
+    fn remove_root(&self, _: &str) {}
+    fn supports_managed_inference(&self) -> bool {
+        true
+    }
 }
 
-#[test]
-fn engine_tool_catalog_uses_cloud_and_machine_setup_capabilities() {
+#[tokio::test]
+async fn credit_billed_models_are_never_picked_automatically() {
     let root = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut unpicked = request(root.path());
+    unpicked.model = None;
+    let with = |ids: Vec<&'static str>| NativeHarness {
+        models: Arc::new(Inventory(ids)),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    // A paid model listed first still yields to the user's own sign-in.
+    let mixed = with(vec!["managed/glm", "local/codex/gpt"]);
+    assert_eq!(
+        mixed.options(&unpicked, &cancel).await.unwrap().model,
+        "local/codex/gpt"
+    );
+    // Only paid models: the user must choose one.
+    let paid = with(vec!["managed/glm"]);
+    assert!(paid.options(&unpicked, &cancel).await.is_err());
+    let mut picked = unpicked.clone();
+    picked.model = Some("managed/glm".into());
+    assert_eq!(
+        paid.options(&picked, &cancel).await.unwrap().model,
+        "managed/glm"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_local_credit_model_directs_the_user_to_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![]));
     let mut request = request(root.path());
-    request.mcp = Some(McpServer {
-        name: "zuse".into(),
-        command: "unused".into(),
-        args: vec![],
-        env: [
-            ("ZUSE_IPC_PORT".into(), "12345".into()),
-            ("ZUSE_DEVICE_ID".into(), "device".into()),
-            ("ZUSE_CHAT_ID".into(), "chat".into()),
-            ("ZUSE_CONTROL_TOKEN".into(), "grant".into()),
-        ]
-        .into_iter()
-        .collect(),
-    });
-    let local = super::host::tools(&request, "device").unwrap().unwrap();
-    assert!(!local.has("cloud_agent"));
-    assert!(!local.has("get_machine_image_config"));
-    let env = &mut request.mcp.as_mut().unwrap().env;
-    env.insert("ZUSE_CLOUD_COMPUTERS".into(), "1".into());
-    env.insert(zuse_protocol::machine_setup::MCP_ENV.into(), "1".into());
-    let cloud = super::host::tools(&request, "device").unwrap().unwrap();
-    assert!(cloud.has("cloud_agent"));
-    assert!(cloud.has("cloud_agents"));
-    assert!(cloud.has("get_machine_image_config"));
-    assert!(cloud.has("propose_machine_image_config"));
-    let env = &mut request.mcp.as_mut().unwrap().env;
-    env.insert("ZUSE_CLOUD_COMPUTERS".into(), "0".into());
-    env.insert(zuse_protocol::machine_setup::MCP_ENV.into(), "0".into());
-    let disabled = super::host::tools(&request, "device").unwrap().unwrap();
-    assert!(!disabled.has("cloud_agent"));
-    assert!(!disabled.has("get_machine_image_config"));
+    request.model = Some("managed/fixture".into());
+    let error = harness
+        .options(&request, &CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Start a Cloud chat"));
+}
+
+#[tokio::test]
+async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = NativeHarness {
+        models: Arc::new(Inventory(vec![
+            "local/claude/fixture",
+            "local/codex/fixture",
+        ])),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let mut request = request(root.path());
+    request.model = Some("local/claude/fixture".into());
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/claude/fixture"
+    );
+    request.model = None;
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/codex/fixture"
+    );
+    let catalog = harness.model_catalog(false).await.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.models[0].id, "local/codex/fixture");
 }

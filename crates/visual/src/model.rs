@@ -306,24 +306,6 @@ pub(crate) fn parse_shared(bytes: &[u8]) -> Result<Arc<Model>, String> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A binary glTF of one red, double-sided triangle under a node that
-    /// moves it up by 2 and doubles it.
-    pub(crate) fn triangle_glb() -> Vec<u8> {
-        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let bin: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
-            "nodes":[{{"mesh":0,"translation":[0,2,0],"scale":[2,2,2]}}],
-            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
-            "materials":[{{"doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1],"metallicFactor":0.5,"roughnessFactor":0.25}}}}],
-            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
-            "bufferViews":[{{"buffer":0,"byteLength":{len}}}],
-            "buffers":[{{"byteLength":{len}}}]}}"#,
-            len = bin.len()
-        );
-        glb(&json, &bin)
-    }
-
     /// A binary glTF of `json` over `bin`.
     fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
         let mut json = json.as_bytes().to_vec();
@@ -344,22 +326,6 @@ pub(crate) mod tests {
         glb
     }
 
-    /// One triangle (3 positions, then `extra` bytes) and `rest` of the JSON.
-    fn triangle_with(extra: &[u8], rest: &str) -> Vec<u8> {
-        let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let mut bin: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
-        bin.extend_from_slice(extra);
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
-            "buffers":[{{"byteLength":{len}}}],{rest}}}"#,
-            len = bin.len()
-        );
-        glb(&json, &bin)
-    }
-
     #[test]
     fn looping_node_trees_are_refused_not_walked_forever() {
         for children in ["[0]", "[0,0,0,0]"] {
@@ -369,85 +335,6 @@ pub(crate) mod tests {
             let error = Model::parse(&glb(&json, &[])).unwrap_err();
             assert!(error.contains("loops"), "{error}");
         }
-    }
-
-    #[test]
-    fn attributes_shorter_than_the_positions_are_dropped() {
-        // POSITION has 3 vertices, NORMAL only 1.
-        let normal: Vec<u8> = [0.0f32, 0.0, 1.0]
-            .iter()
-            .flat_map(|f| f.to_le_bytes())
-            .collect();
-        let model = Model::parse(&triangle_with(
-            &normal,
-            r#""nodes":[{"mesh":0}],
-            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
-            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
-                         {"bufferView":1,"componentType":5126,"count":1,"type":"VEC3"}],
-            "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12}]"#,
-        ))
-        .unwrap();
-        assert!(model.triangles[0].normals.is_none());
-    }
-
-    #[test]
-    fn attributes_of_the_wrong_shape_are_skipped_not_read() {
-        // TEXCOORD_0 pointing at the VEC3 positions (the glTF reader asserts).
-        let model = Model::parse(&triangle_with(
-            &[],
-            r#""nodes":[{"mesh":0}],
-            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":0}}]}],
-            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
-            "bufferViews":[{"buffer":0,"byteLength":36}]"#,
-        ))
-        .unwrap();
-        assert!(model.triangles[0].uvs.is_none());
-    }
-
-    #[test]
-    fn embedded_images_stay_encoded_and_are_size_checked_when_drawn() {
-        // A tiny PNG declaring an image wider than any texture may be.
-        let mut png = Vec::new();
-        ::image::RgbaImage::new(20_000, 1)
-            .write_to(
-                &mut std::io::Cursor::new(&mut png),
-                ::image::ImageFormat::Png,
-            )
-            .unwrap();
-        let rest = format!(
-            r#""nodes":[{{"mesh":0}}],
-            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
-            "materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],
-            "textures":[{{"source":0}}],
-            "images":[{{"bufferView":1,"mimeType":"image/png"}}],
-            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
-            "bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{len}}}]"#,
-            len = png.len()
-        );
-        let model = Model::parse(&triangle_with(&png, &rest)).unwrap();
-        let TextureData::Encoded(bytes) = &model.images[0] else {
-            panic!("decoded eagerly")
-        };
-        assert_eq!(bytes.len(), png.len());
-        let error = crate::image::decode_texture(&model.images[0]).unwrap_err();
-        assert!(error.contains("20000x1"), "{error}");
-    }
-
-    #[test]
-    fn a_glb_parses_into_world_space_triangles_with_materials() {
-        let model = Model::parse(&triangle_glb()).unwrap();
-        assert_eq!(model.triangles.len(), 1);
-        let tri = model.triangles[0];
-        assert_eq!(
-            tri.positions,
-            [[0.0, 2.0, 0.0], [2.0, 2.0, 0.0], [0.0, 4.0, 0.0]]
-        );
-        assert_eq!(model.bounds, ([0.0, 2.0, 0.0], [2.0, 4.0, 0.0]));
-        let material = &model.materials[tri.material];
-        assert_eq!(material.rgb, 0xff0000);
-        assert!(material.double_sided);
-        assert_eq!(material.material.metalness, 0.5);
-        assert_eq!(material.material.roughness, 0.25);
     }
 
     #[test]

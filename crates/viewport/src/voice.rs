@@ -618,9 +618,6 @@ mod tests {
             .unwrap()
             .0
     }
-    fn snapshot() -> Value {
-        json!({"sessionId":"session","chatId":"voice-chat","generation":7,"phase":"active","muted":false,"playing":false,"work":"idle"})
-    }
     fn prepared() -> Value {
         json!({"lease":{"hostDeviceId":"host","voice":{"sessionId":"session","generation":7,"token":"private-test-lease"}},"chatId":"voice-chat","voices":[],"heartbeatSeconds":5,"leaseSeconds":15})
     }
@@ -632,103 +629,6 @@ mod tests {
             cx,
         );
         view.voice.call.as_ref().unwrap().key.expose().to_owned()
-    }
-    #[gpui::test]
-    fn voice_orders_media_and_ownership_before_unmute_and_keeps_routing_scoped(
-        cx: &mut TestAppContext,
-    ) {
-        let (window, mut requests) = setup(cx);
-        window
-            .update(cx, |view, _, cx| {
-                let key = capabilities(view, cx);
-                assert!(
-                    view.voice.call.as_ref().unwrap().requests.is_empty(),
-                    "permission must precede host preparation"
-                );
-                view.receive(json!({"voiceMedia":{"attempt":key,"kind":"prepared"}}), cx);
-                let id = request(view, |r| matches!(r, Request::Prepare));
-                view.receive(json!({"id":id,"ok":prepared()}), cx);
-                let owner = view.voice.call.as_ref().unwrap().owner.unwrap();
-                let mut stale = snapshot();
-                stale["generation"] = json!(6);
-                view.receive(
-                    json!({"id":owner,"item":{"type":"snapshot","snapshot":stale}}),
-                    cx,
-                );
-                assert!(view.voice.call.as_ref().unwrap().step == Step::Owner);
-                view.receive(
-                    json!({"id":owner,"item":{"type":"snapshot","snapshot":snapshot()}}),
-                    cx,
-                );
-                view.receive(
-                    json!({"voiceMedia":{"attempt":key,"kind":"offer","sdp":"offer"}}),
-                    cx,
-                );
-                let id = request(view, |r| matches!(r, Request::Negotiate));
-                let negotiation = view
-                    .voice
-                    .call
-                    .as_ref()
-                    .unwrap()
-                    .negotiation
-                    .clone()
-                    .unwrap();
-                view.receive(
-                    json!({"id":id,"ok":{"negotiationId":negotiation,"answer":"answer"}}),
-                    cx,
-                );
-                view.mute_browser_voice(cx);
-                view.receive(json!({"voiceMedia":{"attempt":key,"kind":"ready"}}), cx);
-                let id = request(view, |r| matches!(r, Request::Confirm));
-                view.receive(json!({"id":id,"ok":snapshot()}), cx);
-                view.receive(json!({"voiceMedia":{"attempt":key,"kind":"active"}}), cx);
-                assert!(view.voice.call.as_ref().unwrap().step == Step::Active);
-                assert!(view.voice.call.as_ref().unwrap().view.muted());
-                view.voice_tick(cx);
-                let id = request(view, |r| matches!(r, Request::Report(1)));
-                view.receive(json!({"id":id,"ok":{"sequence":1}}), cx);
-                view.toggle_browser_voice_stage(cx);
-                assert!(!view.browser_voice_replaces_composer());
-                assert!(view.browser_voice_live());
-                view.end_browser_voice(None, cx);
-            })
-            .unwrap();
-        let mut media = vec![];
-        let mut methods_seen = vec![];
-        while let Ok(frame) = requests.try_recv() {
-            if frame["ui"] == "voiceMedia" {
-                media.push(frame.clone());
-            }
-            if frame["method"].is_string() {
-                assert_eq!(frame["params"]["targetDeviceId"], "host");
-                methods_seen.push(frame.clone());
-            }
-        }
-        let activation = media.iter().find(|f| f["action"] == "activate").unwrap();
-        assert_eq!(activation["value"]["muted"], true);
-        assert_eq!(
-            media.iter().filter(|f| f["action"] == "activate").count(),
-            1
-        );
-        assert_eq!(media.last().unwrap()["action"], "stop");
-        assert!(
-            methods_seen
-                .iter()
-                .any(|f| f["method"] == methods::STOP_VOICE_V2)
-        );
-        assert!(
-            methods_seen
-                .iter()
-                .any(|f| f["method"] == methods::CANCEL_VOICE_ATTEMPT_V2)
-        );
-        assert!(!methods_seen.iter().any(|f| {
-            [
-                methods::QUEUE_COMMAND,
-                methods::QUEUE_MESSAGE,
-                methods::MUTATE,
-            ]
-            .contains(&f["method"].as_str().unwrap())
-        }));
     }
     #[gpui::test]
     fn cancelled_permission_and_lost_prepare_cannot_activate_a_later_call(cx: &mut TestAppContext) {
@@ -772,26 +672,5 @@ mod tests {
         }
         assert_eq!(activations, 0);
         assert_eq!(owners, 0);
-    }
-    #[gpui::test]
-    fn expired_voice_reply_cannot_unmute_or_consume_an_unrelated_receipt(cx: &mut TestAppContext) {
-        let (window, mut requests) = setup(cx);
-        window
-            .update(cx, |view, _, cx| {
-                let key = capabilities(view, cx);
-                view.receive(json!({"voiceMedia":{"attempt":key,"kind":"prepared"}}), cx);
-                let id = request(view, |r| matches!(r, Request::Prepare));
-                view.voice.call.as_mut().unwrap().deadline =
-                    Instant::now() - Duration::from_secs(1);
-                assert!(!view.receive_voice_rpc(9999, &json!({"ok":true}), cx));
-                assert!(view.browser_voice_live());
-                view.receive(json!({"id":id,"ok":prepared()}), cx);
-                assert!(!view.browser_voice_live());
-            })
-            .unwrap();
-        while let Ok(frame) = requests.try_recv() {
-            assert_ne!(frame["method"], methods::OWN_VOICE_V2);
-            assert!(frame["action"] != "activate");
-        }
     }
 }

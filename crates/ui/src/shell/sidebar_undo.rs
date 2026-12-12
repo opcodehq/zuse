@@ -13,6 +13,7 @@ pub(super) enum Change {
     },
     CloudArchive {
         target: crate::state::CloudTarget,
+        archive: crate::state::CloudArchive,
         outcome: futures::channel::oneshot::Receiver<bool>,
     },
     Archive {
@@ -35,6 +36,8 @@ pub(super) enum Change {
 
 pub(super) struct Undo {
     source: gpui::WeakEntity<Shell>,
+    /// The key of the computer the change was made on.
+    computer: String,
     generation: u64,
     expires: Instant,
     change: Change,
@@ -52,6 +55,7 @@ impl Shell {
 
     pub(super) fn remember_sidebar_change(
         &mut self,
+        on: &RowComputer,
         change: Change,
         message: &'static str,
         cx: &mut Context<Self>,
@@ -61,17 +65,12 @@ impl Shell {
         }
         let undo = Undo {
             source: cx.entity().downgrade(),
-            generation: self.state.read(cx).runtime_generation,
+            computer: on.key.clone(),
+            generation: on.source.read(cx).runtime_generation,
             expires: Instant::now() + WINDOW,
             change,
         };
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.show_sidebar_undo(undo, message, cx));
-            });
-        } else {
-            self.show_sidebar_undo(undo, message, cx);
-        }
+        self.show_sidebar_undo(undo, message, cx);
     }
 
     fn show_sidebar_undo(&mut self, undo: Undo, message: &'static str, cx: &mut Context<Self>) {
@@ -101,21 +100,6 @@ impl Shell {
     }
 
     pub(super) fn undo_sidebar_change(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            let available = owner.upgrade().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .sidebar_undo
-                    .as_ref()
-                    .is_some_and(|undo| Instant::now() < undo.expires)
-            });
-            if available {
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |owner, cx| owner.undo_sidebar_change(cx));
-                });
-            }
-            return available;
-        }
         let Some(undo) = self.sidebar_undo.take() else {
             return false;
         };
@@ -125,7 +109,11 @@ impl Shell {
         }
         cx.defer(move |cx| {
             let _ = undo.source.update(cx, |source, cx| {
-                if source.state.read(cx).runtime_generation != undo.generation {
+                let Some(on) = source.row_computer(&undo.computer, cx) else {
+                    return;
+                };
+                let on = &on;
+                if on.source.read(cx).runtime_generation != undo.generation {
                     return;
                 }
                 source.sidebar_undoing = true;
@@ -140,7 +128,12 @@ impl Shell {
                             composer.restore_cleared_draft(&key, text, revision, cx)
                         });
                     }
-                    Change::CloudArchive { target, outcome } => {
+                    Change::CloudArchive {
+                        target,
+                        archive,
+                        outcome,
+                    } => {
+                        let on = on.clone();
                         cx.spawn(async move |this, cx| {
                             let timeout =
                                 Box::pin(cx.background_executor().timer(Duration::from_secs(20)));
@@ -151,11 +144,11 @@ impl Shell {
                                 futures::future::Either::Right(_) => false,
                             };
                             let valid = this
-                                .update(cx, |source, cx| {
-                                    source.state.read(cx).runtime_generation == undo.generation
-                                        && source.state.read(cx).cloud_user_id()
+                                .update(cx, |_, cx| {
+                                    on.source.read(cx).runtime_generation == undo.generation
+                                        && on.source.read(cx).cloud_user_id()
                                             == Some(target.subject.as_str())
-                                        && source.state.read(cx).cloud_organization_id()
+                                        && on.source.read(cx).cloud_organization_id()
                                             == target.organization.as_deref()
                                 })
                                 .unwrap_or(false);
@@ -163,18 +156,17 @@ impl Shell {
                                 return;
                             }
                             let result = target.unarchive(&uuid::Uuid::new_v4().to_string()).await;
+                            if result.is_ok() {
+                                cx.update(|cx| archive.take_back(cx));
+                            }
                             let _ = this.update(cx, |source, cx| {
-                                if source.state.read(cx).runtime_generation != undo.generation {
+                                if on.source.read(cx).runtime_generation != undo.generation {
                                     return;
                                 }
                                 match result {
-                                    Ok(_) => {
-                                        source.state.update(cx, |state, cx| {
-                                            state.fail_cloud_sidebar_archive(&target.workspace);
-                                            state.retry_cloud_sidebar(cx);
-                                            cx.notify();
-                                        });
-                                    }
+                                    Ok(_) => on
+                                        .source
+                                        .update(cx, |state, cx| state.retry_cloud_sidebar(cx)),
                                     Err(error) => source.show_notice(
                                         crate::toast::ToastKind::Error,
                                         format!("Couldn’t restore this cloud chat. {error}"),
@@ -191,8 +183,8 @@ impl Shell {
                         before,
                         after,
                     } => {
-                        if source.state.read(cx).chat_is_archived(&chat) == after {
-                            source.set_chat_archived(chat, before, cx);
+                        if on.source.read(cx).chat_is_archived(&chat) == after {
+                            source.set_chat_archived(on, chat, before, cx);
                         }
                     }
                     Change::Pin {
@@ -201,12 +193,13 @@ impl Shell {
                         after,
                         position,
                     } => {
-                        if source.active_sidebar_pins(cx).contains(&chat) == after {
-                            source.set_chat_pinned(chat.clone(), before, cx);
+                        if source.active_sidebar_pins(on, cx).contains(&chat) == after {
+                            source.set_chat_pinned(on, chat.clone(), before, cx);
                             if before
-                                && let Some(profile) = source.active_sidebar_pin_profile_key(cx)
+                                && let Some(profile) = source.active_sidebar_pin_profile_key(on, cx)
                             {
                                 source.apply_sidebar_pin_change(
+                                    on,
                                     profile,
                                     zuse_protocol::SidebarPinChange::Move {
                                         session_id: chat,
@@ -225,11 +218,12 @@ impl Shell {
                     } => {
                         // Wait for the original write before Undo restores the previous policy.
                         // Cancel Undo if the policy or account scope changes.
+                        let on = on.clone();
                         cx.spawn(async move |this, cx| {
                             for _ in 0..400 {
                                 let done = this
                                     .update(cx, |source, cx| {
-                                        let state = source.state.read(cx);
+                                        let state = on.source.read(cx);
                                         if state.runtime_generation != undo.generation
                                             || state
                                                 .attention_policy(&target)
@@ -242,6 +236,7 @@ impl Shell {
                                             return false;
                                         }
                                         source.restore_attention_policy(
+                                            &on,
                                             target.clone(),
                                             before.clone(),
                                             cx,

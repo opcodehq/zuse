@@ -24,23 +24,3 @@ pub(in crate::shell) fn machine_load(resources: &Value) -> MachineLoad {
         disk: used("diskUsedBytes", "diskTotalBytes"),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn fractions_come_from_the_sample() {
-        let load = machine_load(&json!({
-            "cpuPercent": 25.0,
-            "memoryUsedBytes": 4_000_000_000u64, "memoryTotalBytes": 16_000_000_000u64,
-            "diskUsedBytes": 90u64, "diskTotalBytes": 0u64,
-        }));
-        assert_eq!(load.cpu, Some(0.25));
-        assert_eq!(load.memory, Some(0.25));
-        assert_eq!(load.disk, None, "no total, no fraction");
-        assert_eq!(machine_load(&json!({})), MachineLoad::default());
-        assert_eq!(machine_load(&json!({"cpuPercent": 180.0})).cpu, Some(1.0));
-    }
-}

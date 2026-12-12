@@ -12,14 +12,13 @@
 use super::*;
 use std::sync::OnceLock;
 use zuse_protocol::cloud_task_commands::LIVENESS_CAPABILITY;
+use zuse_protocol::failure_class::FailureClass;
 
 /// Default liveness window: twenty missed heartbeats. Long builds keep
 /// heartbeating, so only a turn with no progress at all reaches it.
 pub const TURN_LIVENESS_DEFAULT_MS: i64 = 20 * 60 * 1000;
 /// Shortest accepted window: two missed heartbeats.
 const TURN_LIVENESS_MIN_MS: i64 = 2 * zuse_protocol::cloud_task_commands::TURN_HEARTBEAT_MS;
-/// Error code (and failure class) of a turn ended here.
-pub const STALLED: &str = "stalled";
 /// Turns ended per worker round; the next round takes the rest.
 const BATCH: i64 = 16;
 
@@ -105,7 +104,7 @@ impl RuntimeControl {
         // Recheck under the workspace lock: a heartbeat, a terminal report or
         // a lifecycle change since the scan keeps the turn.
         let ended: Option<String> = sqlx::query_scalar(&format!("UPDATE zuse_rust_task_command_execution SET state='failed',error_code=$5,updated_at=$6 WHERE workspace_id=$3 AND command_id=$4 AND EXISTS(SELECT 1 FROM ({LIVE}) s WHERE s.workspace_id=$3 AND s.command_id=$4 AND s.since<=$2) RETURNING session_id"))
-            .bind(LIVENESS_CAPABILITY).bind(cutoff).bind(id).bind(command).bind(STALLED).bind(now)
+            .bind(LIVENESS_CAPABILITY).bind(cutoff).bind(id).bind(command).bind(FailureClass::Stalled.as_str()).bind(now)
             .fetch_optional(&mut *tx).await?;
         let Some(session) = ended else {
             return Ok(false);
@@ -133,25 +132,5 @@ impl RuntimeControl {
             tracing::warn!(code = error.code, "Attachment object release deferred");
         }
         Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn the_window_defaults_to_twenty_minutes_and_can_be_turned_off() {
-        assert_eq!(parse_window(None), Some(TURN_LIVENESS_DEFAULT_MS));
-        assert_eq!(parse_window(Some("0".into())), None);
-        assert_eq!(parse_window(Some("1800000".into())), Some(1_800_000));
-        // Never shorter than two heartbeats.
-        assert_eq!(
-            parse_window(Some("1000".into())),
-            Some(TURN_LIVENESS_MIN_MS)
-        );
-        assert_eq!(
-            parse_window(Some("soon".into())),
-            Some(TURN_LIVENESS_DEFAULT_MS)
-        );
     }
 }

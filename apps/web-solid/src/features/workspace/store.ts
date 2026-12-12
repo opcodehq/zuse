@@ -1,5 +1,7 @@
+import { refreshPrSummaries, summaryKey, summaryRequests, summaryTarget } from "./pr-summary-refresh";
 // Workspace data for the selected chat: diff sizes, pull request, previews, live Git status.
 // Engine-owned rows live here keyed by id; components read them and send requests.
+import { linkedPrRows, sumPrCounts } from "./linked-prs";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { Chat, Space } from "@/core/protocol";
@@ -8,7 +10,7 @@ import { state } from "@/core/store";
 import { errorText } from "@/core/util";
 import { setView, view, type RightPanel } from "@/core/view";
 import { createEffect, createMemo, createRoot, createStore, flush, reconcile, snapshot as snapshotStore, untrack } from "solid-js";
-import type { CheckoutChangeRequestStatus, CheckoutDiff, GitWorkspace, OwnedPullRequest, PreviewSnapshot, SourceControlFrame, } from "./types";
+import type { ChangeRequestDetail, CheckoutChangeRequestStatus, CheckoutDiff, GitWorkspace, OwnedPullRequest, PreviewSnapshot, SourceControlFrame, } from "./types";
 
 export interface Target {
   chatId: string;
@@ -90,6 +92,7 @@ interface WorkspaceData {
   changeRequests: Record<string, CheckoutChangeRequestStatus | null>;
   /** Pull requests linked to this account's chats, as this computer's engine last heard from the cloud. */
   ownedPullRequests: OwnedPullRequest[];
+  linkedPrMetadata: Record<string, ChangeRequestDetail | null>;
   /** The pull request the panel shows for a chat, when one was picked elsewhere. */
   pullRequestFocus: Record<string, string | null>;
   git: Record<string, GitState>;
@@ -108,6 +111,7 @@ export const [workspace, setWorkspace] = createStore<WorkspaceData>({
   diffStats: {},
   changeRequests: {},
   ownedPullRequests: [],
+  linkedPrMetadata: {},
   pullRequestFocus: {},
   git: {},
   previews: {},
@@ -186,6 +190,21 @@ function applyDiffFrame(value: unknown) {
 /** Pull requests `chatId` owns, newest claim first. */
 export function ownedPullRequests(chatId: string): OwnedPullRequest[] {
   return workspace.ownedPullRequests.filter((pr) => pr.chatKey === `chat:${chatId}`);
+}
+
+/** All PRs linked to a local chat or cloud workspace, plus branch discovery, deduplicated by URL. */
+export function linkedPullRequests(chatId: string, deviceId?: string) {
+  const workspaceId = deviceId?.startsWith("cloud:") ? deviceId.slice(6) : null;
+  const targetDeviceId = summaryTarget(deviceId ?? state.chats[chatId]?.deviceId, state.localDeviceId);
+  return linkedPrRows(workspace.ownedPullRequests, workspace.changeRequests[chatId]?.changeRequest, chatId, workspaceId).map(row => ({ ...row, targetDeviceId }));
+}
+
+export function linkedPrCounts(rows: readonly { url: string; targetDeviceId?: string | null }[]) {
+  return sumPrCounts(rows, workspace.linkedPrMetadata);
+}
+
+export function linkedPrMetadataFor(url: string, deviceId: string) {
+  return workspace.linkedPrMetadata[summaryKey(url, summaryTarget(deviceId, state.localDeviceId))];
 }
 
 /** Where a link change for `target` goes: the engine hosting the chat, or for a cloud chat this computer's engine naming the chat's cloud computer. */
@@ -332,6 +351,25 @@ createRoot(() => {
         ? liveSubscribe<OwnedPullRequest[]>(M.WATCH_PULL_REQUEST_LINKS, {}, (owned) => setWorkspace(draft => { draft["ownedPullRequests"] = owned; }))
         : undefined,
   );
+
+  // Bounded one-shot summaries leave all standing watch slots available to foreground views.
+  let metadataEpoch = state.epoch;
+  keyedWatch(() => {
+    const requests = summaryRequests(workspace.ownedPullRequests,
+      Object.values(workspace.changeRequests).filter(status => status !== null), state.chats, state.localDeviceId);
+    return [JSON.stringify(requests), state.epoch, connected()] as const;
+  }, ([encoded, epoch, live]) => {
+    if (metadataEpoch !== epoch || !live) {
+      setWorkspace(draft => { draft.linkedPrMetadata = {}; });
+      metadataEpoch = epoch;
+    }
+    if (!live) return;
+    return refreshPrSummaries(JSON.parse(encoded) as ReturnType<typeof summaryRequests>,
+      request => rpc.call<ChangeRequestDetail>(M.GET_CHANGE_REQUEST, {
+        url: request.url, summary: true, refresh: true, targetDeviceId: request.targetDeviceId,
+      }),
+      (request, detail) => setWorkspace(draft => { draft.linkedPrMetadata[request.key] = detail; }));
+  });
 
   // A branch's pull request nobody owns becomes this chat's, so its review
   // comments and check results reach it. Never takes one from another chat.

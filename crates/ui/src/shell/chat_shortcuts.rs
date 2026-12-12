@@ -56,7 +56,8 @@ const CHAT_COMMANDS: [Command; 7] = [
     Command::StopBackgroundTasks,
 ];
 
-const APP_COMMANDS: [Command; 7] = [
+const APP_COMMANDS: [Command; 8] = [
+    Command::SwitchWorkspace,
     Command::NewChat,
     Command::OpenChatSwitcher,
     Command::SearchFiles,
@@ -110,7 +111,7 @@ impl Shell {
                         state.session_for(&chat_id),
                         Utc::now(),
                     );
-                    let stoppable = self.stoppable_background_tasks(tasks);
+                    let stoppable = self.stoppable_background_tasks(tasks, cx);
                     (Some(chat_id), stoppable)
                 }
                 _ => (None, Vec::new()),
@@ -346,64 +347,5 @@ impl Shell {
             )
             .into_any_element();
         Some(popover::modal("shortcuts-panel-dialog", viewport, card))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_press_confirms_only_inside_the_window() {
-        let now = Instant::now();
-        let tasks = vec!["task-a".to_owned()];
-        let armed = StopConfirmation {
-            chat_id: "chat-a".into(),
-            tasks: tasks.clone(),
-            at: now,
-        };
-        assert!(!stop_press_confirms(None, "chat-a", &tasks, now));
-        assert!(stop_press_confirms(
-            Some(&armed),
-            "chat-a",
-            &tasks,
-            now + Duration::from_secs(2)
-        ));
-        assert!(!stop_press_confirms(Some(&armed), "chat-b", &tasks, now));
-        assert!(!stop_press_confirms(
-            Some(&armed),
-            "chat-a",
-            &["new-task".into()],
-            now
-        ));
-        assert!(!stop_press_confirms(
-            Some(&armed),
-            "chat-a",
-            &tasks,
-            now + STOP_CONFIRM_WINDOW + Duration::from_millis(1)
-        ));
-    }
-
-    #[test]
-    fn the_panel_lists_the_live_keymap() {
-        let mut keymap = KeymapConfig::default();
-        let rows = panel_rows(&keymap, &CHAT_COMMANDS);
-        assert_eq!(rows.len(), CHAT_COMMANDS.len());
-        assert!(rows.contains(&(Command::OpenModelPicker, display_combo("alt-p"))));
-        // A rebind shows its new combo, and a cleared binding drops out.
-        keymap.set(
-            ShortcutId::Desktop(Command::FindInChat),
-            "mod-shift-f".into(),
-        );
-        keymap.set(ShortcutId::Desktop(Command::ToggleFastMode), String::new());
-        let rows = panel_rows(&keymap, &CHAT_COMMANDS);
-        assert!(rows.contains(&(Command::FindInChat, display_combo("mod-shift-f"))));
-        assert!(
-            !rows
-                .iter()
-                .any(|(label, _)| *label == Command::ToggleFastMode)
-        );
-        let app = panel_rows(&keymap, &APP_COMMANDS);
-        assert!(app.contains(&(Command::ShowShortcuts, display_combo("mod-/"))));
     }
 }

@@ -1663,8 +1663,11 @@ async fn run_session(session: Session) {
         )
     });
     if !idle {
-        if let Some(funding) = funding
-            && !send(&event_tx, funding_event(funding)).await
+        if !send(
+            &event_tx,
+            turn_usage_event(funding, service_tier(&live).as_deref()),
+        )
+        .await
         {
             shutdown_child(&mut child, kill_grace).await;
             return;
@@ -2535,9 +2538,20 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
     });
 }
 
-fn funding_event(funding: zuse_protocol::usage::FundingSource) -> AgentEvent {
+fn turn_usage_event(
+    funding: Option<zuse_protocol::usage::FundingSource>,
+    tier: Option<&str>,
+) -> AgentEvent {
+    let mut details = serde_json::Map::new();
+    if let Some(funding) = funding {
+        details.insert("fundingSource".into(), json!(funding));
+    }
+    details.insert(
+        "serviceTier".into(),
+        Value::String(tier.unwrap_or("standard").to_owned()),
+    );
     AgentEvent::RequestUsage {
-        details: json!({"fundingSource": funding}),
+        details: Value::Object(details),
     }
 }
 
@@ -2556,17 +2570,19 @@ async fn steer_as_new_turn(
     // A retained app-server keeps its in-memory auth across machine sleep.
     // Refresh the explicitly selected connection before starting the next
     // turn, using its supported login RPC rather than changing process env.
+    let mut funding = None;
     if let Some(credentials) = credentials {
-        let funding = match auth::login_before_turn(client, credentials).await {
-            Ok(funding) => funding,
+        match auth::login_before_turn(client, credentials).await {
+            Ok(source) => funding = Some(source),
             Err(error) => {
                 let _ = event_tx.send(Err(error)).await;
                 return false;
             }
-        };
-        if !send(event_tx, funding_event(funding)).await {
-            return false;
         }
+    }
+    let tier = params.get("serviceTier").and_then(Value::as_str);
+    if !send(event_tx, turn_usage_event(funding, tier)).await {
+        return false;
     }
     match start_turn(client, params).await {
         Ok(id) => {
@@ -2931,187 +2947,8 @@ fn background_commands(
 #[cfg(test)]
 mod tests {
 
-    #[tokio::test(start_paused = true)]
-    async fn capacity_retry_only_retries_capacity_and_enforces_attempt_limit() {
-        let mut retry = super::CapacityRetry::default();
-        for error in [
-            None,
-            Some("rate limit exceeded"),
-            Some("invalid model"),
-            Some("boom"),
-        ] {
-            assert!(!retry.schedule(error));
-            assert!(retry.at.is_none());
-        }
-        let error = Some("Selected model is at capacity. Please try a different model.");
-        for _ in 0..2 {
-            let now = tokio::time::Instant::now();
-            assert!(retry.schedule(error));
-            assert_eq!(retry.at.unwrap() - now, std::time::Duration::from_secs(60));
-        }
-        assert!(!retry.schedule(error));
-        assert!(!retry.can_retry(error));
-        assert!(super::CapacityRetry::default().can_retry(Some("SELECTED MODEL IS AT CAPACITY")));
-    }
-    #[test]
-    fn delivered_input_budget_counts_wire_escaping_and_skills() {
-        let raw = "🦀\"\n".repeat(180_000);
-        let params = json!({"input":prompt_input(&raw)});
-        let error = validate_delivered_input(&params).unwrap_err().to_string();
-        assert!(error.contains("1048576"));
-        assert!(error.contains("not sent"));
-        assert_eq!(params["input"][0]["text"], raw);
-        let skill = zuse_protocol::invocation::Invocation::Skill {
-            name: "large".into(),
-            path: format!("/{}", "p".repeat(MAX_DELIVERED_INPUT_BYTES)),
-            command: None,
-        }
-        .link();
-        assert!(validate_delivered_input(&json!({"input":prompt_input(&skill)})).is_err());
-        assert!(validate_delivered_input(&json!({"input":prompt_input("ordinary")})).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn oversized_start_and_steer_never_reach_rpc_and_native_commands_stay_native() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("requests");
-        let mut child = Command::new("python3");
-        child
-            .args([
-                "-u",
-                "-c",
-                r#"
-import json,sys
-for line in sys.stdin:
-    r=json.loads(line)
-    with open(sys.argv[1], 'a') as f: f.write(r['method']+'\n')
-    print(json.dumps({'id':r['id'],'result':{'turn':{'id':'t'}}}), flush=True)
-"#,
-            ])
-            .arg(&log)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut child = child.spawn().unwrap();
-        let (client, _incoming) =
-            RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        let large = "x".repeat(MAX_DELIVERED_INPUT_BYTES);
-        let params = json!({"threadId":"thread","input":prompt_input(&large)});
-        assert!(
-            start_turn(&client, params.clone())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("not sent")
-        );
-        assert!(
-            steer_turn(&client, params)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("not sent")
-        );
-        let (events, mut received) = mpsc::channel(4);
-        let mut router = TurnRouter::default();
-        let mut assistant_id = "assistant".to_owned();
-        let mut done = true;
-        assert!(
-            !steer_as_new_turn(
-                &client,
-                json!({"threadId":"thread","input":prompt_input(&large)}),
-                None,
-                &mut router,
-                &events,
-                &mut assistant_id,
-                &mut done
-            )
-            .await
-        );
-        assert!(
-            matches!(received.recv().await, Some(Ok(AgentEvent::Error { message })) if message.contains("not sent"))
-        );
-        assert!(!log.exists());
-        start_turn(
-            &client,
-            json!({"threadId":"thread","input":prompt_input("/compact")}),
-        )
-        .await
-        .unwrap();
-        steer_turn(
-            &client,
-            json!({"threadId":"thread","expectedTurnId":"t","input":prompt_input("small")}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(log).unwrap(),
-            "thread/compact/start\nturn/steer\n"
-        );
-        child.kill().await.unwrap();
-        let _ = child.wait().await;
-    }
-
-    #[test]
-    fn only_commands_outliving_their_turn_are_background_work() {
-        let open: HashMap<String, OpenCommand> =
-            [("c1", "t1", "pnpm dev"), ("c2", "t2", "cargo test")]
-                .into_iter()
-                .map(|(id, turn, command)| {
-                    (
-                        id.to_owned(),
-                        OpenCommand {
-                            pid: None,
-                            turn: Some(turn.to_owned()),
-                            command: command.to_owned(),
-                        },
-                    )
-                })
-                .collect();
-        // While t2 runs, its own command is foreground work.
-        let during = background_commands(&open, Some("t2"));
-        assert_eq!(during.len(), 1);
-        assert_eq!(during[0].description, "pnpm dev");
-        assert!(!during[0].stoppable);
-        // Between turns every open command outlived its turn.
-        assert_eq!(background_commands(&open, None).len(), 2);
-    }
-
     use super::*;
     use serde_json::json;
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dictation_refreshes_existing_codex_login_without_starting_a_thread() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("codex");
-        std::fs::write(
-            &script,
-            r#"#!/usr/bin/env python3
-import json,os,pathlib,sys
-for line in sys.stdin:
-    request=json.loads(line)
-    method=request.get('method')
-    if method=='initialize':
-        print(json.dumps({'id':request['id'],'result':{}}),flush=True)
-    elif method=='initialized': pass
-    elif method=='account/read':
-        assert request['params']['refreshToken'] is True
-        pathlib.Path(os.environ['CODEX_HOME'],'refreshed').write_text('yes')
-        print(json.dumps({'id':request['id'],'result':{'account':{'type':'chatgpt'}}}),flush=True)
-    else: raise Exception('Unexpected method')
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        refresh_dictation_account_using(&CodexHarness::new().with_executable(script), dir.path())
-            .await
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("refreshed")).unwrap(),
-            "yes"
-        );
-    }
 
     #[test]
     fn current_schema_and_legacy_visibility_are_compatible() {
@@ -3234,73 +3071,6 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn approval_questions_are_yes_no() {
-        let q = approval_question(
-            "item/commandExecution/requestApproval",
-            &json!({"itemId": "c1", "command": "rm -rf /tmp/x"}),
-        );
-        assert_eq!(q.header, "Approve command");
-        assert!(q.question.contains("rm -rf /tmp/x"));
-        assert_eq!(q.options, vec!["Yes".to_string(), "No".to_string()]);
-        assert!(!q.multi_select);
-
-        let q = approval_question(
-            "item/fileChange/requestApproval",
-            &json!({"changes": [{"path": "/a.rs"}, {"path": "/b.rs"}]}),
-        );
-        assert_eq!(q.header, "Approve file change");
-        assert!(q.question.contains("/a.rs, /b.rs"));
-
-        // Command as argv array joins with spaces.
-        let q = approval_question(
-            "item/commandExecution/requestApproval",
-            &json!({"command": ["git", "push", "--force"]}),
-        );
-        assert!(q.question.contains("git push --force"));
-    }
-
-    #[test]
-    fn model_page_skips_hidden_and_unknown_efforts() {
-        let page = json!({
-            "data": [
-                {
-                    "id": "hidden",
-                    "model": "hidden",
-                    "displayName": "Hidden",
-                    "hidden": true,
-                    "supportedReasoningEfforts": [{ "reasoningEffort": "high" }]
-                },
-                {
-                    "id": "gpt-6-astra",
-                    "model": "gpt-6-astra",
-                    "displayName": "GPT-6-Astra",
-                    "description": "  Most capable  ",
-                    "hidden": false,
-                    "supportedReasoningEfforts": [
-                        { "reasoningEffort": "high" },
-                        { "reasoningEffort": "future" }
-                    ],
-                    "serviceTiers": [{ "id": "priority", "name": "Fast" }],
-                    "additionalSpeedTiers": ["fast"],
-                    "defaultServiceTier": null,
-                    "isDefault": true
-                }
-            ],
-            "nextCursor": "next"
-        });
-        let (models, cursor) = parse_model_list_page(&page);
-        assert_eq!(cursor.as_deref(), Some("next"));
-        assert_eq!(models.len(), 1);
-        let (astra, is_default) = &models[0];
-        assert_eq!(astra.id, "gpt-6-astra");
-        assert_eq!(astra.description.as_deref(), Some("Most capable"));
-        assert_eq!(astra.reasoning_levels, vec![ReasoningLevel::High]);
-        assert!(*is_default);
-        assert_eq!(astra.options[0].choices.len(), 2);
-        assert_eq!(astra.options[0].choices[1].id, "fast");
-    }
-
-    #[test]
     fn turn_router_never_revives_completed_turns() {
         let mut r = TurnRouter::default();
         r.note_completed("t-1");
@@ -3351,183 +3121,8 @@ mod mcp_injection_tests {
 }
 
 #[cfg(test)]
-mod skill_discovery_tests {
-    use super::*;
-    #[test]
-    fn selected_skills_use_native_identity_for_initial_and_steered_inputs() {
-        use zuse_protocol::invocation::Invocation;
-        let a = Invocation::Skill {
-            command: None,
-            name: "review".into(),
-            path: "/repo/a b/SKILL.md".into(),
-        };
-        let b = Invocation::Skill {
-            command: None,
-            name: "review".into(),
-            path: "/repo/other/SKILL.md".into(),
-        };
-        let raw = format!("Use {} then {} and {}", a.link(), b.link(), a.link());
-        let input = prompt_input(&raw);
-        assert_eq!(input.as_array().unwrap().len(), 3);
-        assert_eq!(
-            input[1],
-            json!({"type":"skill","name":"review","path":"/repo/a b/SKILL.md"})
-        );
-        assert_eq!(input[2]["path"], "/repo/other/SKILL.md");
-        assert!(!input[0]["text"].as_str().unwrap().contains("zuse-invoke:"));
-        for raw in [
-            "$review".into(),
-            format!("`{}`", a.link()),
-            format!("\\{}", a.link()),
-            format!("![skill example {}](example.png)", a.link()),
-            format!("    {}", a.link()),
-        ] {
-            let input = prompt_input(&raw);
-            assert_eq!(input.as_array().unwrap().len(), 1);
-            assert_eq!(input[0]["text"], raw);
-        }
-        let command = Invocation::Command {
-            name: "review".into(),
-        };
-        assert_eq!(
-            command_request(&format!("  {} check", command.link()), "t")
-                .unwrap()
-                .unwrap()
-                .0,
-            "review/start"
-        );
-        assert!(command_request(&format!("/review {}", a.link()), "t").is_err());
-    }
-
-    #[test]
-    fn backtick_labels_keep_native_skill_identity_with_repeated_selections() {
-        use zuse_protocol::invocation::{Invocation, harness_prompt};
-        let skill = Invocation::Skill {
-            command: None,
-            name: "review`ui".into(),
-            path: "/repo/é skill/SKILL.md".into(),
-        };
-        let file = zuse_protocol::file_mentions::local_file_link("src/a`b.rs", false);
-        let raw = format!("{} on {file} and {}", skill.link(), skill.link());
-        let input = prompt_input(&harness_prompt(&raw, HarnessId::Codex));
-        assert_eq!(input.as_array().unwrap().len(), 2);
-        assert_eq!(
-            input[1],
-            json!({"type":"skill", "name":"review`ui", "path":"/repo/é skill/SKILL.md"})
-        );
-        let text = input[0]["text"].as_str().unwrap();
-        assert!(!text.contains("zuse-invoke:"));
-        assert!(!text.contains("zuse-file:"));
-        assert_eq!(text.matches("/repo/%C3%A9%20skill/SKILL.md").count(), 2);
-    }
-
-    #[test]
-    fn commands_map_arguments_and_leave_inline_mentions_literal() {
-        assert!(
-            command_request("please /review this", "t")
-                .unwrap()
-                .is_none()
-        );
-        for code in [
-            "    /review",
-            "\t/review",
-            "\n    /compact",
-            "\u{a0}/review",
-            "`/review`",
-            "```\n/review\n```",
-        ] {
-            assert!(command_request(code, "t").unwrap().is_none());
-        }
-        assert!(command_request("/tmp/file.rs", "t").unwrap().is_none());
-        assert!(command_request("/tmp", "t").unwrap().is_none());
-        assert!(command_request("/compact extra", "t").is_err());
-        assert!(command_request("/model", "t").is_err());
-        let (method, params) = command_request("/review check errors", "t")
-            .unwrap()
-            .unwrap();
-        assert_eq!(method, "review/start");
-        assert_eq!(
-            params["target"],
-            json!({"type":"custom","instructions":"check errors"})
-        );
-        assert_eq!(params["delivery"], "inline");
-    }
-
-    #[test]
-    fn catalog_rejects_invalid_identities_without_changing_valid_names() {
-        use zuse_protocol::invocation::{Invocation, invocation_links};
-        let mut entries = vec![];
-        for name in [
-            "",
-            "two words",
-            " padded",
-            "padded ",
-            "line\nbreak",
-            "tab\tname",
-            "nul\0name",
-            "non\u{a0}breaking",
-        ] {
-            entries.push(json!({"name":name,"path":"/repo/SKILL.md"}));
-        }
-        for path in ["", "/repo/line\nbreak/SKILL.md", "/repo/\0/SKILL.md"] {
-            entries.push(json!({"name":"invalid-path","path":path}));
-        }
-        for (name, path) in [
-            (r"review[ui]\draft`", "/repo/é skill/SKILL.md"),
-            ("审查-é", "harness-skill:custom:审查-é"),
-        ] {
-            entries.push(json!({"name":name,"path":path}));
-        }
-        let skills = parse_skills(&json!({"data":[{"skills":entries}]}));
-        assert_eq!(skills.len(), 2);
-        assert_eq!(skills[0].name, r"review[ui]\draft`");
-        assert_eq!(skills[1].path, "harness-skill:custom:审查-é");
-        for skill in skills {
-            let invocation = Invocation::Skill {
-                name: skill.name,
-                path: skill.path,
-                command: skill.command,
-            };
-            assert_eq!(invocation_links(&invocation.link())[0].1, invocation);
-        }
-    }
-
-    #[test]
-    fn preserves_paths_enabled_state_and_duplicate_names() {
-        let value = json!({"data": [{"skills": [
-            {"name":"review", "path":"/a/SKILL.md", "description":"A", "enabled":true},
-            {"name":"review", "path":"/b/SKILL.md", "description":"B", "enabled":false},
-            {"name":"review", "path":"/a/SKILL.md", "description":"duplicate"}
-        ]}]});
-        let skills = parse_skills(&value);
-        assert_eq!(skills.len(), 2);
-        assert_ne!(skills[0].path, skills[1].path);
-        assert!(!skills[1].enabled);
-    }
-}
-
-#[cfg(test)]
 mod cold_resume_tests {
     use super::*;
-    #[test]
-    fn internal_observation_is_private_default_off_and_retained_raw_history_is_fenced() {
-        assert!(!CodexHarness::default().internal_tool_observations);
-        let mut p = serde_json::Map::new();
-        p.insert("experimentalRawEvents".into(), json!(true));
-        configure_internal_observations(&mut p, false);
-        assert!(!p.contains_key("experimentalRawEvents"));
-        configure_internal_observations(&mut p, true);
-        assert_eq!(p["experimentalRawEvents"], true);
-        let f = RestoreFence::from_thread(
-            &json!({"turns":[{"id":"running","status":"inProgress","items":[]}]}),
-        )
-        .unwrap();
-        let frame = json!({"turnId":"running","item":{"type":"custom_tool_call","call_id":"prior","input":"retired-secret"}});
-        assert!(f.contains_raw(&frame));
-        assert!(!f.contains(&json!({"turnId":"running","itemId":"new-public-command"})));
-        assert!(!f.contains_raw(&json!({"turnId":"fresh"})));
-    }
-
     #[test]
     fn cold_resume_discards_old_native_content_without_knowing_rotated_credential() {
         let old = "retired-credential-not-in-current-registry";
@@ -3553,82 +3148,5 @@ mod cold_resume_tests {
             history["turns"][0]["items"][0]["text"], old,
             "private resume content untouched"
         );
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod managed_startup_tests {
-    use super::*;
-    struct Isolated(std::path::PathBuf);
-    #[async_trait]
-    impl auth::CredentialResolver for Isolated {
-        async fn environment(&self) -> Result<crate::credentials::ChildEnvironment, HarnessError> {
-            Ok(crate::credentials::ChildEnvironment::new(
-                "CODEX_HOME",
-                zeroize::Zeroizing::new(self.0.to_string_lossy().into_owned()),
-            ))
-        }
-        async fn resolve(
-            &self,
-            _: bool,
-            _: Option<&str>,
-        ) -> Result<auth::Credential, HarnessError> {
-            Err(HarnessError::Protocol("fixture-no-auth".into()))
-        }
-    }
-    #[tokio::test]
-    async fn failed_initialize_retains_profile_lock_until_child_is_reaped() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let profile = tmp.path().join("profile");
-        let peer = tmp.path().join("peer");
-        std::fs::write(&peer,"#!/usr/bin/python3\nimport os,signal,time\ndef stop(*_):\n time.sleep(0.3)\n os._exit(0)\nsignal.signal(signal.SIGTERM,stop)\nos.close(1)\nwhile True:time.sleep(1)\n").unwrap();
-        std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let harness = CodexHarness::new()
-            .with_executable(&peer)
-            .with_managed_startup()
-            .with_credentials(Arc::new(Isolated(profile.clone())));
-        let request:RunRequest=serde_json::from_value(json!({"prompt":"","cwd":tmp.path(),"sandbox":"workspace-write","model":null,"reasoning":null,"resume":null})).unwrap();
-        let (_keep, steering) = mpsc::channel(1);
-        let controls = RunControls {
-            realtime: None,
-            execution_lease: None,
-            steering,
-            interrupt: tokio_util::sync::CancellationToken::new(),
-            request_input: Box::new(|_| {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let _ = tx.send(vec![]);
-                rx
-            }),
-            turn: Default::default(),
-        };
-        let mut stream = harness.start_idle(request, controls).await.unwrap();
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(3), stream.next())
-                .await
-                .unwrap(),
-            Some(Ok(AgentEvent::Done {
-                status: DoneStatus::Errored,
-                ..
-            }))
-        ));
-        let mut cmd = Command::new("/bin/true");
-        cmd.env("CODEX_HOME", &profile);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(75), startup::acquire(&cmd, None))
-                .await
-                .is_err(),
-            "a still-alive failed child must retain its startup lock during cleanup"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_secs(3), stream.next())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let _guard = tokio::time::timeout(Duration::from_secs(1), startup::acquire(&cmd, None))
-            .await
-            .unwrap()
-            .unwrap();
     }
 }

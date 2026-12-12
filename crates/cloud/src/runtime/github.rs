@@ -19,7 +19,7 @@ impl RuntimeControl {
         credential: &str,
         request: &GitGrantRequest,
         now: i64,
-    ) -> Result<(String, String, String, String, i64), ApiError> {
+    ) -> Result<((String, String, String, String, i64), Option<String>), ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, generation, _) = locked_workspace(&mut tx, id).await?;
         if blocked(&row)
@@ -51,12 +51,32 @@ impl RuntimeControl {
                 "runtime_credential_key_binding_mismatch",
             ));
         }
-        let owner = required(&row, "account_id")?.to_owned();
-        let actor = row["request_config"]["rustActorId"]
-            .as_str()
-            .or_else(|| (!owner.starts_with("organization:")).then_some(owner.as_str()))
-            .ok_or_else(|| ApiError::conflict("github_task_actor_migration_required"))?
-            .to_owned();
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        let owner = chat.owner().to_owned();
+        let team = chat.scope().organization_id().is_some();
+        let actor = if team {
+            chat.runtime_actor()?
+        } else {
+            row["request_config"]["rustActorId"]
+                .as_str()
+                .unwrap_or(&owner)
+        }
+        .to_owned();
+        let sender = if team && request.fork_repository.is_some() {
+            if !runtime_capable(
+                &row,
+                zuse_protocol::cloud_computers::WORKSPACE_FORK_SENDER_CAPABILITY,
+            ) {
+                return Err(ApiError::conflict("workspace_runtime_update_required"));
+            }
+            let actors = super::active_chat_senders(&mut tx, id, None).await?;
+            let [Some(sender)] = actors.as_slice() else {
+                return Err(ApiError::conflict("github_fork_sender_unavailable"));
+            };
+            Some(sender.clone())
+        } else {
+            None
+        };
         if row["request_config"]["gitAuthMode"] != "broker-v1" {
             return Err(ApiError::conflict(
                 "github_task_credential_binding_required",
@@ -88,7 +108,7 @@ impl RuntimeControl {
         let path = url.path().trim_start_matches('/');
         let repository = path.strip_suffix(".git").unwrap_or(path).to_owned();
         tx.commit().await?;
-        Ok((owner, actor, repository, thumb, github_user_id))
+        Ok(((owner, actor, repository, thumb, github_user_id), sender))
     }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="github_grant", fork=request.fork_repository.is_some()))]
     pub async fn github_grant(
@@ -122,7 +142,8 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("invalid_github_grant_request"));
         }
-        let before = self.github_binding(id, credential, &request, now).await?;
+        let (mut before, sender) = self.github_binding(id, credential, &request, now).await?;
+        let connected_actor = sender.as_deref().unwrap_or(&before.1);
         // The runtime is authenticated by `before`. Access, identity and the
         // GitHub token are independent; a failed check discards the token
         // before it is sealed, and the `after` fence still runs last. A push to
@@ -132,23 +153,24 @@ impl RuntimeControl {
             match &request.fork_repository {
                 Some(fork) => {
                     authority
-                        .fork_push_git(&before.0, &before.1, &before.2, fork)
+                        .fork_push_git(&before.0, connected_actor, &before.2, fork)
                         .await
                 }
                 None => authority.scoped_git(&before.0, &before.1, &before.2).await,
             }
         };
         let (scope, connected, grant) = tokio::join!(
-            self.scope_access(id, None, true),
-            authority.connected_user_id(&before.1),
+            self.scope_access(id, sender.as_deref(), true),
+            authority.connected_user_id(connected_actor),
             grant,
         );
         scope?;
-        if connected? != before.4 {
+        let connected = connected?;
+        if sender.is_none() && connected != before.4 {
             return Err(ApiError::conflict("github_account_changed"));
         }
         let grant = grant?;
-        let after = self
+        let (after, current_sender) = self
             .github_binding(
                 id,
                 credential,
@@ -156,12 +178,13 @@ impl RuntimeControl {
                 chrono::Utc::now().timestamp_millis(),
             )
             .await?;
-        if grant.github_user_id != before.4 {
+        if grant.github_user_id != connected {
             return Err(ApiError::conflict("github_account_changed"));
         }
-        if before != after {
+        if before != after || sender != current_sender {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
+        before.4 = connected;
         let plaintext = zeroize::Zeroizing::new(
             serde_json::to_string(&git_grant_payload(id, &request, &before, &grant))
                 .map_err(|_| ApiError::unavailable("github_grant_unavailable"))?,

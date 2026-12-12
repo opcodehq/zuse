@@ -1,4 +1,4 @@
-import type { Zapper } from "@/core/zapper-types";
+import type { Zapper, ZapperDecision } from "@/core/zapper-types";
 
 export type ReferenceKind = "issue" | "pr" | "thread" | "agent" | "file" | "commit" | "branch" | "attachment" | "zapper";
 
@@ -39,6 +39,7 @@ export interface OpenAsk {
   key: string;
   text: string;
   issueId?: string;
+  decision?: ZapperDecision;
 }
 
 export const REFERENCE_LIMIT = 1024;
@@ -169,7 +170,7 @@ export function openAsks(zapper: Zapper | undefined, chatId: string): OpenAsk[] 
   }
   for (const decision of zapper.decisions) {
     if (decision.answer !== null || (!coordinator && decision.workerChatId !== chatId)) continue;
-    asks.push({ key: `decision:${decision.id}`, text: decision.question.trim() });
+    asks.push({ key: `decision:${decision.id}`, text: decision.question.trim(), decision });
   }
   return asks;
 }

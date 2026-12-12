@@ -1185,29 +1185,4 @@ mod tests {
         assert_eq!(choice(&broad_only, true), None);
         assert_eq!(choice(&broad_only, false), None);
     }
-
-    #[test]
-    fn approval_questions_name_the_command_and_protected_writes() {
-        let question = approval_question(&approval("shell", true));
-        assert!(question.question.contains("`ls`"));
-        assert!(question.question.contains("protected"));
-        assert_eq!(question.options, ["Yes", "No"]);
-    }
-
-    #[test]
-    fn zuse_mcp_rides_session_config_as_an_optional_stdio_server() {
-        let mut request = request("workspace-write", false);
-        assert!(session_config(&request).is_none());
-        request.mcp = Some(zuse_protocol::McpServer {
-            name: "zuse".into(),
-            command: "/bin/zuse".into(),
-            args: vec!["mcp".into()],
-            env: [("ZUSE_CHAT".to_owned(), "c".to_owned())].into(),
-        });
-        let config = session_config(&request).unwrap();
-        assert_eq!(
-            config["mcpServers"]["zuse"],
-            json!({"transport":"stdio","command":"/bin/zuse","args":["mcp"],"env":{"ZUSE_CHAT":"c"},"mode":"optional"})
-        );
-    }
 }

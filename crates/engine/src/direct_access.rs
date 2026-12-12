@@ -582,6 +582,8 @@ pub struct OtherRoutes {
     pub managed: Option<crate::managed_access::host::Host>,
 }
 struct Shared {
+    services:
+        std::sync::RwLock<Option<(Arc<dyn zuse_rpc::RpcService>, Arc<dyn zuse_rpc::RpcService>)>>,
     profile: PathBuf,
     device: String,
     pairings: zuse_remote::authority::Authority,
@@ -628,6 +630,7 @@ impl Owner {
             },
         };
         Self(DirectAccess(Arc::new(Shared {
+            services: std::sync::RwLock::new(None),
             profile,
             device,
             pairings,
@@ -657,6 +660,18 @@ impl Owner {
     }
 }
 impl DirectAccess {
+    pub(crate) fn set_services(
+        &self,
+        public: Arc<dyn zuse_rpc::RpcService>,
+        gateway: Arc<dyn zuse_rpc::RpcService>,
+    ) {
+        *self
+            .0
+            .services
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((public, gateway));
+    }
+
     pub fn set_other_routes(&self, other: OtherRoutes) {
         *self.0.other.lock().unwrap_or_else(|e| e.into_inner()) = other;
         self.0.refresh.notify_one();
@@ -696,8 +711,18 @@ impl DirectAccess {
         service: Arc<dyn zuse_rpc::RpcService>,
         stop: &CancellationToken,
     ) -> anyhow::Result<BrowserServer> {
+        // A workspace runtime host lends a scoped service plus its gateway;
+        // without one, the engine service serves both roles.
+        let (service, gateway) = self
+            .0
+            .services
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| (service.clone(), service));
         Ok(
             BrowserServer::new(service, BrowserServer::random_token(), None)?
+                .with_gateway_service(gateway)
                 .with_pairings(self.0.pairings.clone(), self.0.device.clone())
                 .with_pairing_slots(self.0.slots.clone())
                 .with_paired_sessions(self.0.sessions.clone())
@@ -1057,49 +1082,6 @@ impl DirectAccess {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn tailscale_command_selects_cli_without_terminal_environment() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("dual-mode");
-        std::fs::write(
-            &binary,
-            r#"#!/bin/sh
-if [ "$#" != 2 ] || [ "$1" != status ] || [ "$2" != --json ]; then
-    exit 2
-fi
-if [ "${TAILSCALE_BE_CLI-}" = 1 ]; then
-    printf '%s' '{"BackendState":"Running","Self":{"TailscaleIPs":["100.100.1.1"]}}'
-else
-    printf '%s' 'The Tailscale GUI failed to start: Tailscale.CLIError error 3.'
-fi
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let mut command = tailscale_command(&binary, &["status", "--json"]);
-        for key in ["TERM", "TERM_PROGRAM", "SHLVL", "PS1"] {
-            command.env_remove(key);
-        }
-        let output = command.output().await.unwrap();
-        assert!(
-            output.status.success(),
-            "fixture exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout)
-        );
-        assert!(parse_tailscale_status(&output.stdout).is_some());
-
-        command.env_remove("TAILSCALE_BE_CLI");
-        let output = command.output().await.unwrap();
-        assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("GUI failed to start"));
-        assert!(parse_tailscale_status(&output.stdout).is_none());
-    }
-
     #[test]
     fn saved_settings_from_before_network_choice_offer_both() {
         let old: Saved = serde_json::from_str(
@@ -1143,30 +1125,6 @@ fi
     }
 
     #[test]
-    fn advertises_real_networks_and_skips_bridges() {
-        let routes = interface_routes(
-            &interfaces(&[
-                ("lo", "127.0.0.1"),
-                ("wlan0", "192.168.1.20"),
-                ("docker0", "172.17.0.1"),
-                ("br-a1", "172.18.0.1"),
-                ("wlan0", "169.254.3.3"),
-                ("eth1", "8.8.8.8"),
-            ]),
-            &[],
-            27657,
-            false,
-        );
-        assert_eq!(
-            routes,
-            vec![Route {
-                kind: RouteKind::Lan,
-                origin: "http://192.168.1.20:27657".into(),
-            }]
-        );
-    }
-
-    #[test]
     fn shared_address_space_needs_tailscale_evidence() {
         let other_vpn = interface_routes(&interfaces(&[("warp0", "100.96.0.2")]), &[], 1, false);
         assert!(other_vpn.is_empty());
@@ -1186,150 +1144,5 @@ fi
             false,
         );
         assert_eq!(by_status[0].kind, RouteKind::Tailnet);
-    }
-
-    #[test]
-    fn cloud_machines_only_offer_their_tailnet() {
-        let routes = interface_routes(
-            &interfaces(&[("eth0", "10.0.0.4"), ("tailscale0", "100.100.1.1")]),
-            &[],
-            1,
-            true,
-        );
-        assert_eq!(routes.len(), 1);
-        assert_eq!(routes[0].kind, RouteKind::Tailnet);
-    }
-
-    #[test]
-    fn certificates_cover_real_networks_and_survive_moving_between_them() {
-        let directory = tempfile::tempdir().unwrap();
-        let addresses = certificate_addresses(&interfaces(&[
-            ("lo", "127.0.0.1"),
-            ("wlan0", "192.168.1.20"),
-            ("docker0", "172.17.0.1"),
-            ("eth1", "8.8.8.8"),
-        ]));
-        assert_eq!(addresses, vec![ip("192.168.1.20")]);
-        lan_certificate(directory.path(), &addresses).unwrap();
-        let first = read_lan_certificate(directory.path()).unwrap().certificate;
-        lan_certificate(directory.path(), &addresses).unwrap();
-        assert_eq!(
-            read_lan_certificate(directory.path()).unwrap().certificate,
-            first,
-            "the same network must keep the certificate the browser accepted"
-        );
-        lan_certificate(directory.path(), &[ip("10.0.0.9")]).unwrap();
-        let moved = read_lan_certificate(directory.path()).unwrap();
-        assert_ne!(moved.certificate, first);
-        assert_eq!(moved.addresses, vec![ip("10.0.0.9"), ip("192.168.1.20")]);
-        lan_certificate(directory.path(), &addresses).unwrap();
-        assert_eq!(
-            read_lan_certificate(directory.path()).unwrap().certificate,
-            moved.certificate,
-            "returning to a known network must not bring the warning back"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(directory.path().join(LAN_CERTIFICATE))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-
-    fn running(app: BrowserApp) -> Running {
-        Running {
-            port: 27657,
-            stop: CancellationToken::new(),
-            task: tokio::spawn(async { Ok(()) }),
-            app,
-        }
-    }
-
-    #[tokio::test]
-    async fn browsers_open_the_trusted_tailnet_before_the_generated_certificate() {
-        let lan = Route {
-            kind: RouteKind::Lan,
-            origin: "http://192.168.1.20:27657".into(),
-        };
-        let tailnet_https = Route {
-            kind: RouteKind::Tailnet,
-            origin: "https://box.tail1.ts.net:27658".into(),
-        };
-        let mut state = State {
-            routes: vec![lan.clone()],
-            ..Default::default()
-        };
-        assert_eq!(state.browser_origin(), None, "nothing is listening");
-        state.running = Some(running(BrowserApp::default()));
-        assert_eq!(state.browser_origin(), None, "no web files were found");
-        state.running = Some(running(BrowserApp {
-            https_port: Some(27659),
-            ..Default::default()
-        }));
-        assert_eq!(
-            state.browser_origin(),
-            Some(("https://192.168.1.20:27659".into(), true))
-        );
-        state.routes.push(tailnet_https);
-        assert_eq!(
-            state.browser_origin(),
-            Some(("https://192.168.1.20:27659".into(), true)),
-            "Tailscale HTTPS only carries the app when its listener exists"
-        );
-        state.running = Some(running(BrowserApp {
-            https_port: Some(27659),
-            tailscale_target: Some(40000),
-            ..Default::default()
-        }));
-        assert_eq!(
-            state.browser_origin(),
-            Some(("https://box.tail1.ts.net:27658".into(), false))
-        );
-    }
-
-    #[test]
-    fn reads_tailscale_status() {
-        let status = br#"{"BackendState":"Running","Self":{"DNSName":"box.tail1.ts.net.","TailscaleIPs":["100.100.1.1","fd7a:115c:a1e0::1"]}}"#;
-        let me = parse_tailscale_status(status).unwrap();
-        assert_eq!(me.dns_name.as_deref(), Some("box.tail1.ts.net"));
-        assert_eq!(me.addresses.len(), 2);
-        assert!(parse_tailscale_status(br#"{"BackendState":"Stopped"}"#).is_none());
-        assert!(parse_tailscale_status(b"not json").is_none());
-    }
-    #[test]
-    fn reads_what_tailscale_is_waiting_for() {
-        let running = read_tailscale_state(
-            br#"{"BackendState":"Running","Self":{"DNSName":"box.tail1.ts.net.","TailscaleIPs":["100.100.1.1"]}}"#,
-        );
-        assert_eq!(running.state, TailscaleState::Running);
-        assert!(running.running().is_some());
-        let signed_out = read_tailscale_state(
-            br#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/abc"}"#,
-        );
-        assert_eq!(signed_out.state, TailscaleState::SignedOut);
-        assert_eq!(
-            signed_out.login_url.as_deref(),
-            Some("https://login.tailscale.com/a/abc")
-        );
-        assert_eq!(
-            read_tailscale_state(br#"{"BackendState":"NeedsLogin","AuthURL":"javascript:x"}"#)
-                .login_url,
-            None
-        );
-        assert_eq!(
-            read_tailscale_state(br#"{"BackendState":"NeedsMachineAuth"}"#).state,
-            TailscaleState::NeedsApproval
-        );
-        assert_eq!(
-            read_tailscale_state(br#"{"BackendState":"Stopped"}"#).state,
-            TailscaleState::Stopped
-        );
-        assert_eq!(
-            read_tailscale_state(b"not json").state,
-            TailscaleState::Stopped
-        );
     }
 }

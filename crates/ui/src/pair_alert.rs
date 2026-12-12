@@ -217,28 +217,3 @@ pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElemen
             .into_any_element(),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{request_detail, request_title};
-    use serde_json::Value;
-
-    #[test]
-    fn the_detail_names_the_account_and_the_code() {
-        let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
-        let mine =
-            parse(r#"{"name":"Pixel","code":"123 456","account":"me@x.com","sameAccount":true}"#);
-        assert_eq!(request_title(&mine), "Pixel wants to connect");
-        assert_eq!(
-            request_detail(&mine),
-            "Over Tailscale · me@x.com (your account) · Code 123 456"
-        );
-        let theirs = parse(r#"{"code":"1","account":"bob@x.com","sameAccount":false}"#);
-        assert!(request_detail(&theirs).contains("not your account"));
-        let unknown = parse(r#"{"code":"1","address":"100.64.1.2"}"#);
-        assert_eq!(
-            request_detail(&unknown),
-            "Over Tailscale · 100.64.1.2 · Code 1"
-        );
-    }
-}

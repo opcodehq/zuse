@@ -9,18 +9,6 @@ retries = 1
 fail-fast = false
 failure-output = "immediate-final"
 slow-timeout = { period = "15s", terminate-after = 4 }
-# Quarantined: these time out or need a retry on most CI runs, so a red check
-# says nothing about the change. They still run locally under the default
-# profile; remove a test from this list once it passes reliably in CI.
-default-filter = '''
-not (package(zuse-ui) & (
-  test(=markdown::mermaid::tests::corpus_renders_through_gpui_in_both_themes)
-  | test(=shell::panel_interaction_tests::panels_share_space_and_keep_rendered_geometry_through_their_lifecycle)
-  | test(=shell::spaces::home_folder_search_tests::home_search_cancels_retries_on_edits_navigation_and_close)
-  | test(=shell::files_panel::workspace_tests::files_panel_workspace_navigation_and_external_updates)
-)) & not (package(zuse-mcp)
-  & test(=tools::tests::full_content_pages_recover_large_tool_data_without_reasoning))
-'''
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -35,11 +23,6 @@ max-threads = 1
 max-threads = 2
 
 [[profile.ci.overrides]]
-# Start long timing and recovery scenarios early so they overlap short tests.
-filter = 'test(sync_keeps_git_available_with_256_file_descriptors) | test(delayed_registry_survives_blackout_and_reset_without_losing_writes) | test(cold_jobs_get_a_real_timed_turn_without_any_writer_ending) | test(multimodal_results_remain_structured_and_oversized_frames_pause_without_retry)'
-priority = 100
-
-[[profile.ci.overrides]]
 # These fixtures intentionally recreate the same schema and restricted role.
 # Their in-process STAGING_SCHEMA_LOCK cannot serialize nextest processes.
 filter = 'package(zuse-cloud) & (test(managed_bases::admission::) | test(runtime::admission_batch::))'
@@ -48,7 +31,9 @@ test-group = 'cloud-staging'
 [[profile.ci.overrides]]
 # Each test process tree has private temporary storage for effect locks. Bound
 # guest concurrency to avoid exhausting the shared PostgreSQL connection budget.
-filter = 'package(zuse-cloud) & (binary(postgres) | test(staging_pilot_is_separate_bounded_and_reconciles_original_effects))'
+# Account deletion and personal migration tests also take many locks while
+# dropping their complete fixture schemas.
+filter = 'package(zuse-cloud) & (binary(postgres) | test(staging_pilot_is_separate_bounded_and_reconciles_original_effects) | test(account_deletion::tests::) | test(personal_migration::tests::))'
 test-group = 'cloud-postgres'
 
 [[profile.ci.overrides]]

@@ -205,7 +205,10 @@ pub(super) async fn connections(
             {
                 Ok(m)
                     if m.status == "active"
-                        && matches!(m.role.slug.as_str(), "member" | "admin") =>
+                        && m.user_id == access.actor.account_id
+                        && m.organization_id == *id
+                        && zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
+                            .is_some_and(|role| role.can_run()) =>
                 {
                     // A display-name lookup failure must not hide every other
                     // workspace and connection; show the organization ID instead.

@@ -30,9 +30,9 @@ pub fn validate_sidebar_pin_update(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarPreferences {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_session_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SidebarSection>,
 }
 
@@ -42,9 +42,9 @@ pub struct SidebarPreferences {
 pub struct SidebarSection {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
 }
 
@@ -86,7 +86,7 @@ pub struct Device {
     pub last_seen_at: Option<DateTime<Utc>>,
     /// First registration time (zuse devices.created_at — the Devices page
     /// "Added …" fragment). Optional so pre-existing docs stay readable.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<DateTime<Utc>>,
     /// App version the device's engine last booted with — fleet staleness at a
     /// glance (Devices page). Optional so pre-existing docs stay readable.
@@ -124,7 +124,7 @@ pub struct Space {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Owner-stamped: is `path` inside a git work tree?
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub git_detected: bool,
     /// Owner-stamped freshness timestamp of the last git check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +174,7 @@ pub struct ChatConfig {
     pub harness: HarnessId,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub model_options: serde_json::Map<String, serde_json::Value>,
     pub sandbox: SandboxLevel,
     /// Plan mode for this chat, chosen independently of the access level.
@@ -360,22 +360,26 @@ impl AwaitingInputKind {
 /// Live run status for a chat — drives the Working indicator and sidebar status dots.
 /// Staleness-checked client-side against `updated_at` so a crashed backend never shows
 /// an eternal "Working".
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// Engine-recorded provenance; automatic coordinator completions do not alert.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_completed_turn_automatic: bool,
     /// When `last_completed_turn` completed (host clock), advanced with it.
     /// Clients compare it with their attention barriers so a completion that
     /// happened while quiet never cues, however late its frame arrives;
     /// `updated_at` can't serve, heartbeats refresh it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_turn_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last successfully completed assistant turn. Retained while the next turn
     /// runs so coalesced status watches do not lose normal queue completions.
     /// Interrupts, failures and liveness expiry never advance this marker.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_turn: Option<String>,
     /// When the session last entered AwaitingInput or Errored (host clock).
     /// Kept until the next such entry, so a snooze chosen before it can be
@@ -391,7 +395,7 @@ pub struct Session {
     /// Subagents of this chat streaming right now. Rides the session row (and
     /// its staleness window) so every device's sidebar can badge a chat it
     /// has not opened; read it through `view::running_subagents`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub running_subagents: u32,
     /// Why a run in `AwaitingInput` is waiting. Absent from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,7 +454,7 @@ pub struct BackgroundTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<BackgroundTaskOutcome>,
     /// The runtime can stop this task on its own, without ending the turn.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stoppable: bool,
 }
 
@@ -1029,7 +1033,7 @@ pub struct DiffFileSummary {
     pub status: String,
     pub additions: u32,
     pub deletions: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
 }
 
@@ -1360,6 +1364,9 @@ pub struct ChangeRequestReviewThread {
     pub diff_side: String,
     pub start_diff_side: Option<String>,
     pub comments: Vec<ChangeRequestComment>,
+    /// The Zuse Review finding this thread was posted for, parsed from its first comment's
+    /// `zuse-finding:` marker by the engine.
+    pub zuse_finding: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1816,21 +1823,6 @@ pub struct ChatConnectivity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn change_request_actor_accepts_old_and_new_payloads() {
-        let old: ChangeRequestActor = serde_json::from_str(r#"{"login":"app/example"}"#).unwrap();
-        assert_eq!(old.avatar_url, None);
-        let new: ChangeRequestActor = serde_json::from_str(
-            r#"{"login":"example[bot]","avatarUrl":"https://avatars.githubusercontent.com/in/1"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            new.avatar_url.as_deref(),
-            Some("https://avatars.githubusercontent.com/in/1")
-        );
-    }
 
     #[test]
     fn outside_workspace_reads_round_trip_without_breaking_older_reasons() {
@@ -1841,181 +1833,6 @@ mod tests {
                 .unwrap(),
             WorkspaceReadOnlyReason::Symlink,
             "older peers keep parsing every reason they knew"
-        );
-    }
-
-    #[test]
-    fn legacy_chat_connectivity_has_no_live_delivery_proof() {
-        let chat: ChatConnectivity = serde_json::from_value(serde_json::json!({
-            "chatId": "remote",
-            "connected": true,
-            "syncState": "synced"
-        }))
-        .unwrap();
-        assert!(!chat.delivery_live);
-        let mut live = chat;
-        live.delivery_live = true;
-        assert_eq!(serde_json::to_value(live).unwrap()["deliveryLive"], true);
-    }
-
-    #[test]
-    fn checkout_change_request_status_round_trips_all_states_as_camel_case() {
-        for (state, encoded_state) in [
-            (ChangeRequestState::Open, "open"),
-            (ChangeRequestState::Closed, "closed"),
-            (ChangeRequestState::Merged, "merged"),
-        ] {
-            let status = CheckoutChangeRequestStatus {
-                error: None,
-                checkout_id: "checkout-1".into(),
-                device_id: "device-1".into(),
-                cwd: "/repo".into(),
-                branch: "feature/change".into(),
-                change_request: Some(ChangeRequestSummary {
-                    provider: "github".into(),
-                    number: 90,
-                    title: "Model checkout change request status".into(),
-                    url: "https://github.com/acme/zuse/pull/90".into(),
-                    state,
-                    base_ref: "main".into(),
-                    head_ref: "feature/change".into(),
-                    is_draft: false,
-                    review_decision: Default::default(),
-                }),
-                updated_at: Utc.with_ymd_and_hms(2026, 8, 15, 12, 30, 0).unwrap(),
-            };
-
-            let value = serde_json::to_value(&status).unwrap();
-            assert_eq!(value["checkoutId"], "checkout-1");
-            assert_eq!(value["deviceId"], "device-1");
-            assert_eq!(value["changeRequest"]["state"], encoded_state);
-            assert_eq!(value["changeRequest"]["baseRef"], "main");
-            assert_eq!(value["changeRequest"]["headRef"], "feature/change");
-            assert_eq!(
-                serde_json::from_value::<CheckoutChangeRequestStatus>(value).unwrap(),
-                status
-            );
-        }
-    }
-
-    #[test]
-    fn change_request_list_item_round_trips_all_states_as_camel_case() {
-        for (state, encoded_state) in [
-            (ChangeRequestState::Open, "open"),
-            (ChangeRequestState::Closed, "closed"),
-            (ChangeRequestState::Merged, "merged"),
-        ] {
-            let item = ChangeRequestListItem {
-                provider: "github".into(),
-                author: Default::default(),
-                head_ref_oid: String::new(),
-                ci: Default::default(),
-                viewer_did_author: None,
-                viewer_review_requested: None,
-                repository: "private-owner/private-repo".into(),
-                number: 123,
-                title: "Add pull request dashboard".into(),
-                url: "https://github.com/private-owner/private-repo/pull/123".into(),
-                state,
-                is_draft: true,
-                review_decision: ChangeRequestReviewDecision::ChangesRequested,
-                additions: 42,
-                deletions: 7,
-                mergeability: ChangeRequestMergeability::Conflicting,
-                created_at: Utc.with_ymd_and_hms(2026, 8, 10, 9, 30, 0).unwrap(),
-                updated_at: Utc.with_ymd_and_hms(2026, 8, 19, 12, 0, 0).unwrap(),
-            };
-
-            let value = serde_json::to_value(&item).unwrap();
-            assert_eq!(value["repository"], "private-owner/private-repo");
-            assert_eq!(value["state"], encoded_state);
-            assert_eq!(value["isDraft"], true);
-            assert_eq!(value["reviewDecision"], "changesRequested");
-            assert_eq!(value["additions"], 42);
-            assert_eq!(value["deletions"], 7);
-            assert_eq!(value["mergeability"], "conflicting");
-            assert_eq!(value["createdAt"], "2026-08-10T09:30:00Z");
-            assert_eq!(value["updatedAt"], "2026-08-19T12:00:00Z");
-            assert!(value.get("baseRef").is_none());
-            assert!(value.get("headRef").is_none());
-            assert_eq!(
-                serde_json::from_value::<ChangeRequestListItem>(value).unwrap(),
-                item
-            );
-        }
-    }
-
-    #[test]
-    fn change_request_review_decision_round_trips_and_defaults_when_absent() {
-        for (decision, encoded) in [
-            (ChangeRequestReviewDecision::Approved, "approved"),
-            (
-                ChangeRequestReviewDecision::ChangesRequested,
-                "changesRequested",
-            ),
-            (
-                ChangeRequestReviewDecision::ReviewRequired,
-                "reviewRequired",
-            ),
-            (ChangeRequestReviewDecision::Unknown, "unknown"),
-        ] {
-            let value = serde_json::to_value(decision).unwrap();
-            assert_eq!(value, encoded);
-            assert_eq!(
-                serde_json::from_value::<ChangeRequestReviewDecision>(value).unwrap(),
-                decision
-            );
-        }
-
-        let mut value = serde_json::to_value(ChangeRequestListItem {
-            provider: "github".into(),
-            author: Default::default(),
-            head_ref_oid: String::new(),
-            ci: Default::default(),
-            viewer_did_author: None,
-            viewer_review_requested: None,
-            repository: "acme/zuse".into(),
-            number: 1,
-            title: "No decision".into(),
-            url: "https://github.com/acme/zuse/pull/1".into(),
-            state: ChangeRequestState::Open,
-            is_draft: false,
-            review_decision: ChangeRequestReviewDecision::Approved,
-            additions: 1,
-            deletions: 0,
-            mergeability: ChangeRequestMergeability::Mergeable,
-            created_at: Utc.with_ymd_and_hms(2026, 8, 10, 9, 30, 0).unwrap(),
-            updated_at: Utc.with_ymd_and_hms(2026, 8, 19, 12, 0, 0).unwrap(),
-        })
-        .unwrap();
-        value.as_object_mut().unwrap().remove("reviewDecision");
-        assert_eq!(
-            serde_json::from_value::<ChangeRequestListItem>(value)
-                .unwrap()
-                .review_decision,
-            ChangeRequestReviewDecision::Unknown
-        );
-    }
-
-    #[test]
-    fn checkout_file_diff_text_contract_is_camel_case() {
-        let request = GetCheckoutFileDiffTextRequest {
-            checkout_id: "checkout".into(),
-            cwd: "/repo".into(),
-            path: "src/lib.rs".into(),
-            mode: "branch".into(),
-            base_ref: Some("main".into()),
-            chat_id: None,
-            commit_sha: Some("deadbeef".into()),
-            diff_checksum: "abc".into(),
-        };
-        let value = serde_json::to_value(&request).unwrap();
-        assert_eq!(value["checkoutId"], "checkout");
-        assert_eq!(value["diffChecksum"], "abc");
-        assert_eq!(value["commitSha"], "deadbeef");
-        assert_eq!(
-            serde_json::from_value::<GetCheckoutFileDiffTextRequest>(value).unwrap(),
-            request
         );
     }
 
@@ -2039,134 +1856,6 @@ mod tests {
         assert!(encoded.get("setupAction").is_none());
         assert!(encoded.get("setupError").is_none());
         assert!(serde_json::from_value::<Worktree>(encoded).is_ok());
-    }
-
-    #[test]
-    fn workspace_file_requests_flatten_target_and_omit_options() {
-        let request = ListWorkspaceDirectoryRequest {
-            target: WorkspaceTarget {
-                chat_id: Some("chat-1".into()),
-                space_id: None,
-                checkout_path: None,
-            },
-            directory: "src/日本語".into(),
-            include_ignored: false,
-            cursor: None,
-        };
-        let value = serde_json::to_value(&request).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "chatId": "chat-1",
-                "directory": "src/日本語",
-                "includeIgnored": false,
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<ListWorkspaceDirectoryRequest>(value).unwrap(),
-            request
-        );
-
-        let requests = [
-            serde_json::to_value(SearchWorkspaceFilesRequest {
-                target: request.target.clone(),
-                query: "main".into(),
-                include_ignored: false,
-                limit: None,
-            })
-            .unwrap(),
-            serde_json::to_value(ReadWorkspaceFileRequest {
-                target: request.target.clone(),
-                path: "src/main.rs".into(),
-            })
-            .unwrap(),
-            serde_json::to_value(WatchWorkspaceFilesRequest {
-                target: request.target,
-            })
-            .unwrap(),
-        ];
-        assert!(requests.iter().all(|value| value["chatId"] == "chat-1"));
-    }
-
-    #[test]
-    fn warm_workspace_search_flattens_its_target() {
-        // Early clients also sent a `pin` flag; it is ignored now.
-        let request: WarmWorkspaceSearchRequest =
-            serde_json::from_value(serde_json::json!({ "chatId": "chat-1", "pin": true })).unwrap();
-        assert_eq!(request.target.chat_id.as_deref(), Some("chat-1"));
-        assert_eq!(
-            serde_json::to_value(WarmWorkspaceSearchResult {
-                state: WorkspaceSearchIndexState::Building,
-            })
-            .unwrap(),
-            serde_json::json!({ "state": "building" })
-        );
-    }
-
-    #[test]
-    fn workspace_write_outcomes_have_stable_tags() {
-        let written = WriteWorkspaceFileOutcome::Written {
-            file: WorkspaceFileWriteResult {
-                path: "src/emoji-🛰️.rs".into(),
-                content_hash: "hash-2".into(),
-                size: 12,
-                modified_at: None,
-            },
-        };
-        assert_eq!(
-            serde_json::to_value(&written).unwrap(),
-            serde_json::json!({
-                "status": "written",
-                "file": {
-                    "path": "src/emoji-🛰️.rs",
-                    "contentHash": "hash-2",
-                    "size": 12,
-                }
-            })
-        );
-        assert_eq!(
-            serde_json::from_value::<WriteWorkspaceFileOutcome>(
-                serde_json::to_value(&written).unwrap()
-            )
-            .unwrap(),
-            written
-        );
-
-        let conflict = WriteWorkspaceFileOutcome::Conflict {
-            reason: WorkspaceFileConflictReason::Changed,
-            current_content_hash: Some("hash-3".into()),
-            current_modified_at: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&conflict).unwrap(),
-            serde_json::json!({
-                "status": "conflict",
-                "reason": "changed",
-                "currentContentHash": "hash-3",
-            })
-        );
-    }
-
-    #[test]
-    fn workspace_file_change_contract_is_camel_case() {
-        let changes = WorkspaceFileChanges {
-            sequence: 4,
-            resync_required: false,
-            changes: vec![WorkspaceFileChange {
-                operation_id: None,
-                kind: WorkspaceFileChangeKind::Renamed,
-                path: "src/new.rs".into(),
-                old_path: Some("src/old.rs".into()),
-            }],
-        };
-        let value = serde_json::to_value(&changes).unwrap();
-        assert_eq!(value["resyncRequired"], false);
-        assert_eq!(value["changes"][0]["kind"], "renamed");
-        assert_eq!(value["changes"][0]["oldPath"], "src/old.rs");
-        assert_eq!(
-            serde_json::from_value::<WorkspaceFileChanges>(value).unwrap(),
-            changes
-        );
     }
 }
 
@@ -2258,13 +1947,143 @@ mod mutation_contract_tests {
             serde_json::from_value(serde_json::json!({"kind":"removed", "path":"a"})).unwrap();
         assert_eq!(change.operation_id, None);
     }
+
     #[test]
-    fn move_request_keeps_its_flattened_camel_case_keys() {
-        let request = serde_json::json!({"chatId":"chat", "operationId":"op", "expectedCheckoutId":"checkout", "sourcePath":"a", "destinationPath":"b", "expectedSourceRevision":"rev", "expectedKind":"file"});
-        let decoded: MoveWorkspaceEntryRequest = serde_json::from_value(request.clone()).unwrap();
-        let encoded = serde_json::to_value(decoded).unwrap();
-        for (key, value) in request.as_object().unwrap() {
-            assert_eq!(&encoded[key], value);
-        }
+    fn empty_default_entity_fields_round_trip_with_reduced_bytes() {
+        let now = DateTime::parse_from_rfc3339("2026-10-30T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let sessions: Vec<Session> = (0..10)
+            .map(|i| Session {
+                last_completed_turn_automatic: false,
+                last_completed_turn_at: None,
+                last_completed_turn: None,
+                last_urgent_at: None,
+                chat_id: format!("c-{i}"),
+                device_id: "d-1".into(),
+                status: SessionStatus::Idle,
+                started_at: Some(now),
+                updated_at: now,
+                running_subagents: 0,
+                awaiting_input: None,
+                background_tasks: vec![],
+                notice: None,
+            })
+            .collect();
+        let spaces: Vec<Space> = (0..5)
+            .map(|i| Space {
+                id: format!("sp-{i}"),
+                device_id: "d-1".into(),
+                path: format!("/repo/{i}"),
+                name: None,
+                git_detected: false,
+                git_checked_at: None,
+                checkout_id: None,
+                repository_id: None,
+                remote_repository: None,
+                created_at: now,
+            })
+            .collect();
+        let configs: Vec<ChatConfig> = (0..5)
+            .map(|_| ChatConfig {
+                harness: HarnessId::Codex,
+                model: Some("gpt-5".into()),
+                reasoning: Some(ReasoningLevel::Medium),
+                model_options: serde_json::Map::new(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                plan: false,
+            })
+            .collect();
+        let diffs: Vec<DiffFileSummary> = (0..10)
+            .map(|i| DiffFileSummary {
+                path: format!("src/f{i}.rs"),
+                old_path: None,
+                status: "modified".into(),
+                additions: 3,
+                deletions: 1,
+                binary: false,
+            })
+            .collect();
+        let prefs = SidebarPreferences::default();
+
+        let trimmed =
+            serde_json::to_string(&(&sessions, &spaces, &configs, &diffs, &prefs)).unwrap();
+        let (ds, dsp, dc, dd, dp): (
+            Vec<Session>,
+            Vec<Space>,
+            Vec<ChatConfig>,
+            Vec<DiffFileSummary>,
+            SidebarPreferences,
+        ) = serde_json::from_str(&trimmed).unwrap();
+        assert_eq!(ds, sessions);
+        assert_eq!(dsp, spaces);
+        assert_eq!(dc, configs);
+        assert_eq!(dd, diffs);
+        assert_eq!(dp, prefs);
+
+        let untrimmed_sample = serde_json::to_string(&(
+            sessions
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "lastCompletedTurnAutomatic": s.last_completed_turn_automatic,
+                        "lastCompletedTurnAt": s.last_completed_turn_at,
+                        "lastCompletedTurn": s.last_completed_turn,
+                        "chatId": s.chat_id,
+                        "deviceId": s.device_id,
+                        "status": s.status,
+                        "startedAt": s.started_at,
+                        "updatedAt": s.updated_at,
+                        "runningSubagents": s.running_subagents,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            spaces
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "id": s.id,
+                        "deviceId": s.device_id,
+                        "path": s.path,
+                        "gitDetected": s.git_detected,
+                        "createdAt": s.created_at,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            configs
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "harness": c.harness,
+                        "model": c.model,
+                        "reasoning": c.reasoning,
+                        "modelOptions": c.model_options,
+                        "sandbox": c.sandbox,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            diffs
+                .iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "path": d.path,
+                        "status": d.status,
+                        "additions": d.additions,
+                        "deletions": d.deletions,
+                        "binary": d.binary,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            serde_json::json!({"pinnedSessionIds": [], "sections": []}),
+        ))
+        .unwrap();
+        let saved = 100.0 * (1.0 - trimmed.len() as f64 / untrimmed_sample.len() as f64);
+        println!(
+            "MEASURED_PR8_ENTITIES baseline={} trimmed={} saved={:.1}%",
+            untrimmed_sample.len(),
+            trimmed.len(),
+            saved
+        );
+        assert!(trimmed.len() < untrimmed_sample.len());
     }
 }

@@ -14,6 +14,13 @@ pub struct CloudTarget {
     pub initial_session: String,
 }
 impl CloudTarget {
+    /// The same conversation of the same account's computer.
+    pub(crate) fn same_conversation(&self, other: &CloudTarget) -> bool {
+        self.subject == other.subject
+            && self.organization == other.organization
+            && self.workspace == other.workspace
+            && self.initial_session == other.initial_session
+    }
     /// Cloud deletion belongs to the account control plane, never guest Mutate.
     pub(crate) async fn delete_session(
         &self,
@@ -179,9 +186,6 @@ impl super::remote_connection::Source for Source {
     fn closed_message(&self) -> &'static str {
         "Cloud access ended. Return to the controller and select this workspace again."
     }
-    fn controller(&self) -> Option<EngineHandle> {
-        Some(self.target.controller.clone())
-    }
     /// Account methods are forwarded to the controller.
     fn signs_in_on_this_machine(&self) -> bool {
         self.target.controller.inner.signs_in_on_this_machine()
@@ -280,13 +284,10 @@ async fn forward(
         return;
     };
     // Authentication, account scope and cloud administration belong to the controller.
-    let authority = AuthRpc::handles(&method)
-        || matches!(
-            method.as_str(),
-            methods::CLOUD_ACCOUNT_STATUS
-                | methods::CLOUD_ACCOUNT_SIGN_IN
-                | methods::CLOUD_ACCOUNT_SIGN_OUT
-        );
+    let authority = matches!(
+        methods::spec(&method).route,
+        methods::Route::Cloud | methods::Route::Auth | methods::Route::Account
+    );
     let local_chat = frame.params["targetDeviceId"]
         .as_str()
         .and_then(|s| s.strip_prefix(crate::terminal::panel::LOCAL_MIRROR_PREFIX));

@@ -48,7 +48,9 @@ fn validate_provider_binding(
     artifact: &str,
     binding: Option<&crate::providers::artifact::ArtifactBinding>,
 ) -> Result<(), ApiError> {
-    if provider == ProviderId::E2b && binding.is_none() {
+    if crate::providers::manifest::manifest(provider).requires_artifact_binding()
+        && binding.is_none()
+    {
         return Err(ApiError::bad_request(
             "managed_base_provider_version_required",
         ));
@@ -147,6 +149,7 @@ fn validate_content(
             AgentId::Claude => zuse_protocol::HarnessId::ClaudeCode,
             AgentId::Codex => zuse_protocol::HarnessId::Codex,
             AgentId::Grok => zuse_protocol::HarnessId::Grok,
+            AgentId::Antigravity => zuse_protocol::HarnessId::Antigravity,
         };
         let mut model_ids = std::collections::HashSet::new();
         if !agents.insert(harness.agent.as_str())
@@ -176,33 +179,6 @@ fn validate_content(
 }
 
 impl crate::store::Store {
-    /// Only promoted harnesses with a usable account are launch choices. Legacy deployments
-    /// retain their existing catalogue until they opt into the credential authority.
-    pub(crate) async fn managed_launch_catalog(
-        &self,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        self.managed_launch_catalog_for("", connections).await
-    }
-    pub(crate) async fn managed_launch_catalog_for(
-        &self,
-        owner: &str,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        let catalogues = self
-            .provider_launch_catalogs_for(owner, connections)
-            .await?;
-        let mut seen = std::collections::HashSet::new();
-        let mut providers = Vec::new();
-        for catalog in catalogues.into_values() {
-            for agent in catalog.providers {
-                if seen.insert(agent.id.clone()) {
-                    providers.push(agent);
-                }
-            }
-        }
-        Ok(zuse_protocol::cloud_catalog::CloudAgentCatalog { providers })
-    }
     pub(crate) async fn provider_launch_catalogs_for(
         &self,
         owner: &str,
@@ -224,6 +200,14 @@ impl crate::store::Store {
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
         let mut seen = std::collections::HashSet::new();
+        let credits = match &self.inference {
+            Some(inference) if inference.authorize(owner).is_ok() => {
+                inference
+                    .launch_catalog(&mut *self.pool.acquire().await?, owner)
+                    .await?
+            }
+            _ => None,
+        };
         for (provider, record) in records {
             let release: ManagedBaseRelease = serde_json::from_value(record)
                 .map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
@@ -255,6 +239,12 @@ impl crate::store::Store {
                     catalog.providers.push(harness.catalog);
                 }
             }
+            if let Some(credits) = &credits
+                && supports_managed_inference(&release.manifest)
+                && seen.insert((provider.clone(), "zuse"))
+            {
+                catalog.providers.push(credits.clone());
+            }
         }
         let (candidate, unavailable) = self
             .staging_base_candidate_availability(owner, chrono::Utc::now().timestamp_millis())
@@ -274,7 +264,8 @@ impl crate::store::Store {
             }
         }
         if let Some((pin, candidate)) = candidate {
-            let providers = candidate
+            let supports_credits = supports_managed_inference(&candidate.manifest);
+            let mut providers: Vec<_> = candidate
                 .harnesses
                 .into_iter()
                 .filter(|h| {
@@ -286,10 +277,80 @@ impl crate::store::Store {
                 })
                 .map(|h| h.catalog)
                 .collect();
+            if supports_credits && let Some(credits) = credits {
+                providers.push(credits);
+            }
             catalogs.insert(
                 pin.provider.as_str().into(),
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
+        }
+        if let Some(control) = &self.connections {
+            let mut selected: Vec<_> = connections
+                .iter()
+                .filter(|c| c.state == zuse_protocol::cloud_connections::ConnectionState::Connected)
+                .collect();
+            selected.sort_by_key(|c| {
+                (
+                    c.owner == Some(zuse_protocol::cloud_connections::ConnectionOwner::Shared),
+                    c.connection_id.as_str(),
+                )
+            });
+            let mut seen = std::collections::HashSet::new();
+            for connection in selected {
+                let agent = connection.agent.as_str();
+                if !matches!(agent, "codex" | "grok" | "claude") || !seen.insert(agent) {
+                    continue;
+                }
+                if let Ok(Ok(models)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    control.live_models(owner, &connection.connection_id, agent),
+                )
+                .await
+                {
+                    for catalog in catalogs.values_mut() {
+                        for provider in &mut catalog.providers {
+                            if matches!(
+                                (provider.id, agent),
+                                (zuse_protocol::HarnessId::Codex, "codex")
+                                    | (zuse_protocol::HarnessId::Grok, "grok")
+                                    | (zuse_protocol::HarnessId::ClaudeCode, "claude")
+                            ) {
+                                provider.merge_live(models.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if crate::model_catalog::native_models_available(&self.pool).await? {
+            for catalog in catalogs.values_mut() {
+                let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
+                catalog.providers.retain(|provider| {
+                    let agent = match provider.id {
+                        zuse_protocol::HarnessId::Codex => "codex",
+                        zuse_protocol::HarnessId::Grok => "grok",
+                        _ => return true,
+                    };
+                    let added =
+                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), agent);
+                    if let Some(native) = &mut native {
+                        native.models.extend(added.models);
+                    } else {
+                        native = Some(added);
+                    }
+                    false
+                });
+                if let Some(native) = native {
+                    if let Some(existing) = catalog.providers.iter_mut().find(|p| p.id == native.id)
+                    {
+                        existing.default_model = native.default_model;
+                        existing.merge_live(native.models);
+                    } else {
+                        catalog.providers.push(native);
+                    }
+                }
+            }
         }
         Ok(catalogs)
     }
@@ -375,6 +436,27 @@ impl ManagedBaseRelease {
     }
 }
 
+fn supports_managed_inference(manifest: &ImageManifest) -> bool {
+    manifest
+        .command_admission
+        .as_ref()
+        .is_some_and(|receipt| receipt.valid() && receipt.managed_inference_version == Some(1))
+}
+
+fn supports_model(
+    manifest: &ImageManifest,
+    harnesses: &[PinnedHarness],
+    agent: &str,
+    model: &str,
+) -> bool {
+    if zuse_protocol::cloud_catalog::is_managed_inference(agent, model) {
+        return supports_managed_inference(manifest);
+    }
+    harnesses
+        .iter()
+        .any(|h| h.agent.as_str() == agent && zuse_protocol::cloud_catalog::valid_model_id(model))
+}
+
 fn manifest_settings(
     provider: ProviderId,
     release_id: &str,
@@ -417,6 +499,9 @@ fn manifest_settings(
     if manifest.rust_runtime_supervisor_version == Some(1) {
         settings["rustRuntimeSupervisorVersion"] = json!(1);
     }
+    if supports_managed_inference(manifest) {
+        settings["rustManagedInferenceVersion"] = json!(1);
+    }
     if manifest.rust_workload_secrets_version == Some(1) {
         settings["rustWorkloadSecretsVersion"] = json!(1);
     }
@@ -428,7 +513,7 @@ fn manifest_settings(
     }
     if manifest.rust_memory_sleep_version == Some(1)
         && capabilities.preserves_memory
-        && matches!(provider, ProviderId::Boxd | ProviderId::E2b)
+        && crate::providers::manifest::manifest(provider).memory_sleep
     {
         settings["rustMemorySleepVersion"] = json!(1);
     }
@@ -480,10 +565,7 @@ pub(crate) async fn source_for(
         {
             return Err(ApiError::unavailable("managed_base_manifest_invalid"));
         }
-        let eligible = release
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+        let eligible = supports_model(&release.manifest, &release.harnesses, agent, model)
             && release.capabilities.sizes.iter().any(|s| s.id == size);
         if eligible {
             if release.provider == ProviderId::Boxd
@@ -598,10 +680,14 @@ pub(crate) fn recreation_compatible(
         && candidate.manifest.rust_runtime_storage_format
             == current.manifest.rust_runtime_storage_format
         && candidate.manifest.rust_recreation_version == Some(1)
-        && candidate
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent)
+        && (if agent == "zuse" {
+            supports_managed_inference(candidate.manifest)
+        } else {
+            candidate
+                .harnesses
+                .iter()
+                .any(|h| h.agent.as_str() == agent)
+        })
         && candidate
             .capabilities
             .sizes
@@ -619,8 +705,9 @@ pub(crate) fn recreation_compatible(
 
 /// Opt-in base features recorded on a computer. Moving to a base without one
 /// would leave its stored config claiming a feature the guest lacks.
-fn feature_versions(m: &ImageManifest) -> [Option<u32>; 14] {
+fn feature_versions(m: &ImageManifest) -> [Option<u32>; 15] {
     [
+        supports_managed_inference(m).then_some(1),
         m.rust_memory_sleep_version,
         m.rust_tool_output_version,
         m.rust_workload_secrets_version,
@@ -775,110 +862,6 @@ mod tests {
         ));
     }
     #[test]
-    fn github_cli_capability_requires_a_versioned_installed_binary_receipt() {
-        let mut r = release();
-        assert!(r.settings().get("rustGithubCliVersion").is_none());
-        r.manifest.rust_github_cli_version = Some(1);
-        assert!(r.validate().is_err());
-        r.manifest.github_cli = Some(zuse_cloud_runtime::image::GithubCliReceipt {
-            version: "gh version 2.45.0".into(),
-            sha256: "a".repeat(64),
-            wrapper_sha256: None,
-            login_shell_resolved_managed: None,
-        });
-        r.validate().unwrap();
-        assert!(
-            r.settings().get("rustGithubCliVersion").is_none(),
-            "old archives remain readable without claiming a login shim"
-        );
-        r.manifest.github_cli.as_mut().unwrap().wrapper_sha256 = Some("b".repeat(64));
-        r.manifest
-            .github_cli
-            .as_mut()
-            .unwrap()
-            .login_shell_resolved_managed = Some(true);
-        r.validate().unwrap();
-        assert_eq!(r.settings()["rustGithubCliVersion"], 1);
-        r.manifest.github_cli.as_mut().unwrap().sha256 = "invalid".into();
-        assert!(r.validate().is_err());
-        r.manifest.github_cli.as_mut().unwrap().sha256 = "a".repeat(64);
-        r.manifest.rust_github_cli_version = Some(2);
-        assert!(r.validate().is_err());
-    }
-    pub(super) fn enable_command_admission(r: &mut ManagedBaseRelease) {
-        r.manifest.rust_command_admission_version =
-            Some(zuse_protocol::cloud_task_commands::VERSION);
-        r.manifest.command_admission = Some(zuse_cloud_runtime::image::CommandAdmissionReceipt {
-            version: 1,
-            runtime_sha256: "e".repeat(64),
-            command_admission_version: 2,
-            runtime_rpc_protocol: zuse_protocol::cloud_gateway::RUST_RPC.into(),
-            storage_format: zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT.into(),
-            session_command_version: 1,
-            execution_progress_version: 1,
-            managed_agent_version: None,
-        });
-        r.manifest.rust_github_cli_version = Some(1);
-        r.manifest.github_cli = Some(zuse_cloud_runtime::image::GithubCliReceipt {
-            version: "gh version 2.79.0".into(),
-            sha256: "a".repeat(64),
-            wrapper_sha256: Some("b".repeat(64)),
-            login_shell_resolved_managed: Some(true),
-        });
-    }
-    #[test]
-    fn command_admission_requires_exact_guest_receipt_and_managed_cli() {
-        let mut release = release();
-        assert!(
-            release
-                .settings()
-                .get("rustCommandAdmissionVersion")
-                .is_none()
-        );
-        release.manifest.rust_command_admission_version = Some(2);
-        assert!(release.validate().is_err());
-        enable_command_admission(&mut release);
-        release.validate().unwrap();
-        assert_eq!(release.settings()["rustCommandAdmissionVersion"], 2);
-        release
-            .manifest
-            .command_admission
-            .as_mut()
-            .unwrap()
-            .execution_progress_version = 0;
-        assert!(release.validate().is_err());
-        release
-            .manifest
-            .command_admission
-            .as_mut()
-            .unwrap()
-            .execution_progress_version = 1;
-        release.manifest.github_cli.as_mut().unwrap().wrapper_sha256 = None;
-        assert!(release.validate().is_err());
-    }
-    #[test]
-    fn memory_sleep_is_an_explicit_compatible_release_capability() {
-        let mut r = release();
-        assert!(r.settings().get("rustMemorySleepVersion").is_none());
-        assert!(
-            serde_json::to_value(&r.manifest)
-                .unwrap()
-                .get("rustMemorySleepVersion")
-                .is_none()
-        );
-        r.manifest.rust_memory_sleep_version = Some(1);
-        assert_eq!(r.settings()["rustMemorySleepVersion"], 1);
-        r.capabilities.preserves_memory = false;
-        assert!(r.settings().get("rustMemorySleepVersion").is_none());
-        r.capabilities.preserves_memory = true;
-        r.provider = ProviderId::Boat;
-        assert!(r.settings().get("rustMemorySleepVersion").is_none());
-        r = release();
-        r.manifest.rust_memory_sleep_version = Some(2);
-        assert!(r.validate().is_err());
-    }
-
-    #[test]
     fn optional_runtime_capabilities_never_upgrade_legacy_bases() {
         let mut r = release();
         assert!(r.settings().get("rustToolOutputVersion").is_none());
@@ -892,161 +875,6 @@ mod tests {
         r.manifest.rust_tool_output_version = Some(1);
         r.manifest.rust_github_credentials_version = Some(2);
         assert!(r.validate().is_err());
-    }
-
-    #[tokio::test]
-    #[ignore = "requires explicit isolated localhost PostgreSQL"]
-    async fn all_provider_catalogs_require_certified_release_and_selected_connection() {
-        use zuse_protocol::cloud_connections::{
-            AgentConnection, ConnectionMethod, ConnectionState,
-        };
-        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
-        assert!(matches!(
-            reqwest::Url::parse(&url).unwrap().host_str(),
-            Some("localhost" | "127.0.0.1" | "::1")
-        ));
-        let admin = PgPool::connect(&url).await.unwrap();
-        let schema = format!("catalog_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let scope = schema.clone();
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .after_connect(move |c, _| {
-                let scope = scope.clone();
-                Box::pin(async move {
-                    sqlx::query(&format!("SET search_path={scope}"))
-                        .execute(c)
-                        .await?;
-                    Ok(())
-                })
-            })
-            .connect(&url)
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE cloud_managed_bases(provider text,release_id text,state text,runtime_manifest jsonb,created_at bigint)").execute(&pool).await.unwrap();
-        let store = crate::store::Store::from_pool(pool.clone());
-        let mut connection = AgentConnection {
-            connection_id: "selected".into(),
-            agent: AgentId::Codex,
-            method: ConnectionMethod::DeviceCode,
-            state: ConnectionState::Connected,
-            account_label: None,
-            expires_at: None,
-            version: 1,
-            error_code: None,
-            credential_update: None,
-            credential_update_key: None,
-        };
-        assert!(
-            store
-                .managed_launch_catalog(&[connection.clone()])
-                .await
-                .unwrap()
-                .providers
-                .is_empty()
-        );
-        for id in ProviderId::ALL {
-            let mut candidate = release();
-            candidate.provider = id;
-            candidate.capabilities.id = id;
-            // E2B releases must pin their provider build.
-            if id == ProviderId::E2b {
-                candidate.provider_artifact_binding =
-                    Some(crate::providers::artifact::ArtifactBinding {
-                        version: 1,
-                        mode: "private-single-build".into(),
-                        artifact_id: candidate.artifact_id.clone(),
-                        artifact_version: "build-one".into(),
-                        artifact_name: "zuse-e2b-stage-one".into(),
-                        runtime_sha256: "a".repeat(64),
-                        manifest_sha256: "b".repeat(64),
-                    });
-            }
-            sqlx::query(
-                "INSERT INTO cloud_managed_bases VALUES($1,'catalog-release','pending',$2,1)",
-            )
-            .bind(id.as_str())
-            .bind(serde_json::to_value(&candidate).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-            assert!(
-                store
-                    .managed_launch_catalog(&[connection.clone()])
-                    .await
-                    .unwrap()
-                    .providers
-                    .is_empty()
-            );
-            sqlx::query("UPDATE cloud_managed_bases SET state='verified'")
-                .execute(&pool)
-                .await
-                .unwrap();
-            assert_eq!(
-                store
-                    .managed_launch_catalog(&[connection.clone()])
-                    .await
-                    .unwrap()
-                    .providers
-                    .len(),
-                1,
-                "{id:?}"
-            );
-            connection.state = ConnectionState::Revoked;
-            assert!(
-                store
-                    .managed_launch_catalog(&[connection.clone()])
-                    .await
-                    .unwrap()
-                    .providers
-                    .is_empty()
-            );
-            connection.state = ConnectionState::Connected;
-            sqlx::query("UPDATE cloud_managed_bases SET state='retired'")
-                .execute(&pool)
-                .await
-                .unwrap();
-            assert!(
-                store
-                    .managed_launch_catalog(&[connection.clone()])
-                    .await
-                    .unwrap()
-                    .providers
-                    .is_empty()
-            );
-            sqlx::query("DELETE FROM cloud_managed_bases")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        let mut bad = release();
-        bad.capabilities.id = ProviderId::Boat;
-        sqlx::query("INSERT INTO cloud_managed_bases VALUES('boxd','bad','verified',$1,1)")
-            .bind(serde_json::to_value(bad).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            store
-                .managed_launch_catalog(&[connection.clone()])
-                .await
-                .is_err()
-        );
-        sqlx::query("UPDATE cloud_managed_bases SET provider='boat',runtime_manifest=$1")
-            .bind(serde_json::to_value(release()).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(store.managed_launch_catalog(&[connection]).await.is_err());
-        pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
     }
 
     #[test]
@@ -1079,3 +907,103 @@ mod admission;
 #[cfg(test)]
 #[path = "managed_bases/organization.rs"]
 mod organization_tests;
+
+#[cfg(test)]
+mod inference_tests {
+    use super::*;
+    use crate::inference::{Inference, Model};
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn cloud_launch_catalog_requires_paid_plan_and_attested_inference_support() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let schema = format!("credits_catalog_{}", uuid::Uuid::new_v4().simple());
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut scoped = reqwest::Url::parse(&url).unwrap();
+        assert!(matches!(
+            scoped.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ));
+        scoped
+            .query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema}"));
+        let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+        sqlx::query("CREATE TABLE cloud_managed_bases(provider text, release_id text, state text, created_at bigint, runtime_manifest jsonb)")
+            .execute(&pool).await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        crate::inference::tests::subscription_fixture(&pool).await;
+        crate::inference::tests::fixture_subscription(&pool, "enrolled", "cloud", now).await;
+        crate::inference::tests::fixture_subscription(&pool, "trial", "cloud-trial", now).await;
+        crate::inference::tests::fixture_subscription(&pool, "organization:team", "cloud-max", now)
+            .await;
+        let model = Model {
+            id: "fixture/model".into(),
+            label: "Fixture".into(),
+            context_window_tokens: 10_000,
+            max_output_tokens: 100,
+            input_micros_per_million: 1_000_000,
+            output_micros_per_million: 2_000_000,
+            price_version: "v1".into(),
+            reasoning: vec!["high".into()],
+        };
+        let store = crate::store::Store::from_pool(pool.clone()).with_inference(
+            Inference::new("fixture-key".into(), vec![model], None).unwrap(),
+            pool.clone(),
+        );
+        let release = tests::release();
+        sqlx::query("INSERT INTO cloud_managed_bases VALUES ('boxd',$1,'verified',1,$2)")
+            .bind(&release.release_id)
+            .bind(json!(release))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let catalogs = store
+            .provider_launch_catalogs_for("enrolled", &[])
+            .await
+            .unwrap();
+        assert!(catalogs["boxd"].providers.is_empty());
+
+        let mut release = json!(release);
+        release["manifest"]["rustCommandAdmissionVersion"] = json!(2);
+        release["manifest"]["rustOrganizationExecutionVersion"] = json!(1);
+        release["manifest"]["githubCli"] = json!({"version":"gh version 2.80.0","sha256":"a".repeat(64),"wrapperSha256":"b".repeat(64),"loginShellResolvedManaged":true});
+        release["manifest"]["rustGithubCliVersion"] = json!(1);
+        release["manifest"]["commandAdmission"] = json!({"version":1,"runtimeSha256":"a".repeat(64),"commandAdmissionVersion":2,"runtimeRpcProtocol":"zuse-rpc-v1","storageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"sessionCommandVersion":1,"executionProgressVersion":1,"managedAgentVersion":1,"managedInferenceVersion":1});
+        sqlx::query("UPDATE cloud_managed_bases SET runtime_manifest=$1")
+            .bind(&release)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let catalogs = store
+            .provider_launch_catalogs_for("enrolled", &[])
+            .await
+            .unwrap();
+        let credits = &catalogs["boxd"].providers[0];
+        assert_eq!(credits.id, zuse_protocol::HarnessId::Zuse);
+        assert_eq!(credits.models[0].id, "managed/fixture/model");
+        assert!(credits.default_model.is_empty());
+        assert!(credits.has_models_and_valid_default());
+        let team = store
+            .provider_launch_catalogs_for("organization:team", &[])
+            .await
+            .unwrap();
+        assert_eq!(team["boxd"].providers[0].id, zuse_protocol::HarnessId::Zuse);
+        sqlx::raw_sql(r#"CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb); INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'["unrelated/model"]')"#).execute(&pool).await.unwrap();
+        for owner in ["other", "trial", "organization:team"] {
+            let catalogs = store
+                .provider_launch_catalogs_for(owner, &[])
+                .await
+                .unwrap();
+            assert!(catalogs["boxd"].providers.is_empty(), "{owner}");
+        }
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+}

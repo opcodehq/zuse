@@ -81,18 +81,6 @@ pub(super) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
 }
 
-pub(super) fn settings(
-    cx: &mut TestAppContext,
-    settings: crate::settings::UiSettings,
-) -> tempfile::TempDir {
-    let directory = tempfile::tempdir().unwrap();
-    cx.update(|cx| {
-        cx.set_global(crate::theme::Theme::default());
-        crate::settings::init(settings, directory.path(), cx);
-    });
-    directory
-}
-
 pub(super) fn state(
     cx: &mut gpui::App,
     client: Option<RpcClient>,

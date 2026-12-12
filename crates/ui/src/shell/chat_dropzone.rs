@@ -22,7 +22,9 @@ impl Shell {
                 style.opacity(1.0)
             })
     }
+}
 
+impl ChatSurface {
     /// A conversation receives drops in its own composer, including side chats.
     pub(super) fn chat_dropzone(
         &self,
@@ -53,7 +55,7 @@ impl Shell {
             .on_drop::<SidebarSessionDrag>(cx.listener(
                 move |this, payload: &SidebarSessionDrag, window, cx| {
                     let title = this
-                        .state
+                        .source()
                         .read(cx)
                         .chats
                         .iter()

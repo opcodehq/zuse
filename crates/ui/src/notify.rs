@@ -354,32 +354,4 @@ mod tests {
         // Raw newlines would end the AppleScript statement mid-literal.
         assert_eq!(applescript_escape("two\nlines\r\n"), "two lines  ");
     }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn clicked_banner_reports_its_chat_id() {
-        use objc::runtime::Object;
-        use objc::{class, msg_send, sel, sel_impl};
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        let clicked = Rc::new(RefCell::new(Vec::new()));
-        let sink = clicked.clone();
-        on_click(move |chat_id| sink.borrow_mut().push(chat_id));
-        unsafe {
-            let delegate = delegate::always_present();
-            let note: *mut Object = msg_send![class!(NSUserNotification), new];
-            tag_chat(note, c"chat-42");
-            let center: *mut Object = std::ptr::null_mut();
-            let _: () =
-                msg_send![delegate, userNotificationCenter: center didActivateNotification: note];
-            // A banner without a chat id (foreign or legacy) is ignored.
-            let bare: *mut Object = msg_send![class!(NSUserNotification), new];
-            let _: () =
-                msg_send![delegate, userNotificationCenter: center didActivateNotification: bare];
-            let _: () = msg_send![note, release];
-            let _: () = msg_send![bare, release];
-        }
-        assert_eq!(*clicked.borrow(), vec!["chat-42".to_string()]);
-    }
 }

@@ -58,7 +58,7 @@ impl ComputerUsePage {
             return;
         }
         let state = self.state.read(cx);
-        let Some(engine) = state.engine().map(|e| e.controller()) else {
+        let Some(engine) = state.engine().cloned() else {
             return;
         };
         params["targetDeviceId"] = json!(state.local_device_id);
@@ -155,7 +155,7 @@ impl ComputerUsePage {
             return;
         }
         let state = self.state.read(cx);
-        let Some(engine) = state.engine().map(|e| e.controller()) else {
+        let Some(engine) = state.engine().cloned() else {
             return;
         };
         let target = state.local_device_id.clone();

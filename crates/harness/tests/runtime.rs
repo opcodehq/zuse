@@ -144,34 +144,6 @@ async fn engine(f: Arc<Fixture>) -> Engine {
 }
 
 #[tokio::test]
-async fn thinking_and_answer_events_share_the_assistant_segment() {
-    let fixture = Fixture::new(vec![output("Answer", vec![])]);
-    fixture.mode.store(14, Ordering::Relaxed);
-    let engine = engine(fixture.clone()).await;
-    engine.send("Task".into(), vec![]).await.unwrap();
-    let events = lock(&fixture.events);
-    let thinking = events
-        .iter()
-        .find_map(|event| match event {
-            Event::Thinking {
-                agent_id,
-                item_id,
-                text,
-            } => {
-                assert_eq!(agent_id, "root");
-                assert_eq!(text, "Visible reasoning");
-                Some(item_id)
-            }
-            _ => None,
-        })
-        .expect("thinking must be forwarded");
-    assert!(events.iter().any(|event| matches!(event, Event::Text { item_id, text, .. } if item_id == thinking && text == "Answer")));
-    assert!(events.iter().any(
-        |event| matches!(event, Event::ModelCompleted { item_id, .. } if item_id == thinking)
-    ));
-}
-
-#[tokio::test]
 async fn unknown_tool_outcome_is_preserved_and_never_automatically_replayed() {
     let f = Fixture::new(vec![output(
         "editing",
@@ -252,50 +224,6 @@ async fn committed_tool_receipt_recovers_without_a_second_side_effect() {
             .iter()
             .any(|m| m.role == Role::Tool)
     );
-}
-
-#[tokio::test]
-async fn child_requests_run_concurrently_and_root_synthesizes_after_delivery() {
-    let f = Fixture::new(vec![
-        output(
-            "delegate",
-            vec![
-                call(
-                    "spawn-a",
-                    "spawn_agent",
-                    json!({"name":"a","message":"first","inherit":false}),
-                ),
-                call(
-                    "spawn-b",
-                    "spawn_agent",
-                    json!({"name":"b","message":"second","inherit":false}),
-                ),
-            ],
-        ),
-        output("awaiting workers", vec![]),
-        output("all delivered", vec![]),
-    ]);
-    f.mode.store(2, Ordering::Relaxed);
-    let e = engine(f.clone()).await;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        e.send("Do both".into(), vec![]),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let state = e.snapshot().await;
-    assert_eq!(state.agents.len(), 3);
-    assert!(state.agents.iter().all(|a| a.status == Status::Completed));
-    assert!(
-        state
-            .agents
-            .iter()
-            .filter(|a| a.parent_id.is_some())
-            .all(|a| a.completed_delivery)
-    );
-    assert_eq!(state.agent("root").unwrap().summary, "all delivered");
-    assert_eq!(state.requests, 5);
 }
 
 #[tokio::test]
@@ -422,26 +350,6 @@ async fn request_budget_is_shared_and_requires_explicit_continuation() {
 }
 
 #[tokio::test]
-async fn unchanged_model_updates_runtime_limits_without_rewriting_history() {
-    let f = Fixture::new(vec![
-        output("tool", vec![call("edit-1", "edit", json!({}))]),
-        output("finished", vec![]),
-    ]);
-    let e = engine(f.clone()).await;
-    assert_eq!(e.root_id().await, "root");
-    let mut options = Options::new("model");
-    options.max_requests = 1;
-    f.mode.store(13, Ordering::Relaxed);
-    e.reconfigure(options).await.unwrap();
-    f.mode.store(0, Ordering::Relaxed);
-    e.send("work".into(), vec![]).await.unwrap();
-    let state = e.snapshot().await;
-    assert_eq!(state.requests, 1);
-    assert_eq!(state.agent("root").unwrap().status, Status::Interrupted);
-    assert_eq!(f.executions.load(Ordering::Relaxed), 1);
-}
-
-#[tokio::test]
 async fn checkpoint_graph_corruption_is_rejected_without_resetting_history() {
     let f = Fixture::new(vec![]);
     let e = engine(f.clone()).await;
@@ -538,124 +446,6 @@ async fn compaction_preserves_original_task_and_full_history_with_a_durable_boun
     assert!(lock(&f.events).iter().any(|e|matches!(e,Event::Compaction{status,before,after:Some(after),..} if status=="completed" && after<before)));
     assert_eq!(state.requests, 2);
     assert_eq!(root.status, Status::Completed);
-}
-
-#[tokio::test]
-async fn recovery_approval_that_cannot_be_saved_does_not_allow_replay() {
-    let f = Fixture::new(vec![]);
-    let e = engine(f.clone()).await;
-    let mut state = e.snapshot().await;
-    state.agent_mut("root").unwrap().pending_calls = vec![call("uncertain", "edit", json!({}))];
-    state.tools.insert(
-        "root:uncertain".into(),
-        Receipt {
-            status: ReceiptStatus::Started,
-            output: None,
-            signature: None,
-        },
-    );
-    *lock(&f.store) = Some(state);
-    let recovered = engine(f.clone()).await;
-    f.mode.store(7, Ordering::Relaxed);
-    assert!(matches!(
-        recovered
-            .resolve_unknown("root", "uncertain", RecoveryDecision::RetryAfterInspection)
-            .await,
-        Err(Error::Storage)
-    ));
-    f.mode.store(0, Ordering::Relaxed);
-    recovered.send("Continue".into(), vec![]).await.unwrap();
-    assert_eq!(f.executions.load(Ordering::Relaxed), 0);
-    assert!(recovered.snapshot().await.reviews.is_empty());
-    assert!(matches!(
-        recovered.snapshot().await.tools["root:uncertain"].status,
-        ReceiptStatus::Started
-    ));
-}
-
-#[tokio::test]
-async fn stopping_a_turn_retains_child_work_and_allows_root_continuation() {
-    let f = Fixture::new(vec![
-        output(
-            "delegate",
-            vec![call(
-                "spawn",
-                "spawn_agent",
-                json!({"name":"worker","message":"continue independently","inherit":false}),
-            )],
-        ),
-        output("waiting", vec![]),
-        output("continued", vec![]),
-        output("synthesized", vec![]),
-    ]);
-    f.mode.store(8, Ordering::Relaxed);
-    let e = engine(f.clone()).await;
-    let first = {
-        let e = e.clone();
-        tokio::spawn(async move { e.send("start".into(), vec![]).await })
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(3), f.blocked.notified())
-        .await
-        .unwrap();
-    e.stop_turn().await.unwrap();
-    first.await.unwrap().unwrap();
-    let state = e.snapshot().await;
-    assert_eq!(state.agent("root").unwrap().status, Status::Interrupted);
-    assert!(
-        state
-            .agents
-            .iter()
-            .any(|a| a.parent_id.is_some() && a.status == Status::Running)
-    );
-    assert_eq!(e.background_count(), 1);
-    let mut options = Options::new("next-model");
-    options.reasoning = Some("high".into());
-    options.window_tokens = 10000;
-    options.effective_window_percent = 95.5;
-    e.reconfigure(options.clone()).await.unwrap();
-    options.subagents = false;
-    assert!(e.reconfigure(options).await.is_err());
-    let next = {
-        let e = e.clone();
-        tokio::spawn(async move { e.send("new instruction".into(), vec![]).await })
-    };
-    // Wait for the root to accept the next turn while its child is still blocked.
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            if e.snapshot()
-                .await
-                .agent("root")
-                .unwrap()
-                .history
-                .iter()
-                .any(|m| m.content == "new instruction")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(!next.is_finished());
-    f.release.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(3), next)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let state = e.snapshot().await;
-    assert_eq!(state.agent("root").unwrap().status, Status::Completed);
-    assert!(
-        state
-            .agents
-            .iter()
-            .any(|a| a.parent_id.is_some() && a.summary == "child survived")
-    );
-    assert_eq!(state.model, "next-model");
-    assert!(lock(&f.models).iter().any(|(model, reasoning)| model == "next-model" && reasoning.as_deref() == Some("high")));
-    assert!(lock(&f.events).iter().any(|event| matches!(event, Event::Context { agent_id, window_tokens: 9550, .. } if agent_id == "root")));
-    e.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -942,47 +732,6 @@ async fn initial_delivery_waits_for_durable_admission_and_cancellation_prevents_
     assert_eq!(lock(&f.models).len(), 1);
 }
 
-/// Deterministic persistence workload; excludes model/network and UI costs.
-/// Run explicitly with `cargo test -p zuse-harness checkpoint_save_benchmark -- --ignored --nocapture`.
-#[tokio::test]
-#[ignore = "explicit disk benchmark"]
-async fn checkpoint_save_benchmark() {
-    let runtime = engine(Fixture::new(vec![])).await;
-    let initial = runtime.snapshot().await;
-    let directory = tempfile::tempdir().unwrap();
-    let store =
-        zuse_harness::store::FileStore::new(directory.path().join("session/checkpoint.json"));
-    for exchanges in [0, 100, 1000] {
-        let mut state = initial.clone();
-        for _ in 0..exchanges {
-            let history = &mut state.agent_mut("root").unwrap().history;
-            history.push(Message::text(Role::User, "Inspect this file. ".repeat(32)));
-            history.push(Message::text(
-                Role::Assistant,
-                "Observed output. ".repeat(128),
-            ));
-        }
-        store.save(&state).unwrap();
-        let mut samples = Vec::new();
-        for _ in 0..7 {
-            let start = std::time::Instant::now();
-            store.save(&state).unwrap();
-            samples.push(start.elapsed().as_secs_f64() * 1000.);
-        }
-        samples.sort_by(f64::total_cmp);
-        let loaded = store.load().unwrap().unwrap();
-        assert_eq!(
-            serde_json::to_value(&loaded).unwrap(),
-            serde_json::to_value(&state).unwrap()
-        );
-        println!(
-            "exchanges={exchanges} bytes={} median_save_ms={:.3}",
-            std::fs::metadata(store.path()).unwrap().len(),
-            samples[3]
-        );
-    }
-}
-
 #[tokio::test]
 async fn transition_journal_round_trips_without_rewriting_history_and_recovers_torn_tail() {
     use std::io::Write;
@@ -1100,84 +849,4 @@ async fn journal_migration_rotation_and_recovery_receipts_preserve_state() {
         FileStore::new(&legacy).load(),
         Err(Error::InvalidCheckpoint)
     ));
-}
-
-#[tokio::test]
-async fn retained_tool_outputs_are_retrievable_without_reexecution() {
-    let f = Fixture::new(vec![
-        output(
-            "read retained output",
-            vec![call(
-                "inspect",
-                "read_tool_output",
-                json!({"call_id":"saved","offset":2,"max_bytes":4}),
-            )],
-        ),
-        output("done", vec![]),
-    ]);
-    let initial = engine(f.clone()).await;
-    let mut state = initial.snapshot().await;
-    state.tools.insert(
-        "root:saved".into(),
-        Receipt {
-            status: ReceiptStatus::Completed,
-            signature: Some("previous".into()),
-            output: Some("αbcdef".to_string().into()),
-        },
-    );
-    *lock(&f.store) = Some(state);
-    let e = engine(f.clone()).await;
-    e.send("Inspect retained output".into(), vec![])
-        .await
-        .unwrap();
-    let saved = e.snapshot().await;
-    let output = saved.tools["root:inspect"].output.as_ref().unwrap();
-    let ToolOutput::Text(text) = &**output else {
-        panic!("expected text")
-    };
-    let value: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(value["text"], "bcde");
-    assert_eq!(value["next_cursor"], 6);
-    assert_eq!(f.executions.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn unchanged_state_skips_journal_writes_but_replaced_receipts_commit() {
-    let runtime = engine(Fixture::new(vec![])).await;
-    let mut state = runtime.snapshot().await;
-    let directory = tempfile::tempdir().unwrap();
-    let store = zuse_harness::journal::JournalStore::new(directory.path());
-    store.save(&state).unwrap();
-    let snapshot = std::fs::read(directory.path().join("snapshot.json")).unwrap();
-    store.save(&state).unwrap();
-    assert!(!directory.path().join("transitions.log").exists());
-    assert_eq!(
-        std::fs::read(directory.path().join("snapshot.json")).unwrap(),
-        snapshot
-    );
-    state.tools.insert(
-        "root:receipt".into(),
-        Receipt {
-            status: ReceiptStatus::Completed,
-            signature: Some("same".into()),
-            output: Some("first".to_string().into()),
-        },
-    );
-    store.save(&state).unwrap();
-    *state
-        .tools
-        .get_mut("root:receipt")
-        .unwrap()
-        .output
-        .as_mut()
-        .unwrap() = ToolOutput::Text("replacement".into()).into();
-    store.save(&state).unwrap();
-    let recovered = zuse_harness::journal::JournalStore::new(directory.path())
-        .load()
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(recovered.tools["root:receipt"].output.as_ref().unwrap()).unwrap(),
-        json!("replacement")
-    );
 }

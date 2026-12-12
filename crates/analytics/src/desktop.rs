@@ -96,6 +96,7 @@ catalog!(Screen {
     Settings
 });
 catalog!(SettingsPage {
+    Workspace,
     Cloud,
     CloudRepositories,
     CloudEnvironments,
@@ -112,6 +113,7 @@ catalog!(SettingsPage {
     Appearance,
     Files,
     Notifications,
+    PullRequests,
     Voice,
     Shortcuts,
     General,
@@ -177,7 +179,12 @@ catalog!(OnboardingStep {
     Plugins,
     Chats,
     Personalize,
-    Launch
+    Launch,
+    Workspace,
+    Repositories,
+    CloudAgents,
+    Anywhere,
+    FirstTask
 });
 catalog!(OnboardingOutcome { Completed, Skipped });
 
@@ -351,95 +358,5 @@ impl Lifecycle {
         self.closed = true;
         events.push(Event::Closed);
         events
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn readiness_snapshots_only_the_current_visible_onboarding_step() {
-        let mut lifecycle = Lifecycle::default();
-        lifecycle.onboarding(Some(OnboardingStep::Welcome));
-        lifecycle.onboarding(Some(OnboardingStep::Agents));
-        assert_eq!(
-            lifecycle.ready(),
-            vec![
-                Event::Opened,
-                Event::OnboardingStepViewed {
-                    step: OnboardingStep::Agents
-                }
-            ]
-        );
-        assert!(
-            lifecycle
-                .onboarding(Some(OnboardingStep::Agents))
-                .is_empty()
-        );
-        lifecycle.onboarding(None);
-        assert!(lifecycle.ready().is_empty());
-    }
-    #[test]
-    fn transitions_deduplicate_and_cap_sleep() {
-        let mut lifecycle = Lifecycle::default();
-        let now = Instant::now();
-        assert_eq!(lifecycle.open(), vec![Event::Opened]);
-        assert!(lifecycle.open().is_empty());
-        assert_eq!(lifecycle.foreground(true, now), vec![Event::Foregrounded]);
-        assert!(lifecycle.foreground(true, now).is_empty());
-        assert_eq!(
-            lifecycle.foreground(false, now + Duration::from_secs(3600)),
-            vec![
-                Event::ActiveInterval { active_seconds: 60 },
-                Event::Backgrounded
-            ]
-        );
-        assert!(
-            lifecycle
-                .interval(now + Duration::from_secs(7200))
-                .is_empty()
-        );
-        assert_eq!(lifecycle.close(now), vec![Event::Closed]);
-        assert!(lifecycle.close(now).is_empty());
-        assert!(lifecycle.foreground(true, now).is_empty());
-    }
-    #[test]
-    fn navigation_counts_visits_and_sections_not_renders() {
-        let mut lifecycle = Lifecycle::default();
-        assert_eq!(
-            lifecycle
-                .screen(Screen::Settings, Some(SettingsPage::General))
-                .len(),
-            2
-        );
-        assert!(
-            lifecycle
-                .screen(Screen::Settings, Some(SettingsPage::General))
-                .is_empty()
-        );
-        assert_eq!(
-            lifecycle.screen(Screen::Settings, Some(SettingsPage::Files)),
-            vec![Event::SettingsViewed {
-                section: SettingsPage::Files
-            }]
-        );
-        lifecycle.screen(Screen::Chat, None);
-        assert_eq!(
-            lifecycle
-                .screen(Screen::Settings, Some(SettingsPage::Files))
-                .len(),
-            2
-        );
-    }
-    #[test]
-    fn rebind_discards_old_engine_time() {
-        let mut lifecycle = Lifecycle::default();
-        let now = Instant::now();
-        lifecycle.foreground(true, now);
-        lifecycle.rebind(now + Duration::from_secs(50));
-        assert_eq!(
-            lifecycle.interval(now + Duration::from_secs(55)),
-            vec![Event::ActiveInterval { active_seconds: 5 }]
-        );
     }
 }

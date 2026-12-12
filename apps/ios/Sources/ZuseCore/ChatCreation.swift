@@ -28,12 +28,14 @@ public struct ChatCreation: Codable, Sendable, Equatable {
   public var worktreeID: String?
   public var initialPrompt: String?
   public var modelOptions: [String: String]?
+  /// Files already uploaded to the computer, for the first message.
+  public var attachments: [JSONValue]?
 
   public init(
     projectID: String, providerID: String, model: String,
     runtimeMode: String = "approval-required", permissionMode: String = "default",
     freshWorktree: Bool = false, worktreeID: String? = nil, initialPrompt: String? = nil,
-    modelOptions: [String: String]? = nil
+    modelOptions: [String: String]? = nil, attachments: [JSONValue]? = nil
   ) {
     operationID = UUID().uuidString
     chatID = UUID().uuidString
@@ -47,6 +49,16 @@ public struct ChatCreation: Codable, Sendable, Equatable {
     self.worktreeID = worktreeID
     self.initialPrompt = initialPrompt
     self.modelOptions = modelOptions
+    self.attachments = attachments
+  }
+  /// The first message, or nil for a chat that starts empty.
+  public func initialMessage(sessionID: String) -> PendingMessage? {
+    let text = (initialPrompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let files = attachments ?? []
+    guard !text.isEmpty || !files.isEmpty else { return nil }
+    return PendingMessage(
+      sessionID: sessionID, text: text,
+      input: files.isEmpty ? nil : PendingMessage.input(text: text, attachments: files))
   }
   public var payload: [String: JSONValue] {
     let policy: JSONValue

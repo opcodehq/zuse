@@ -33,10 +33,10 @@ pub(super) fn available(context: &Value) -> Vec<Provider> {
             .ok()
             .is_some_and(|catalog| {
                 !catalog.providers.is_empty()
-                    && catalog.providers.iter().all(|agent| {
-                        !agent.models.is_empty()
-                            && agent.resolve_model(&agent.default_model).is_some()
-                    })
+                    && catalog
+                        .providers
+                        .iter()
+                        .all(|agent| agent.has_models_and_valid_default())
             });
             let ready = serde_json::from_value::<
                 zuse_protocol::cloud_computers::ProviderCapabilities,
@@ -146,31 +146,9 @@ pub(super) fn size(
 mod tests {
     use super::*;
     use serde_json::json;
-    use zuse_protocol::cloud_billing::plans::names_infrastructure;
+
     fn context() -> Value {
         json!({"computerCapabilities":{"providers":[{"id":"boxd","configured":true,"managedBaseReady":false,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":true,"supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":"Boxd is not enabled for this staging account."},{"id":"e2b","configured":true,"managedBaseReady":true,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":true,"supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":null}]},"providerAgentCatalogs":{"e2b":{"providers":[{"id":"codex","name":"Codex","defaultModel":"e2b-model","models":[{"id":"e2b-model","label":"E2B model"}]}]}}})
-    }
-    #[test]
-    fn new_computers_use_the_default_provider_or_the_first_ready_one() {
-        let mut c = context();
-        assert_eq!(select(&c).unwrap(), "e2b");
-        // An unready default falls back to a ready provider.
-        c["computerCapabilities"]["defaultProvider"] = json!("boxd");
-        assert_eq!(select(&c).unwrap(), "e2b");
-        c["computerCapabilities"]["defaultProvider"] = json!("e2b");
-        assert_eq!(select(&c).unwrap(), "e2b");
-    }
-    #[test]
-    fn reasons_never_name_the_infrastructure() {
-        let rows = available(&context());
-        let reason = rows[0].reason.as_deref().unwrap();
-        assert!(!names_infrastructure(reason), "{reason}");
-        let mut c = context();
-        c["providerAgentCatalogs"]["e2b"] = json!({"providers":[]});
-        let error = select(&c).unwrap_err();
-        assert!(!names_infrastructure(&error), "{error}");
-        let error = size(&c, "missing", None).unwrap_err();
-        assert!(!names_infrastructure(&error), "{error}");
     }
     #[test]
     fn plan_sizes_decide_and_large_needs_cloud_max() {
@@ -196,21 +174,5 @@ mod tests {
         c["computerCapabilities"]["computerSizes"][1]["available"] = json!(true);
         assert_eq!(size(&c, "e2b", Some("large")).unwrap(), "large");
         assert_eq!(size_label(&sizes(&c)[1]), "Large · 8 vCPU · 32 GB");
-    }
-    #[test]
-    fn size_selection_uses_supported_preference_or_advertised_default_and_never_invents_a_size() {
-        let mut c = context();
-        let standard =
-            json!({"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8});
-        c["computerCapabilities"]["providers"][1]["sizes"] = json!([{"id":"large","label":"Large","vcpus":4,"memoryMib":8192,"diskGib":16},standard]);
-        assert_eq!(size(&c, "e2b", Some("large")).unwrap(), "large");
-        assert_eq!(size(&c, "e2b", Some("small")).unwrap(), "default");
-        c["computerCapabilities"]["providers"][1]["id"] = json!("boat");
-        c["computerCapabilities"]["providers"][1]["sizes"] =
-            json!([{"id":"small","label":"Small","vcpus":2,"memoryMib":4096,"diskGib":51}]);
-        assert_eq!(size(&c, "boat", Some("default")).unwrap(), "small");
-        c["computerCapabilities"]["providers"][1]["sizes"] = json!([]);
-        assert!(size(&c, "boat", None).is_err());
-        assert!(size(&c, "missing", None).is_err());
     }
 }

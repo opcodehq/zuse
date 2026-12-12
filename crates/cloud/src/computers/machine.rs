@@ -12,7 +12,70 @@ fn digest(recipe: &MachineRecipe) -> Result<String, ApiError> {
 /// bootstrap, or `None` when there is nothing to apply. Reads in the caller's
 /// transaction and never fails it: a missing table (an API ahead of its
 /// migration) or an unreadable record just means no delivery.
+///
+/// In a workspace, `creator` is the membership that started the chat: its
+/// personal skills and instructions are merged over the workspace's
+/// (personal wins). They are read the same way and never fail the caller.
 pub(crate) async fn delivery(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    creator: Option<&str>,
+) -> Result<Option<MachineDelivery>, ApiError> {
+    let workspace = shared_delivery(&mut *connection, owner).await?;
+    let Some(creator) = creator else {
+        return Ok(workspace);
+    };
+    let Some(personal) = personal_machine(&mut *connection, owner, creator).await? else {
+        return Ok(workspace);
+    };
+    let merged = merge_personal_delivery(workspace.clone(), &personal);
+    if let Some(Err(code)) = merged.as_ref().map(MachineDelivery::validate) {
+        tracing::warn!(
+            code,
+            "Personal machine settings not deliverable; workspace only"
+        );
+        return Ok(workspace);
+    }
+    Ok(merged)
+}
+
+/// A member's latest personal skills and instructions, if any.
+pub(crate) async fn personal_machine(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    member: &str,
+) -> Result<Option<PersonalMachine>, ApiError> {
+    let ready: bool = crate::db::schema::present_in(
+        &mut *connection,
+        "SELECT to_regclass('zuse_workspace_personal_machine') IS NOT NULL",
+    )
+    .await?;
+    if !ready {
+        return Ok(None);
+    }
+    let row: Option<(i64, Value, i64)> = sqlx::query_as(
+        "SELECT revision,recipe,created_at FROM zuse_workspace_personal_machine WHERE owner_id=$1 AND membership_id=$2 ORDER BY revision DESC LIMIT 1",
+    )
+    .bind(owner)
+    .bind(member)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((revision, recipe, created_at)) = row else {
+        return Ok(None);
+    };
+    let Ok(recipe) = serde_json::from_value::<MachineRecipe>(recipe) else {
+        tracing::warn!(revision, "Personal machine settings unreadable");
+        return Ok(None);
+    };
+    Ok(Some(PersonalMachine {
+        revision,
+        instructions: recipe.instructions,
+        skills: recipe.skills,
+        created_at,
+    }))
+}
+
+async fn shared_delivery(
     connection: &mut sqlx::PgConnection,
     owner: &str,
 ) -> Result<Option<MachineDelivery>, ApiError> {
@@ -52,6 +115,10 @@ impl ComputerControl {
         request: SaveMachine,
         now: i64,
     ) -> Result<MachineVersion, ApiError> {
+        if request.scope == MachineScope::Personal {
+            return self.save_personal_machine(access, request, now).await;
+        }
+        access.require_environment_editor()?;
         let actor = access.membership.as_ref().map(|m| serde_json::json!({"subject":access.actor.account_id,"membershipId":m.id,"organizationId":m.organization_id,"role":m.role.slug}));
         self.save_machine_as(
             &access.owner_id,
@@ -62,22 +129,94 @@ impl ComputerControl {
         )
         .await
     }
+    /// A workspace member's own skills and instructions. Versioned per
+    /// membership; only instructions and skills are allowed.
+    async fn save_personal_machine(
+        &self,
+        access: &crate::access::Access,
+        request: SaveMachine,
+        now: i64,
+    ) -> Result<MachineVersion, ApiError> {
+        let owner = access.owner_id.as_str();
+        let member = access
+            .personal_membership()?
+            .ok_or_else(|| ApiError::bad_request("personal_machine_requires_workspace"))?;
+        if !self.accounts.contains(owner) {
+            return Err(ApiError::forbidden("cloud_environment_writes_disabled"));
+        }
+        if request.restore_revision.is_some() {
+            return Err(ApiError::bad_request("invalid_machine_revision"));
+        }
+        request
+            .recipe
+            .validate_personal()
+            .map_err(ApiError::bad_request)?;
+        if request.expected_revision < 0 || request.expected_revision == i64::MAX {
+            return Err(ApiError::bad_request("invalid_machine_revision"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let ready: bool = crate::db::schema::present_in(
+            &mut *tx,
+            "SELECT to_regclass('zuse_workspace_personal_machine') IS NOT NULL",
+        )
+        .await?;
+        if !ready {
+            return Err(ApiError::unavailable("personal_machine_unavailable"));
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("personal-machine:{owner}:{member}"))
+            .execute(&mut *tx)
+            .await?;
+        let current: Option<i64> = sqlx::query_scalar(
+            "SELECT max(revision) FROM zuse_workspace_personal_machine WHERE owner_id=$1 AND membership_id=$2",
+        )
+        .bind(owner)
+        .bind(member)
+        .fetch_one(&mut *tx)
+        .await?;
+        if current.unwrap_or(0) != request.expected_revision {
+            return Err(ApiError::conflict("machine_revision_changed"));
+        }
+        let recipe = MachineRecipe {
+            instructions: request.recipe.instructions,
+            skills: request.recipe.skills,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&recipe)
+            .map_err(|_| ApiError::bad_request("invalid_machine_recipe"))?;
+        sqlx::query("INSERT INTO zuse_workspace_personal_machine(owner_id,membership_id,user_id,revision,recipe,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(owner).bind(member).bind(&access.actor.account_id).bind(request.expected_revision + 1).bind(value).bind(now)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        // The caller re-reads the whole machine view.
+        Ok(MachineVersion {
+            revision: 0,
+            recipe: MachineRecipe::default(),
+            created_at: now,
+            image_state: "none".into(),
+            image_error: None,
+            image: None,
+            last_good_image: None,
+            can_edit: false,
+            history: vec![],
+            personal: None,
+        })
+    }
     pub(crate) async fn save_machine_as(
         &self,
         owner: &str,
         actor: &str,
         actor_metadata: Option<Value>,
-        request: SaveMachine,
+        mut request: SaveMachine,
         now: i64,
     ) -> Result<MachineVersion, ApiError> {
         if !self.accounts.contains(owner) {
             return Err(ApiError::forbidden("cloud_environment_writes_disabled"));
         }
-        request.recipe.validate().map_err(ApiError::bad_request)?;
         if request.expected_revision < 0 || request.expected_revision == i64::MAX {
             return Err(ApiError::bad_request("invalid_machine_revision"));
         }
-        let digest = digest(&request.recipe)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("machine:{owner}"))
@@ -92,6 +231,28 @@ impl ComputerControl {
         if current.unwrap_or(0) != request.expected_revision {
             return Err(ApiError::conflict("machine_revision_changed"));
         }
+        // Rollback: the stored recipe of an earlier version becomes a new
+        // version, so history is never rewritten.
+        let mut actor_metadata = actor_metadata;
+        if let Some(restore) = request.restore_revision {
+            if restore < 1 || restore >= request.expected_revision {
+                return Err(ApiError::bad_request("invalid_machine_revision"));
+            }
+            let stored: Option<Value> = sqlx::query_scalar(
+                "SELECT recipe FROM cloud_machine_versions WHERE owner_id=$1 AND revision=$2",
+            )
+            .bind(owner)
+            .bind(restore)
+            .fetch_optional(&mut *tx)
+            .await?;
+            request.recipe = stored
+                .and_then(|v| serde_json::from_value(v).ok())
+                .ok_or_else(|| ApiError::not_found("machine_revision_not_found"))?;
+            let metadata = actor_metadata.get_or_insert_with(|| serde_json::json!({}));
+            metadata["restoredFrom"] = serde_json::json!(restore);
+        }
+        request.recipe.validate().map_err(ApiError::bad_request)?;
+        let digest = digest(&request.recipe)?;
         let revision = request.expected_revision + 1;
         let recipe = serde_json::to_value(&request.recipe)
             .map_err(|_| ApiError::bad_request("invalid_machine_recipe"))?;
@@ -139,6 +300,9 @@ impl ComputerControl {
             last_good_image: None,
             recipe: request.recipe,
             created_at: now,
+            can_edit: true,
+            history: vec![],
+            personal: None,
         })
     }
 }
@@ -200,7 +364,58 @@ fn image_repositories(row: &Value) -> Vec<zuse_protocol::cloud_computers::Machin
         .collect()
 }
 
+/// Saved versions shown in the history list, newest first.
+const HISTORY_LIMIT: i64 = 30;
+
 impl Store {
+    /// The machine view for the caller: the shared recipe and its image,
+    /// whether the caller may edit it, its version history and, in a
+    /// workspace, the caller's own skills and instructions.
+    pub async fn machine_for(
+        &self,
+        access: &crate::access::Access,
+    ) -> Result<MachineVersion, ApiError> {
+        let mut version = self.machine(&access.owner_id).await?;
+        version.can_edit = access.can_edit_environment();
+        let rows: Vec<(i64, String, Option<Value>, Value, i64)> = sqlx::query_as(
+            "SELECT revision,actor_id,actor,recipe,created_at FROM cloud_machine_versions WHERE owner_id=$1 ORDER BY revision DESC LIMIT $2",
+        )
+        .bind(&access.owner_id)
+        .bind(HISTORY_LIMIT)
+        .fetch_all(&self.pool)
+        .await?;
+        version.history = rows
+            .into_iter()
+            .map(
+                |(revision, actor, metadata, recipe, created_at)| MachineHistoryEntry {
+                    revision,
+                    created_at,
+                    by_you: actor == access.actor.account_id,
+                    restored_from: metadata.as_ref().and_then(|m| m["restoredFrom"].as_i64()),
+                    summary: serde_json::from_value::<MachineRecipe>(recipe)
+                        .map(|r| r.summary())
+                        .unwrap_or_default(),
+                },
+            )
+            .collect();
+        if let Some(member) = access.personal_membership().ok().flatten() {
+            let mut connection = self.pool.acquire().await?;
+            // Offered only once the optional table exists.
+            if crate::db::schema::present_in(
+                &mut connection,
+                "SELECT to_regclass('zuse_workspace_personal_machine') IS NOT NULL",
+            )
+            .await?
+            {
+                version.personal = Some(
+                    personal_machine(&mut connection, &access.owner_id, member)
+                        .await?
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        Ok(version)
+    }
     pub async fn machine(&self, owner: &str) -> Result<MachineVersion, ApiError> {
         let row: Option<(i64, Value, i64)> = sqlx::query_as(
             "SELECT revision,recipe,created_at FROM cloud_machine_versions WHERE owner_id=$1 ORDER BY revision DESC LIMIT 1",
@@ -217,6 +432,9 @@ impl Store {
                 image_error: None,
                 image: None,
                 last_good_image: None,
+                can_edit: true,
+                history: vec![],
+                personal: None,
             });
         };
         let recipe: MachineRecipe = serde_json::from_value(recipe)
@@ -229,6 +447,9 @@ impl Store {
             image_error: None,
             image: None,
             last_good_image: None,
+            can_edit: true,
+            history: vec![],
+            personal: None,
         };
         // Only the setup script is built into an image.
         let mut tx = self.pool.begin().await?;
@@ -321,7 +542,7 @@ impl Store {
             return Err(ApiError::conflict("machine_setup_script_required"));
         }
         tx.commit().await?;
-        self.machine(&access.owner_id).await
+        self.machine_for(access).await
     }
     pub async fn save_machine_scoped(
         &self,
@@ -334,6 +555,6 @@ impl Store {
             .ok_or_else(|| ApiError::unavailable("cloud_environment_writes_disabled"))?
             .save_machine_scoped(access, request, now)
             .await?;
-        self.machine(&access.owner_id).await
+        self.machine_for(access).await
     }
 }

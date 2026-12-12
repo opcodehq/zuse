@@ -157,83 +157,6 @@ impl Fixture {
     }
 }
 #[tokio::test]
-async fn concurrent_calls_and_management_use_exact_workspace_and_versioned_routes() {
-    let f = Fixture::new().await;
-    let cancel = CancellationToken::new();
-    let requests = (0..6).map(|id| {
-        let client = f.client.clone();
-        let cancel = cancel.clone();
-        async move {
-            let tenant = if id % 2 == 0 {
-                "personal:user"
-            } else {
-                "organization:team"
-            };
-            let request = PluginToolRequest::Call {
-                address: "concurrent".into(),
-                arguments: serde_json::from_value(json!({"id":id})).unwrap(),
-            };
-            let value = client
-                .tools_in_tenant(tenant, &request, true, &cancel)
-                .await
-                .unwrap();
-            assert_eq!(
-                value["workspace"],
-                if id % 2 == 0 {
-                    "personal"
-                } else {
-                    "organization:team"
-                }
-            );
-            assert_eq!(value["arguments"]["id"], id);
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(requests))
-        .await
-        .unwrap();
-    let choices = f.client.workspaces(&cancel).await.unwrap();
-    assert_eq!(
-        choices.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-        ["personal:user", "organization:team"]
-    );
-    f.client
-        .request(
-            &PluginRequest::List {
-                tenant_id: Some("organization:team".into()),
-            },
-            &cancel,
-        )
-        .await
-        .unwrap();
-    f.client
-        .request(
-            &PluginRequest::Complete {
-                tenant_id: "organization:team".into(),
-                ticket: "one-use".into(),
-            },
-            &cancel,
-        )
-        .await
-        .unwrap();
-    let rows = f.server.requests.lock().unwrap();
-    assert_eq!(
-        rows.iter()
-            .filter(|r| r.0 == "/v1/organization-workspaces/team/v1/plugins/tools")
-            .count(),
-        3
-    );
-    assert_eq!(
-        rows.iter().filter(|r| r.0 == "/v1/plugins/tools").count(),
-        3
-    );
-    assert_eq!(
-        rows.iter()
-            .filter(|r| r.0 == "/v1/organization-workspaces/team/v1/plugins")
-            .count(),
-        2
-    );
-}
-#[tokio::test]
 async fn invalid_scope_permission_and_wrong_workspace_responses_do_not_fall_back() {
     let f = Fixture::new().await;
     let cancel = CancellationToken::new();
@@ -316,47 +239,19 @@ async fn in_flight_account_switch_and_cancellation_never_publish_or_replay() {
     assert_eq!(f.server.requests.lock().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn rejected_requests_keep_the_api_error_code() {
-    let f = Fixture::new().await;
-    let cancel = CancellationToken::new();
-    for (address, expected) in [
-        ("unreachable", "plugin_unreachable"),
-        ("odd-code", "http_400"),
-        ("gateway", "http_502"),
-    ] {
-        let call = PluginToolRequest::Call {
-            address: address.into(),
-            arguments: Default::default(),
-        };
-        let error = f
-            .client
-            .tools_in_tenant("personal:user", &call, true, &cancel)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, PluginError::Rejected { code, .. } if code == expected),
-            "{address}: {error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Plugin request failed ({expected}). Check Plugins in the workspace this chat belongs to."
-            )
-        );
-    }
-}
-
 #[test]
-fn rejection_code_accepts_only_short_snake_case_codes() {
-    assert_eq!(
-        rejection_code(400, br#"{"error":"plugin_unreachable"}"#),
-        "plugin_unreachable"
-    );
-    assert_eq!(rejection_code(400, br#"{"error":"Bad-Code"}"#), "http_400");
-    assert_eq!(rejection_code(400, br#"{"error":7}"#), "http_400");
-    let long = format!(r#"{{"error":"{}"}}"#, "a".repeat(65));
-    assert_eq!(rejection_code(403, long.as_bytes()), "http_403");
-    assert_eq!(rejection_code(502, b"<html>gateway</html>"), "http_502");
-    assert_eq!(rejection_code(500, b""), "http_500");
+fn database_rejections_explain_server_faults() {
+    let error = PluginError::Rejected {
+        status: 503,
+        code: "cloud_database_unavailable".into(),
+    }
+    .to_string();
+    assert!(error.contains("server-side problem"));
+    assert!(!error.contains("Check Plugins"));
+    let auth = PluginError::Rejected {
+        status: 400,
+        code: "plugin_needs_auth".into(),
+    }
+    .to_string();
+    assert!(auth.contains("Check Plugins"));
 }

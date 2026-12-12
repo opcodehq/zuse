@@ -100,7 +100,7 @@ impl RuntimeControl {
         // the computer checks each is one of its own uploads.
         serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
     }
-    pub(super) fn open_queue_input(
+    pub(in crate::runtime) fn open_queue_input(
         &self,
         workspace: &Value,
         session: &str,
@@ -218,6 +218,13 @@ impl RuntimeControl {
         }
         let access = fresh.as_ref().map_or(&personal, |(a, _)| a);
         self.authorize_task_command_row(&workspace, access, true)?;
+        crate::billing::require_member_capacity(
+            &mut tx,
+            &access.owner_id,
+            access.membership.as_ref().map(|member| member.id.as_str()),
+            now,
+        )
+        .await?;
         if super::super::recreation::leases_blocked(&workspace) {
             // Kept queued; sent once the recreation is ready.
             return Err(error(zuse_protocol::cloud_runtime_updates::RECREATING));
@@ -234,7 +241,7 @@ impl RuntimeControl {
 
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(error("workspace_sharing_changed"));
         }

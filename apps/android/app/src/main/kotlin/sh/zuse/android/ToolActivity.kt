@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.*
@@ -49,12 +50,21 @@ private fun ToolIcon.vector(): ImageVector =
  * settles it summarizes the run, so the answer is what a reader sees. Tapping opens every step.
  */
 @Composable
-fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
+fun ToolActivityGroup(
+    group: TranscriptGroup,
+    live: Boolean,
+    client: RpcClient? = null,
+    /** When the running turn began, for the timer on its live line. */
+    since: Long? = null,
+) {
     var choice by rememberSaveable(group.id) { mutableStateOf<Boolean?>(null) }
     val expanded = choice ?: false
     var showAll by rememberSaveable(group.id) { mutableStateOf(false) }
     val title =
-        if (live) ToolPresentation.liveTitle(group.rows) else ToolPresentation.summary(group.rows)
+        if (live) ToolPresentation.liveTitle(group.rows)
+        else ToolPresentation.summary(group.rows, failures = false)
+    // Failures follow the summary in red, so they never truncate away.
+    val failed = if (live) 0 else group.rows.count { it.message.kind == "tool_use" && it.failed }
     // Like desktop: a few distinct tool icons follow the summary, in order of first use.
     val icons = remember(group.rows) {
         group.rows.map { if (it.isThinking) ToolIcon.Thinking else ToolPresentation.step(it.message).icon }
@@ -87,6 +97,14 @@ fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ActivityTitle(title, live, Modifier.weight(1f, fill = false))
+                if (live && since != null) Elapsed(since)
+                if (failed > 0)
+                    Text(
+                        "· $failed failed",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp),
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
                 if (live && group.rows.size > 1)
                     Text(
                         "· ${group.rows.size} steps",
@@ -116,14 +134,14 @@ fun ToolActivityGroup(group: TranscriptGroup, live: Boolean) {
                     ) {
                         Text("Show $hidden earlier", style = MaterialTheme.typography.labelSmall)
                     }
-                group.rows.drop(hidden).forEach { row -> key(row.id) { ToolStepRow(row) } }
+                group.rows.drop(hidden).forEach { row -> key(row.id) { ToolStepRow(row, client) } }
             }
         }
     }
 }
 
 @Composable
-private fun ActivityTitle(text: String, live: Boolean, modifier: Modifier) {
+internal fun ActivityTitle(text: String, live: Boolean, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val style =
         MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp)
@@ -164,17 +182,77 @@ private fun ActivityTitle(text: String, live: Boolean, modifier: Modifier) {
     )
 }
 
+/** "12s", ticking. */
 @Composable
-private fun ToolStepRow(row: TranscriptRow) {
+private fun Elapsed(since: Long) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(since) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000 - (now - since).mod(1_000L))
+        }
+    }
+    Text(
+        ToolPresentation.duration((now - since).coerceAtLeast(0)),
+        style =
+            MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+@Composable
+private fun ToolStepRow(row: TranscriptRow, client: RpcClient?) {
     var open by rememberSaveable(row.id) { mutableStateOf(false) }
-    val step = remember(row) { ToolPresentation.step(row.message) }
-    val body = remember(row) { stepBody(row) }
+    // The rest of a step that loaded in short, once it has been opened. A step that changed (an
+    // agent given more to do) is read again.
+    var detail by remember(row.message.content) { mutableStateOf<JsonElement?>(null) }
+    var detailError by remember(row.message.content) { mutableStateOf<String?>(null) }
+    val summarized = row.message.content.flag("_summarized")
+    val message = remember(row.message, detail) {
+        detail?.let { MessagePart.detailed(row.message, it) } ?: row.message
+    }
+    val step = remember(message) { ToolPresentation.step(message) }
+    // The host keeps a long output beside the transcript; its first page loads when opened.
+    val outputRef = message.content.text("outputRef")
+    var fetched by remember(outputRef) { mutableStateOf<ToolOutputPage?>(null) }
+    var outputError by remember(outputRef) { mutableStateOf<String?>(null) }
+    val inline = remember(message, row.result) { stepBody(row.copy(message = message)) }
+    val body = fetched?.text?.takeIf { row.result == null } ?: inline
+    val opens = body != null || summarized || (outputRef != null && row.result == null)
+    if (open && summarized && detail == null)
+        LaunchedEffect(client, row.message.content) {
+            if (client == null) {
+                detailError = "Connect to your computer to see this step."
+                return@LaunchedEffect
+            }
+            detailError = null
+            try {
+                detail = MessagePart.read(row.message, client)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                detailError = "Couldn’t load this step: ${failure.message ?: "try again"}"
+            }
+        }
+    if (open && !(summarized && detail == null) && outputRef != null && row.result == null && fetched == null)
+        LaunchedEffect(client, outputRef) {
+            if (client == null) return@LaunchedEffect
+            try {
+                fetched = ToolBlobs.page(outputRef, rpc = client)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                outputError = "Couldn’t load the output: ${failure.message ?: "try again"}"
+            }
+        }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.padding(start = 10.dp).fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth()
                 .heightIn(min = 32.dp)
-                .then(if (body != null) Modifier.clickable { open = !open } else Modifier),
+                .then(if (opens) Modifier.clickable { open = !open } else Modifier),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -198,22 +276,43 @@ private fun ToolStepRow(row: TranscriptRow) {
                     overflow = TextOverflow.MiddleEllipsis,
                 )
         }
-        if (open && body != null)
+        if (open && opens)
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        body,
-                        Modifier.heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
-                        fontFamily = FontFamily.Monospace,
-                    )
+                val waiting = (summarized && detail == null) || (body == null && outputRef != null && client != null)
+                val note = detailError ?: outputError?.takeIf { body == null }
+                when {
+                    note != null ->
+                        Text(note, Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = muted)
+                    waiting && body == null ->
+                        Box(Modifier.padding(10.dp)) { CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) }
+                    body != null ->
+                        Column {
+                            SelectionContainer {
+                                Text(
+                                    body,
+                                    Modifier.heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp),
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            val page = fetched
+                            if (page != null && page.total > page.text.toByteArray().size)
+                                Text(
+                                    "Showing the first ${android.text.format.Formatter.formatShortFileSize(LocalContext.current, page.text.toByteArray().size.toLong())}",
+                                    Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = muted,
+                                )
+                        }
+                    else ->
+                        Text("Nothing to show", Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
     }

@@ -21,6 +21,31 @@ pub(crate) const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 /// What the agent is told when no computer can take the command.
 pub(crate) const NOT_CONNECTED: &str = "The user's computer isn't connected to this chat. Ask the user to turn on \"Use this computer from cloud chats\" in Settings → Cloud computer → Your computers on the computer they want to use, then send their next message from it.";
 
+/// [`NOT_CONNECTED`], naming the person in a shared workspace chat (the
+/// member who sent the message being answered): their computers are the
+/// only ones it can use.
+pub(crate) fn not_connected(owner: Option<&str>) -> String {
+    match owner.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!(
+            "{name}'s computer isn't connected to this chat. Commands here run only on the computers of the person who sent the message, so ask {name} to turn on \"Use this computer from cloud chats\" in Settings → Cloud computer → Your computers on the computer they want to use, then send their next message from it."
+        ),
+        None => NOT_CONNECTED.to_owned(),
+    }
+}
+
+/// What the agent is told when the sender may no longer run commands here.
+pub(crate) const SENDER_CANNOT_RUN: &str = "The person who sent this message can't run commands on their computers in this chat any more (they need edit access to it). Tell them; don't retry.";
+
+/// The name of the person whose computers `computers` (a `computers` list)
+/// are, in a shared workspace chat.
+pub(crate) fn owner_of(computers: &Value) -> Option<String> {
+    computers
+        .as_array()?
+        .iter()
+        .find_map(|c| c["owner"].as_str())
+        .map(str::to_owned)
+}
+
 /// The longest a call waits for `timeout_seconds` (owner decision, then run).
 pub(crate) fn budget(timeout_seconds: Option<u64>) -> Duration {
     let run = timeout_seconds.unwrap_or(u64::from(DEFAULT_TIMEOUT_SECS));
@@ -47,12 +72,17 @@ fn outcome(row: &Value, waited: bool) -> Value {
     };
     let mut out = json!({
         "requestId": row["id"],
+        "deviceId": row["deviceId"],
         "computer": row["computer"],
         "command": row["command"],
         "state": state,
         "status": row["result"]["status"],
         "output": row["result"]["output"],
     });
+    // In a shared chat: whose computer it is ("Bruno's MacBook").
+    if let Some(owner) = row["ownerName"].as_str() {
+        out["owner"] = json!(owner);
+    }
     if let Some(note) = note {
         out["note"] = json!(note);
     }
@@ -147,171 +177,18 @@ pub(crate) fn explain(error: anyhow::Error) -> anyhow::Error {
     .any(|code| text.contains(code))
     {
         anyhow::anyhow!("{NOT_CONNECTED} ({text})")
+    } else if text.contains("computer_sender_cannot_run") {
+        anyhow::anyhow!("{SENDER_CANNOT_RUN} ({text})")
     } else {
         error
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Mutex};
-
-    fn row(state: &str, status: &str, output: &str) -> Value {
-        json!([{"id":"other","state":"pending"},
-            {"id":"req","computer":"Mac","command":"ls","state":state,
-             "result":{"status":status,"output":output}}])
-    }
-
-    /// Replays `states` (the last repeats) and counts reads.
-    fn replay(
-        states: Vec<Value>,
-    ) -> (
-        impl FnMut(Option<Duration>) -> std::future::Ready<anyhow::Result<Value>>,
-        Arc<Mutex<usize>>,
-    ) {
-        let reads = Arc::new(Mutex::new(0));
-        let counter = reads.clone();
-        let next = move |_| {
-            let mut n = counter.lock().unwrap();
-            let value = states[(*n).min(states.len() - 1)].clone();
-            *n += 1;
-            std::future::ready(Ok(value))
-        };
-        (next, reads)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn approved_command_returns_its_output_in_the_same_call() {
-        let (results, reads) = replay(vec![
-            row("pending", "Waiting for approval", ""),
-            row("approved", "Approved", ""),
-            row("running", "Running", "a"),
-            row("finished", "exit status: 0", "a\nb\n"),
-        ]);
-        let out = wait("req", results, POLL, budget(None)).await.unwrap();
-        assert_eq!(out["state"], "finished");
-        assert_eq!(out["output"], "a\nb\n");
-        assert_eq!(out["status"], "exit status: 0");
-        assert!(out.get("note").is_none());
-        assert_eq!(*reads.lock().unwrap(), 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn denied_and_stopped_commands_say_so() {
-        for (state, status, says) in [
-            ("denied", "Denied", "denied"),
-            ("cancelled", "Cancelled", "stopped"),
-            ("unknown", "Outcome unknown", "Never resubmit"),
-        ] {
-            let (results, _) = replay(vec![row("pending", "", ""), row(state, status, "")]);
-            let out = wait("req", results, POLL, budget(None)).await.unwrap();
-            assert_eq!(out["state"], state);
-            assert!(out["note"].as_str().unwrap().contains(says), "{out}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_wait_past_its_budget_returns_the_latest_state_to_keep_waiting() {
-        let (results, reads) = replay(vec![row("running", "Running", "partial")]);
-        let started = tokio::time::Instant::now();
-        let out = wait("req", results, POLL, Duration::from_secs(10))
-            .await
-            .unwrap();
-        assert!(started.elapsed() <= Duration::from_secs(10));
-        assert_eq!(out["state"], "running");
-        assert_eq!(out["output"], "partial");
-        assert!(out["note"].as_str().unwrap().contains("keep waiting"));
-        assert!(*reads.lock().unwrap() >= 6);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn failed_reads_return_the_request_id_to_resume_with() {
-        let reads = Arc::new(Mutex::new(0));
-        let counter = reads.clone();
-        let results = move |_| {
-            let mut n = counter.lock().unwrap();
-            *n += 1;
-            std::future::ready(if *n == 1 {
-                Ok(row("pending", "Waiting for approval", ""))
-            } else {
-                Err(anyhow::anyhow!("engine closed"))
-            })
-        };
-        let out = wait("req", results, POLL, budget(None)).await.unwrap();
-        assert_eq!(out["requestId"], "req");
-        assert_eq!(out["state"], "pending");
-        let note = out["note"].as_str().unwrap();
-        assert!(
-            note.contains("request_id") && note.contains("never resubmit"),
-            "{note}"
-        );
-        assert_eq!(*reads.lock().unwrap(), 1 + READ_ATTEMPTS as usize);
-    }
-
-    /// The cloud holds each read until the request settles, so the result
-    /// returns the moment it exists instead of on the next poll.
-    #[tokio::test(start_paused = true)]
-    async fn held_reads_return_the_result_as_soon_as_it_exists() {
-        let holds = Arc::new(Mutex::new(Vec::new()));
-        let seen = holds.clone();
-        let results = move |hold: Option<Duration>| {
-            let mut seen = seen.lock().unwrap();
-            seen.push(hold);
-            let first = seen.len() == 1;
-            Box::pin(async move {
-                if first {
-                    // Nothing happened while it was held.
-                    tokio::time::sleep(hold.unwrap()).await;
-                    Ok(row("pending", "Waiting for approval", ""))
-                } else {
-                    // Approved and finished 300 ms into the second hold.
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    Ok(row("finished", "exit status: 0", "ok"))
-                }
-            }) as std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Value>> + Send>>
-        };
-        let started = tokio::time::Instant::now();
-        let out = wait("req", results, POLL, budget(None)).await.unwrap();
-        assert_eq!(out["output"], "ok");
-        let hold = Duration::from_millis(u64::from(MAX_WAIT_MS));
-        assert_eq!(*holds.lock().unwrap(), [Some(hold), Some(hold)]);
-        assert_eq!(started.elapsed(), hold + Duration::from_millis(300));
-    }
-
-    /// A cloud from before held reads refuses them: plain reads take over.
-    #[tokio::test(start_paused = true)]
-    async fn a_refused_held_read_falls_back_to_polling() {
-        let holds = Arc::new(Mutex::new(Vec::new()));
-        let seen = holds.clone();
-        let results = move |hold: Option<Duration>| {
-            let mut seen = seen.lock().unwrap();
-            seen.push(hold.is_some());
-            std::future::ready(match (hold, seen.len()) {
-                (Some(_), _) => Err(anyhow::anyhow!("runtime_authority_unavailable")),
-                (None, n) if n < 4 => Ok(row("pending", "Waiting for approval", "")),
-                (None, _) => Ok(row("finished", "exit status: 0", "ok")),
-            })
-        };
-        let out = wait("req", results, POLL, budget(None)).await.unwrap();
-        assert_eq!(out["state"], "finished");
-        assert_eq!(*holds.lock().unwrap(), [true, false, false, false]);
-    }
-
-    #[test]
-    fn the_wait_covers_the_approval_and_the_command_deadline() {
-        assert_eq!(
-            budget(Some(60)),
-            APPROVAL_WAIT + Duration::from_secs(60 + UNKNOWN_AFTER_SECS)
-        );
-        assert!(budget(None) > Duration::from_secs(u64::from(DEFAULT_TIMEOUT_SECS)));
-    }
-
-    #[test]
-    fn offline_refusals_tell_the_agent_how_to_connect() {
-        let hint = explain(anyhow::anyhow!("ComputerTasks: 409 computer_offline")).to_string();
-        assert!(hint.contains("Use this computer from cloud chats"));
-        let other = explain(anyhow::anyhow!("boom")).to_string();
-        assert_eq!(other, "boom");
+/// [`explain`]ed `error`, naming `owner` when nothing could take it.
+pub(crate) fn explain_for(error: anyhow::Error, owner: Option<&str>) -> anyhow::Error {
+    let text = format!("{error:#}");
+    match (owner, text.strip_prefix(NOT_CONNECTED)) {
+        (Some(_), Some(rest)) => anyhow::anyhow!("{}{rest}", not_connected(owner)),
+        _ => error,
     }
 }

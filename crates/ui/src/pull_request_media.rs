@@ -1,7 +1,5 @@
-//! GitHub description media is opt-in; transcript Markdown keeps its existing policy.
+//! Images in pull request text load inline; transcript Markdown keeps its existing policy.
 use std::{cell::RefCell, rc::Rc};
-
-use crate::tooltip::TooltipExt as _;
 
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
@@ -269,16 +267,6 @@ fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
     Some(url)
 }
 
-/// GitHub serves the image itself. Anything else is another party's server,
-/// which would learn who opened the pull request and when.
-fn github_hosted(url: &url::Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host == "github.com"
-            || host.ends_with(".githubusercontent.com")
-            || host.ends_with(".githubassets.com")
-    })
-}
-
 fn placeholder(label: String, theme: &Theme) -> AnyElement {
     div()
         .w_full()
@@ -513,11 +501,7 @@ impl gpui::Element for PreviewImage {
             .debug_selector(|| "pr-description-image".into())
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .when(framed, |el| {
-                el.rounded(px(8.0))
-                    .border_1()
-                    .border_color(crate::theme::hairline(0.1))
-            })
+            .when(framed, |el| el.rounded(px(10.0)))
             .object_fit(gpui::ObjectFit::Contain)
             .into_any_element(),
             Some(Err(_)) => div()
@@ -554,32 +538,12 @@ impl gpui::Element for PreviewImage {
     }
 }
 
-/// Hosts the reader chose to load images from, for this run of the app.
-/// Image requests run off the main thread and check their redirects here.
-static ALLOWED_IMAGE_HOSTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::LazyLock::new(Default::default);
-
-fn image_host_allowed(host: &str) -> bool {
-    ALLOWED_IMAGE_HOSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(host)
-}
-
-fn allow_image_host(host: &str) {
-    ALLOWED_IMAGE_HOSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(host.to_owned());
-}
-
 /// Most redirects an image request follows.
 const PR_IMAGE_MAX_REDIRECTS: usize = 5;
 
 /// GET an image shown inline in pull request text. Redirects are followed
-/// here rather than by the transport, so every hop goes only to a host that
-/// would load inline anyway: GitHub's, or one the reader approved.
+/// here rather than by the transport, so every hop is held to the same rule
+/// as the first request: HTTPS to a public address.
 pub(super) async fn fetch_pr_image(
     client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
     source: &str,
@@ -599,10 +563,10 @@ pub(super) async fn fetch_pr_image(
             .and_then(|location| location.to_str().ok())
             .and_then(|location| url.join(location).ok())
             .ok_or("image redirect without a destination")?;
-        let host = next.host_str().unwrap_or_default();
-        if !(github_hosted(&next) || image_host_allowed(host)) {
+        if !crate::asset_http::public_https(&next) {
+            let host = next.host_str().unwrap_or_default();
             return Err(format!(
-                "image redirects to {host}, which isn't approved for images"
+                "image redirects to {host}, which isn't a public HTTPS address"
             ));
         }
         url = next;
@@ -640,86 +604,14 @@ pub(super) fn media(
             let small = declared.is_some_and(|size| {
                 size.height.max(size.width) <= px(48.0) && size.height <= px(48.0)
             });
-            let host = source.host_str().unwrap_or_default().to_owned();
-            let inline = github_hosted(&source) || image_host_allowed(&host);
             let source = String::from(source);
             let tile_selector = format!("pr-image-tile-{id}");
-            if !inline {
-                // Another party's server learns who looked: load only when
-                // asked, then every image from it for the rest of the run.
-                let load_host = host.clone();
-                let tile = div()
-                    .id(id.clone())
-                    .debug_selector(move || tile_selector.clone())
-                    .role(gpui::Role::Button)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .aria_label(format!("Load images from {host}: {alt}"))
-                    .tip(format!("Load images from {host}"))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        allow_image_host(&load_host);
-                        window.refresh();
-                    });
-                return if small {
-                    // The alt text stands in; a bare icon gets a small
-                    // image glyph, so there's always something to click.
-                    tile.flex_none()
-                        .rounded(px(4.0))
-                        .bg(theme.glass_hover())
-                        .when(!image.alt.is_empty(), |el| {
-                            el.px(px(6.0))
-                                .text_size(crate::typography::text_xs())
-                                .text_color(theme.text_muted)
-                                .child(image.alt.clone())
-                        })
-                        .when(image.alt.is_empty(), |el| {
-                            el.size(px(18.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    crate::icons::icon(crate::icons::GALLERY)
-                                        .size(px(12.0))
-                                        .text_color(theme.text_muted),
-                                )
-                        })
-                        .into_any_element()
-                } else {
-                    tile.w_full()
-                        .min_w_0()
-                        .my(px(4.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(theme.glass_hover())
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(
-                            crate::icons::icon(crate::icons::GALLERY)
-                                .size(px(13.0))
-                                .flex_none()
-                                .text_color(theme.text_muted),
-                        )
-                        .child(div().min_w_0().flex_1().truncate().child(alt))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.text)
-                                .child(format!("Load from {host}")),
-                        )
-                        .into_any_element()
-                };
-            }
             div()
                 .id(id.clone())
                 .debug_selector(move || tile_selector.clone())
                 .when(small, |el| el.flex_none())
                 .when(!small, |el| {
-                    el.w_full().min_w_0().my(px(8.0)).rounded(px(8.0))
+                    el.w_full().min_w_0().my(px(8.0)).rounded(px(10.0))
                 })
                 .flex()
                 .justify_start()
@@ -801,26 +693,6 @@ fn compact_images(runs: &mut Vec<markdown::parser::InlineRun>) {
         }
         true
     });
-}
-
-pub(super) fn feedback_preview(body: &BlockTree) -> BlockTree {
-    use markdown::parser::Block;
-    let mut preview = BlockTree {
-        blocks: body.blocks.iter().take(2).cloned().collect(),
-    };
-    for block in &mut preview.blocks {
-        match &mut std::sync::Arc::make_mut(block).block {
-            Block::Paragraph { runs } | Block::Heading { runs, .. } => compact_images(runs),
-            Block::Table { header, rows, .. } => {
-                rows.truncate(2);
-                for cell in header.iter_mut().chain(rows.iter_mut().flatten()) {
-                    compact_images(cell);
-                }
-            }
-            _ => {}
-        }
-    }
-    preview
 }
 
 /// Screenshot tables become wrapping media cards instead of tall table cells.
@@ -984,7 +856,17 @@ pub(super) fn avatar_with_url(
             .child(initial.clone())
             .into_any_element()
     };
-    let Some(url) = avatar_url.and_then(trusted_avatar_url) else {
+    // A picture GitHub gave for this account anywhere (the board, a
+    // comment) serves wherever it comes without one, so the same person
+    // looks the same across the page.
+    let trusted = avatar_url.and_then(trusted_avatar_url);
+    if let Some(url) = &trusted {
+        remember_avatar(login, url);
+    }
+    let Some(url) = trusted
+        .or_else(|| known_avatar(login))
+        .or_else(|| login_avatar_url(login))
+    else {
         return fallback();
     };
     div()
@@ -1003,6 +885,53 @@ pub(super) fn avatar_with_url(
                 .with_fallback(fallback),
         )
         .into_any_element()
+}
+
+thread_local! {
+    /// Avatar URLs GitHub reported, by account (see [`avatar_key`]).
+    static KNOWN_AVATARS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
+/// One key for an account however it's spelled: "app/name", "name[bot]"
+/// and "name" are the same app.
+fn avatar_key(login: &str) -> String {
+    // `app/name` and `name[bot]` are the same GitHub App account; a bare
+    // `name` may be a person, so it keeps its own entry.
+    match login.strip_prefix("app/") {
+        Some(app) => format!("{app}[bot]"),
+        None => login.to_owned(),
+    }
+    .to_ascii_lowercase()
+}
+
+/// Note the avatar GitHub gave for `login`, for its appearances without one.
+pub(crate) fn remember_avatar(login: &str, url: &str) {
+    let key = avatar_key(login);
+    if key.is_empty() {
+        return;
+    }
+    KNOWN_AVATARS.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.get(&key).map(String::as_str) != Some(url) {
+            known.insert(key, url.to_owned());
+        }
+    });
+}
+
+fn known_avatar(login: &str) -> Option<String> {
+    KNOWN_AVATARS.with(|known| known.borrow().get(&avatar_key(login)).cloned())
+}
+
+/// The avatar GitHub serves for a person's `login`. Apps and bots are left
+/// out: their accounts' pictures live under ids, and the same name can be
+/// another account's.
+fn login_avatar_url(login: &str) -> Option<String> {
+    if login.starts_with("app/") || login.ends_with("[bot]") {
+        return None;
+    }
+    let valid = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then(|| format!("https://avatars.githubusercontent.com/{login}?s=64"))
 }
 
 fn trusted_avatar_url(value: &str) -> Option<String> {
@@ -1029,7 +958,6 @@ fn trusted_avatar_url(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pull_request_test_support as fixture;
 
     #[test]
     fn avatar_urls_only_allow_github_avatar_hosts() {
@@ -1045,193 +973,6 @@ mod tests {
         ] {
             assert!(trusted_avatar_url(url).is_none(), "{url}");
         }
-    }
-
-    #[test]
-    fn mixed_image_tables_keep_cells_and_link_destinations() {
-        use markdown::parser::Block;
-        let body = parse_description(
-            "| Project | Deployment | Actions | Updated |\n| --- | --- | --- | --- |\n| ![](https://vercel.com/icon.png) [portfolio](https://example.com/project) | [![Ready](https://vercel.com/status.png)](https://example.com/deploy) | [Preview](https://example.com/preview) | Nov 13 |",
-        );
-        let Block::Table { rows, .. } = &body.blocks[0].block else {
-            panic!("expected table");
-        };
-        assert!(!image_only_table(rows));
-        let preview = feedback_preview(&body);
-        let Block::Table { rows, .. } = &preview.blocks[0].block else {
-            panic!("expected table");
-        };
-        let project = &rows[0][0];
-        assert!(project.iter().all(|run| run.style.image.is_none()));
-        assert!(project.iter().any(|run| run.text == "portfolio"
-            && run.style.link.as_deref() == Some("https://example.com/project")));
-        assert!(rows[0][1].iter().any(|run| run.text == "Ready"
-            && run.style.link.as_deref() == Some("https://example.com/deploy")));
-        assert!(
-            rows[0][2]
-                .iter()
-                .any(|run| run.style.link.as_deref() == Some("https://example.com/preview"))
-        );
-    }
-
-    #[test]
-    fn feedback_preview_limits_blocks_and_table_rows_without_clipping() {
-        use markdown::parser::Block;
-        let body = parse_description(
-            "Intro\n\n| Name |\n| --- |\n| one |\n| two |\n| three |\n\nMore details",
-        );
-        let preview = feedback_preview(&body);
-        assert_eq!(preview.blocks.len(), 2);
-        assert!(matches!(&preview.blocks[1].block, Block::Table { rows, .. } if rows.len() == 2));
-        assert!(matches!(&body.blocks[1].block, Block::Table { rows, .. } if rows.len() == 3));
-        assert_eq!(body.blocks.len(), 3);
-    }
-
-    #[test]
-    fn screenshot_gallery_excludes_linked_images() {
-        use markdown::parser::Block;
-        let screenshots = parse_description(
-            "| Before | After |\n| --- | --- |\n| ![before](https://example.com/a.png) | ![after](https://example.com/b.png) |",
-        );
-        assert!(
-            matches!(&screenshots.blocks[0].block, Block::Table { rows, .. } if image_only_table(rows))
-        );
-        let linked = parse_description(
-            "| Status |\n| --- |\n| [![Ready](https://example.com/icon.png)](https://example.com/deployment) |",
-        );
-        assert!(
-            matches!(&linked.blocks[0].block, Block::Table { rows, .. } if !image_only_table(rows))
-        );
-    }
-
-    #[test]
-    fn pull_request_html_images_handle_multiline_attributes_and_entities() {
-        let text = "Before\n\n<img width=900\nalt='A &amp; B' src='https://example.com/a.png?x=1&amp;y=2'/>\n\nAfter";
-        let converted = description_markdown(text);
-        assert!(
-            converted.contains("![A & B](<https://example.com/a.png?x=1&y=2> \""),
-            "{converted}"
-        );
-        let tree = parse_description(text);
-        // The declared width rides along; the title stays clear.
-        assert!(tree.blocks.iter().any(|b| matches!(&b.block, markdown::parser::Block::Paragraph { runs } if runs.iter().any(|r| r.style.image.as_ref().is_some_and(|image| image.width == Some(900) && image.height.is_none() && image.title.is_empty())))));
-        let picture = parse_description(
-            "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://example.com/dark.svg\"><img src=\"https://example.com/light.svg\" height=\"32\" alt=\"Explain\"></picture>",
-        );
-        assert!(
-            format!("{:?}", picture.blocks)
-                .contains("dark_source: Some(\"https://example.com/dark.svg\")"),
-            "{:?}",
-            picture.blocks
-        );
-    }
-
-    #[test]
-    fn pull_request_html_preserves_code_and_description_content() {
-        let code = "`<img src='code.png'>`\n\n```html\n<img src='example.png'>\n```";
-        assert_eq!(description_markdown(code), code);
-        let converted = description_markdown(
-            "<details>\n<summary>Screenshots</summary>\n\n![shot](https://example.com/a.png)\n\n</details>",
-        );
-        assert!(converted.contains("Screenshots"));
-        assert!(converted.contains("![shot]"));
-        assert!(!converted.contains("<details>"));
-        assert!(!description_markdown("<script><img src=x></script>").contains("!["));
-        // Text on the line after an image starts a paragraph, not " text".
-        // With or without size hints, the next line starts its own paragraph.
-        for img in [
-            "<img src=\"https://example.com/a.png\" />",
-            "<img src=\"https://example.com/a.png\" width=\"300\" />",
-        ] {
-            let tree = parse_description(&format!("Look\r\n{img}\r\nthen this"));
-            let last = tree.blocks.last().map(|block| &block.block);
-            assert!(
-                matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
-                "{img}: {:?}",
-                tree.blocks
-            );
-        }
-    }
-
-    fn gif(frames: usize, side: u32) -> Vec<u8> {
-        let mut out = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
-            for ix in 0..frames {
-                let buffer = image::RgbaImage::from_pixel(
-                    side,
-                    side,
-                    image::Rgba([ix as u8 * 40, 0, 200, 255]),
-                );
-                encoder.encode_frame(image::Frame::new(buffer)).unwrap();
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn gifs_animate_within_the_frame_and_pixel_budget() {
-        let animation = gif_animation(&gif(3, 8)).expect("three frames animate");
-        assert_eq!(animation.frame_count(), 3);
-        assert!(gif_animation(&gif(1, 8)).is_none(), "a still stays a still");
-        // Four 2048x2048 frames run past the pixel budget: the first shows.
-        assert!(gif_animation(&gif(4, 2048)).is_none());
-        let mut png = Vec::new();
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        assert!(gif_animation(&png).is_none());
-    }
-
-    #[test]
-    fn summaries_split_off_by_blank_lines_stay_with_their_section() {
-        use markdown::parser::Block;
-        let tree = parse_description(
-            "<details>\n<summary>\n\nBuild logs\n\n</summary>\n\nBody\n\n</details>",
-        );
-        assert!(
-            matches!(&tree.blocks[0].block, Block::Details { summary, children, .. }
-                if summary.iter().map(|r| r.text.as_str()).collect::<String>() == "Build logs"
-                    && children.len() == 1),
-            "{:?}",
-            tree.blocks
-        );
-    }
-
-    #[test]
-    fn bot_comments_fold_details_and_show_alerts() {
-        use markdown::parser::{Block, CalloutKind};
-        let body = "> [!NOTE]\n> Reviews paused\n\n<details>\n<summary>📝 Walkthrough</summary>\n\n## Walkthrough\n\nThe sidebar changed.\n\n<details>\n<summary>Changes</summary>\n\n| File | Summary |\n| --- | --- |\n| a.rs | b |\n\n</details>\n\n</details>\n\n<details>\n\nNo summary here.\n\n</details>\n\nThanks!";
-        let tree = parse_description(body);
-        let blocks: Vec<&Block> = tree.blocks.iter().map(|top| &top.block).collect();
-        assert!(
-            matches!(
-                blocks[0],
-                Block::Callout {
-                    kind: CalloutKind::Note,
-                    ..
-                }
-            ),
-            "{blocks:#?}"
-        );
-        let Block::Details {
-            summary, children, ..
-        } = blocks[1]
-        else {
-            panic!("{blocks:#?}")
-        };
-        assert_eq!(
-            summary.iter().map(|r| r.text.as_str()).collect::<String>(),
-            "📝 Walkthrough"
-        );
-        assert!(matches!(children[0], Block::Heading { .. }));
-        assert!(
-            matches!(children.last(), Some(Block::Details { children, .. }) if matches!(children[0], Block::Table { .. }))
-        );
-        assert!(
-            matches!(blocks[2], Block::Details { summary, .. } if summary[0].text == "Details")
-        );
-        assert!(matches!(blocks[3], Block::Paragraph { runs } if runs[0].text == "Thanks!"));
     }
 
     #[test]
@@ -1261,67 +1002,11 @@ mod tests {
             assert!(image_url(source, pr).is_none(), "{source}");
         }
     }
-    struct MediaFixture {
-        description: String,
-    }
 
-    impl gpui::Render for MediaFixture {
-        fn render(
-            &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl IntoElement {
-            let options = markdown::render::RenderOptions {
-                media: Some(media(
-                    "https://github.com/a/b/pull/1",
-                    Rc::new(|_, _, _| {}),
-                )),
-                ..markdown::render::RenderOptions::settled("media-test".into())
-            };
-            div().size_full().p(px(24.0)).child(render_description(
-                &parse_description(&self.description),
-                &options,
-                Theme::of(cx),
-                window,
-                true,
-            ))
-        }
-    }
-
+    /// A redirect is held to the first request's rule: a public HTTPS host
+    /// is followed, a private address or plain HTTP is never asked.
     #[test]
-    fn an_unusable_dark_variant_falls_back_to_the_default_image() {
-        let pr = "https://github.com/a/b/pull/1";
-        let image = |dark: &str| InlineImage {
-            source: "https://example.com/light.png".into(),
-            alt: String::new(),
-            title: String::new(),
-            link: None,
-            width: None,
-            height: None,
-            dark_source: Some(dark.into()),
-        };
-        let shown =
-            |image: &InlineImage, dark: bool| shown_image_url(image, dark, pr).map(String::from);
-        let usable = image("https://example.com/dark.png");
-        assert_eq!(
-            shown(&usable, true).as_deref(),
-            Some("https://example.com/dark.png")
-        );
-        assert_eq!(
-            shown(&usable, false).as_deref(),
-            Some("https://example.com/light.png")
-        );
-        let unusable = image("http://127.0.0.1/dark.png");
-        assert_eq!(
-            shown(&unusable, true).as_deref(),
-            Some("https://example.com/light.png")
-        );
-    }
-
-    /// An image host the reader approved can't hand the request on to one
-    /// they didn't: the redirect stops before its destination is asked.
-    #[test]
-    fn image_redirects_stop_at_hosts_the_reader_has_not_approved() {
+    fn image_redirects_stop_at_private_or_insecure_destinations() {
         use gpui::http_client::{FakeHttpClient, Response};
         use std::sync::{Arc, Mutex};
         let requested = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1329,8 +1014,9 @@ mod tests {
         let client = FakeHttpClient::create(move |request| {
             log.lock().unwrap().push(request.uri().to_string());
             let location = match request.uri().path() {
-                "/tracker" => Some("https://tracker.example/pixel.png"),
-                "/mirror" => Some("https://redirect-approved.example/a.png"),
+                "/local" => Some("https://127.0.0.1/pixel.png"),
+                "/insecure" => Some("http://cdn.example/a.png"),
+                "/mirror" => Some("https://cdn.example/a.png"),
                 "/attachment" => Some("https://private-user-images.githubusercontent.com/a.png"),
                 _ => None,
             };
@@ -1347,173 +1033,18 @@ mod tests {
         let fetch = |source: &str| {
             futures::executor::block_on(fetch_pr_image(client.clone(), source)).map(|r| r.status())
         };
-        let refused = fetch("https://images.example/tracker").unwrap_err();
-        assert!(refused.contains("tracker.example"), "{refused}");
+        let refused = fetch("https://images.example/local").unwrap_err();
+        assert!(refused.contains("127.0.0.1"), "{refused}");
+        assert!(fetch("https://images.example/insecure").is_err());
         assert!(
             !requested
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|uri| uri.contains("tracker.example")),
-            "the unapproved host is never asked"
+                .any(|uri| uri.contains("127.0.0.1") || uri.starts_with("http:")),
+            "a refused destination is never asked"
         );
-        allow_image_host("redirect-approved.example");
         assert_eq!(fetch("https://images.example/mirror").unwrap(), 200);
-        // GitHub's attachments redirect within GitHub, which loads inline.
         assert_eq!(fetch("https://github.com/attachment").unwrap(), 200);
-    }
-
-    #[gpui::test]
-    fn pull_request_description_fetches_images_and_shows_load_failures(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::http_client::{FakeHttpClient, Response};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let raster = image::RgbaImage::from_pixel(2400, 1200, image::Rgba([120, 160, 210, 255]));
-        let mut png = std::io::Cursor::new(Vec::new());
-        raster.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let bytes = png.into_inner();
-        let portrait = image::RgbaImage::from_pixel(1200, 2600, image::Rgba([120, 160, 210, 255]));
-        let mut png = std::io::Cursor::new(Vec::new());
-        portrait
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let portrait_bytes = png.into_inner();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let seen = requests.clone();
-        let client = FakeHttpClient::create(move |request| {
-            seen.fetch_add(1, Ordering::SeqCst);
-            let bytes = if request.uri().path() == "/portrait.png" {
-                portrait_bytes.clone()
-            } else {
-                bytes.clone()
-            };
-            async move {
-                if request.uri().path() == "/missing.png" {
-                    Ok(Response::builder()
-                        .status(404)
-                        .body(Default::default())
-                        .unwrap())
-                } else {
-                    Ok(Response::builder()
-                        .status(200)
-                        .header("content-type", "image/png")
-                        .body(bytes.into())
-                        .unwrap())
-                }
-            }
-        });
-        fixture::init(cx);
-        cx.update(|cx| {
-            cx.set_http_client(client);
-        });
-        let (view, cx) = cx.add_window_view(|_, _| MediaFixture {
-            description: "<img src='https://private-user-images.githubusercontent.com/image.png' alt='Screenshot'/>".into(),
-        });
-        cx.simulate_resize(gpui::size(px(400.0), px(600.0)));
-        cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
-        let bounds = cx
-            .debug_bounds("pr-description-image")
-            .expect("rendered image");
-        assert!(
-            (f32::from(bounds.size.width) / f32::from(bounds.size.height) - 2.0).abs() < 0.05,
-            "image must retain its natural aspect ratio: {bounds:?}"
-        );
-        assert!(
-            bounds.size.height <= px(420.0),
-            "preview height: {bounds:?}"
-        );
-        assert!(
-            bounds.left() >= px(24.0) && bounds.right() <= px(376.0),
-            "{bounds:?}"
-        );
-        assert!(cx.debug_bounds("pr-description-image-error").is_none());
-        view.update(cx, |view, cx| {
-            view.description = "| Before | After |\n| --- | --- |\n| ![a](https://private-user-images.githubusercontent.com/image.png) | ![b](https://private-user-images.githubusercontent.com/image.png) |".into();
-            cx.notify();
-        });
-        for width in [800.0, 320.0] {
-            cx.simulate_resize(gpui::size(px(width), px(900.0)));
-            cx.run_until_parked();
-            let first = cx
-                .debug_bounds("pr-image-tile-media-test-gallery-0-0-1")
-                .unwrap();
-            let second = cx
-                .debug_bounds("pr-image-tile-media-test-gallery-0-1-1")
-                .unwrap();
-            assert!(
-                first.size.height < first.size.width,
-                "thumbnail must be landscape: {first:?}"
-            );
-            assert!(first.right() <= px(width - 24.0));
-            if width > 600.0 {
-                assert_eq!(first.top(), second.top());
-            } else {
-                assert!(second.top() >= first.bottom());
-            }
-        }
-        view.update(cx, |view, cx| {
-            view.description =
-                "![portrait](https://private-user-images.githubusercontent.com/portrait.png)"
-                    .into();
-            cx.notify();
-        });
-        for width in [320.0, 1200.0] {
-            cx.simulate_resize(gpui::size(px(width), px(900.0)));
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            let image = cx.debug_bounds("pr-description-image").unwrap();
-            let tile = cx
-                .debug_bounds("pr-image-tile-media-test-image-0-0")
-                .unwrap();
-            assert!(
-                (image.size.width - px(width - 48.0)).abs() < px(1.0),
-                "{image:?}"
-            );
-            assert!((image.left() - px(24.0)).abs() < px(1.0), "{image:?}");
-            assert!(
-                (f32::from(image.size.width) / f32::from(image.size.height) - 1200.0 / 2600.0)
-                    .abs()
-                    < 0.01,
-                "{image:?}"
-            );
-            assert_eq!(
-                tile.size.height, image.size.height,
-                "tile must not reserve source pixel height"
-            );
-            assert!(image.left() >= px(24.0) && image.right() <= px(width - 24.0));
-        }
-        view.update(cx, |view, cx| {
-            view.description =
-                "![missing](https://private-user-images.githubusercontent.com/missing.png)".into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        // Asset completion invalidates the host on the next UI frame.
-        cx.update(|window, _| window.refresh());
-        cx.cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
-        let error = cx.debug_bounds("pr-description-image-error");
-        let image = cx.debug_bounds("pr-description-image");
-        assert!(error.is_some(), "image bounds: {image:?}");
-        // Another party's server is contacted only on request.
-        view.update(cx, |view, cx| {
-            view.description = "![chart](https://example.com/chart.png)".into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 3, "nothing is fetched");
-        assert!(cx.debug_bounds("pr-description-image").is_none());
-        assert!(
-            cx.debug_bounds("pr-image-tile-media-test-image-0-0")
-                .is_some()
-        );
     }
 }

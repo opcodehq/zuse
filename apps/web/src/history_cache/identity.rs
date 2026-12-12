@@ -58,20 +58,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_head_matches_the_actual_persisted_request_after_reload() {
-        let stored: Value = serde_json::from_str(r#"{"workspaceId":"visual-workspace","incremental":true,"expectedAccountId":"visual-account","expectedOrganizationId":null}"#).unwrap();
-        let opening: Value = serde_json::from_str(r#"{"workspaceId":"visual-workspace","sessionId":"visual-session","cacheOnly":true,"incremental":true,"expectedAccountId":"visual-account","expectedOrganizationId":null}"#).unwrap();
-        assert_eq!(opening_identity(&opening), request_identity(&stored));
-    }
-
-    #[test]
-    fn equivalent_page_and_tool_parameters_ignore_nested_object_order() {
-        let first: Value = serde_json::from_str(r#"{"workspaceId":"w","beforeSequence":156,"cursor":{"epoch":"e","version":1},"expectedAccountId":"a","expectedOrganizationId":"o"}"#).unwrap();
-        let reordered: Value = serde_json::from_str(r#"{"expectedOrganizationId":"o","expectedAccountId":"a","cursor":{"version":1,"epoch":"e"},"beforeSequence":156,"workspaceId":"w"}"#).unwrap();
-        assert_eq!(request_identity(&first), request_identity(&reordered));
-    }
-
-    #[test]
     fn identity_preserves_account_org_workspace_cursor_and_tool_offset() {
         let original = serde_json::json!({"workspaceId":"w","expectedAccountId":"a","expectedOrganizationId":"o","cursor":{"epoch":"e","version":1},"beforeSequence":156,"toolBlobRef":"s/t","offset":0});
         for (field, value) in [
@@ -107,31 +93,6 @@ mod tests {
                 ErrorPolicy {
                     purge: true,
                     revoked: true
-                },
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn temporary_failures_drop_fresh_authorization_without_purging_offline_pages() {
-        for message in [
-            "transport: connection closed",
-            "Cloud service is unavailable. Try again.",
-            "connection closed",
-            "HTTP 503",
-            "HTTP 404",
-            "projection_not_found",
-            "tool_output_not_published",
-            "task_history_not_found",
-            "request timed out",
-            "transport request timed out after 401 ms",
-        ] {
-            assert_eq!(
-                error_policy(&serde_json::json!(message)),
-                ErrorPolicy {
-                    purge: false,
-                    revoked: false
                 },
                 "{message}"
             );

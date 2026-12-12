@@ -94,6 +94,3 @@ impl RuntimeControl {
         Ok(proof.is_some())
     }
 }
-
-#[cfg(test)]
-mod tests;

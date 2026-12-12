@@ -8,12 +8,17 @@ struct PullRequestRepository: Hashable, Identifiable {
   var id: String { slug }
 }
 
-/// Pull requests for the open computer: which repositories its projects point at, the open
-/// count for the home row, and every read and write the pull request screens make. All of it
-/// goes through the computer's own `gh`, so nothing here talks to GitHub directly.
+/// Prefer the computer's `gh`. When disconnected, read through the signed-in account's
+/// GitHub integration. Only the computer can watch or mutate pull requests.
 @MainActor @Observable final class PullRequestStore {
-  /// Whether the open computer can list pull requests (a canonical engine).
-  private(set) var available = false
+  private let cloud: @MainActor () -> CloudClient?
+  init(cloud: @escaping @MainActor () -> CloudClient? = { nil }) { self.cloud = cloud }
+
+  var available: Bool { preview || rpc != nil || !repositories.isEmpty || usesGitHub }
+  var usesGitHub: Bool { offline && cloud() != nil }
+  private(set) var discoveryError: String?
+  private(set) var needsRepositorySelection = false
+  private var usingCloudCatalog = false
   private(set) var repositories: [PullRequestRepository] = []
   /// The repositories are being found, or are about to be.
   private(set) var resolvingRepositories = true
@@ -23,6 +28,63 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// Rows seen in a listing, by URL: the detail read has no opening date of its own.
   private(set) var known: [String: PullRequestListItem] = [:]
   private var rpc: RPCClient?
+  private var archive: ArchiveStore?
+  private static let catalog = "__prs:repositories"
+  var offline: Bool { !preview && rpc == nil }
+
+  /// Restore before dialing, even if the computer never answers.
+  func restore(from archive: ArchiveStore) async {
+    guard !preview, !Task.isCancelled, self.archive !== archive else { return }
+    self.archive = archive
+    guard let saved = try? await archive.load(Self.catalog).metadata,
+      self.archive === archive, rpc == nil
+    else { return }
+    usingCloudCatalog = false
+    needsRepositorySelection = false
+    repositories = saved.array.compactMap { row in
+      guard let slug = row["slug"].string, let project = row["project"].string else { return nil }
+      return PullRequestRepository(slug: slug, project: project)
+    }
+    resolvingRepositories = false
+  }
+
+  /// A temporary drop is not a change of computer. Stop using the closed client,
+  /// but keep the saved list accessible throughout retries.
+  func disconnected() {
+    // A failed redial must not interrupt GitHub discovery or active reads.
+    guard !preview, rpc != nil || !tasks.isEmpty else { return }
+    stop()
+    guard rpc != nil else { return }
+    rpc = nil
+    connection += 1
+    resolvingRepositories = false
+  }
+
+  /// Keep cloud responses out of the laptop archive: the GitHub account may be different
+  /// from the computer's `gh` user. Never replay writes or local paths through this route.
+  private func fallback(_ request: PullRequestCommands.Request, saved key: String?) async throws
+    -> (value: JSONValue, saved: Bool)
+  {
+    let generation = connection
+    var failure: Error = ClientError(
+      "Not saved on this device. Reconnect your computer to load it.")
+    if let cloud = cloud(), let body = request.githubReadBody {
+      do {
+        let value = try await cloud.request(
+          "/v1/cloud/github/pull-requests/read", method: "POST", body: body)
+        guard connection == generation, !Task.isCancelled else { throw CancellationError() }
+        return (value, false)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch { failure = error }
+    }
+    guard connection == generation, !Task.isCancelled else { throw CancellationError() }
+    guard let key, let archive, let value = try? await archive.load(key).metadata else {
+      throw failure
+    }
+    guard connection == generation, !Task.isCancelled else { throw CancellationError() }
+    return (value, true)
+  }
   private var tasks: [Task<Void, Never>] = []
   private var previewPages: [PullRequestFilter: [PullRequestListItem]] = [:]
   private var previewDetails: [String: PullRequestDetail] = [:]
@@ -36,12 +98,19 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// reconnect doesn't empty the screen.
   func attach(_ client: RPCClient) {
     stop()
-    rpc = client
     tasks.append(
       Task { [weak self] in
         guard await client.canonical else { return }
-        guard let self, self.rpc === client else { return }
-        self.available = true
+        guard let self, !Task.isCancelled else { return }
+        self.rpc = client
+        // Never fan out a cloud installation's catalog to a reconnected computer.
+        if self.usingCloudCatalog {
+          self.repositories = []
+          self.usingCloudCatalog = false
+          self.resolvingRepositories = true
+        }
+        self.needsRepositorySelection = false
+        self.discoveryError = nil
         self.connection += 1
       })
   }
@@ -49,7 +118,7 @@ struct PullRequestRepository: Hashable, Identifiable {
   /// Changes with each connection and computer, for screens to `prepare` again.
   var connectionID: [Int] { [ObjectIdentifier(self).hashValue, connection] }
   /// The connection the repositories were last found over.
-  private var resolvedConnection = 0
+  private var resolvedConnection = -1
   /// Finds the computer's repositories, once per connection. Asking costs a lookup per project,
   /// so only a screen that shows pull requests asks.
   func prepare() async {
@@ -75,7 +144,12 @@ struct PullRequestRepository: Hashable, Identifiable {
     stop()
     rpc = nil
     guard !preview else { return }
-    available = false
+    archive = nil
+    known = [:]
+    connection += 1
+    usingCloudCatalog = false
+    needsRepositorySelection = false
+    discoveryError = nil
     resolvingRepositories = true
     repositories = []
     openCount = nil
@@ -83,12 +157,18 @@ struct PullRequestRepository: Hashable, Identifiable {
 
   private func call(_ request: PullRequestCommands.Request) async throws -> JSONValue {
     guard let rpc else { throw ClientError("Connect to your computer to see pull requests.") }
-    return try await rpc.call(request.method, request.payload)
+    let value = try await rpc.call(request.method, request.payload)
+    guard self.rpc === rpc, !Task.isCancelled else { throw CancellationError() }
+    return value
   }
 
   /// Every local project's GitHub repository, in project order, without duplicates.
   func resolveRepositories() async {
-    guard let rpc, !preview else { return }
+    guard !preview else { return }
+    guard let rpc else {
+      await discoverGitHubRepositories()
+      return
+    }
     resolvingRepositories = true
     defer { resolvingRepositories = false }
     do {
@@ -97,10 +177,15 @@ struct PullRequestRepository: Hashable, Identifiable {
         identity["deviceId"].string == nil || $0["deviceId"] == identity["deviceId"]
       }
       var found: [PullRequestRepository] = []
+      var failed = false
       for space in spaces {
         guard let path = space["path"].string, !path.isEmpty else { continue }
-        let reply = try? await call(PullRequestCommands.repository(cwd: path))
-        guard let slug = reply?.string, PullRequestLink.validRepository(slug),
+        guard self.rpc === rpc, !Task.isCancelled else { return }
+        guard let reply = try? await call(PullRequestCommands.repository(cwd: path)) else {
+          failed = true
+          continue
+        }
+        guard let slug = reply.string, PullRequestLink.validRepository(slug),
           !found.contains(where: { $0.slug.lowercased() == slug.lowercased() })
         else { continue }
         found.append(
@@ -109,10 +194,46 @@ struct PullRequestRepository: Hashable, Identifiable {
             project: space["name"].string ?? URL(fileURLWithPath: path).lastPathComponent))
       }
       guard self.rpc === rpc, !Task.isCancelled else { return }
+      // A dropped connection during discovery must not erase the last good catalog.
+      if failed && !repositories.isEmpty { return }
       repositories = found
       resolvedConnection = connection
+      let rows = found.map { repository in
+        JSONValue.object([
+          "slug": .string(repository.slug), "project": .string(repository.project),
+        ])
+      }
+      try? await archive?.saveMetadata(.array(rows), sessionID: Self.catalog)
     } catch {
       // Projects stay unknown; the list explains how to add one.
+    }
+  }
+
+  /// Prefer the computer's saved project scope. With no previous discovery, use the
+  /// authorized installation catalog, not a running workspace or a local checkout.
+  private func discoverGitHubRepositories() async {
+    guard repositories.isEmpty, let cloud = cloud() else { return }
+    let generation = connection
+    resolvingRepositories = true
+    discoveryError = nil
+    defer { if generation == connection { resolvingRepositories = false } }
+    do {
+      let catalog = try await cloud.request("/v1/cloud/github")
+      guard generation == connection, !Task.isCancelled, repositories.isEmpty else { return }
+      let found = catalog["repositories"].array.compactMap { row -> PullRequestRepository? in
+        guard let slug = row["nameWithOwner"].string, PullRequestLink.validRepository(slug) else {
+          return nil
+        }
+        return PullRequestRepository(slug: slug, project: slug)
+      }
+      // Avoid issuing a request per repository for a large organization on first launch.
+      usingCloudCatalog = true
+      needsRepositorySelection = found.count > 10
+      repositories = found
+      if !found.isEmpty { resolvedConnection = connection }
+    } catch {
+      guard generation == connection, !Task.isCancelled else { return }
+      discoveryError = PullRequestErrorText.readable(error)
     }
   }
 
@@ -121,15 +242,13 @@ struct PullRequestRepository: Hashable, Identifiable {
   }
 
   func refreshOpenCount(cached: Bool = false) async {
-    guard !preview, !repositories.isEmpty else { return }
+    guard !preview, !offline, !repositories.isEmpty else { return }
     var total = 0
     for repository in repositories {
-      guard
-        let request = try? PullRequestCommands.listPage(
-          repository: repository.slug, filter: .all, cached: cached),
-        let page = try? await call(request).decode(PullRequestPage.self)
-      else { return }
-      total += page.totalCount ?? page.items.count
+      guard let page = try? await page(repository.slug, filter: .all, cached: cached) else {
+        return
+      }
+      total += page.value.totalCount ?? page.value.items.count
     }
     openCount = total
   }
@@ -140,32 +259,53 @@ struct PullRequestRepository: Hashable, Identifiable {
   func page(
     _ repository: String, filter: PullRequestFilter, after: String? = nil, refresh: Bool = false,
     cached: Bool = false
-  ) async throws -> PullRequestPage {
+  ) async throws -> (value: PullRequestPage, saved: Bool) {
     let page: PullRequestPage
+    var saved = false
     if preview {
       try await Task.sleep(for: .milliseconds(150))
       let items = (previewPages[filter] ?? []).filter { $0.repository == repository }
       page = PullRequestPage(items: items, totalCount: items.count)
     } else {
-      page = try await call(
-        PullRequestCommands.listPage(
-          repository: repository, filter: filter, after: after, refresh: refresh, cached: cached)
-      ).decode(PullRequestPage.self)
+      let key = "__prs:list:\(repository):\(filter.rawValue)"
+      let request = try PullRequestCommands.listPage(
+        repository: repository, filter: filter, after: after, refresh: refresh, cached: cached)
+      if offline {
+        let result = try await fallback(request, saved: after == nil ? key : nil)
+        var first = try result.value.decode(PullRequestPage.self)
+        saved = result.saved
+        if saved { first.nextCursor = nil }
+        page = first
+      } else {
+        let value = try await call(request)
+        page = try value.decode(PullRequestPage.self)
+        if after == nil { try? await archive?.saveMetadata(value, sessionID: key) }
+      }
     }
     if known.count > 2000 { known.removeAll() }
     for item in page.items { known[item.url] = item }
-    return page
+    return (page, saved)
   }
 
-  func detail(_ link: PullRequestLink, refresh: Bool = false) async throws -> PullRequestDetail {
+  func detail(_ link: PullRequestLink, refresh: Bool = false) async throws
+    -> (value: PullRequestDetail, saved: Bool)
+  {
     if preview {
       guard let detail = previewDetails[link.url] else {
         throw ClientError("This pull request isn’t in the preview.")
       }
-      return detail
+      return (detail, false)
     }
-    return try await call(PullRequestCommands.detail(link, refresh: refresh))
-      .decode(PullRequestDetail.self)
+    let key = "__prs:detail:\(link.url)"
+    let request = PullRequestCommands.detail(link, refresh: refresh)
+    if offline {
+      let result = try await fallback(request, saved: key)
+      return (try result.value.decode(PullRequestDetail.self), result.saved)
+    }
+    let value = try await call(request)
+    let detail = try value.decode(PullRequestDetail.self)
+    try? await archive?.saveMetadata(value, sessionID: key)
+    return (detail, false)
   }
 
   /// Live snapshots of one pull request. Previews never change on their own.
@@ -195,7 +335,21 @@ struct PullRequestRepository: Hashable, Identifiable {
       try await Task.sleep(for: .milliseconds(150))
       patch = previewDiffs[link.url] ?? ""
     } else {
-      patch = try await call(PullRequestCommands.diff(link, head: head, base: base)).string ?? ""
+      let key = "__prs:diff:\(link.url)"
+      let revision = "\(base)..\(head)"
+      if offline {
+        let result = try await fallback(
+          PullRequestCommands.diff(link, head: head, base: base), saved: key)
+        guard let text = (result.saved ? result.value[revision] : result.value).string else {
+          throw ClientError("Reconnect your computer to load this revision.")
+        }
+        patch = text
+      } else {
+        patch = try await call(PullRequestCommands.diff(link, head: head, base: base)).string ?? ""
+        if patch.utf8.count <= 2_000_000 {
+          try? await archive?.saveMetadata(.object([revision: .string(patch)]), sessionID: key)
+        }
+      }
     }
     return await Task.detached(priority: .userInitiated) { PullRequestDiff.parse(patch) }.value
   }
@@ -253,7 +407,6 @@ struct PullRequestRepository: Hashable, Identifiable {
     /// `--loading-preview`: pull requests for a computer whose repositories are still resolving.
     func loadLoadingPreview() {
       preview = true
-      available = true
       resolvingRepositories = true
     }
     func loadPreview(
@@ -261,7 +414,6 @@ struct PullRequestRepository: Hashable, Identifiable {
       details: [String: PullRequestDetail], diffs: [String: String]
     ) {
       preview = true
-      available = true
       self.repositories = repositories
       previewPages = pages
       previewDetails = details

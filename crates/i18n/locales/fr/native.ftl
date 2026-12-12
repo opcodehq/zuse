@@ -409,7 +409,6 @@ native-new_side_chat = Nouvelle discussion secondaire
 native-add_action = Ajouter une action
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = Aucune discussion antérieure
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = Ouvrir la voix
@@ -1298,3 +1297,6 @@ native-background_work_collapse = Masquer le travail en arrière-plan
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = Ouvrir l’agent
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = Contexte pour ce message

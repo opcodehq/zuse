@@ -25,6 +25,7 @@ const COMPOSER: Row[] = [
 ];
 
 const TRIGGERS: Row[] = [
+  { label: "Write from anywhere in the chat", keys: "Any key" },
   { label: "Run a command", keys: "/" },
   { label: "Mention a file", keys: "@" },
 ];

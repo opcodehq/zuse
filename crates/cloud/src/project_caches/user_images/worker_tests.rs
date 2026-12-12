@@ -60,6 +60,7 @@ impl Database {
             include_str!("../../../tests/fixtures/legacy-catalog.sql"),
             include_str!("../../../tests/fixtures/projects.sql"),
             include_str!("../../../migrations/0009_computers.sql"),
+            include_str!("../../../migrations/0089_member_agent_connections.sql"),
             "ALTER TABLE cloud_managed_bases ADD COLUMN runtime_manifest jsonb",
             include_str!("../../../migrations/0023_managed_base_admission_lock.sql"),
             include_str!("../../../migrations/0031_machine_images.sql"),
@@ -105,6 +106,7 @@ pub(crate) async fn save(pool: &PgPool, owner: &str, expected: i64, script: &str
                     setup_script: script.into(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             now,
         )
@@ -161,6 +163,7 @@ async fn saved_setup_script_builds_one_verified_image_and_failures_keep_it() {
                     instructions: "Prefer pnpm".into(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             1_000,
         )
@@ -246,280 +249,286 @@ async fn saved_setup_script_builds_one_verified_image_and_failures_keep_it() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn builds_wait_for_capacity_and_a_base_and_reconcile_lost_replies() {
-    let db = Database::new("uimgw").await;
-    let pool = db.pool.clone();
-    let host = FakeHost::new();
-    let control = control(&pool, &host);
-    save(&pool, "user-alice", 0, "npm i -g pnpm", 1_000).await;
-    // No verified base yet: the build waits with a reason.
-    run(&control, 1_000 + SAVE_DEBOUNCE_MS, 1).await;
-    let row = &images(&pool).await[0];
-    assert_eq!(
-        (row["state"].as_str(), row["error_code"].as_str()),
-        (Some("queued"), Some("user_image_managed_base_unavailable"))
-    );
-    db.base("base-v1", "base-snapshot", 1).await;
-    // No billing capacity: still waiting, no machine created.
-    sqlx::query("UPDATE api_cloud_billing_periods SET account_id='someone-else'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE cloud_machine_images SET next_attempt_at=0")
-        .execute(&pool)
-        .await
-        .unwrap();
-    control.work_once(100_000).await.unwrap();
-    let row = &images(&pool).await[0];
-    assert_eq!(row["state"], "queued");
-    assert_eq!(row["error_code"], "cloud_billing_period_missing");
-    assert_eq!(host.0.lock().unwrap().creates, 0);
-    sqlx::query("UPDATE api_cloud_billing_periods SET account_id='user-alice'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE cloud_machine_images SET next_attempt_at=0")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // Lose the builder create reply and the capture reply: each is found by
-    // its build-unique name, never created twice.
-    host.0.lock().unwrap().lose_reply = Some("create");
-    let now = run(&control, 200_000, 6).await;
-    host.0.lock().unwrap().lose_reply = Some("capture");
-    run(&control, now, 40).await;
-    let row = &images(&pool).await[0];
-    assert_eq!(row["state"], "ready", "{row:?}");
-    {
-        let state = host.0.lock().unwrap();
-        assert_eq!(
-            (state.creates, state.captures, state.setup_launches),
-            (2, 1, 1)
-        );
-    }
-    db.drop().await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn deadline_and_retired_base_clean_up_without_publishing() {
-    let db = Database::new("uimgd").await;
+async fn setup_network_failures_rebuild_within_minutes_up_to_a_cap() {
+    let db = Database::new("uimg_net").await;
     let pool = db.pool.clone();
     db.base("base-v1", "base-snapshot", 1).await;
     let host = FakeHost::new();
-    host.0.lock().unwrap().guest.setup_polls_before_exit = usize::MAX;
     let control = control(&pool, &host);
-    save(&pool, "user-alice", 0, "sleep infinity", 1_000).await;
-    let now = run(&control, 1_000 + SAVE_DEBOUNCE_MS, 6).await;
-    assert_eq!(images(&pool).await[0]["phase"], "setup");
-    // Past the script limit plus provider overhead: cleanup, then failed.
-    run(&control, now + 3 * 3600 * 1000, 10).await;
-    let row = &images(&pool).await[0];
-    assert_eq!(
-        (row["state"].as_str(), row["error_code"].as_str()),
-        (Some("failed"), Some("user_image_build_deadline"))
-    );
-    assert!(host.0.lock().unwrap().machines.is_empty());
-
-    // A base retired while the build ran never gains the image.
     {
         let mut state = host.0.lock().unwrap();
-        state.guest.setup_polls_before_exit = 1;
-        state.setup_launches = 0;
-        state.setup_polls = 0;
+        state.guest.setup_exit = 100;
+        state.guest.setup_log =
+            "Err:1 http://deb.debian.org/debian bookworm InRelease\n  Temporary failure resolving 'deb.debian.org'\nE: Failed to fetch\n".into();
     }
-    save(&pool, "user-alice", 1, "npm i -g pnpm", now).await;
-    let mut now = now + 4 * 3600 * 1000;
-    for _ in 0..40 {
-        control.work_once(now).await.unwrap();
-        now += 11_000;
-        let phase: Option<String> =
-            sqlx::query_scalar("SELECT phase FROM cloud_machine_images WHERE state='building'")
-                .fetch_optional(&pool)
-                .await
-                .unwrap()
-                .flatten();
-        if phase.as_deref() == Some("publish") {
-            sqlx::query("UPDATE cloud_managed_bases SET state='retired'")
-                .execute(&pool)
-                .await
-                .unwrap();
+    save(&pool, "user-alice", 0, "apt-get update", 1_000).await;
+    let mut now = 1_000 + SAVE_DEBOUNCE_MS;
+    let mut all = Vec::new();
+    for _ in 0..30 {
+        now = run(&control, now, 1).await;
+        all = images(&pool).await;
+        if all.len() > 1 {
+            break;
         }
     }
-    let rows = images(&pool).await;
-    assert_eq!(rows[1]["state"], "failed", "{rows:?}");
-    assert_eq!(rows[1]["error_code"], "user_image_managed_base_retired");
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(
+        (all[0]["state"].as_str(), all[0]["error_code"].as_str()),
+        (Some("failed"), Some(SETUP_NETWORK))
+    );
+    // A fresh build waits a short backoff from the failure, not an hour.
+    assert_eq!(all[1]["state"], "queued");
+    assert_eq!(all[1]["reason"], "recipe");
+    assert_eq!(
+        all[1]["next_attempt_at"].as_i64().unwrap(),
+        all[0]["updated_at"].as_i64().unwrap() + NETWORK_RETRY_MS
+    );
     {
         let state = host.0.lock().unwrap();
-        assert!(state.machines.is_empty());
-        assert_eq!(
-            state.snapshots.len(),
-            1,
-            "the unpublished snapshot was deleted"
-        );
+        assert!(state.machines.is_empty(), "the failed builder is gone");
     }
 
+    // Two quick rebuilds, then it stops: the hourly pass takes over.
+    let now = run(&control, now, 120).await;
+    let all = images(&pool).await;
+    let failed: Vec<_> = all
+        .iter()
+        .filter(|i| i["state"] == "failed" && i["error_code"] == SETUP_NETWORK)
+        .collect();
+    assert_eq!(failed.len() as i64, 1 + NETWORK_RETRIES, "{all:?}");
+    assert!(all.iter().all(|i| i["state"] == "failed"), "{all:?}");
+    assert_eq!(host.0.lock().unwrap().creates, 3, "one builder per attempt");
+    // Each rebuild is queued as its predecessor fails; the second waits twice as long.
+    for (earlier, later, wait) in [(0, 1, NETWORK_RETRY_MS), (1, 2, 2 * NETWORK_RETRY_MS)] {
+        let failed_at = all[earlier]["updated_at"].as_i64().unwrap();
+        assert_eq!(all[later]["created_at"].as_i64().unwrap(), failed_at);
+        assert!(all[later]["started_at"].as_i64().unwrap() >= failed_at + wait);
+    }
+
+    // A blip that clears: the quick rebuild publishes the image.
+    host.0.lock().unwrap().guest.setup_log =
+        "curl: (7) Failed to connect to sh.rustup.rs port 443: Network is unreachable\n".into();
+    save(
+        &pool,
+        "user-alice",
+        1,
+        "curl -fsSL https://sh.rustup.rs | sh",
+        now,
+    )
+    .await;
+    let mut now = run(&control, now + SAVE_DEBOUNCE_MS, 1).await;
+    for _ in 0..40 {
+        now = run(&control, now, 1).await;
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM cloud_machine_images WHERE state='queued')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+    }
+    host.0.lock().unwrap().guest.setup_exit = 0;
+    run(&control, now, 60).await;
+    let all = images(&pool).await;
+    let last = all.last().unwrap();
+    assert_eq!(last["state"], "ready", "{all:?}");
+    assert_eq!(
+        last["plan"]["setupScript"],
+        "curl -fsSL https://sh.rustup.rs | sh"
+    );
     db.drop().await;
 }
 
-pub(crate) async fn project(pool: &PgPool, owner: &str, id: &str, name: &str, visibility: &str) {
-    sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'main',$6,'github-app','digest','connected',$1,0,0)")
-        .bind(id).bind(owner).bind(format!("github.com/{name}")).bind(format!("https://github.com/{name}.git")).bind(name).bind(visibility)
-        .execute(pool).await.unwrap();
+fn workspace_access(role: &str, user: &str) -> crate::access::Access {
+    crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: user.into(),
+        },
+        scope: crate::access::Scope::Organization {
+            organization_id: "team".into(),
+        },
+        owner_id: "organization:team".into(),
+        membership: Some(crate::auth::Membership {
+            id: format!("membership-{user}"),
+            user_id: user.into(),
+            organization_id: "team".into(),
+            status: "active".into(),
+            role: crate::auth::MembershipRole { slug: role.into() },
+        }),
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn images_bake_included_repositories_and_rebuild_when_the_set_changes() {
-    let db = Database::new("uimgr").await;
-    let pool = db.pool.clone();
-    db.base("base-v1", "base-snapshot", 1).await;
-    project(&pool, "user-alice", "project-app", "team/app", "private").await;
-    project(&pool, "user-alice", "project-docs", "team/docs", "public").await;
-    sqlx::query("UPDATE api_cloud_projects SET included=false WHERE project_id='project-docs'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let host = FakeHost::new();
-    let control = control(&pool, &host);
-    let source = super::repositories_tests::FakeSource::new(3 * 1024 * 1024);
-    control.install_repository_source(source.clone()).unwrap();
-    save(&pool, "user-alice", 0, "npm i -g pnpm", 1_000).await;
-    let now = run(&control, 1_000 + SAVE_DEBOUNCE_MS, 60).await;
-    let row = images(&pool).await[0].clone();
-    assert_eq!(row["state"], "ready", "{row:?}");
-    let repositories = &row["repositories"];
-    assert_eq!(
-        repositories["baked"].as_array().unwrap().len(),
-        1,
-        "{row:?}"
-    );
-    assert_eq!(
-        repositories["baked"][0]["repositoryIdentity"],
-        "github.com/team/app"
-    );
-    assert_eq!(repositories["baked"][0]["commit"], "c".repeat(40));
-    assert_eq!(
-        repositories["baked"][0]["path"],
-        super::repositories::path("github.com/team/app")
-    );
-    assert_eq!(
-        row["repositories_digest"],
-        row["plan"]["identity"]["repositoriesDigest"]
-    );
-    assert_eq!(
-        host.0.lock().unwrap().repos["baked"]
-            .as_object()
-            .unwrap()
-            .len(),
-        1
-    );
-    // New computers on this image find the repository.
-    let mut tx = pool.begin().await.unwrap();
-    let hit = super::selection::for_restore_tx(&mut tx, "user-alice", "boxd", "base-v1")
-        .await
-        .unwrap()
-        .expect("ready image");
-    assert_eq!(
-        hit.repository("github.com/team/app").unwrap().commit,
-        "c".repeat(40)
-    );
-    assert!(hit.repository("github.com/team/docs").is_none());
-    // Same inputs: nothing to do. A new repository, or old baked commits, rebuild.
-    let digest = image_digest(&MachineRecipe {
-        setup_script: "npm i -g pnpm".into(),
-        ..Default::default()
-    })
+async fn workspace_recipe_editors_versions_rollback_and_personal_delivery() {
+    use zuse_protocol::cloud_computers::{MachineScope, MachineSkill};
+    let db = Database::new("ws_machine").await;
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0077_workspace_environment.sql"
+    ))
+    .execute(&db.pool)
+    .await
     .unwrap();
-    assert_eq!(
-        super::schedule::stale_reason_tx(&mut tx, "user-alice", "boxd", &digest, now)
-            .await
-            .unwrap(),
-        None
-    );
-    sqlx::query("UPDATE api_cloud_projects SET included=true WHERE project_id='project-docs'")
-        .execute(&mut *tx)
+    let owner = "organization:team";
+    let control = crate::computers::ComputerControl::from_pool(db.pool.clone(), vec![owner.into()]);
+    let recipe = |instructions: &str| MachineRecipe {
+        instructions: instructions.into(),
+        skills: vec![MachineSkill {
+            name: "review".into(),
+            content: "workspace review".into(),
+        }],
+        ..Default::default()
+    };
+    let save = |expected, recipe| SaveMachine {
+        expected_revision: expected,
+        recipe,
+        ..Default::default()
+    };
+    // Members and billing roles cannot change the shared recipe.
+    for role in ["member", "billing"] {
+        assert_eq!(
+            control
+                .save_machine_scoped(&workspace_access(role, "chen"), save(0, recipe("x")), 1)
+                .await
+                .unwrap_err()
+                .code,
+            "workspace_environment_editor_required"
+        );
+    }
+    let developer = workspace_access("developer", "dana");
+    control
+        .save_machine_scoped(&developer, save(0, recipe("Use pnpm.")), 10)
         .await
         .unwrap();
-    assert_eq!(
-        super::schedule::stale_reason_tx(&mut tx, "user-alice", "boxd", &digest, now)
-            .await
-            .unwrap(),
-        Some("refresh")
-    );
-    sqlx::query("UPDATE api_cloud_projects SET included=false WHERE project_id='project-docs'")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(
-        super::schedule::stale_reason_tx(
-            &mut tx,
-            "user-alice",
-            "boxd",
-            &digest,
-            now + super::repositories::MAX_AGE_MS + 1
+    control
+        .save_machine_scoped(
+            &workspace_access("admin", "bruno"),
+            save(1, recipe("Use npm.")),
+            20,
         )
         .await
-        .unwrap(),
-        Some("refresh")
-    );
-    tx.rollback().await.unwrap();
-    db.drop().await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn an_account_with_repositories_gets_an_image_without_a_setup_script() {
-    let db = Database::new("uimgo").await;
-    let pool = db.pool.clone();
-    db.base("base-v1", "base-snapshot", 1).await;
-    let host = FakeHost::new();
-    let control = control(&pool, &host);
-    let source = super::repositories_tests::FakeSource::new(3 * 1024 * 1024);
-    control.install_repository_source(source.clone()).unwrap();
-    // No repositories and no script: nothing to build.
-    save(&pool, "user-bob", 0, "", 1_000).await;
-    // Repositories and no script: the first save queues an image of them.
-    project(&pool, "user-alice", "project-app", "team/app", "private").await;
-    save(&pool, "user-alice", 0, "", 1_000).await;
-    run(&control, 1_000 + SAVE_DEBOUNCE_MS, 60).await;
-    let rows = images(&pool).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["owner_id"], "user-alice");
-    assert_eq!(rows[0]["state"], "ready", "{rows:?}");
-    assert_eq!(rows[0]["plan"]["setupScript"], REPOSITORIES_ONLY_SCRIPT);
-    assert_eq!(
-        rows[0]["repositories"]["baked"][0]["repositoryIdentity"],
-        "github.com/team/app"
-    );
-    // Adding repositories in a row queues one rebuild, pushed back by each.
-    let now = 1_000_000;
-    for (at, (id, name)) in [("project-docs", "team/docs"), ("project-web", "team/web")]
-        .into_iter()
-        .enumerate()
-    {
-        project(&pool, "user-alice", id, name, "public").await;
-        let mut tx = pool.begin().await.unwrap();
-        assert!(
-            enqueue_repositories_tx(&mut tx, "user-alice", now + at as i64)
-                .await
-                .unwrap()
-        );
-        tx.commit().await.unwrap();
-    }
-    let queued: Vec<(String, i64)> = sqlx::query_as("SELECT reason,next_attempt_at FROM cloud_machine_images WHERE owner_id='user-alice' AND state='queued'")
-        .fetch_all(&pool)
+        .unwrap();
+    // Rollback saves version 1 again as version 3.
+    let restored = control
+        .save_machine_scoped(
+            &developer,
+            SaveMachine {
+                expected_revision: 2,
+                recipe: MachineRecipe::default(),
+                restore_revision: Some(1),
+                ..Default::default()
+            },
+            30,
+        )
         .await
         .unwrap();
-    assert_eq!(queued, vec![("recipe".into(), now + 1 + SAVE_DEBOUNCE_MS)]);
-    // An account without a machine version yet queues nothing.
-    project(&pool, "user-carol", "project-carol", "carol/app", "public").await;
-    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(restored.revision, 3);
+    assert_eq!(restored.recipe.instructions, "Use pnpm.");
+    let (actor, metadata): (String, Value) = sqlx::query_as(
+        "SELECT actor_id,actor FROM cloud_machine_versions WHERE owner_id=$1 AND revision=3",
+    )
+    .bind(owner)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, "dana");
+    assert_eq!(metadata["restoredFrom"], 1);
+    // A revision that doesn't exist yet can't be restored.
     assert!(
-        !enqueue_repositories_tx(&mut tx, "user-carol", now)
+        control
+            .save_machine_scoped(
+                &developer,
+                SaveMachine {
+                    expected_revision: 3,
+                    recipe: MachineRecipe::default(),
+                    restore_revision: Some(3),
+                    ..Default::default()
+                },
+                40,
+            )
+            .await
+            .is_err()
+    );
+    // Any member keeps personal skills and instructions; no setup scripts.
+    let member = workspace_access("member", "chen");
+    assert!(
+        control
+            .save_machine_scoped(
+                &member,
+                SaveMachine {
+                    expected_revision: 0,
+                    recipe: MachineRecipe {
+                        setup_script: "apt-get install jq".into(),
+                        ..Default::default()
+                    },
+                    scope: MachineScope::Personal,
+                    ..Default::default()
+                },
+                50,
+            )
+            .await
+            .is_err()
+    );
+    control
+        .save_machine_scoped(
+            &member,
+            SaveMachine {
+                expected_revision: 0,
+                recipe: MachineRecipe {
+                    instructions: "Answer briefly.".into(),
+                    skills: vec![MachineSkill {
+                        name: "review".into(),
+                        content: "my review".into(),
+                    }],
+                    ..Default::default()
+                },
+                scope: MachineScope::Personal,
+                ..Default::default()
+            },
+            60,
+        )
+        .await
+        .unwrap();
+    let mut connection = db.pool.acquire().await.unwrap();
+    // Chen's chats get the workspace recipe with Chen's settings on top.
+    let chen = crate::computers::machine::delivery(&mut connection, owner, Some("membership-chen"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chen.revision, 3);
+    assert!(chen.instructions.starts_with("Use pnpm."));
+    assert!(chen.instructions.contains("Answer briefly."));
+    assert_eq!(chen.skills.len(), 1);
+    assert_eq!(chen.skills[0].content, "my review");
+    // Someone else's chats never get them.
+    let dana = crate::computers::machine::delivery(&mut connection, owner, Some("membership-dana"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dana.instructions, "Use pnpm.");
+    assert_eq!(dana.skills[0].content, "workspace review");
+    // "New chats start": private until an owner or admin picks shared-read.
+    assert!(
+        !crate::runtime::creation::new_chats_shared(&mut connection, "team")
             .await
             .unwrap()
     );
-    tx.rollback().await.unwrap();
+    sqlx::query("INSERT INTO zuse_workspace_settings(organization_id,revision,new_chat_sharing,updated_by,updated_at) VALUES('team',1,'workspace-view','alice',1)")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        crate::runtime::creation::new_chats_shared(&mut connection, "team")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !crate::runtime::creation::new_chats_shared(&mut connection, "other")
+            .await
+            .unwrap()
+    );
+    drop(connection);
     db.drop().await;
 }

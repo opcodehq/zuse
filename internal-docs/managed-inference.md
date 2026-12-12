@@ -1,0 +1,233 @@
+# Zuse-managed inference
+
+Zuse credit models run on cloud computers under the Zuse agent as
+`managed/<model-slug>`. Local chats use their local agents and model
+connections. If a retained local chat names a credit model, the engine asks the
+user to start a Cloud chat or choose a local model.
+
+## Availability and billing
+
+The billing owner is the computer's personal user ID or team workspace
+`organization:<id>`. The owner needs a currently paid Cloud or Cloud Max
+subscription in the native billing projection. A trial, unpaid invoice,
+expired period, or subscription held by a member personally does not qualify
+the team. Cancellation with remaining paid time keeps access through the paid
+period. The normal managed-model reservation and settlement path charges the
+owner's native prepaid balance, and a workspace computer is subject to its
+creator's member limit. The workspace allowed-models policy applies to catalog
+discovery and requests.
+
+The Cloud picker includes the complete configured credit catalog for qualifying
+owners on providers with a compatible managed base, subject to workspace model
+policy. Vendor connections do not hide credit models. The models appear by maker
+and are tagged Credits, with prices and available reasoning settings in their
+model cards. Starting a Zuse credit chat requires an explicit model choice.
+Credit models have no automatic default and require no vendor connection.
+
+## Workload authorization
+
+The sealed workload grant endpoint issues a five-minute inference credential
+to the enrolled runtime's recipient key. The grant is scoped to the computer,
+billing owner, runtime generation, gateway epoch, and lifecycle operation. It
+is kept in the runtime broker's memory and refreshed on demand before expiry.
+The guest clears its cached grant when leaving the active cycle, including
+memory sleep. The API checks the current computer and subscription before
+issuing a grant and before admitting or dispatching inference. A stopped,
+sleeping, deleted, re-enrolled, or transferred computer cannot use its prior
+grant. A grant has a dedicated signature audience and is accepted only by the
+inference API.
+
+Guest secrecy is not a security boundary. Agent code runs as the runtime user
+and has sudo: it can read the identity, mint and decrypt grants, and inspect
+memory. An exported inference grant is refused by every public HTTP endpoint
+(`inference_gateway_required`). All hosted inference instead travels through
+the existing authenticated runtime gateway connection. The API takes the
+computer identity from that connection and refuses a grant belonging to any
+other computer (`inference_gateway_computer_mismatch`). Providers therefore
+need no stable egress address. The loopback HTTP adapter is transport only;
+it does not authenticate a computer or select a billing owner. Reconnects do
+not replay inference requests. The five-minute grant TTL and live revocation
+checks still apply on the relay, admission, and dispatch paths.
+
+On a capable hosted runtime, new cloud OpenAI/Grok chats also use Zuse with
+sealed workspace credentials; older Codex/Grok chats retain their CLI path.
+Claude stays on Claude Code. Credits inference is unchanged.
+
+New chats no longer offer the separate Codex and Grok agents; their models run
+inside the Zuse agent on the same sign-in. Chats already using those agents
+continue unchanged, and sign-in stays under Settings → Providers.
+Residual risk: code on the user's own computer can spend that computer's
+credits within the ceilings, just as it can run any paid workload. It can also
+proxy requests through that computer. The runtime identity is guest-accessible;
+the gateway's existing authentication and single-runtime connection rules remain
+part of the trust boundary. This change does not claim guest process isolation.
+
+
+## Enable after live acceptance
+
+Apply cloud migrations through the normal database bootstrap, including
+`0096_cloud_inference_attribution.sql`. Release the guest runtime and publish
+compatible managed bases whose runtime receipt declares managed inference support.
+Existing bases without that receipt do not advertise credit models. Update the
+desktop to remove its former local credit-model path and enable credit-only
+Cloud launch catalogs.
+
+Configure these environment variables through the deployment's secret manager:
+
+- `EXPLABS_API_KEY` is the confidential upstream key. Missing or empty disables inference.
+- `ZUSE_INFERENCE_MODELS` is the JSON array of approved model capabilities and prices.
+- `ZUSE_INFERENCE_ACCOUNTS` is an optional operator restriction. Unset allows
+  all otherwise eligible paid owners. A comma-separated value restricts access
+  to those owner IDs, and an explicitly empty value disables new traffic.
+  This setting never grants access to an unpaid owner.
+
+Example catalog entry. Replace these limits and rates before enabling:
+
+```json
+[{
+  "id": "YOUR_MODEL_SLUG",
+  "label": "Managed coding model",
+  "contextWindowTokens": 128000,
+  "maxOutputTokens": 8192,
+  "inputMicrosPerMillion": 1000000,
+  "outputMicrosPerMillion": 5000000,
+  "priceVersion": "pilot-v1",
+  "reasoning": ["max"]
+}]
+```
+
+Only publish slugs verified by `GET https://api.experientiallabs.ai/v1/models`
+with the real key. Declare reasoning efforts only after checking their support.
+Rates above are customer prices in USD micros per million tokens: `1000000`
+means $1 per million. Cached input is billed at the configured input rate.
+The picker displays these prices and only the configured reasoning choices.
+Prices are not discovered or silently changed from upstream marketing pages.
+A new rate must use a new price version. Upstream invoice cost remains separate
+from these customer charges; invoice reconciliation is an operational task.
+
+## API and application behavior
+
+- `GET /v1/inference/models` returns the workload's available catalog with prices
+  and capabilities.
+- `POST /v1/inference/responses` accepts streaming Responses requests with text,
+  instructions, function tools, tool results, and configured reasoning.
+  Stored-response references, hosted execution tools, images, files, audio,
+  background requests, and unknown top-level options are refused.
+- Both HTTP endpoints refuse inference workload grants; their hosted equivalents
+  run over the runtime gateway relay. Workspace-scoped aliases
+  require the named workspace to match the grant's owner. A valid workload
+  whose paid time has elapsed receives `managed_inference_subscription_required`.
+- Optional `x-zuse-request-id` supplies an account-scoped execution identity.
+  Reusing it returns 409 and never generates again. A caller retrying a transport
+  failure must preserve this ID until it determines the outcome.
+- Optional `x-zuse-chat-id` supplies the Zuse root/session ID for attribution.
+  The ledger also records the authenticated computer ID independently of that header.
+- The existing `/v1/billing/models/usage` shows funded request charges and states.
+  Billing request IDs use `inference:<request-id>`.
+
+## Execution and accounting
+
+A unique PostgreSQL row fences execution before a credit reservation is made.
+Four in-flight requests per account (reserving, dispatching or streaming), 60
+owner admissions per minute, 20 admissions per computer per minute, $10 per
+computer and $50 per owner in a rolling 24-hour window and 32 active requests per process bound work. Requests
+waiting on reconciliation do not hold an account's slots. Capacity refusals do
+not dispatch. Computer rate refusals use `inference_computer_rate_limit`, owner
+rate/concurrency refusals use `inference_owner_rate_limit` / `inference_owner_active_limit`, and spend refusals use
+`inference_computer_spend_limit` or `inference_owner_spend_limit` (HTTP 429).
+Settled requests count their verified charge; released requests count zero;
+all other requests count their full reservation, including older unresolved
+requests. The owner advisory lock serializes admission across all computers.
+After reservation returns, dispatch rechecks the persisted model against the
+current policy under the same lock as policy updates (including a missing
+policy row). Rejection releases the reservation without upstream generation.
+The request ID is sent upstream as a client tracing header, and an upstream
+`x-request-id` is retained when supplied to help reconcile the two ledgers.
+Request bodies and individual SSE events are capped at 2 MiB. Redirects are
+refused. Upstream requests have a 10-second connection timeout, fail after 120
+seconds without a byte, and stop after 15 minutes of streaming. No gateway-level
+automatic generation retry or failover occurs.
+
+Funding conservatively bounds text input tokens using serialized request bytes,
+including all tool schemas, capped by the configured context window minus the
+requested output-token cap. The upstream enforces its actual context window.
+The reservation can exceed the final charge. The server charges rounded-up
+integer micros from upstream terminal usage. It never accepts client-reported
+usage or charges above the reservation without reconciliation.
+
+Wire tool schemas and streamed response bytes are forwarded unchanged. On client
+disconnect or sustained backpressure, the gateway continues reading the bounded
+upstream request to collect terminal usage. Generation can therefore continue
+and remain billable after Stop; it does not execute another agent tool.
+Immediate upstream cancellation with authoritative final usage needs upstream
+support and live acceptance before it can replace this policy.
+
+Known charges and releases are durable before settlement. A 60-second maintenance
+pass retries outcomes once a request can no longer be streaming (16 minutes)
+without replaying generation. Each replica claims distinct rows.
+Maintenance fences retired admissions before releasing late credit reservations;
+a late billing response cannot authorize generation. A retired admission whose
+reservation never arrived closes after two hours, when no hold can exist.
+Requests with uncertain dispatch or missing usage enter reconciliation. Once
+the client has received a finished response, billing problems go only to
+reconciliation and are never reported as a failed turn.
+
+States and allowed moves live in `crates/cloud/src/inference/lifecycle.rs`.
+Storage applies a move only from a listed predecessor, so a closed request
+cannot reopen and a retired admission cannot dispatch. Examine
+`zuse_inference_requests` for outstanding records; it contains no prompts, tool
+arguments, response text or credentials. Billing rows and these content-free
+accounting records are retained through account deletion.
+
+New hosted-model reservations use release-on-expiry with a one-hour billing
+window. The wallet releases unverified holds independently of gateway maintenance;
+estimates never become automatic charges. The gateway retries settlement only
+for persisted, upstream-reported usage at the request's original configured price.
+If a request's usage cannot be verified and settled before the window closes,
+Zuse absorbs that inference cost. Late usage cannot debit newly available credits.
+An already committed verified debit may be replayed idempotently after the deadline
+to recover its acknowledgement, without creating another charge.
+
+Closed request records cannot be reopened by a delayed stream or settlement retry.
+Unknown usage remains pending during the window and releases afterward. Do not
+manually convert estimates into usage. There is no assumed upstream usage lookup
+API: automated reconciliation with external records still needs a documented,
+authenticated source. Missing evidence always favors releasing the customer hold.
+Previously charged historical reservations are not automatically refunded by this
+change; inspect and correct any such records separately before rollout.
+
+## Validation and remaining live gates
+
+Offline tests cover schema forwarding, function-call streams, byte fragmentation,
+CRLF framing, price bounds, unsupported capabilities, auth rollout gates, credit
+refusal, duplicate execution, rejection releases, missing usage, disconnect
+accounting, full hosted catalog discovery, and the retained local-chat error.
+Isolated PostgreSQL tests cover paid-plan discovery, workload scope and expiry,
+computer revocation, attribution, the durable request fence, admission limits,
+and recovery.
+
+Run with the repository Cargo launcher:
+
+```sh
+python3 scripts/cargo_dev.py test -p zuse-cloud --lib inference::
+python3 scripts/cargo_dev.py test -p zuse-engine --lib harness_managed
+python3 scripts/cargo_dev.py test -p zuse-harness --all-targets
+python3 scripts/cargo_dev.py check -p zuse-cloud-api -p zuse-engine
+```
+
+The ignored `inference::tests::postgres_execution_fence_limits_and_unadmitted_recovery`
+test requires `ZUSE_CLOUD_TEST_DATABASE_URL` pointing at isolated localhost
+PostgreSQL. Run it explicitly with `--ignored`. Database bootstrap tests are
+`python3 infra/cloud/tests/database.py` with PostgreSQL tools on PATH.
+
+Before enabling accounts, validate the real key, choose entitled slugs and verify
+streaming Responses compatibility with all configured function schemas.
+Run an actual file-read/tool-result continuation and a tiny final response through
+the managed model. Compare terminal token usage, the Zuse ledger and upstream
+records at `https://platform.experientiallabs.ai/observability/requests`.
+A mock pass does not establish upstream compatibility or production readiness.
+
+Disable new managed traffic by setting `ZUSE_INFERENCE_ACCOUNTS` to an explicitly empty value. Retain the
+deployment key and keep the service running while admitted work drains and
+pending inference records reconcile. Remove the key and stop the service only
+after reconciliation has finished.

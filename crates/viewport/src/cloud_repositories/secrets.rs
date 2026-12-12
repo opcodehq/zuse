@@ -40,6 +40,13 @@ pub(super) struct SecretsView {
     revealed: std::collections::BTreeSet<String>,
     pub error: Option<String>,
     notice: Option<String>,
+    /// The Personal tab: the caller's own secrets, delivered only to the
+    /// chats they start and preferred over shared ones with the same name.
+    pub(super) personal: bool,
+    /// Owners, admins and developers may change shared secrets.
+    pub(super) can_edit_shared: bool,
+    /// Personal secrets exist in workspaces once the server supports them.
+    pub(super) personal_available: bool,
 }
 impl SecretsView {
     pub fn new(window: &mut Window, cx: &mut Context<RepositoryPanel>) -> Self {
@@ -67,7 +74,18 @@ impl SecretsView {
             revealed: Default::default(),
             error: None,
             notice: None,
+            personal: false,
+            can_edit_shared: true,
+            personal_available: false,
         }
+    }
+    /// `personal` or `shared`, for saves and for which rows the tab shows.
+    pub(super) fn scope(&self) -> &'static str {
+        if self.personal { "personal" } else { "shared" }
+    }
+    /// Rows of the current tab. Rows without a scope are shared.
+    pub(super) fn in_scope(&self, row: &Value) -> bool {
+        (row["scope"].as_str() == Some("personal")) == self.personal
     }
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.project = None;
@@ -76,6 +94,9 @@ impl SecretsView {
         self.revealed.clear();
         self.error = None;
         self.notice = None;
+        self.personal = false;
+        self.can_edit_shared = true;
+        self.personal_available = false;
         for input in [&self.name, &self.value, &self.plain, &self.paste] {
             input.update(cx, |input, cx| input.set_value(String::new(), cx));
         }
@@ -104,6 +125,11 @@ impl RepositoryPanel {
         if kind == "secret-list" {
             if let Some(rows) = data["secrets"].as_array() {
                 self.secrets.rows = rows.clone();
+                self.secrets.can_edit_shared = data["canEditShared"].as_bool().unwrap_or(true);
+                self.secrets.personal_available = data["personalAvailable"] == true;
+                if !self.secrets.personal_available {
+                    self.secrets.personal = false;
+                }
             } else {
                 self.secrets.error = Some(
                     "Secret metadata could not be verified. Reload before changing it.".into(),
@@ -127,6 +153,8 @@ impl RepositoryPanel {
             self.secrets.notice = Some(
                 if kind == "secret-revoke" {
                     "Secret deleted. Running computers keep any value they already received."
+                } else if data["scope"] == "personal" {
+                    "Secret saved. Chats you start in this repository will receive it."
                 } else {
                     "Secret saved. New computers for this repository will receive it."
                 }
@@ -138,6 +166,15 @@ impl RepositoryPanel {
             );
         }
         cx.notify();
+    }
+    pub(super) fn select_secret_tab(&mut self, personal: bool, cx: &mut Context<Self>) {
+        if self.secrets.personal != personal {
+            self.secrets.personal = personal;
+            self.secrets.overlay = None;
+            self.secrets.error = None;
+            self.secrets.notice = None;
+            cx.notify();
+        }
     }
     fn revoke_workload_secret(&mut self, id: String, revision: i64, cx: &mut Context<Self>) {
         let Some(project) = self.secrets.project.clone() else {

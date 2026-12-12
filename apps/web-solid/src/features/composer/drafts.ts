@@ -9,6 +9,7 @@ import { releaseImageUrl } from "@/ui/imageUrl";
 import { createStore, snapshot as snapshotStore } from "solid-js";
 import { uuid } from "@/core/util";
 import type { DraftAnnotation } from "./annotations";
+import { deleteAttachment, deleteAttachments, saveAttachment } from "./attachmentStore";
 import type { Skill } from "./completion";
 
 /** A completed `@` pick, kept so the visible `@path` becomes a canonical file link at send. */
@@ -33,6 +34,8 @@ export interface Attachment {
   uploadId?: string;
   path?: string;
   error?: string;
+  /** When the file was first staged. A restored file keeps it, so a reload does not extend the expiry. */
+  savedAt?: number;
 }
 
 const DRAFTS = "zuse.web.composer.drafts.v1" + (frameId() ? `:computer:${frameId()}` : "");
@@ -161,24 +164,39 @@ export function discardDraft(key: string) {
 
 export const attachmentsFor = (key: string) => composer.attachments[key] ?? [];
 
+/** Keep the reload copy of a staged file; it lives until the file is removed, sent or expired. */
+function storeAttachment(key: string, a: Attachment) {
+  if (a.error) return;
+  void saveAttachment({ id: a.id, key, name: a.name, mime: a.mime, size: a.size, file: a.file, uploadId: a.uploadId, path: a.path, savedAt: a.savedAt! });
+}
+
 export function addAttachment(key: string, attachment: Attachment) {
+  attachment = { ...attachment, savedAt: attachment.savedAt ?? Date.now() };
+  storeAttachment(key, attachment);
   setComposer(draft => { draft["attachments"]![key] = ((list) => [...(list ?? []), attachment])(draft["attachments"]![key]); });
 }
 export function updateAttachment(key: string, id: string, patch: Partial<Attachment>) {
   const index = attachmentsFor(key).findIndex((a) => a.id === id);
-  if (index >= 0) setComposer(draft => { Object.assign(draft.attachments[key]![index]!, patch); });
+  if (index < 0) return;
+  setComposer(draft => { Object.assign(draft.attachments[key]![index]!, patch); });
+  // The stored copy learns where the engine keeps the file once the upload finishes.
+  // Store writes are batched, so the row is read before the patch and merged by hand.
+  if (patch.path) storeAttachment(key, { ...snapshotStore(attachmentsFor(key)[index]!), ...patch });
 }
 export function removeAttachment(key: string, id: string) {
   const row = attachmentsFor(key).find((a) => a.id === id);
   releaseImageUrl(row?.preview);
+  void deleteAttachment(id);
   setComposer(draft => { draft["attachments"]![key] = ((list) => (list ?? []).filter((a) => a.id !== id))(draft["attachments"]![key]); });
 }
 export function takeAttachments(key: string): Attachment[] {
   const list = [...snapshotStore(attachmentsFor(key))];
+  void deleteAttachments(key);
   setComposer(draft => { draft["attachments"]![key] = []; });
   return list;
 }
 export function restoreAttachments(key: string, list: Attachment[]) {
+  for (const a of list) storeAttachment(key, a);
   setComposer(draft => { draft["attachments"]![key] = ((current) => [...list, ...(current ?? []).filter((a) => !list.some((b) => b.id === a.id))])(draft["attachments"]![key]); });
 }
 

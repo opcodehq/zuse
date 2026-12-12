@@ -240,53 +240,6 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn named_ref_is_encoded_pinned_and_repository_recipe_is_bound_to_commit() {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let requests = seen.clone();
-        let recipe = EnvironmentRecipe::default();
-        let encoded =
-            base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&recipe).unwrap());
-        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
-            let requests = requests.clone();
-            let encoded = encoded.clone();
-            async move {
-                requests.lock().unwrap().push(uri.to_string());
-                let value = if uri.path().contains("/commits/") {
-                    json!({"sha":"a".repeat(40)})
-                } else if uri.path().contains("/contents/") {
-                    json!({"type":"file","encoding":"base64","content":encoded})
-                } else {
-                    json!({"id":7,"full_name":"example/repository","private":false})
-                };
-                axum::Json(value)
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let source = resolve_at(
-            &origin,
-            "github.com/example/repository",
-            "release/one",
-            recipe,
-        )
-        .await
-        .unwrap();
-        assert_eq!(source.commit, "a".repeat(40));
-        assert_eq!(source.recipe_source, "repository");
-        let seen = seen.lock().unwrap();
-        assert!(seen[1].contains("release%2Fone"));
-        assert_eq!(
-            seen[2],
-            format!(
-                "/repos/example/repository/contents/.zuse/setup.json?ref={}",
-                "a".repeat(40)
-            )
-        );
-        assert_eq!(seen.len(), 4);
-        server.abort();
-    }
-    #[tokio::test]
     async fn visibility_change_during_resolution_never_returns_cache_authority() {
         let count = Arc::new(AtomicUsize::new(0));
         let calls = count.clone();

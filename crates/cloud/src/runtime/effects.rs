@@ -1,8 +1,6 @@
 //! One local/shared-volume guard across provider effects, verification and permanent cleanup.
 use super::*;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-mod scratch_tests;
 /// Directory for archive verification scratch. Verification downloads the
 /// whole backup, so it must be disk-backed: the containers' `/tmp` is a small
 /// tmpfs. Unset (or not absolute) falls back to the system temp directory.

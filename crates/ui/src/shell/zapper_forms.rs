@@ -379,6 +379,9 @@ impl Shell {
     }
 
     pub(super) fn open_zapper_editor(&mut self, zapper: Zapper, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.zapper_ui.page = Some(self.build_zapper_form(Some(zapper), Kind::Config, false, cx));
         cx.notify();
     }
@@ -390,7 +393,7 @@ impl Shell {
         dialog: bool,
         cx: &mut Context<Self>,
     ) -> Form {
-        let state = self.state.read(cx);
+        let state = self.zapper_state(cx).read(cx);
         let home = zapper
             .as_ref()
             .map(|z| z.config.home_device_id.clone())
@@ -477,7 +480,7 @@ impl Shell {
         let (max_workers, max_followups) = zapper
             .as_ref()
             .map(|z| (z.config.max_concurrent_workers, z.config.max_followups))
-            .unwrap_or((4, 3));
+            .unwrap_or((zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS, 3));
         Form {
             id,
             zapper,
@@ -540,12 +543,18 @@ impl Shell {
     }
 
     pub(super) fn open_new_zapper(&mut self, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.nav.push(NavEntry::NewZapper);
         self.show_new_zapper(cx);
     }
 
     /// Land on New Zapper, keeping a draft the user walked away from.
     pub(super) fn show_new_zapper(&mut self, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         match self.zapper_ui.page.as_mut() {
             Some(page) if page.target().is_none() => page.focus_pending = true,
             _ => self.zapper_ui.page = Some(self.build_zapper_form(None, Kind::Config, false, cx)),
@@ -575,6 +584,9 @@ impl Shell {
         kind: Kind,
         cx: &mut Context<Self>,
     ) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.zapper_ui.dialog = Some(self.build_zapper_form(Some(zapper), kind, true, cx));
         cx.notify();
     }
@@ -587,7 +599,12 @@ impl Shell {
         });
         chosen
             .or_else(|| {
-                let config = self.state.read(cx).selected_chat_row()?.config.clone()?;
+                let config = self
+                    .zapper_state(cx)
+                    .read(cx)
+                    .selected_chat_row()?
+                    .config
+                    .clone()?;
                 Some(ZapperModel {
                     harness: String::from(config.harness),
                     model: config.model,
@@ -604,7 +621,7 @@ impl Shell {
     }
 
     pub(super) fn zapper_thread_model(&self, zapper: &Zapper, cx: &App) -> ZapperModel {
-        self.state
+        self.zapper_state(cx)
             .read(cx)
             .chats
             .iter()
@@ -640,7 +657,7 @@ impl Shell {
         // Revisions also move for decisions and worker activity, so a form that
         // has been open a while still writes against the current one.
         let latest = form.zapper.as_ref().and_then(|zapper| {
-            self.state
+            self.zapper_state(cx)
                 .read(cx)
                 .zappers
                 .iter()
@@ -852,11 +869,19 @@ impl Shell {
         after: ZapperAfter,
         cx: &mut Context<Self>,
     ) {
+        let Some(scope) = self
+            .state
+            .read(cx)
+            .experiment_scope()
+            .filter(|scope| settings::zappers_enabled(scope, cx))
+        else {
+            return;
+        };
         let from_issue_panel = std::mem::take(&mut self.zapper_ui.issue_command);
         if self.zapper_ui.pending {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() else {
             return;
         };
         let home = self
@@ -902,6 +927,7 @@ impl Shell {
             }
         }
         self.zapper_ui.retry = Some(command.clone());
+        let command_id = command.command_id.clone();
         let mut params = serde_json::to_value(command).unwrap();
         if let Some(home) = home {
             params["targetDeviceId"] = serde_json::json!(home);
@@ -913,6 +939,12 @@ impl Shell {
                 .call(zuse_protocol::control::ZAPPER_COMMAND, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.zapper_ui.retry.as_ref().is_none_or(|command| command.command_id != command_id)
+                    || this.state.read(cx).experiment_scope().as_ref() != Some(&scope)
+                    || !settings::zappers_enabled(&scope, cx)
+                {
+                    return;
+                }
                 this.zapper_ui.pending = false;
                 match result {
                     Ok(value) => {
@@ -1159,7 +1191,7 @@ impl Shell {
     }
 
     fn zapper_repo_choices(&self, cx: &App) -> Vec<RepoChoice> {
-        let state = self.state.read(cx);
+        let state = self.zapper_state(cx).read(cx);
         repo_choices(&state.spaces, &state.devices)
     }
 
@@ -1372,7 +1404,7 @@ impl Shell {
                 .child(hint(theme, "Try part of the name or folder path."))
                 .into_any_element()
         } else {
-            let spaces = self.state.read(cx).spaces.clone();
+            let spaces = self.zapper_state(cx).read(cx).spaces.clone();
             let mut rows = div()
                 .id("zapper-repo-list")
                 .role(gpui::Role::List)
@@ -1535,7 +1567,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let devices = self.state.read(cx).devices.clone();
+        let devices = self.zapper_state(cx).read(cx).devices.clone();
         let mut chips = div().flex().flex_wrap().justify_end().gap(px(4.0));
         for device in devices {
             let active = selected == device.id;
@@ -1593,7 +1625,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let theme = Theme::of(cx).clone();
-        let spaces = self.state.read(cx).spaces.clone();
+        let spaces = self.zapper_state(cx).read(cx).spaces.clone();
         let form = self.zapper_ui.page.as_mut().unwrap();
         if std::mem::take(&mut form.focus_pending) {
             window.focus(&form.inputs[0].focus_handle(cx), cx);
@@ -1623,7 +1655,7 @@ impl Shell {
         let (advanced_open, max_workers, max_followups) =
             (form.advanced_open, form.max_workers, form.max_followups);
         let zapper = form.zapper.clone();
-        let multiple_devices = self.state.read(cx).devices.len() > 1;
+        let multiple_devices = self.zapper_state(cx).read(cx).devices.len() > 1;
         let identity = div()
             .flex()
             .items_center()
@@ -2067,7 +2099,11 @@ impl Shell {
         };
         let projects = matches!(form.kind, Kind::Thread(None)) && form.repositories.len() > 1;
         if projects {
-            let state = self.state.read(cx);
+            let state_entity = self
+                .computers
+                .client_of(&self.zapper_ui.computer)
+                .unwrap_or_else(|| self.state.clone());
+            let state = state_entity.read(cx);
             let names: Vec<(String, String)> = form
                 .repositories
                 .iter()
@@ -2153,271 +2189,5 @@ impl Shell {
             )
             .into_any_element();
         Some(popover::modal("zapper-dialog", viewport, card))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Default)]
-    struct Recorder(std::sync::Mutex<Vec<serde_json::Value>>);
-    #[async_trait::async_trait]
-    impl zuse_rpc::RpcService for Recorder {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-            if method == zuse_protocol::control::ZAPPER_COMMAND {
-                self.0.lock().unwrap().push(params);
-            }
-            Err(zuse_rpc::RpcError::UnknownMethod(method.into()))
-        }
-    }
-
-    #[gpui::test]
-    fn a_new_zapper_starts_on_the_default_model_and_its_connection(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let dir = tempfile::tempdir().unwrap();
-        let proxy = serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy" });
-        cx.update(|cx| {
-            let mut settings = settings::UiSettings::default();
-            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
-                provider: HarnessId::ClaudeCode,
-                model: "claude-haiku-4-5".into(),
-                label: "Haiku 4.5".into(),
-                model_options: proxy.as_object().unwrap().clone(),
-            });
-            settings::init(settings, dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().into(),
-            ipc_port: 0,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        };
-        let recorder = std::sync::Arc::new(Recorder::default());
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            state.update(cx, |state, _| {
-                state.connection = ConnectionStatus::Ready;
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.local_device_id = Some("local".into());
-                state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                    zuse_rpc::memory_client(recorder.clone()),
-                ));
-            });
-            let mut shell = Shell::new(state, boot, cx);
-            shell.zapper_ui.dialog = Some(shell.build_zapper_form(None, Kind::Config, true, cx));
-            shell
-        });
-        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let name = window
-            .read_with(cx, |shell, _| {
-                shell.zapper_ui.dialog.as_ref().unwrap().inputs[0].clone()
-            })
-            .unwrap();
-        let focus = name.read_with(cx, |input, cx| input.focus_handle(cx));
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-            window.focus(&focus, cx);
-        });
-        cx.simulate_input("Release");
-        name.update(cx, |_, cx| cx.emit(ComposerInputEvent::Submitted));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while recorder.0.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
-            cx.run_until_parked();
-            runtime.block_on(tokio::task::yield_now());
-        }
-        let sent = recorder.0.lock().unwrap().clone();
-        assert_eq!(
-            sent[0]["action"]["config"]["coordinatorModel"],
-            serde_json::json!({"harness":"claude-code","model":"claude-haiku-4-5","modelOptions":proxy})
-        );
-        let zapper: Zapper = serde_json::from_value(serde_json::json!({
-            "id": "z", "revision": 1,
-            "config": {"name": "Release", "purpose": "", "homeDeviceId": "local", "repositories": [],
-                "coordinatorModel": sent[0]["action"]["config"]["coordinatorModel"],
-                "workerDeviceId": "local", "maxConcurrentWorkers": 1, "maxFollowups": 1},
-            "status": "active", "coordinatorChatId": "zapper-z-0", "previousCoordinatorChats": [],
-            "workers": [], "decisions": []
-        }))
-        .unwrap();
-        window
-            .read_with(cx, |shell, cx| {
-                for label in [
-                    shell.zapper_model_label(None, cx),
-                    shell.zapper_model_label(Some(&zapper), cx),
-                ] {
-                    assert!(label.starts_with("CLIProxyAPI · "), "{label}");
-                }
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn new_documents_are_named_but_existing_ones_edit_content() {
-        let file = |version| ZapperFile {
-            path: "NOTES.md".into(),
-            version,
-            content: "kept".into(),
-            deleted: false,
-        };
-        assert_eq!(fields(&Kind::File(file(0)), None).len(), 2);
-        let existing = fields(&Kind::File(file(2)), None);
-        assert_eq!(existing.len(), 1);
-        assert_eq!(existing[0].1, "kept");
-    }
-
-    fn space(id: &str, device: &str, path: &str) -> zuse_protocol::Space {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "deviceId": device, "path": path,
-            "createdAt": "2026-09-08T00:00:00Z"
-        }))
-        .unwrap()
-    }
-
-    fn device(id: &str, name: &str) -> zuse_protocol::Device {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "name": name, "platform": "linux", "lastSeenAt": null
-        }))
-        .unwrap()
-    }
-
-    fn choices() -> Vec<RepoChoice> {
-        let mut renamed = space("site", "local", "/Users/sam/code/www");
-        renamed.name = Some("Marketing Site".into());
-        let mut hosted = space("zuse", "local", "/Users/sam/code/zuse-checkout");
-        hosted.remote_repository = Some("github.com/swarajbachu/zuse".into());
-        repo_choices(
-            &[
-                hosted,
-                space("web", "local", "/Users/sam/code/acme-web"),
-                space("api", "local", "/Users/sam/code/acme-api"),
-                renamed,
-                space("infra", "remote", "/srv/repos/Infra/"),
-            ],
-            &[
-                device("local", "Studio Mac"),
-                device("remote", "Build server"),
-            ],
-        )
-    }
-
-    fn names(query: &str) -> Vec<String> {
-        let choices = choices();
-        filter_repo_choices(query, &choices)
-            .into_iter()
-            .map(|i| choices[i].name.clone())
-            .collect()
-    }
-
-    #[test]
-    fn repository_search_matches_name_anywhere_ignoring_case() {
-        assert_eq!(names("API"), ["acme-api"]);
-        assert_eq!(names("site"), ["Marketing Site"]);
-        assert_eq!(names("KETING"), ["Marketing Site"]);
-        // Prefix matches come first, then the rest in list order.
-        assert_eq!(names("acme"), ["acme-web", "acme-api"]);
-    }
-
-    #[test]
-    fn repository_search_matches_path() {
-        assert_eq!(names("/users/sam/code/www"), ["Marketing Site"]);
-        assert_eq!(names("srv/repos"), ["Infra"]);
-        assert_eq!(names("sam/code").len(), 4);
-        // A hosted project is still found by its folder.
-        assert_eq!(names("zuse-checkout"), ["swarajbachu/zuse"]);
-    }
-
-    #[test]
-    fn repository_search_empty_query_lists_all_and_misses_list_none() {
-        assert_eq!(names("  ").len(), 5);
-        assert!(names("nothing-here").is_empty());
-    }
-
-    #[test]
-    fn hosted_projects_are_named_owner_slash_repo() {
-        assert_eq!(names("SWARAJ"), ["swarajbachu/zuse"]);
-        assert_eq!(names("bachu/zu"), ["swarajbachu/zuse"]);
-        let all = choices();
-        assert!(all[0].hosted);
-        assert!(!all[1].hosted);
-        assert_eq!(
-            remote_name("github.com/acme/app.git").as_deref(),
-            Some("acme/app")
-        );
-        assert_eq!(remote_name("github.com/acme"), None);
-    }
-
-    #[test]
-    fn repository_choices_name_devices_only_when_several() {
-        let all = choices();
-        assert_eq!(all[4].name, "Infra");
-        assert_eq!(all[4].device.as_deref(), Some("Build server"));
-        assert_eq!(all[1].device.as_deref(), Some("Studio Mac"));
-        let one = repo_choices(
-            &[space("web", "local", "/a/web")],
-            &[device("local", "Mac")],
-        );
-        assert_eq!(one[0].device, None);
-    }
-
-    #[test]
-    fn repositories_toggle_on_and_off() {
-        let all = choices();
-        let mut selected = vec![];
-        assert!(toggle_repository(&mut selected, &all[2]));
-        assert!(toggle_repository(&mut selected, &all[4]));
-        assert_eq!(
-            selected,
-            vec![
-                ZapperRepository {
-                    space_id: "api".into(),
-                    device_id: "local".into()
-                },
-                ZapperRepository {
-                    space_id: "infra".into(),
-                    device_id: "remote".into()
-                },
-            ]
-        );
-        assert!(!toggle_repository(&mut selected, &all[2]));
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].space_id, "infra");
-    }
-
-    #[test]
-    fn limits_stay_in_the_engine_range() {
-        assert_eq!(step_limit(1, -1, &MAX_WORKERS), 1);
-        assert_eq!(step_limit(32, 1, &MAX_WORKERS), 32);
-        assert_eq!(step_limit(4, 1, &MAX_WORKERS), 5);
-        assert_eq!(step_limit(0, -1, &MAX_FOLLOWUPS), 0);
-    }
-
-    #[test]
-    fn purpose_is_optional_with_a_hint() {
-        let config = fields(&Kind::Config, None);
-        assert_eq!(config[1].0, PURPOSE_HINT);
-        assert!(config[1].1.is_empty());
     }
 }

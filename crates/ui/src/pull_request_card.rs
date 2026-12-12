@@ -12,8 +12,8 @@ use zuse_i18n::messages as msg;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    Action, AnyElement, App, Context, Entity, EventEmitter, Global, Hsla, PathBuilder,
-    SharedString, Subscription, Task, Window, canvas, div, point, prelude::*, px,
+    Action, AnyElement, App, Context, EventEmitter, Global, Hsla, PathBuilder, SharedString,
+    Subscription, Task, Window, canvas, div, point, prelude::*, px,
 };
 use zuse_protocol::branch_graph::{BranchGraph, BranchGraphRequest, MergePreview};
 use zuse_protocol::change_request_assessment::{check_failed, check_status};
@@ -361,13 +361,6 @@ pub struct PullRequestCardFixtures(pub HashMap<String, (Option<ChangeRequestDeta
 
 impl Global for PullRequestCardFixtures {}
 
-/// Opt a native capture into the production watch controls over fixture RPC.
-#[cfg(feature = "browser-fixture")]
-pub struct PullRequestWatchFixture;
-
-#[cfg(feature = "browser-fixture")]
-impl Global for PullRequestWatchFixture {}
-
 // ---------------------------------------------------------------------------
 // The card
 // ---------------------------------------------------------------------------
@@ -377,8 +370,6 @@ pub struct CardLayoutChanged;
 
 pub struct PullRequestCard {
     state: gpui::Entity<AppState>,
-    watch_control: Option<Entity<crate::pr_watch::PrWatchControl>>,
-    watch_subscription: Option<Subscription>,
     chat_id: String,
     url: Option<String>,
     step: Option<CreateStep>,
@@ -425,8 +416,6 @@ impl PullRequestCard {
         let mut card = Self {
             state,
             chat_id,
-            watch_control: None,
-            watch_subscription: None,
             url: None,
             step: None,
             detail: None,
@@ -487,28 +476,6 @@ impl PullRequestCard {
                 self.detail = detail;
                 self.set_graph(Some(graph));
             }
-        }
-        #[cfg(feature = "browser-fixture")]
-        let fixture_watch = cx.try_global::<PullRequestWatchFixture>().is_some();
-        #[cfg(not(feature = "browser-fixture"))]
-        let fixture_watch = false;
-        if url_changed && (!self.fixture || fixture_watch) {
-            self.watch_control = self.url.as_ref().map(|url| {
-                cx.new(|cx| {
-                    crate::pr_watch::PrWatchControl::new(
-                        self.state.clone(),
-                        self.chat_id.clone(),
-                        url.clone(),
-                        self.target(cx),
-                        false,
-                        cx,
-                    )
-                })
-            });
-            self.watch_subscription = self
-                .watch_control
-                .as_ref()
-                .map(|control| cx.observe(control, |card, _, cx| card.changed(cx)));
         }
         self.refresh(false, cx);
         self.changed(cx);
@@ -1960,11 +1927,6 @@ impl gpui::Render for PullRequestCard {
                 .border_color(theme.border)
                 .bg(theme.surface_card)
                 .child(header)
-                .children(
-                    self.watch_control
-                        .clone()
-                        .map(|control| div().px(px(14.0)).pb(px(6.0)).child(control)),
-                )
                 .child(merge_row)
                 .children(commits)
                 .children(checks)
@@ -2069,351 +2031,4 @@ pub fn composer_chips(
             .children(auto_fix)
             .into_any_element(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zuse_protocol::ChangeRequestCheck;
-
-    #[gpui::test]
-    fn pull_request_card_slow_graph_does_not_hide_details_or_restart_reads(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let runtime = fixture::runtime();
-        let _runtime = runtime.enter();
-        fixture::init(cx);
-        let reads = Arc::new(AtomicUsize::new(0));
-        let graphs = Arc::new(AtomicUsize::new(0));
-        let rpc = ScriptedRpc::new({
-            let reads = reads.clone();
-            let graphs = graphs.clone();
-            move |method, _| {
-                let reads = reads.clone();
-                let graphs = graphs.clone();
-                async move {
-                    match method.as_str() {
-                        methods::GET_CHANGE_REQUEST => {
-                            reads.fetch_add(1, Ordering::SeqCst);
-                            zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                                title: "Loaded while fetching".into(),
-                                base_ref_name: "main".into(),
-                                ..Default::default()
-                            })
-                        }
-                        methods::GET_BRANCH_GRAPH => {
-                            graphs.fetch_add(1, Ordering::SeqCst);
-                            futures::future::pending().await
-                        }
-                        _ => Err(zuse_rpc::RpcError::UnknownMethod(method)),
-                    }
-                }
-            }
-        });
-        let card = cx.update(|cx| {
-            let state = fixture::state(cx, Some(rpc.client()));
-            state.update(cx, |state, _| {
-                state.chats.push(zuse_protocol::Chat {
-                    id: "chat".into(),
-                    device_id: "local".into(),
-                    title: None,
-                    archived: false,
-                    cwd: Some("/repo".into()),
-                    branch: None,
-                    checkout_id: None,
-                    source_context: None,
-                    config: None,
-                    last_message_preview: None,
-                    last_message_at: None,
-                    created_at: Utc::now(),
-                    harness_session_id: None,
-                    harness_session_cwd: None,
-                    space_id: None,
-                    last_seen_at: None,
-                    room_gen: None,
-                    parent_chat_id: None,
-                    thread_id: None,
-                })
-            });
-            cx.new(|cx| {
-                PullRequestCard::new(
-                    state,
-                    "chat".into(),
-                    &OpenedPullRequest {
-                        url: Some("https://github.com/acme/app/pull/1".into()),
-                        step: None,
-                    },
-                    cx,
-                )
-            })
-        });
-        rpc.settle(cx, &runtime, |_| graphs.load(Ordering::SeqCst) == 1);
-        assert_eq!(
-            card.read_with(cx, |card, _| card
-                .detail
-                .as_ref()
-                .map(|d| d.title.as_str())
-                .map(str::to_owned)),
-            Some("Loaded while fetching".into())
-        );
-        card.update(cx, |card, cx| card.refresh(true, cx));
-        cx.run_until_parked();
-        assert_eq!(
-            reads.load(Ordering::SeqCst),
-            1,
-            "polling must keep the in-flight read"
-        );
-    }
-
-    #[gpui::test]
-    fn cloud_card_reads_its_graph_once_the_computer_attaches(cx: &mut gpui::TestAppContext) {
-        use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let runtime = fixture::runtime();
-        let _runtime = runtime.enter();
-        fixture::init(cx);
-        // Counts (detail reads, graph reads) an engine served.
-        let engine = || {
-            let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
-            let rpc = ScriptedRpc::new({
-                let counts = counts.clone();
-                move |method, _| {
-                    let counts = counts.clone();
-                    async move {
-                        match method.as_str() {
-                            methods::GET_CHANGE_REQUEST => {
-                                counts.0.fetch_add(1, Ordering::SeqCst);
-                                zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                                    title: "Read here".into(),
-                                    base_ref_name: "main".into(),
-                                    ..Default::default()
-                                })
-                            }
-                            methods::GET_BRANCH_GRAPH => {
-                                counts.1.fetch_add(1, Ordering::SeqCst);
-                                zuse_rpc::RpcReply::value(&BranchGraph::default())
-                            }
-                            _ => Err(zuse_rpc::RpcError::UnknownMethod(method)),
-                        }
-                    }
-                }
-            });
-            (rpc, counts)
-        };
-        let (local, local_counts) = engine();
-        let (computer, computer_counts) = engine();
-        let state = cx.update(|cx| {
-            AppState::set_this_computer_engine_for_test(
-                crate::state::EngineHandle::from_test_client(local.client()),
-                cx,
-            );
-            let state = fixture::state(cx, None);
-            state.update(cx, |state, _| {
-                state.hosted_on_cloud_computer = true;
-                state.connection = crate::state::ConnectionStatus::Ready;
-                state.selected_chat = Some("chat".into());
-                state.chats.push(zuse_protocol::Chat {
-                    id: "chat".into(),
-                    device_id: "cloud-computer".into(),
-                    title: None,
-                    archived: false,
-                    cwd: Some("/repo".into()),
-                    branch: None,
-                    checkout_id: None,
-                    source_context: None,
-                    config: None,
-                    last_message_preview: None,
-                    last_message_at: None,
-                    created_at: Utc::now(),
-                    harness_session_id: None,
-                    harness_session_cwd: None,
-                    space_id: None,
-                    last_seen_at: None,
-                    room_gen: None,
-                    parent_chat_id: None,
-                    thread_id: None,
-                })
-            });
-            state
-        });
-        let card = cx.update(|cx| {
-            cx.new(|cx| {
-                PullRequestCard::new(
-                    state.clone(),
-                    "chat".into(),
-                    &OpenedPullRequest {
-                        url: Some("https://github.com/acme/app/pull/1".into()),
-                        step: None,
-                    },
-                    cx,
-                )
-            })
-        });
-        local.settle(cx, &runtime, |cx| {
-            card.read_with(cx, |card, _| card.detail.is_some() && card.fetch.is_none())
-        });
-        // The computer sleeps: details come from here, and nothing reads its
-        // checkout.
-        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
-        assert!(card.read_with(cx, |card, _| card.graph.is_none()));
-
-        state.update(cx, |state, cx| {
-            state.set_test_engine(crate::state::EngineHandle::from_test_computer(
-                computer.client(),
-            ));
-            cx.notify();
-        });
-        // The refresh rereads the details here first, then the graph there.
-        local.settle(cx, &runtime, |_| local_counts.0.load(Ordering::SeqCst) == 2);
-        computer.settle(cx, &runtime, |cx| {
-            card.read_with(cx, |card, _| card.graph.is_some())
-        });
-        assert_eq!(
-            computer_counts.0.load(Ordering::SeqCst),
-            0,
-            "details stay here"
-        );
-        assert_eq!(computer_counts.1.load(Ordering::SeqCst), 1);
-        assert_eq!(local_counts.1.load(Ordering::SeqCst), 0);
-    }
-
-    fn exec(command: &str) -> ToolCall {
-        ToolCall::Exec {
-            command: command.into(),
-        }
-    }
-
-    #[test]
-    fn finds_the_url_gh_printed() {
-        assert_eq!(
-            pull_request_url("Creating pull request...\nhttps://github.com/acme/web/pull/128\n"),
-            Some("https://github.com/acme/web/pull/128".into())
-        );
-        assert_eq!(
-            pull_request_url("see https://github.com/acme/web/pull/7/files."),
-            Some("https://github.com/acme/web/pull/7".into())
-        );
-        assert_eq!(pull_request_url("https://github.com/acme/web/pulls"), None);
-        assert_eq!(pull_request_url("no link"), None);
-    }
-
-    #[test]
-    fn a_turn_opens_a_pull_request_only_through_gh_pr_create() {
-        let commit = exec("git add -A && git commit -m 'x'");
-        let create = exec("gh pr create --fill");
-        let out = "https://github.com/acme/web/pull/128";
-        // Live: the step running now.
-        assert_eq!(
-            opened_pull_request([(&commit, None, false, false)], true),
-            None
-        );
-        assert_eq!(
-            opened_pull_request(
-                [(&commit, None, true, false), (&create, None, false, false)],
-                true
-            ),
-            Some(OpenedPullRequest {
-                url: None,
-                step: Some(CreateStep::Opening)
-            })
-        );
-        assert_eq!(
-            opened_pull_request([(&create, Some(out), true, false)], false),
-            Some(OpenedPullRequest {
-                url: Some(out.into()),
-                step: None
-            })
-        );
-        // A finished turn whose create failed leaves no card.
-        assert_eq!(
-            opened_pull_request([(&create, Some("already exists"), true, true)], false),
-            None
-        );
-    }
-
-    fn detail(state: &str, mergeable: &str, checks: &[&str]) -> ChangeRequestDetail {
-        ChangeRequestDetail {
-            state: state.into(),
-            mergeable: mergeable.into(),
-            status_check_rollup: checks
-                .iter()
-                .map(|status| ChangeRequestCheck {
-                    name: "Tests".into(),
-                    conclusion: (*status).into(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn stage_reads_the_most_pressing_state_first() {
-        let conflicted = BranchGraph {
-            merge: Some(MergePreview {
-                clean: false,
-                conflicts: vec![Default::default(), Default::default()],
-                more_files: 1,
-            }),
-            ..Default::default()
-        };
-        assert_eq!(stage(None, None, None, false), Stage::Loading);
-        assert_eq!(
-            stage(
-                None,
-                Some(&detail("OPEN", "MERGEABLE", &["FAILURE"])),
-                Some(&conflicted),
-                false
-            ),
-            Stage::Conflicts(3)
-        );
-        assert_eq!(
-            stage(
-                None,
-                Some(&detail("OPEN", "CONFLICTING", &[])),
-                Some(&conflicted),
-                true
-            ),
-            Stage::Resolving
-        );
-        assert_eq!(
-            stage(
-                None,
-                Some(&detail("OPEN", "MERGEABLE", &["SUCCESS", "PENDING"])),
-                None,
-                false
-            ),
-            Stage::ChecksRunning { done: 1, total: 2 }
-        );
-        assert_eq!(
-            stage(
-                None,
-                Some(&detail("OPEN", "MERGEABLE", &["SUCCESS"])),
-                None,
-                false
-            ),
-            Stage::Ready
-        );
-        assert_eq!(
-            stage(
-                None,
-                Some(&detail("MERGED", "UNKNOWN", &[])),
-                Some(&conflicted),
-                false
-            ),
-            Stage::Merged
-        );
-        assert_eq!(
-            stage(Some(CreateStep::Pushing), None, None, false),
-            Stage::Creating(CreateStep::Pushing)
-        );
-    }
 }

@@ -2,8 +2,10 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { SessionMessageEntry, ToolCall } from "@/core/protocol";
 import { state } from "@/core/store";
-import { openChat, setView } from "@/core/view";
-import { zapperForChat } from "@/core/zappers";
+import { openChat, setView, view } from "@/core/view";
+import { Decision } from "@/features/zappers/Decision";
+import { hiddenZapperChat, zapperForChat } from "@/core/zappers";
+import { zappersEnabled } from "@/core/experiments";
 import { openSubagent } from "@/features/workspace/agents";
 import { fileIconUrl } from "@/features/workspace/fileIcons";
 import { files, openFileInPanel } from "@/features/workspace/files/model";
@@ -13,7 +15,7 @@ import { showPage } from "@/features/zappers/panel";
 import { setInspectorOpen } from "@/features/zappers/state";
 import { iconSvg } from "@/ui/Icon";
 import { isIssueStatus, ISSUE_STATUS_LABELS, StatusIcon, statusIconHtml } from "@/ui/StatusIcon";
-import { type Accessor, createMemo, createSignal, createStore, For } from "solid-js";
+import { type Accessor, createMemo, createSignal, createStore, For, Show } from "solid-js";
 import { Markdown } from "./Markdown";
 import { agentStatus, isImagePath, parseAttachments, userRawText } from "./model";
 import { decodeFileHref, findCommits, findReferences, type InlineReference, MATCH_LIMIT, openAsks, parseCommitUrl, parsePrUrl, type ReferenceCatalog, referenceCatalog, commitReference, type ReferenceMatch } from "./references";
@@ -22,6 +24,7 @@ import "./references.css";
 const HTML_LIMIT = 200_000;
 
 export function ownerZapper(chatId: string) {
+  if (!zappersEnabled()) return undefined;
   const direct = zapperForChat(chatId);
   if (direct) return direct;
   const linked = state.zappers.filter(zapper => zapper.issues.some(issue => issue.threads.includes(chatId)));
@@ -85,6 +88,7 @@ export function chatReferences(source: { chatId: string }): Accessor<ReferenceCa
   return createMemo(() => {
     const id = source.chatId;
     const owner = ownerZapper(id);
+    const visibleChats = Object.values(state.chats).filter(chat => !hiddenZapperChat(chat.id));
     const messages = state.transcript?.chatId === id ? state.transcript.messages : [];
     return referenceCatalog({
       issues: (owner?.issues ?? []).map(issue => ({ id: issue.id, number: issue.number, title: issue.details.title, status: issue.details.status })),
@@ -92,7 +96,7 @@ export function chatReferences(source: { chatId: string }): Accessor<ReferenceCa
         ...Object.values(workspace.changeRequests).flatMap(status => status?.changeRequest ? [{ url: status.changeRequest.url, title: status.changeRequest.title, state: status.changeRequest.state, draft: status.changeRequest.isDraft }] : []),
         ...(owner?.issues ?? []).flatMap(issue => issue.pullRequests),
       ],
-      threads: Object.values(state.chats).map(chat => ({ id: chat.id, title: chat.title })),
+      threads: visibleChats.map(chat => ({ id: chat.id, title: chat.title })),
       agents: messages.flatMap(entry => entry.parts.flatMap(part => part.kind === "tool" && part.subagentRef ? [{ ref: part.subagentRef, title: agentTitle(part.call), status: agentStatus(part) }] : [])),
       files: [
         ...[...toolPaths(messages, state.chats[id]?.cwd)].map((path): { path: string; directory?: boolean } => ({ path })),
@@ -100,14 +104,14 @@ export function chatReferences(source: { chatId: string }): Accessor<ReferenceCa
         ...Object.entries(checked[id] ?? {}).flatMap(([path, kind]) => kind ? [{ path, directory: kind === "directory" }] : []),
       ].map(file => ({ ...file, icon: file.directory ? undefined : fileIconUrl(file.path.slice(file.path.lastIndexOf("/") + 1)) })),
       branches: [
-        ...Object.values(state.chats).flatMap(chat => chat.branch ? [{ name: chat.branch, chatId: chat.id }] : []),
+        ...visibleChats.flatMap(chat => chat.branch ? [{ name: chat.branch, chatId: chat.id }] : []),
         ...Object.values(workspace.changeRequests).flatMap(status => {
-          const chatId = Object.values(state.chats).find(chat => chat.checkoutId === status?.checkoutId)?.id;
+          const chatId = visibleChats.find(chat => chat.checkoutId === status?.checkoutId)?.id;
           return status?.changeRequest && chatId ? [{ name: status.changeRequest.headRef, chatId }] : [];
         }),
       ],
       attachments: messages.flatMap(entry => entry.role === "user" ? parseAttachments(userRawText(entry)).attachments.filter(item => isImagePath(item.path)) : []),
-      zappers: state.zappers.map(zapper => ({ id: zapper.id, name: zapper.config.name, status: zapper.status })),
+      zappers: zappersEnabled() ? state.zappers.map(zapper => ({ id: zapper.id, name: zapper.config.name, status: zapper.status })) : [],
     });
   }, { equals: (a, b) => signature(a) === signature(b) });
 }
@@ -264,13 +268,14 @@ export function openReference(kind: string, target: string, chatId: string, line
   if (kind === "file") return openFileInPanel(target, { line, directory });
   if (kind === "commit") return void window.open(target, "_blank", "noopener,noreferrer");
   if (kind === "zapper") {
+    if (!zappersEnabled()) return;
     const zapper = state.zappers.find(item => item.id === target);
     if (zapper) setView(draft => { draft.route = { kind: "zappers", zapperId: zapper.id }; draft.selectedChatId = zapper.coordinatorChatId; });
     return;
   }
   if (kind === "branch") {
     if (target === chatId) return openPanel("git");
-    if (!state.chats[target]) return;
+    if (!state.chats[target] || hiddenZapperChat(target)) return;
     openChat(target);
     return openPanel("git");
   }
@@ -311,6 +316,7 @@ export function ReferenceMarkdown(props: { text: string; live: boolean; chatId: 
       text={props.text}
       live={props.live}
       htmlPreview={props.htmlPreview}
+      chatId={props.chatId}
       decorate={(html) => decorateReferences(html, props.references, props.chatId)}
       onClick={(event) => referenceClick(event, props.references, props.chatId)}
     />
@@ -339,20 +345,25 @@ function dismiss(key: string) {
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function WaitingBar(props: { chatId: string; references: ReferenceCatalog }) {
-  const asks = createMemo(() => openAsks(ownerZapper(props.chatId), props.chatId).filter(ask => !dismissed().has(ask.key)));
+  const owner = () => ownerZapper(props.chatId);
+  const asks = createMemo(() => openAsks(owner(), props.chatId).filter(ask => !dismissed().has(ask.key)));
   const issueChip = (issueId: string) => {
     const reference = [...props.references.index.values()].find(item => item.kind === "issue" && item.target === issueId);
     return reference ? ` for ${chip(reference, reference.label).outerHTML}` : "";
   };
   return (
-    <For each={asks()}>
+    <For each={asks()} keyed={item => item.key}>
       {(ask) => (
-        <div class="t-waiting" role="status" onClick={(event) => referenceClick(event, props.references, props.chatId)}>
-          <StatusIcon status="needsYou" class="t-waiting-icon" />
-          {/* eslint-disable-next-line solid/no-innerhtml -- escaped text; chips are built with DOM APIs and bundled SVGs */}
-          <span class="t-waiting-text" innerHTML={`Waiting on you${ask.issueId ? issueChip(ask.issueId) : ""}: <span class="t-waiting-ask">${decorateReferences(escapeHtml(ask.text), props.references)}</span>`} />
-          <button type="button" class="t-waiting-dismiss" onClick={() => dismiss(ask.key)}>Dismiss</button>
-        </div>
+        <Show when={view.route.kind === "zappers" && ask().decision} fallback={
+          <div class="t-waiting" role="status" onClick={(event) => referenceClick(event, props.references, props.chatId)}>
+            <StatusIcon status="needsYou" class="t-waiting-icon" />
+            {/* eslint-disable-next-line solid/no-innerhtml -- escaped text; chips are built with DOM APIs and bundled SVGs */}
+            <span class="t-waiting-text" innerHTML={`Waiting on you${ask().issueId ? issueChip(ask().issueId!) : ""}: <span class="t-waiting-ask">${decorateReferences(escapeHtml(ask().text), props.references)}</span>`} />
+            <button type="button" class="t-waiting-dismiss" onClick={() => dismiss(ask().key)}>Dismiss</button>
+          </div>
+        }>
+          {decision => <Decision zapper={owner()!} decision={decision()} onDismiss={() => dismiss(ask().key)} />}
+        </Show>
       )}
     </For>
   );

@@ -220,6 +220,10 @@ struct DeleteAccountView: View {
   @State private var confirming = false
   @State private var deleting = false
   @State private var failure: String?
+  @State private var impacts: [AccountDeletionWorkspace]?
+  @State private var workspaceToDelete: AccountDeletionWorkspace?
+  @State private var confirmingWorkspace = false
+  @State private var deletionKey = UUID().uuidString
   var body: some View {
     NavigationStack {
       List {
@@ -251,16 +255,43 @@ struct DeleteAccountView: View {
             subtitle: "Receipts and usage, kept for tax.", icon: "doc.plaintext",
             subtitleLines: nil)
         }
+        if let impacts {
+          ForEach(impacts) { impact in
+            Section("Workspace \(impact.id)") {
+              if impact.blocksDeletion {
+                Text("Make someone else an owner or delete this workspace before deleting your account.")
+                NavigationLink("Workspace members") {
+                  AccountDeletionMembers(client: workspace.cloud.inWorkspace(impact.id)) {
+                    await refreshImpacts()
+                  }
+                }
+                if impact.canDeleteWorkspace {
+                  Button("Delete workspace", role: .destructive) {
+                    workspaceToDelete = impact
+                    deletionKey = UUID().uuidString
+                    confirmingWorkspace = true
+                  }
+                  .disabled(deleting)
+                }
+              } else {
+                Text("You’re the only member. This workspace will be deleted with your account.")
+              }
+            }
+          }
+        }
         Section {
           Button(role: .destructive) {
             confirming = true
           } label: {
             Text(deleting ? "Deleting…" : "Delete account").frame(maxWidth: .infinity)
           }
-          .disabled(deleting)
+          .disabled(deleting || impacts?.contains(where: \.blocksDeletion) != false)
           .accessibilityIdentifier("delete-account-confirm")
         } footer: {
           if let failure { Text(failure).foregroundStyle(.red) }
+        }
+        if impacts == nil && failure != nil {
+          Button("Try again") { Task { await refreshImpacts() } }
         }
       }
       .settingsList()
@@ -276,6 +307,13 @@ struct DeleteAccountView: View {
       } message: {
         Text("Everything in it is deleted for good.")
       }
+      .alert("Delete workspace?", isPresented: $confirmingWorkspace, presenting: workspaceToDelete) { impact in
+        Button("Cancel", role: .cancel) {}
+        Button("Delete workspace", role: .destructive) { deleteWorkspace(impact) }
+      } message: { _ in
+        Text("This removes the workspace’s data for everyone and cancels its subscription.")
+      }
+      .task { await refreshImpacts() }
     }
     .interactiveDismissDisabled(deleting)
     .nativeSheetSize(width: 440, height: 560)
@@ -289,6 +327,123 @@ struct DeleteAccountView: View {
       do {
         try await workspace.deleteAccount()
         deleted()
+        dismiss()
+      } catch {
+        if (error as? ClientError)?.code == "workspace_transfer_ownership_required" {
+          await refreshImpacts()
+        } else {
+          failure = error.localizedDescription
+        }
+      }
+    }
+  }
+
+  private func refreshImpacts() async {
+    failure = nil
+    do {
+      impacts = try await workspace.cloud.accountDeletionWorkspaces()
+    } catch {
+      impacts = nil
+      failure = error.localizedDescription
+    }
+  }
+
+  private func deleteWorkspace(_ impact: AccountDeletionWorkspace) {
+    guard !deleting else { return }
+    deleting = true
+    let key = deletionKey
+    Task {
+      defer { deleting = false }
+      do {
+        _ = try await workspace.cloud.inWorkspace(impact.id).request(
+          "/v1/workspace/deletion", method: "POST", body: .object([
+            "idempotencyKey": .string(key),
+            "reason": .string("Owner requested deletion from account settings"),
+            "confirmWorkspaceId": .string(impact.id),
+          ]))
+        await refreshImpacts()
+      } catch {
+        if (error as? ClientError)?.code == "workspace_deletion_already_requested" {
+          await refreshImpacts()
+        } else {
+          failure = error.localizedDescription
+        }
+      }
+    }
+  }
+}
+
+private struct AccountDeletionMembers: View {
+  let client: CloudClient
+  let updated: () async -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var members: [Member] = []
+  @State private var pending: Member?
+  @State private var confirming = false
+  @State private var busy = false
+  @State private var failure: String?
+
+  private struct Member: Identifiable {
+    let id: String
+    let name: String
+    let email: String?
+  }
+
+  var body: some View {
+    List {
+      ForEach(members) { member in
+        Button {
+          pending = member
+          confirming = true
+        } label: {
+          SettingsRow(title: member.name, subtitle: member.email, icon: "person")
+        }
+        .disabled(busy)
+      }
+      if let failure { Text(failure).foregroundStyle(.red) }
+    }
+    .settingsList()
+    .navigationTitle("Workspace members").compactNavigationTitle()
+    .task {
+      do {
+        let response = try await client.request("/v1/workspace/members")
+        members = response["members"].array.compactMap { row in
+          guard row["status"].string == "active", row["role"].string != "owner",
+            let id = row["id"].string, let name = row["displayName"].string
+          else { return nil }
+          return Member(id: id, name: name, email: row["email"].string)
+        }
+      } catch {
+        failure = error.localizedDescription
+      }
+    }
+    .alert("Make workspace owner?", isPresented: $confirming, presenting: pending) { member in
+      Button("Cancel", role: .cancel) {}
+      Button("Make owner") { promote(member) }
+    } message: { member in
+      Text("\(member.name) will be able to manage members, billing and workspace deletion.")
+    }
+  }
+
+  private func promote(_ member: Member) {
+    busy = true
+    failure = nil
+    Task {
+      defer { busy = false }
+      do {
+        let path = "/v1/workspace/members/update"
+        let change: [String: JSONValue] = ["membershipId": .string(member.id), "role": .string("owner")]
+        let preview = try await client.request(
+          path, method: "POST", body: .object(change.merging(["previewOnly": .bool(true)]) { _, new in new }))
+        guard let fingerprint = preview["previewFingerprint"].string else {
+          throw ClientError("The membership change could not be confirmed.")
+        }
+        guard preview["preview"]["seatChargeMicros"].int == 0 else {
+          throw ClientError("Review the seat charge in Workspace settings before making this member an owner.")
+        }
+        _ = try await client.request(path, method: "POST", body: .object(
+          change.merging(["expectedPreview": .string(fingerprint)]) { _, new in new }))
+        await updated()
         dismiss()
       } catch {
         failure = error.localizedDescription

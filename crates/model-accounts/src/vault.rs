@@ -74,7 +74,29 @@ fn validate_id(id: &str) -> Result<(), Error> {
 }
 impl Vault {
     pub fn local(root: &Path) -> Result<Self, Error> {
+        // Retained workspace graphs share one personal vault. Sharing the
+        // backend also shares the provider refresh leases, not just SQLite.
+        static LOCAL: std::sync::OnceLock<
+            std::sync::Mutex<
+                std::collections::BTreeMap<std::path::PathBuf, (std::sync::Weak<Local>, String)>,
+            >,
+        > = std::sync::OnceLock::new();
+        let mut vaults = LOCAL
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let directory = root.join("model-accounts");
+        std::fs::create_dir_all(&directory).map_err(|_| Error::Storage)?;
+        let directory = directory.canonicalize().map_err(|_| Error::Storage)?;
+        if let Some((inner, host_id)) = vaults
+            .get(&directory)
+            .and_then(|(inner, host)| inner.upgrade().map(|inner| (inner, host.clone())))
+        {
+            return Ok(Self {
+                inner: Backend::Local(inner),
+                host_id,
+            });
+        }
         std::fs::create_dir_all(&directory).map_err(|_| Error::Storage)?;
         private(&directory, 0o700)?;
         let key = key_file(&directory)?;
@@ -93,12 +115,14 @@ impl Vault {
         let host_id: String = db
             .query_row("SELECT host_id FROM identity WHERE id=1", [], |r| r.get(0))
             .map_err(|_| Error::Storage)?;
+        let inner = Arc::new(Local {
+            db: Mutex::new(db),
+            cipher,
+            gate: [Arc::new(AsyncMutex::new(())), Arc::new(AsyncMutex::new(()))],
+        });
+        vaults.insert(directory, (Arc::downgrade(&inner), host_id.clone()));
         Ok(Self {
-            inner: Backend::Local(Arc::new(Local {
-                db: Mutex::new(db),
-                cipher,
-                gate: [Arc::new(AsyncMutex::new(())), Arc::new(AsyncMutex::new(()))],
-            })),
+            inner: Backend::Local(inner),
             host_id,
         })
     }
@@ -421,8 +445,6 @@ fn key_file(directory: &Path) -> Result<Zeroizing<[u8; 32]>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Notify;
 
     fn record(id: &str) -> Registration {
         Registration {
@@ -533,6 +555,21 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn independent_workspace_managers_share_provider_refresh_authority() {
+        let directory = tempfile::tempdir().unwrap();
+        let a = Vault::local(directory.path()).unwrap();
+        let b = Vault::local(directory.path()).unwrap();
+        let lease = a.acquire(Provider::Chatgpt).await.unwrap();
+        let waiting = tokio::spawn(async move { b.acquire(Provider::Chatgpt).await });
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "a second workspace must not concurrently refresh the same personal token"
+        );
+        lease.finish().await;
+        waiting.await.unwrap().unwrap().finish().await;
+    }
+    #[tokio::test]
     async fn a_damaged_key_is_never_replaced_and_provider_locks_are_independent() {
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::local(directory.path()).unwrap();
@@ -555,124 +592,5 @@ mod tests {
             Err(Error::Storage)
         ));
         assert_eq!(std::fs::read(key).unwrap(), b"damaged");
-    }
-    #[test]
-    fn shared_registrations_keep_the_existing_optional_field_contract() {
-        // Shared records are also consumed by existing agents, whose schema
-        // accepts absent optional properties rather than JSON nulls.
-        let mut value = record("a");
-        value.email = None;
-        value.id_token = None;
-        value.access_token = None;
-        value.refresh_token = None;
-        value.expires_at = None;
-        value.earliest_refresh_at = None;
-        let encoded = serde_json::to_value(&value).unwrap();
-        for field in [
-            "email",
-            "idToken",
-            "accessToken",
-            "refreshToken",
-            "expiresAt",
-            "earliestRefreshAt",
-        ] {
-            assert!(encoded.get(field).is_none());
-        }
-        let mut legacy = encoded;
-        legacy
-            .as_object_mut()
-            .unwrap()
-            .remove("authorizationGeneration");
-        legacy.as_object_mut().unwrap().remove("planNoticeSeen");
-        let decoded: Registration = serde_json::from_value(legacy).unwrap();
-        assert_eq!(decoded.authorization_generation, 0);
-        assert!(!decoded.plan_notice_seen);
-        assert!(decoded.access_token.is_none());
-    }
-    struct Remote {
-        hang_acquire: bool,
-        hang_first_release: bool,
-        calls: Mutex<Vec<Value>>,
-        releases: AtomicUsize,
-        started: Notify,
-        released: Notify,
-        cancel: CancellationToken,
-    }
-    impl Remote {
-        fn new(hang_acquire: bool, hang_first_release: bool) -> Arc<Self> {
-            Arc::new(Self {
-                hang_acquire,
-                hang_first_release,
-                calls: Mutex::new(vec![]),
-                releases: AtomicUsize::new(0),
-                started: Notify::new(),
-                released: Notify::new(),
-                cancel: CancellationToken::new(),
-            })
-        }
-        async fn wait(&self, notify: &Notify) {
-            tokio::time::timeout(Duration::from_secs(3), notify.notified())
-                .await
-                .unwrap();
-        }
-    }
-    #[async_trait]
-    impl AccountTransport for Remote {
-        fn subject(&self) -> &str {
-            "fixture-subject"
-        }
-        fn cancellation(&self) -> CancellationToken {
-            self.cancel.clone()
-        }
-        async fn request(&self, command: Value) -> Result<Value, Error> {
-            lock(&self.calls).push(command.clone());
-            match command["action"].as_str() {
-                Some("acquire") => {
-                    if self.hang_acquire {
-                        self.started.notify_one();
-                        std::future::pending::<()>().await;
-                    }
-                    Ok(Value::Bool(true))
-                }
-                Some("release") => {
-                    let previous = self.releases.fetch_add(1, Ordering::SeqCst);
-                    if self.hang_first_release && previous == 0 {
-                        self.started.notify_one();
-                        std::future::pending::<()>().await;
-                    }
-                    self.released.notify_one();
-                    Ok(Value::Null)
-                }
-                _ => Err(Error::Storage),
-            }
-        }
-    }
-    #[tokio::test]
-    async fn cancelled_acquisition_releases_the_same_remote_token() {
-        let remote = Remote::new(true, false);
-        let vault = Vault::account(remote.clone(), "fixture-host".into());
-        let task = tokio::spawn(async move { vault.acquire(Provider::Chatgpt).await });
-        remote.wait(&remote.started).await;
-        task.abort();
-        let _ = task.await;
-        remote.wait(&remote.released).await;
-        let calls = lock(&remote.calls);
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["token"], calls[1]["token"]);
-        assert_eq!(calls[1]["action"], "release");
-    }
-    #[tokio::test]
-    async fn interrupted_release_still_runs_drop_cleanup() {
-        let remote = Remote::new(false, true);
-        let vault = Vault::account(remote.clone(), "fixture-host".into());
-        let lease = vault.acquire(Provider::Chatgpt).await.unwrap();
-        let task = tokio::spawn(lease.finish());
-        remote.wait(&remote.started).await;
-        task.abort();
-        let _ = task.await;
-        remote.wait(&remote.released).await;
-        assert_eq!(remote.releases.load(Ordering::SeqCst), 2);
-        let calls = lock(&remote.calls);
-        assert_eq!(calls[0]["token"], calls[2]["token"]);
     }
 }

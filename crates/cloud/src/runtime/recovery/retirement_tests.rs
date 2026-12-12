@@ -26,6 +26,9 @@ impl Remote {
 }
 #[async_trait]
 impl RecoveryProvider for Remote {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         self.unlocked().await;
         Ok((!self.deleted.load(Ordering::SeqCst)).then(|| Machine {
@@ -101,6 +104,9 @@ struct PendingPause<'a> {
 }
 #[async_trait]
 impl RecoveryProvider for PendingPause<'_> {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         self.original.unlocked().await;
         Ok(Some(Machine {

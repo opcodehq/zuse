@@ -177,8 +177,10 @@ public struct TimelineStep: Identifiable, Equatable, Sendable {
   }
   /// A legacy plan-mode proposal.
   public var plan: String? { content["input"]["plan"].string }
+  /// The agent this step started, if it started one.
   public var subagent: TimelineSubagent? {
-    guard ToolPresentation.step(message).category == .agent else { return nil }
+    let tool = ToolPresentation.step(message)
+    guard tool.category == .agent else { return nil }
     let status: TimelineSubagent.Status =
       switch content["subagentStatus"].string {
       case "running": .running
@@ -186,12 +188,41 @@ public struct TimelineStep: Identifiable, Equatable, Sendable {
       case "done": .done
       default:
         content["isError"].bool
-          ? .failed : (content["resolved"].bool || result != nil || !live) ? .done : .running
+          ? .failed
+          // A workflow is launched at once and works on.
+          : !(live && !workflowAgents.isEmpty)
+            && (content["resolved"].bool || result != nil || !live) ? .done : .running
       }
     let tail = content["subagentTail"].string.map(ToolPresentation.oneLine)
     return TimelineSubagent(
-      status: status, tail: tail?.isEmpty == false ? tail : nil,
-      reference: content["subagentRef"].string)
+      id: id, title: tool.detail.isEmpty ? tool.label : tool.detail, status: status,
+      note: tail?.isEmpty == false ? tail : nil,
+      provider: content["_agent"].string, reference: content["subagentRef"].string)
+  }
+  /// The agents a workflow has started so far. The host drops them once it is over.
+  var workflowAgents: [JSONValue] {
+    content["input"]["name"].string == ToolPresentation.workflow
+      ? content["input"]["input"]["workflow_progress"]["agents"].array : []
+  }
+  /// The agents to list for this step: its own, or those its workflow started.
+  var subagents: [TimelineSubagent] {
+    guard let subagent else { return [] }
+    let started = workflowAgents
+    guard subagent.status == .running, !started.isEmpty else { return [subagent] }
+    return started.map { agent in
+      let status: TimelineSubagent.Status =
+        switch agent["state"].string {
+        case "done": .done
+        case "failed": .failed
+        case "queued": .queued
+        default: .running
+        }
+      return TimelineSubagent(
+        id: "\(id):\(agent["index"].int ?? 0)",
+        title: ToolPresentation.oneLine(agent["label"].string ?? "Agent"), status: status,
+        note: agent["error"].string ?? agent["phaseTitle"].string,
+        provider: content["_agent"].string, reference: nil)
+    }
   }
 }
 
@@ -229,11 +260,47 @@ public struct TimelineTodo: Equatable, Sendable {
   public let active: Bool
 }
 
-public struct TimelineSubagent: Equatable, Sendable {
-  public enum Status: Equatable, Sendable { case running, done, failed }
+/// An agent the chat's agent started to do part of its work.
+public struct TimelineSubagent: Identifiable, Equatable, Sendable {
+  public enum Status: Equatable, Sendable { case queued, running, done, failed }
+  public let id: String
+  /// What it was asked to do.
+  public let title: String
   public let status: Status
-  public let tail: String?
+  public let note: String?
+  /// Whose it is ("claude-code", "codex"), where the chat says.
+  public let provider: String?
+  /// Its own conversation on the host, once it has one.
   public let reference: String?
+}
+
+/// Agents started together.
+public struct TimelineAgents: Equatable, Sendable {
+  public let id: String
+  public let agents: [TimelineSubagent]
+  /// The one workflow that started them all.
+  public let workflow: String?
+  init(id: String, steps: [TimelineStep]) {
+    self.id = id
+    agents = steps.flatMap(\.subagents)
+    let only = steps.count == 1 ? steps.first : nil
+    workflow = only.flatMap { $0.workflowAgents.isEmpty ? nil : $0.subagent?.title }
+  }
+  public func count(_ status: TimelineSubagent.Status) -> Int {
+    agents.count { $0.status == status }
+  }
+  public var running: Bool { agents.contains { $0.status == .running || $0.status == .queued } }
+  /// "3 agents working", "2 of 3 agents finished", "3 agents finished".
+  public var title: String {
+    let total = agents.count
+    let noun = total == 1 ? "agent" : "agents"
+    let finished = count(.done) + count(.failed)
+    let state =
+      running
+      ? finished == 0 ? "\(total) \(noun) working" : "\(finished) of \(total) \(noun) finished"
+      : "\(total) \(noun) finished"
+    return workflow.map { "\($0) · \(state)" } ?? state
+  }
 }
 
 /// One contiguous group of a turn's work, folded behind a single line.
@@ -331,6 +398,8 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
   case user(TimelineUser)
   case reply(TimelineReply)
   case activity(TimelineActivity)
+  /// Agents this one started, each with its own conversation.
+  case agents(TimelineAgents)
   case notice(TimelineNotice)
   /// Images the agent produced.
   case images(id: String, attachments: [TimelineAttachment], sessionID: String)
@@ -338,6 +407,8 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
   case detail(ChatMessage)
   /// The agent hasn't produced anything for the running turn yet.
   case waiting(id: String, since: Date?)
+  /// What the chat's computer is doing before it can answer your last message.
+  case starting(ChatStarting)
   /// The end of a settled turn: its timing, the files it changed and actions on the reply.
   case footer(TimelineFooter)
 
@@ -346,10 +417,12 @@ public enum TimelineItem: Identifiable, Equatable, Sendable {
     case .user(let value): value.id
     case .reply(let value): value.id
     case .activity(let value): value.id
+    case .agents(let value): value.id
     case .notice(let value): value.id
     case .images(let id, _, _): id
     case .detail(let message): message.id
     case .waiting(let id, _): id
+    case .starting: "starting"
     case .footer(let value): value.id
     }
   }
@@ -419,10 +492,20 @@ public enum ChatTimeline {
   /// `running` says the host reports a turn in progress. `sending` has your messages the host
   /// hasn't shown yet; they follow without ending the turn it is still working on.
   public static func project(
-    _ messages: [ChatMessage], running: Bool = false, sending: [ChatMessage]
+    _ messages: [ChatMessage], running: Bool = false, sending: [ChatMessage],
+    starting: ChatStarting? = nil
   ) -> [TimelineItem] {
-    let items = project(messages, running: running)
-    return sending.isEmpty ? items : items + project(sending)
+    var items = project(messages, running: running)
+    if !sending.isEmpty { items += project(sending) }
+    if let starting {
+      // Getting the code can still fail once the agent has started to answer.
+      if case .steps(let progress, _) = starting, progress.failure != nil, !items.isEmpty {
+        items.append(.starting(starting))
+      } else if case .user = items.last {
+        items.append(.starting(starting))
+      }
+    }
+    return items
   }
   public static func project(_ messages: [ChatMessage], running: Bool = false) -> [TimelineItem] {
     let parts = normalize(messages)
@@ -481,6 +564,8 @@ public enum ChatTimeline {
     }
     var steps: [TimelineStep] = []
     var group: [TimelineStep] = []
+    /// Agents started before `group`.
+    var agents: [TimelineStep] = []
     var prose: [ChatMessage] = []
     var replies: [ChatMessage] = []
     var extras: [TimelineItem] = []
@@ -513,6 +598,11 @@ public enum ChatTimeline {
       activityCount += 1
       group = []
     }
+    func flushAgents() {
+      guard let first = agents.first else { return }
+      items.append(.agents(TimelineAgents(id: first.id + ":agents", steps: agents)))
+      agents = []
+    }
     for (offset, part) in parts.enumerated() {
       if part.isActivity { flushProse() }
       switch part {
@@ -524,11 +614,22 @@ public enum ChatTimeline {
           group.append(TimelineStep(kind: .thinking, message: message, result: nil, live: live))
         }
       case .tool(let message, let result):
-        group.append(TimelineStep(kind: .tool, message: message, result: result, live: live))
+        let step = TimelineStep(kind: .tool, message: message, result: result, live: live)
+        if step.subagent != nil {
+          // Agents started one after another share a place, whatever was thought in between.
+          if agents.isEmpty || group.contains(where: { $0.kind == .tool }) {
+            flushAgents()
+            flushActivity(current: false)
+          }
+          agents.append(step)
+        } else {
+          group.append(step)
+        }
       case .orphanResult(let message):
         group.append(TimelineStep(kind: .tool, message: message, result: nil, live: false))
       case .text(let message):
         if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+        flushAgents()
         flushActivity(current: offset > (lastWork ?? -1))
         prose.append(message)
         // Copy/share retains the actual answer after the final piece of work.
@@ -539,8 +640,13 @@ public enum ChatTimeline {
       case .user: break
       }
     }
+    flushAgents()
     flushActivity(current: true)
     flushProse()
+    // Its agents are done and it hasn't said what's next.
+    if live, case .agents(let last) = items.last, !last.running {
+      items.append(.waiting(id: key + ":waiting", since: start))
+    }
     let replyText = replies.map(\.text).joined(separator: "\n\n")
     if !images.isEmpty {
       items.append(
@@ -564,6 +670,16 @@ public enum ChatTimeline {
             changes: changes)))
     }
     return items
+  }
+
+  /// What an agent is doing now, in a few words, from the latest of its conversation.
+  public static func doing(_ messages: [ChatMessage]) -> String {
+    switch project(messages, running: true).last {
+    case .activity(let activity): activity.liveTitle
+    case .agents(let agents): agents.title
+    case .reply: "Writing…"
+    default: "Thinking…"
+    }
   }
 
   /// Sum of the turn's timed entries; the desktop shows the same total.

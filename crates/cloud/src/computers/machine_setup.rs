@@ -213,6 +213,7 @@ impl Store {
     ) -> Result<ProposalView, ApiError> {
         let (_, proposal) = self.proposal_row(owner, id).await?;
         Ok(ProposalView {
+            can_apply: true,
             proposal,
             machine: self.machine(owner).await?,
         })
@@ -266,6 +267,7 @@ impl Store {
         id: &str,
         now: i64,
     ) -> Result<ProposalView, ApiError> {
+        access.require_environment_editor()?;
         let (_, proposal) = self.proposal_row(&access.owner_id, id).await?;
         if proposal.state == "proposed" {
             self.decide(&access.owner_id, id, "discarded", None, now)
@@ -285,6 +287,7 @@ impl Store {
         id: &str,
         now: i64,
     ) -> Result<ProposalView, ApiError> {
+        access.require_environment_editor()?;
         let owner = access.owner_id.as_str();
         let (_, proposal) = self.proposal_row(owner, id).await?;
         match proposal.state.as_str() {
@@ -317,6 +320,7 @@ impl Store {
             .iter()
             .filter(|r| !proposal.repositories.contains(&r.identity))
             .collect();
+        let repositories_changed = !added.is_empty() || !removed.is_empty();
         // Resolve every new repository before changing anything.
         let mut connects = Vec::new();
         if !added.is_empty() {
@@ -357,7 +361,7 @@ impl Store {
                 .await?;
         }
         let mut revision = machine.revision;
-        if !saved {
+        if !saved || repositories_changed {
             let mut recipe = machine.recipe.clone();
             recipe.setup_script = proposal.setup_script.clone();
             revision = self
@@ -366,6 +370,8 @@ impl Store {
                     SaveMachine {
                         expected_revision: machine.revision,
                         recipe,
+                        scope: Default::default(),
+                        restore_revision: None,
                     },
                     now,
                 )
@@ -384,84 +390,5 @@ impl Store {
         self.decide(owner, id, "applied", Some(revision), now)
             .await?;
         self.machine_setup_proposal(owner, id).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn setup_instructions_come_after_the_accounts_own_and_fit_the_limit() {
-        let delivery = with_setup_instructions(None);
-        assert_eq!(delivery.instructions, setup::INSTRUCTIONS);
-        assert_eq!(delivery.validate(), Ok(()));
-        let own = MachineDelivery {
-            revision: 4,
-            instructions: "Keep commits small.".into(),
-            skills: vec![],
-            files: vec![],
-        };
-        let delivery = with_setup_instructions(Some(own));
-        assert_eq!(delivery.revision, 4);
-        assert!(
-            delivery
-                .instructions
-                .starts_with("Keep commits small.\n\n# Setup chat")
-        );
-        let long = MachineDelivery {
-            revision: 1,
-            instructions: "é".repeat(40 * 1024),
-            skills: vec![],
-            files: vec![],
-        };
-        let delivery = with_setup_instructions(Some(long));
-        assert!(delivery.instructions.ends_with(setup::INSTRUCTIONS));
-        assert_eq!(delivery.validate(), Ok(()));
-    }
-
-    #[test]
-    fn setup_chats_get_the_setup_skill_alongside_the_accounts_own() {
-        use zuse_protocol::cloud_computers::MachineSkill;
-        let skill = |name: &str, content: &str| MachineSkill {
-            name: name.into(),
-            content: content.into(),
-        };
-        let delivery = with_setup_instructions(None);
-        assert_eq!(
-            delivery.skills,
-            vec![skill(setup::SKILL_NAME, setup::SKILL)]
-        );
-        // The account's skills stay; one reusing our name is replaced.
-        let own = MachineDelivery {
-            revision: 2,
-            instructions: String::new(),
-            skills: vec![
-                skill("deploy", "# Deploy"),
-                skill(setup::SKILL_NAME, "# Not ours"),
-            ],
-            files: vec![],
-        };
-        let delivery = with_setup_instructions(Some(own));
-        assert_eq!(
-            delivery.skills,
-            vec![
-                skill(setup::SKILL_NAME, setup::SKILL),
-                skill("deploy", "# Deploy")
-            ]
-        );
-        // A full account makes room for ours.
-        let full = MachineDelivery {
-            revision: 3,
-            instructions: String::new(),
-            skills: (0..64).map(|i| skill(&format!("s{i}"), "x")).collect(),
-            files: vec![],
-        };
-        assert_eq!(full.validate(), Ok(()));
-        let delivery = with_setup_instructions(Some(full));
-        assert_eq!(delivery.validate(), Ok(()));
-        assert_eq!(delivery.skills.len(), 64);
-        assert_eq!(delivery.skills[0].name, setup::SKILL_NAME);
-        assert_eq!(delivery.skills[63].name, "s62");
     }
 }

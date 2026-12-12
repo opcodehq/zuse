@@ -52,7 +52,11 @@ impl Shell {
             target: project
                 .map(|s| s.device_id.clone())
                 .or_else(|| state.effective_device_id()),
-            zappers: state.zappers.iter().map(Into::into).collect(),
+            zappers: if state.zappers_enabled(cx) {
+                state.zappers.iter().map(Into::into).collect()
+            } else {
+                Vec::new()
+            },
             project: project.map(|s| Project {
                 id: s.id.clone(),
                 label: s.display_name().to_owned(),
@@ -98,7 +102,7 @@ impl Shell {
                     this.usage_tasks.remove(id);
                 }
                 Event::Call { id, method, params } => {
-                    let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         dashboard.update(cx, |dashboard, cx| {
                             dashboard.receive(
                                 *id,

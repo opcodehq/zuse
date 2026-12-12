@@ -4,9 +4,10 @@ import { SidebarNav, SidebarTitle } from "./SidebarChrome";
 // The left column (crates/ui shell.rs render_chat_sidebar): the title strip, global actions, the list
 // heading, the project filter, search, the session list and the footer.
 import { ZapperSidebar } from "@/features/zappers/Sidebar";
+import { zappersEnabled } from "@/core/experiments";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
-import { Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { newChat, newProject } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
@@ -157,15 +158,39 @@ function Search() {
 }
 
 export function Sidebar() {
+  const [slab, setSlab] = createSignal<HTMLDivElement>();
+  const [head, setHead] = createSignal<HTMLDivElement>();
+  const [atTop, setAtTop] = createSignal(true);
+  // The list is the tail of the slab: it needs the height of everything above it and the slab height.
+  const [margin, setMargin] = createSignal(0);
+  const [height, setHeight] = createSignal(0);
+  const measure = () => {
+    setMargin(head()?.offsetHeight ?? 0);
+    setHeight(slab()?.clientHeight ?? 0);
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(measure);
+    createEffect(() => [slab(), head()] as const, ([s, h]) => {
+      observer.disconnect();
+      if (s) observer.observe(s);
+      if (h) observer.observe(h);
+      measure();
+    });
+    onCleanup(() => observer.disconnect());
+  }
   return (
     <div class="sb">
       <SidebarTitle />
-      <SidebarNav />
-      <ZapperSidebar />
-      <Heading />
-      <FilterChip />
-      <Search />
-      <List />
+      <div ref={setSlab} class="sb-scroll sb-slab" data-top={atTop() ? "true" : undefined} onScroll={() => setAtTop((slab()?.scrollTop ?? 0) <= 0)}>
+        <div ref={setHead} class="sb-slab-head">
+          <SidebarNav />
+          <Show when={zappersEnabled()}><ZapperSidebar /></Show>
+          <Heading />
+          <FilterChip />
+          <Search />
+        </div>
+        <List scroller={slab} margin={margin()} height={height()} />
+      </div>
       <Footer />
       <Dialogs />
     </div>

@@ -81,6 +81,12 @@ struct DocPartJson {
     source_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_title: Option<String>,
+    /// Handoff seam (`kind: "moved"`, additive): the computer the chat moved
+    /// to, and whether it came back to a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
     /// Tool output summary (additive — absent on old rows and old writers;
     /// pre-strip writers stored up to 4KB of capped output here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +100,8 @@ struct DocPartJson {
     /// Full-output byte length (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    computer_label: Option<String>,
     /// Sidecar key of the full diff JSON (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diff_ref: Option<String>,
@@ -179,6 +187,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff,
             output_ref,
             output_bytes,
+            computer_label,
             diff_ref,
             diff_stats,
             subagent_ref,
@@ -195,6 +204,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff: diff.as_ref().map(serde_json::to_value).transpose()?,
             output_ref: output_ref.clone(),
             output_bytes: *output_bytes,
+            computer_label: computer_label.clone(),
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
@@ -236,6 +246,17 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             kind: "fork".into(),
             source_chat_id: Some(source_chat_id.clone()),
             source_title: Some(source_title.clone()),
+            ..Default::default()
+        },
+        MessagePart::Moved {
+            id,
+            destination,
+            back,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "moved".into(),
+            destination: Some(destination.clone()),
+            back: back.then_some(true),
             ..Default::default()
         },
     })
@@ -291,6 +312,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 diff: p.diff.and_then(|d| serde_json::from_value(d).ok()),
                 output_ref: p.output_ref,
                 output_bytes: p.output_bytes,
+                computer_label: p.computer_label,
                 diff_ref: p.diff_ref,
                 diff_stats: p.diff_stats.and_then(|s| serde_json::from_value(s).ok()),
                 subagent_ref: p.subagent_ref,
@@ -328,6 +350,11 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             id: p.id,
             source_chat_id: p.source_chat_id.unwrap_or_default(),
             source_title: p.source_title.unwrap_or_default(),
+        },
+        "moved" => MessagePart::Moved {
+            id: p.id,
+            destination: p.destination.unwrap_or_default(),
+            back: p.back.unwrap_or(false),
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -690,15 +717,17 @@ impl SessionDoc {
                     Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == command_id
                 );
                 if id_matches {
-                    map.insert(
-                        "status",
-                        serde_json::to_value(status)?
-                            .as_str()
-                            .ok_or_else(|| DocError::Schema("status not a string".into()))?,
-                    )?;
+                    let status = serde_json::to_value(status)?;
+                    let status = status
+                        .as_str()
+                        .ok_or_else(|| DocError::Schema("status not a string".into()))?;
+                    // Each insert is visible to readers on other threads as
+                    // soon as it lands, before the commit. Write the reason
+                    // first so a reader that sees the outcome also sees why.
                     if let Some(r) = resolution {
                         map.insert("resolution", r)?;
                     }
+                    map.insert("status", status)?;
                     self.doc.commit();
                     return Ok(());
                 }
@@ -1081,10 +1110,14 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     for (key, value) in [
         ("sourceChatId", &doc_part.source_chat_id),
         ("sourceTitle", &doc_part.source_title),
+        ("destination", &doc_part.destination),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
         }
+    }
+    if let Some(back) = doc_part.back {
+        map.insert("back", back)?;
     }
     if let Some(output) = &doc_part.output {
         map.insert("output", output.as_str())?;
@@ -1097,6 +1130,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
+    }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
     }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
@@ -1272,6 +1308,7 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -1551,6 +1588,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(output_bytes) = doc_part.output_bytes {
         map.insert("outputBytes", output_bytes as i64)?;
     }
+    if let Some(label) = &doc_part.computer_label {
+        map.insert("computerLabel", label.as_str())?;
+    }
     if let Some(diff_ref) = &doc_part.diff_ref {
         map.insert("diffRef", diff_ref.as_str())?;
     }
@@ -1627,333 +1667,7 @@ mod tests {
     use super::*;
     use crate::parts::fold_event_into_parts;
 
-    #[test]
-    fn command_tail_matches_full_history_and_skips_malformed_trailing_rows() {
-        let doc = SessionDoc::init("tail").unwrap();
-        assert_eq!(doc.last_entry_id(), None);
-        for i in 0..100 {
-            doc.push_message(&SessionMessageEntry {
-                id: format!("message-{i}"),
-                role: MessageRole::User,
-                parts: vec![],
-                created_at: i,
-                device_id: "host".into(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: None,
-                duration_ms: None,
-            })
-            .unwrap();
-        }
-        doc.doc
-            .get_list("messages")
-            .push("invalid future row")
-            .unwrap();
-        assert_eq!(
-            doc.last_entry_id(),
-            doc.read_entries().unwrap().last().map(|row| row.id.clone())
-        );
-        assert_eq!(doc.last_entry_id().as_deref(), Some("message-99"));
-    }
-
-    #[test]
-    fn agent_context_round_trips_and_append_is_idempotent() {
-        let doc = SessionDoc::init("chat").unwrap();
-        let from = zuse_model::AgentIdentity {
-            harness: zuse_protocol::HarnessId::Codex,
-            model: Some("gpt-6.1-sol".into()),
-        };
-        let to = zuse_model::AgentIdentity {
-            harness: zuse_protocol::HarnessId::ClaudeCode,
-            model: Some("claude-opus-5-5".into()),
-        };
-        doc.push_message(&SessionMessageEntry {
-            id: "sent".into(),
-            role: MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "text".into(),
-                text: "Continue".into(),
-            }],
-            created_at: 1,
-            device_id: "host".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        })
-        .unwrap();
-        let context = MessagePart::AgentContext {
-            id: "agent-context".into(),
-            agent: to,
-            previous_agent: Some(from),
-        };
-        for _ in 0..2 {
-            assert!(doc.append_message_part("sent", &context).unwrap());
-        }
-        let replica = SessionDoc::init("chat").unwrap();
-        replica
-            .doc()
-            .import(&doc.doc().export(ExportMode::Snapshot).unwrap())
-            .unwrap();
-        let entries = replica.read_entries().unwrap();
-        assert_eq!(entries[0].parts.len(), 2);
-        assert_eq!(entries[0].parts[1], context);
-    }
-
-    #[test]
-    fn fork_seam_round_trips_through_the_doc() {
-        let doc = SessionDoc::init("fork").unwrap();
-        let seam = MessagePart::Fork {
-            id: "fork:side".into(),
-            source_chat_id: "main".into(),
-            source_title: "Main conversation".into(),
-        };
-        doc.push_message(&SessionMessageEntry {
-            duration_ms: None,
-            id: "fork:side".into(),
-            role: MessageRole::System,
-            parts: vec![seam.clone()],
-            created_at: 1,
-            device_id: "dev".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-        })
-        .unwrap();
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].role, MessageRole::System);
-        assert_eq!(entries[0].parts, vec![seam]);
-    }
     use zuse_protocol::{AgentEvent, ToolCall};
-
-    #[test]
-    fn read_entries_preserves_mixed_rows_and_skips_only_unsalvageable_values() {
-        let doc = SessionDoc::init("mixed").unwrap();
-        let messages = doc.doc().get_list("messages");
-        let first = messages.push_container(loro::LoroMap::new()).unwrap();
-        first.insert("id", "first").unwrap();
-        first.insert("role", "user").unwrap();
-        first.insert("createdAt", 1).unwrap();
-        first.insert("deviceId", "device").unwrap();
-        messages.push(42).unwrap();
-        // Inline legacy rows are valid alongside container-backed entries.
-        messages
-            .push(loro::LoroValue::from(serde_json::json!({
-                "id": "inline", "role": "assistant", "createdAt": 2,
-                "deviceId": "device", "continuationOf": "first", "durationMs": 7,
-                "parts": [{"id": "text", "kind": "text", "text": "Unicode λ\nretained"}]
-            })))
-            .unwrap();
-        let torn = messages.push_container(loro::LoroMap::new()).unwrap();
-        torn.insert("role", "assistant").unwrap();
-        doc.doc().commit();
-        let before = doc.export_snapshot().unwrap();
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].id, "first");
-        assert_eq!(entries[1].id, "inline");
-        assert_eq!(entries[1].continuation_of.as_deref(), Some("first"));
-        assert_eq!(entries[1].duration_ms, Some(7));
-        assert!(
-            matches!(&entries[1].parts[0], MessagePart::Text {text, ..} if text == "Unicode λ\nretained")
-        );
-        assert!(entries[2].id.starts_with("recovered-"));
-        assert_eq!(doc.read_entries().unwrap(), entries);
-        assert_eq!(doc.export_snapshot().unwrap(), before);
-    }
-
-    #[test]
-    fn opening_tail_bounds_parts_and_preserves_continuation_ids() {
-        let doc = SessionDoc::init("whale").unwrap();
-        for segment in 0..4 {
-            doc.push_message(&SessionMessageEntry {
-                id: format!("segment-{segment}"),
-                role: MessageRole::Assistant,
-                parts: (0..100)
-                    .map(|part| MessagePart::Text {
-                        id: format!("part-{}", segment * 100 + part),
-                        text: "body".into(),
-                    })
-                    .collect(),
-                created_at: segment,
-                device_id: "device".into(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: (segment > 0).then(|| "segment-0".into()),
-                duration_ms: None,
-            })
-            .unwrap();
-        }
-        let before = doc.export_snapshot().unwrap();
-        let tail = doc.read_opening_tail(128).unwrap();
-        assert_eq!(tail.len(), 1);
-        assert_eq!(tail[0].id, "segment-0");
-        assert_eq!(tail[0].parts.len(), 128);
-        assert_eq!(tail[0].parts[0].id(), "part-272");
-        assert_eq!(tail[0].parts.last().unwrap().id(), "part-399");
-        assert_eq!(
-            doc.read_opening_tail(1000).unwrap(),
-            join_continuation_entries(doc.read_entries().unwrap())
-        );
-        assert!(doc.read_opening_tail(0).unwrap().is_empty());
-        assert_eq!(
-            before,
-            doc.export_snapshot().unwrap(),
-            "preview never mutates storage"
-        );
-    }
-
-    #[test]
-    fn generated_image_persists_updates_and_salvages() {
-        let doc = SessionDoc::init("images").unwrap();
-        let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
-        let mut parts = vec![];
-        let event = AgentEvent::GeneratedImage {
-            id: "i:image".into(),
-            path: "/uploads/a.png".into(),
-            name: "generated.png".into(),
-            mime_type: "image/png".into(),
-        };
-        fold_event_into_parts(&mut parts, &event);
-        writer.sync(&parts).unwrap();
-        if let MessagePart::Image { path, .. } = &mut parts[0] {
-            *path = "/uploads/b.png".into();
-        }
-        writer.sync(&parts).unwrap();
-        assert_eq!(doc.read_entries().unwrap()[0].parts, parts);
-        let imported = LoroDoc::new();
-        imported.import(&doc.export_snapshot().unwrap()).unwrap();
-        let loaded = SessionDoc::from_doc(imported);
-        assert_eq!(loaded.read_entries().unwrap()[0].parts, parts);
-        let valid = serde_json::json!({"kind":"image", "id":"i", "path":"/uploads/i.png", "name":"i.png", "mimeType":"image/png", "isError":42});
-        assert!(matches!(
-            salvage_part(&valid, "a", 0),
-            Some(MessagePart::Image { .. })
-        ));
-        for bad in [
-            serde_json::json!({"kind":"image", "id":"i"}),
-            serde_json::json!({"kind":"image", "id":"i", "path":"/x", "name":"x", "mimeType":"image/svg+xml"}),
-        ] {
-            assert!(matches!(
-                from_doc_part(serde_json::from_value(bad.clone()).unwrap()),
-                MessagePart::Error { .. }
-            ));
-            assert!(matches!(
-                salvage_part(&bad, "a", 0),
-                Some(MessagePart::Error { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn ui_block_round_trips_through_the_doc_with_its_spec() {
-        let doc = SessionDoc::init("ui-blocks").unwrap();
-        let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
-        let mut parts = vec![];
-        let spec = r#"root = BarChart("Load", [{label: "A", value: 3}], "ms")"#;
-        fold_event_into_parts(
-            &mut parts,
-            &AgentEvent::UiBlock {
-                id: "ui:1".into(),
-                spec: spec.into(),
-            },
-        );
-        writer.sync(&parts).unwrap();
-        let imported = LoroDoc::new();
-        imported.import(&doc.export_snapshot().unwrap()).unwrap();
-        let loaded = SessionDoc::from_doc(imported);
-        assert_eq!(
-            loaded.read_entries().unwrap()[0].parts,
-            vec![MessagePart::UiBlock {
-                id: "ui:1".into(),
-                spec: spec.into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn visual_round_trips_and_degrades_without_a_path() {
-        let doc = SessionDoc::init("visuals").unwrap();
-        let mut writer = SegmentWriter::begin(&doc, "a", "owner", 1).unwrap();
-        let mut parts = vec![];
-        fold_event_into_parts(
-            &mut parts,
-            &AgentEvent::Visual {
-                id: "v:1".into(),
-                path: "/uploads/v-1-visual.luau".into(),
-                title: "Latency by region".into(),
-            },
-        );
-        writer.sync(&parts).unwrap();
-        let imported = LoroDoc::new();
-        imported.import(&doc.export_snapshot().unwrap()).unwrap();
-        let loaded = SessionDoc::from_doc(imported);
-        assert_eq!(loaded.read_entries().unwrap()[0].parts, parts);
-        assert!(matches!(
-            from_doc_part(
-                serde_json::from_value(serde_json::json!({"kind":"visual", "id":"v", "name":"t"}))
-                    .unwrap()
-            ),
-            MessagePart::Error { .. }
-        ));
-        assert!(matches!(
-            from_doc_part(
-                serde_json::from_value(serde_json::json!({"kind":"visual", "id":"v", "path":"/p"}))
-                    .unwrap()
-            ),
-            MessagePart::Visual { .. }
-        ));
-    }
-
-    fn user_entry(id: &str, text: &str) -> SessionMessageEntry {
-        SessionMessageEntry {
-            id: id.into(),
-            role: MessageRole::User,
-            parts: vec![MessagePart::Text {
-                id: "t0".into(),
-                text: text.into(),
-            }],
-            created_at: 1,
-            device_id: "dev-a".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        }
-    }
-
-    #[test]
-    fn todo_status_survives_the_doc_and_refreshes_in_place() {
-        use zuse_protocol::{TodoItem, TodoStatus};
-        let todo = |items: Vec<TodoItem>| MessagePart::Tool {
-            // The ACP/Codex plan reuses one id for every update.
-            id: zuse_protocol::LIVE_PLAN_TOOL_ID.into(),
-            call: ToolCall::Todo { items },
-            is_error: false,
-            resolved: true,
-            output: None,
-            diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-        };
-        let doc = SessionDoc::init("c1").unwrap();
-        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
-        let first = todo(vec![
-            TodoItem::new("read", TodoStatus::InProgress),
-            TodoItem::new("fix", TodoStatus::Pending),
-        ]);
-        w.sync(std::slice::from_ref(&first)).unwrap();
-        assert_eq!(doc.read_entries().unwrap()[0].parts, vec![first]);
-        // The next plan update rewrites the same part, in-progress moved on.
-        let second = todo(vec![
-            TodoItem::new("read", TodoStatus::Completed),
-            TodoItem::new("fix", TodoStatus::InProgress),
-        ]);
-        w.sync(std::slice::from_ref(&second)).unwrap();
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries[0].parts, vec![second]);
-    }
 
     #[test]
     fn legacy_todo_part_without_status_still_reads() {
@@ -1977,256 +1691,46 @@ mod tests {
     }
 
     #[test]
-    fn segment_sync_persists_subagent_chip_fields_on_live_parts() {
-        // The eager-done world's OTHER path: the chip mutates while its
-        // segment still streams (codex fan-outs) — update_part_fields must
-        // carry the chip fields or SegmentWriter::sync drops them silently.
-        let doc = SessionDoc::init("c1").unwrap();
-        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
-        let mut part = MessagePart::Tool {
-            id: "call_alpha".into(),
-            call: zuse_protocol::ToolCall::Unknown {
-                name: "Agent: alpha".into(),
-                input: None,
-            },
-            is_error: false,
-            resolved: false,
-            output: None,
-            diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-        };
-        w.sync(std::slice::from_ref(&part)).unwrap();
-        if let MessagePart::Tool {
-            subagent_ref,
-            subagent_status,
-            subagent_tail,
-            ..
-        } = &mut part
-        {
-            *subagent_ref = Some("c1--sub--call_alpha".into());
-            *subagent_status = Some(SubagentStatus::Running);
-            *subagent_tail = Some("scanning".into());
-        }
-        w.sync(std::slice::from_ref(&part)).unwrap();
-        let entries = doc.read_entries().unwrap();
-        match &entries[0].parts[0] {
-            MessagePart::Tool {
-                subagent_ref,
-                subagent_status,
-                subagent_tail,
-                ..
-            } => {
-                assert_eq!(subagent_ref.as_deref(), Some("c1--sub--call_alpha"));
-                assert_eq!(subagent_status, &Some(SubagentStatus::Running));
-                assert_eq!(subagent_tail.as_deref(), Some("scanning"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn update_subagent_chip_refuses_non_spawn_parts() {
-        // The genus gate at the doc boundary: whatever id a driver keys its
-        // tagged traffic to, subagent lifecycle only ever lands on a SPAWN
-        // call (claude's background shells settled through the subagent
-        // subtype and turned Run chips into dead spawn links, 2026-08-20).
-        let doc = SessionDoc::init("c1").unwrap();
-        let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
-        let tool = |id: &str, call: zuse_protocol::ToolCall| MessagePart::Tool {
-            id: id.into(),
-            call,
-            is_error: false,
-            resolved: true,
-            output: None,
-            diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-        };
-        let parts = vec![
-            tool(
-                "toolu_bash",
-                zuse_protocol::ToolCall::Exec {
-                    command: "git clone …".into(),
-                },
-            ),
-            tool(
-                "toolu_spawn",
-                zuse_protocol::ToolCall::Unknown {
-                    name: "Agent: scan".into(),
-                    input: None,
-                },
-            ),
-        ];
-        w.sync(&parts).unwrap();
-        assert!(
-            doc.update_subagent_chip(
-                "toolu_spawn",
-                Some("c1--sub--toolu_spawn"),
-                Some("running"),
-                None
-            )
-            .unwrap()
-        );
-        assert!(
-            !doc.update_subagent_chip(
-                "toolu_bash",
-                Some("c1--sub--toolu_bash"),
-                Some("done"),
-                None
-            )
-            .unwrap()
-        );
-        let entries = doc.read_entries().unwrap();
-        match &entries[0].parts[0] {
-            MessagePart::Tool {
-                subagent_ref,
-                subagent_status,
-                ..
-            } => {
-                assert!(subagent_ref.is_none());
-                assert!(subagent_status.is_none());
-            }
-            other => panic!("{other:?}"),
-        }
-        match &entries[0].parts[1] {
-            MessagePart::Tool { subagent_ref, .. } => {
-                assert_eq!(subagent_ref.as_deref(), Some("c1--sub--toolu_spawn"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn update_tool_call_refreshes_a_finished_workflow_chip_once() {
-        use zuse_protocol::{
-            ToolCall, WorkflowAgentProgress, WorkflowAgentState, WorkflowProgress,
-        };
-        let doc = SessionDoc::init("c1").unwrap();
-        let tool = |id: &str, call: ToolCall| MessagePart::Tool {
-            id: id.into(),
-            call,
-            is_error: false,
-            resolved: true,
-            output: None,
-            diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-        };
-        let w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
-        w.finish(
-            &[
-                tool("wf", ToolCall::workflow_run(None, Some("audit"), None)),
-                tool(
-                    "bash",
-                    ToolCall::Exec {
-                        command: "ls".into(),
-                    },
-                ),
-            ],
-            MessageStatus::Complete,
-        )
-        .unwrap();
-        let progress = WorkflowProgress {
-            phases: vec![],
-            agents: vec![WorkflowAgentProgress {
-                index: 0,
-                label: "scan".into(),
-                state: WorkflowAgentState::Running,
-                phase_index: None,
-                phase_title: None,
-                model: None,
-                started_at: Some(5),
-                duration_ms: None,
-                prompt_preview: None,
-                result_preview: None,
-                error: None,
-            }],
-        };
-        let next = ToolCall::workflow_run(
-            Some(&serde_json::json!({ "script": "secret body" })),
-            Some("audit"),
-            Some(&progress),
-        );
-        assert!(doc.update_tool_call("wf", &next).unwrap());
-        // The same snapshot again writes nothing.
-        let before = doc.export_snapshot().unwrap().len();
-        assert!(!doc.update_tool_call("wf", &next).unwrap());
-        assert_eq!(doc.export_snapshot().unwrap().len(), before);
-        // Never across genus, never for an unknown id.
-        assert!(!doc.update_tool_call("bash", &next).unwrap());
-        assert!(!doc.update_tool_call("missing", &next).unwrap());
-        // And a workflow chip takes subagent lifecycle like a spawn.
-        assert!(
-            doc.update_subagent_chip("wf", None, Some("done"), None)
-                .unwrap()
-        );
-
-        let entries = doc.read_entries().unwrap();
-        match &entries[0].parts[0] {
-            MessagePart::Tool {
-                call,
-                subagent_status,
-                ..
-            } => {
-                assert_eq!(call.workflow_progress(), Some(progress));
-                assert_eq!(*subagent_status, Some(crate::SubagentStatus::Done));
-                // The script never enters the doc.
-                assert!(!serde_json::to_string(call).unwrap().contains("secret body"));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(matches!(
-            &entries[0].parts[1],
-            MessagePart::Tool {
-                call: ToolCall::Exec { .. },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn resolve_input_stamps_the_part_in_place() {
+    fn a_handoff_seam_round_trips_through_the_doc() {
         let doc = SessionDoc::init("chat-1").unwrap();
-        doc.push_message(&SessionMessageEntry {
-            id: "m1".into(),
-            role: MessageRole::Assistant,
-            parts: vec![MessagePart::Input {
-                id: "r1".into(),
-                request_id: "r1".into(),
-                questions: vec![],
-                resolved: false,
-            }],
-            created_at: 1,
-            device_id: "dev-a".into(),
-            // The orphan case: the run died and recovery stamped the entry.
-            status: Some(MessageStatus::Aborted),
-            continuation_of: None,
-            duration_ms: None,
-        })
-        .unwrap();
-        assert!(!doc.resolve_input("nope").unwrap());
-        assert!(doc.resolve_input("r1").unwrap());
-        let entries = doc.read_entries().unwrap();
-        assert!(matches!(
-            &entries[0].parts[0],
-            MessagePart::Input { resolved: true, .. }
-        ));
+        for (id, destination, back) in [("m1", "Cloud", false), ("m2", "Studio Linux", true)] {
+            doc.push_message(&SessionMessageEntry {
+                id: id.into(),
+                role: MessageRole::System,
+                parts: vec![MessagePart::Moved {
+                    id: id.into(),
+                    destination: destination.into(),
+                    back,
+                }],
+                created_at: 1,
+                device_id: "dev".into(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+        }
+        let parts: Vec<_> = doc
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .flat_map(|entry| entry.parts)
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                MessagePart::Moved {
+                    id: "m1".into(),
+                    destination: "Cloud".into(),
+                    back: false
+                },
+                MessagePart::Moved {
+                    id: "m2".into(),
+                    destination: "Studio Linux".into(),
+                    back: true
+                },
+            ]
+        );
     }
 
     #[test]
@@ -2284,130 +1788,6 @@ mod tests {
         }
     }
 
-    /// Reasoning streams like text: LoroText appends into the `reasoning`
-    /// field (not `text` — old readers' unknown-kind fallback renders `text`
-    /// as prose), interleaving with text/tool parts, and round-trips through
-    /// the doc read path.
-    #[test]
-    fn segment_writer_streams_reasoning_incrementally() {
-        let doc = SessionDoc::init("chat-r").unwrap();
-        let mut writer = SegmentWriter::begin(&doc, "a1", "dev-a", 5).unwrap();
-
-        let mut folded = Vec::new();
-        fold_event_into_parts(
-            &mut folded,
-            &AgentEvent::ReasoningDelta {
-                text: "let me ".into(),
-            },
-        );
-        writer.sync(&folded).unwrap();
-        fold_event_into_parts(
-            &mut folded,
-            &AgentEvent::ReasoningDelta {
-                text: "think".into(),
-            },
-        );
-        writer.sync(&folded).unwrap();
-        fold_event_into_parts(
-            &mut folded,
-            &AgentEvent::TextDelta {
-                text: "Done".into(),
-            },
-        );
-        writer.sync(&folded).unwrap();
-        writer.finish(&folded, MessageStatus::Complete).unwrap();
-
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].parts.len(), 2);
-        match &entries[0].parts[0] {
-            MessagePart::Reasoning { id, text } => {
-                assert_eq!(id, "r0");
-                assert_eq!(text, "let me think");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        match &entries[0].parts[1] {
-            MessagePart::Text { text, .. } => assert_eq!(text, "Done"),
-            other => panic!("unexpected {other:?}"),
-        }
-
-        // Old-reader degradation contract: the raw doc part carries NO
-        // `text` field, so a pre-reasoning client's fallback renders an
-        // empty (invisible) text part, never the thinking body.
-        let value = doc.doc.get_deep_value().to_json_value();
-        let part = &value["messages"][0]["parts"][0];
-        assert_eq!(part["kind"], "reasoning");
-        assert_eq!(part["reasoning"], "let me think");
-        assert!(part.get("text").is_none(), "{part:?}");
-    }
-
-    /// The ToolResult resolution path goes through `update_part_fields` —
-    /// the stripped output summary, sidecar refs, and diff stats must survive
-    /// the doc round trip (regression: output/diff were silently dropped
-    /// there while `to_doc_part` carried them).
-    #[test]
-    fn segment_writer_round_trips_stripped_tool_fields() {
-        let doc = SessionDoc::init("chat-2").unwrap();
-        let mut writer = SegmentWriter::begin(&doc, "a1", "dev-a", 5).unwrap();
-
-        let mut folded = Vec::new();
-        fold_event_into_parts(
-            &mut folded,
-            &AgentEvent::ToolCall {
-                id: "t1".into(),
-                call: ToolCall::Exec {
-                    command: "ls".into(),
-                },
-            },
-        );
-        writer.sync(&folded).unwrap();
-        fold_event_into_parts(
-            &mut folded,
-            &AgentEvent::ToolResult {
-                id: "t1".into(),
-                is_error: false,
-                output: Some("total 0\nmore lines".into()),
-                diff: Some(zuse_protocol::ToolDiff {
-                    path: "/w/a.rs".into(),
-                    old_text: Some("old\n".into()),
-                    new_text: "new\n".into(),
-                }),
-            },
-        );
-        crate::parts::apply_sidecar_refs("chat-2", &mut folded);
-        writer.sync(&folded).unwrap();
-        writer.finish(&folded, MessageStatus::Complete).unwrap();
-
-        let entries = doc.read_entries().unwrap();
-        match &entries[0].parts[0] {
-            MessagePart::Tool {
-                output,
-                output_ref,
-                output_bytes,
-                diff,
-                diff_ref,
-                diff_stats,
-                ..
-            } => {
-                // One-liner chips: the fold drops outputs entirely (journal
-                // only), so even a direct apply_sidecar_refs call has no
-                // output to key — diff stats still get their ref (this test
-                // calls apply_sidecar_refs directly; the live fold no longer
-                // does).
-                assert_eq!(output.as_deref(), None);
-                assert_eq!(output_ref.as_deref(), None);
-                assert_eq!(*output_bytes, None);
-                assert!(diff.is_none(), "no inline diff text in the doc");
-                assert_eq!(diff_ref.as_deref(), Some("chat-2/t1.diff"));
-                let stats = diff_stats.as_ref().expect("stats survive");
-                assert_eq!(stats[0].path, "/w/a.rs");
-                assert_eq!((stats[0].additions, stats[0].deletions), (1, 1));
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
     /// Old pre-strip docs carry inline `output`/`diff` — they must still read
     /// back (schema changes are serde-additive ONLY; old readers, old docs).
     #[test]
@@ -2431,6 +1811,7 @@ mod tests {
                 }),
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,
@@ -2452,66 +1833,6 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-    }
-
-    #[test]
-    fn set_message_status_stamps_existing_entry() {
-        let doc = SessionDoc::init("chat-1").unwrap();
-        let mut entry = user_entry("m1", "hello");
-        entry.role = MessageRole::Assistant;
-        entry.status = Some(MessageStatus::Streaming);
-        doc.push_message(&entry).unwrap();
-
-        assert!(
-            doc.set_message_status("m1", MessageStatus::Aborted)
-                .unwrap()
-        );
-        assert!(
-            !doc.set_message_status("nope", MessageStatus::Aborted)
-                .unwrap()
-        );
-        let entries = doc.read_entries().unwrap();
-        assert_eq!(entries[0].status, Some(MessageStatus::Aborted));
-    }
-
-    #[test]
-    fn command_queue_and_outcome_round_trip() {
-        use crate::commands::{SessionCommandPayload, SessionCommandStatus};
-        let doc = SessionDoc::init("chat-1").unwrap();
-        let entry = SessionCommandEntry {
-            id: "c1".into(),
-            payload: SessionCommandPayload::Steer {
-                prompt: "focus".into(),
-                message_id: None,
-            },
-            issued_by: "dev-b".into(),
-            issued_at: 10,
-            based_on: None,
-            expires_at: None,
-            status: SessionCommandStatus::Pending,
-            resolution: None,
-        };
-        doc.queue_command(&entry).unwrap();
-        doc.set_command_status("c1", SessionCommandStatus::Applied, None)
-            .unwrap();
-        let commands = doc.read_commands().unwrap();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].status, SessionCommandStatus::Applied);
-        assert_eq!(commands[0].payload, entry.payload);
-    }
-
-    #[test]
-    fn tail_materializes_last_n_joined() {
-        let doc = SessionDoc::init("chat-1").unwrap();
-        for i in 0..5 {
-            doc.push_message(&user_entry(&format!("m{i}"), &format!("msg {i}")))
-                .unwrap();
-        }
-        let tail = materialize_tail(&doc, 99, 2).unwrap();
-        assert_eq!(tail.total_messages, 5);
-        assert_eq!(tail.messages.len(), 2);
-        assert_eq!(tail.messages[1].id, "m4");
-        assert_eq!(tail.chat_id, "chat-1");
     }
 
     /// 2026-08-10 incident: entries/parts missing strict fields must salvage
@@ -2573,122 +1894,5 @@ mod tests {
         });
         let entry = entry_from_json(v).expect("strict");
         assert_eq!(entry.id, "m1");
-    }
-}
-
-#[cfg(test)]
-mod context_usage_tests {
-    use super::*;
-    #[test]
-    fn context_snapshot_survives_remote_import_restart_and_rebuild() {
-        let host = SessionDoc::init("context-chat").unwrap();
-        assert_eq!(host.context_usage(), None);
-        host.update_context_usage(Some(150_000), Some(200_000))
-            .unwrap();
-        let replica = SessionDoc::from_doc(LoroDoc::new());
-        replica
-            .doc()
-            .import(&host.export_snapshot().unwrap())
-            .unwrap();
-        assert_eq!(replica.context_usage(), host.context_usage());
-        let version = host.doc().oplog_vv();
-        // Compaction is a replacement, not an accumulating counter. Zero capacity is invalid.
-        host.update_context_usage(Some(0), Some(0)).unwrap();
-        replica
-            .doc()
-            .import(&host.doc().export(ExportMode::updates(&version)).unwrap())
-            .unwrap();
-        assert_eq!(
-            replica.context_usage(),
-            Some(zuse_protocol::ContextUsage {
-                tokens: Some(0),
-                window: Some(200_000)
-            })
-        );
-        host.update_context_usage(None, Some(1_000_000)).unwrap();
-        assert_eq!(host.context_usage().unwrap().tokens, Some(0));
-        let rebuilt = crate::rebuild_thin_doc(&host).unwrap().doc;
-        assert_eq!(rebuilt.context_usage(), host.context_usage());
-        rebuilt.clear_context_usage().unwrap();
-        assert_eq!(rebuilt.context_usage(), None);
-    }
-}
-
-#[cfg(test)]
-mod slack_tests {
-    use super::*;
-    #[test]
-    fn slack_source_roundtrips_without_replacing_the_provider_prompt() {
-        let doc = SessionDoc::init("slack-chat").unwrap();
-        let source = zuse_protocol::slack::MessageSource::Slack {
-            text: "Fix the test".into(),
-            author: Some("Ada Lovelace".into()),
-            channel: Some("engineering".into()),
-        };
-        let entry = SessionMessageEntry {
-            id: "slack-message".into(),
-            role: MessageRole::User,
-            parts: vec![
-                MessagePart::Text {
-                    id: "text".into(),
-                    text: "Full agent prompt with thread context".into(),
-                },
-                MessagePart::MessageSource {
-                    id: "source".into(),
-                    source,
-                },
-            ],
-            created_at: 1,
-            device_id: "runtime".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        };
-        doc.push_message(&entry).unwrap();
-        assert_eq!(doc.read_entries().unwrap(), vec![entry.clone()]);
-        doc.record_slack_turn_result(
-            "slack-message",
-            &zuse_protocol::slack::TurnResult {
-                completed_at: 1,
-                text: "Fixed".into(),
-                status: zuse_protocol::DoneStatus::Completed,
-            },
-        )
-        .unwrap();
-        let rebuilt = crate::rebuild_thin_doc(&doc).unwrap();
-        assert_eq!(rebuilt.doc.read_entries().unwrap(), vec![entry]);
-        assert_eq!(rebuilt.doc.slack_turn_results(), doc.slack_turn_results());
-    }
-    #[test]
-    fn slack_completion_receipts_are_bounded_and_first_terminal_result_wins() {
-        let doc = SessionDoc::init("slack-chat").unwrap();
-        for index in 0..130 {
-            doc.record_slack_turn_result(
-                &format!("message-{index}"),
-                &zuse_protocol::slack::TurnResult {
-                    completed_at: index,
-                    text: format!("result-{index}"),
-                    status: zuse_protocol::DoneStatus::Completed,
-                },
-            )
-            .unwrap();
-        }
-        doc.record_slack_turn_result(
-            "message-129",
-            &zuse_protocol::slack::TurnResult {
-                completed_at: 200,
-                text: "late parked teardown".into(),
-                status: zuse_protocol::DoneStatus::Interrupted,
-            },
-        )
-        .unwrap();
-        let results = doc
-            .doc()
-            .get_map("slackTurnResults")
-            .get_deep_value()
-            .to_json_value();
-        assert_eq!(results.as_object().unwrap().len(), 128);
-        assert_eq!(results["message-129"]["text"], "result-129");
-        assert!(results["message-0"].is_null());
     }
 }

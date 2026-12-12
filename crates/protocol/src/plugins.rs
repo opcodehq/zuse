@@ -43,6 +43,11 @@ pub enum PluginRequest {
         return_to: Option<PluginReturnTo>,
         #[serde(skip_serializing_if = "Option::is_none")]
         api_key: Option<String>,
+        /// A workspace plugin this connection serves: the member's own sign-in
+        /// for an "each member signs in" plugin, or a reconnect of a
+        /// shared-account plugin that needs connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_plugin_id: Option<String>,
     },
     AddServer {
         tenant_id: String,
@@ -101,6 +106,19 @@ pub enum PluginRequest {
         connection_id: String,
         enabled: bool,
     },
+    /// Moves the caller's personal connection `connection_id` (with its
+    /// sign-in) into the workspace `tenant_id` under the unique `label`.
+    Share {
+        tenant_id: String,
+        connection_id: String,
+        label: String,
+        sign_in: PluginSignIn,
+    },
+    /// Moves a workspace plugin back to its sharer's personal plugins.
+    Unshare {
+        tenant_id: String,
+        connection_id: String,
+    },
 }
 
 impl PluginRequest {
@@ -116,7 +134,9 @@ impl PluginRequest {
             | Self::Complete { tenant_id, .. }
             | Self::Disconnect { tenant_id, .. }
             | Self::Rename { tenant_id, .. }
-            | Self::SetEnabled { tenant_id, .. } => Some(tenant_id),
+            | Self::SetEnabled { tenant_id, .. }
+            | Self::Share { tenant_id, .. }
+            | Self::Unshare { tenant_id, .. } => Some(tenant_id),
         }
     }
 }
@@ -184,6 +204,43 @@ pub enum PluginConnectionState {
     Error,
 }
 
+/// How members use a workspace plugin that signs in to an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginSignIn {
+    /// The sharer's sign-in serves every member.
+    Shared,
+    /// Each member connects their own account.
+    Member,
+}
+impl PluginSignIn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Member => "member",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "shared" => Some(Self::Shared),
+            "member" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+
+/// The member who shared a workspace plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSharer {
+    pub membership_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// `owner` is `user` (Personal) or `organization` (Workspace). Rows of a
+/// workspace snapshot also include the caller's personal plugins, which name
+/// their own `tenant_id`; management requests for a row use that tenant.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginConnection {
@@ -195,9 +252,152 @@ pub struct PluginConnection {
     pub created_at: f64,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<PluginSharer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<PluginSignIn>,
+    /// The caller's own sign-in for an "each member signs in" plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_share: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_unshare: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_remove: bool,
+    /// A personal plugin with the same name takes precedence in chats.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shadowed: bool,
+}
+impl PluginConnection {
+    pub fn new(
+        id: String,
+        plugin_id: String,
+        label: String,
+        owner: &str,
+        state: PluginConnectionState,
+        created_at: f64,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            id,
+            plugin_id,
+            label,
+            owner: owner.into(),
+            state,
+            created_at,
+            enabled,
+            tenant_id: None,
+            shared_by: None,
+            sign_in: None,
+            member_connection_id: None,
+            can_share: false,
+            can_unshare: false,
+            can_remove: false,
+            shadowed: false,
+        }
+    }
 }
 fn enabled() -> bool {
     true
+}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Comparison key for plugin names: personal plugins win over workspace
+/// plugins with the same key, and workspace names are unique by it.
+pub fn plugin_name_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Why a name cannot identify a plugin in a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginNameError {
+    Required,
+    TooLong,
+    Generic,
+    Taken,
+}
+impl PluginNameError {
+    /// Stable API error code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Required => "plugin_name_required",
+            Self::TooLong => "plugin_name_too_long",
+            Self::Generic => "plugin_name_generic",
+            Self::Taken => "plugin_name_taken",
+        }
+    }
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Required, Self::TooLong, Self::Generic, Self::Taken]
+            .into_iter()
+            .find(|error| error.code() == code)
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Required => "Enter a name for this plugin.",
+            Self::TooLong => "Use a name of at most 80 characters.",
+            Self::Generic => "Use a name that tells teammates what this plugin connects to.",
+            Self::Taken => {
+                "This workspace already has a plugin with this name. Choose another name."
+            }
+        }
+    }
+}
+
+const GENERIC_NAMES: [&str; 20] = [
+    "plugin",
+    "plugins",
+    "mcp",
+    "mcp server",
+    "server",
+    "tool",
+    "tools",
+    "connection",
+    "account",
+    "integration",
+    "default",
+    "test",
+    "untitled",
+    "new",
+    "new plugin",
+    "my plugin",
+    "custom",
+    "api",
+    "personal",
+    "workspace",
+];
+
+/// Validates the name of a plugin shared with a workspace: non-empty, not a
+/// generic word, and unique (case- and spacing-insensitive) among `existing`.
+pub fn validate_workspace_plugin_name<'a>(
+    name: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Result<String, PluginNameError> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(PluginNameError::Required);
+    }
+    if name.chars().count() > 80 {
+        return Err(PluginNameError::TooLong);
+    }
+    let key = plugin_name_key(&name);
+    if GENERIC_NAMES.contains(&key.as_str()) || !key.chars().any(char::is_alphanumeric) {
+        return Err(PluginNameError::Generic);
+    }
+    if existing
+        .into_iter()
+        .any(|other| plugin_name_key(other) == key)
+    {
+        return Err(PluginNameError::Taken);
+    }
+    Ok(name)
 }
 
 /// A plugin connected on the previous plugin service, to connect once more.
@@ -250,6 +450,77 @@ pub enum PluginResponse {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn workspace_plugin_names_must_be_clear_and_unique() {
+        let existing = ["Linear", "Team  Notion"];
+        assert_eq!(
+            validate_workspace_plugin_name("  Acme   Linear ", existing),
+            Ok("Acme Linear".into())
+        );
+        assert_eq!(
+            validate_workspace_plugin_name("   ", existing),
+            Err(PluginNameError::Required)
+        );
+        assert_eq!(
+            validate_workspace_plugin_name("MCP Server", existing),
+            Err(PluginNameError::Generic)
+        );
+        assert_eq!(
+            validate_workspace_plugin_name("---", existing),
+            Err(PluginNameError::Generic)
+        );
+        assert_eq!(
+            validate_workspace_plugin_name("linear", existing),
+            Err(PluginNameError::Taken)
+        );
+        assert_eq!(
+            validate_workspace_plugin_name("team notion", existing),
+            Err(PluginNameError::Taken)
+        );
+        assert_eq!(
+            validate_workspace_plugin_name(&"x".repeat(81), existing),
+            Err(PluginNameError::TooLong)
+        );
+        for error in [
+            PluginNameError::Required,
+            PluginNameError::TooLong,
+            PluginNameError::Generic,
+            PluginNameError::Taken,
+        ] {
+            assert_eq!(PluginNameError::from_code(error.code()), Some(error));
+        }
+    }
+    #[test]
+    fn sharing_requests_and_owner_fields_keep_a_compatible_wire_shape() {
+        let share: PluginRequest = serde_json::from_value(json!({
+            "action":"share","tenantId":"organization:team","connectionId":"c1",
+            "label":"Team Linear","signIn":"member"
+        }))
+        .unwrap();
+        assert_eq!(share.tenant_id(), Some("organization:team"));
+        let connect: PluginRequest = serde_json::from_value(json!({
+            "action":"connect","tenantId":"organization:team","pluginId":"linear",
+            "label":"","requestId":"r"
+        }))
+        .unwrap();
+        let PluginRequest::Connect {
+            workspace_plugin_id,
+            ..
+        } = connect
+        else {
+            panic!("expected connect");
+        };
+        assert!(workspace_plugin_id.is_none());
+        // Older rows decode and plain rows stay compact.
+        let row: PluginConnection = serde_json::from_value(json!({
+            "id":"c1","pluginId":"linear","label":"Linear","owner":"user",
+            "state":"connected","createdAt":1.0
+        }))
+        .unwrap();
+        assert!(row.enabled && !row.can_share && row.shared_by.is_none());
+        let wire = serde_json::to_value(&row).unwrap();
+        assert!(wire.get("canShare").is_none() && wire.get("sharedBy").is_none());
+    }
     #[test]
     fn remote_server_requests_keep_their_wire_shape_and_local_requests_stay_distinct() {
         let remote = PluginRequest::AddServer {

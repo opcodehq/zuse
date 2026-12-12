@@ -20,7 +20,7 @@ import { copyText, now } from "./util";
 export type Entry =
   | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; keepOpen?: boolean; onSelect: () => void }
   | { kind: "sub"; label: string; icon?: string; entries: () => Entry[] }
-  | { kind: "custom"; label: string; icon?: string; meta?: string; content: () => JSX.Element }
+  | { kind: "custom"; label: string; icon?: string; meta?: string; visible?: boolean; content: () => JSX.Element }
   | { kind: "separator" }
   | { kind: "heading"; label: string };
 
@@ -82,7 +82,7 @@ export function MenuEntries(props: { entries: Entry[] }) {
               </DropdownMenu.Sub>
             )}
           </Match>
-          <Match when={entry.kind === "custom" && entry}>
+          <Match when={entry.kind === "custom" && entry.visible !== false && entry}>
             {(custom) => (
               <DropdownMenu.Sub overlap gutter={4}>
                 <DropdownMenu.SubTrigger class="menu-item">

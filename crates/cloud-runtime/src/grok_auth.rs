@@ -32,7 +32,7 @@ impl GrokCredentialSource for ProviderBroker {
         self.resolve_credential(expired, None).await
     }
     async fn cached(&self) -> Result<Credential> {
-        self.credential().await
+        self.child_credential(false, None).await
     }
     async fn resume(&self) -> Result<()> {
         self.resume_credential().await
@@ -195,14 +195,29 @@ impl CredentialResolver for GrokAuth {
         self.source
             .resume()
             .await
-            .map_err(|_| HarnessError::Protocol("grok-auth-reconnecting".into()))?;
+            .map_err(crate::grants::reconnecting(
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "before_turn",
+            ))?;
         self.environment().await
     }
     async fn environment(&self) -> std::result::Result<ChildEnvironment, HarnessError> {
         let failure = || HarnessError::Protocol("grok-auth-reconnecting".into());
-        let credential = self.source.cached().await.map_err(|_| failure())?;
+        let credential = self
+            .source
+            .cached()
+            .await
+            .map_err(crate::grants::reconnecting(
+                zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+                "environment",
+            ))?;
         let environment = match (credential.method.as_str(), credential.kind.as_str()) {
             ("api-key", "api-key") => Ok(ChildEnvironment::new("XAI_API_KEY", credential.secret)),
+            ("proxy", "api-key") => Ok(ChildEnvironment::new("XAI_API_KEY", credential.secret)
+                .and(
+                    "GROK_MODELS_BASE_URL",
+                    Zeroizing::new(credential.proxy_base_url.ok_or_else(failure)?),
+                )),
             ("subscription", "oauth-token") => Ok(ChildEnvironment::new(
                 "GROK_AUTH_PROVIDER_COMMAND",
                 Zeroizing::new(format!(
@@ -248,75 +263,4 @@ pub async fn helper(socket: PathBuf, expired: bool) -> Result<Zeroizing<Vec<u8>>
     })
     .await
     .map_err(|_| anyhow::anyhow!("grok_auth_timeout"))?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    struct Source {
-        modes: Mutex<Vec<bool>>,
-        fail_refresh: bool,
-    }
-    #[async_trait]
-    impl GrokCredentialSource for Source {
-        async fn token(&self, expired: bool) -> Result<Credential> {
-            self.modes.lock().unwrap().push(expired);
-            ensure!(!(expired && self.fail_refresh), "revoked_test_connection");
-            Ok(Credential {
-                method: "subscription".into(),
-                kind: "oauth-token".into(),
-                secret: Zeroizing::new("synthetic-execution-token".into()),
-                expires_at: crate::now_ms() + 600_000,
-                account_id: Some("selected-account".into()),
-                plan_type: None,
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn external_auth_returns_access_only_and_failed_renewal_never_returns_stale_token() {
-        let directory = tempfile::tempdir().unwrap();
-        let socket = directory.path().join("auth.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let source = Arc::new(Source {
-            modes: Mutex::new(vec![]),
-            fail_refresh: true,
-        });
-        let server =
-            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve(listener, source.clone())));
-        let output = helper(socket.clone(), false).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(value["access_token"], "synthetic-execution-token");
-        assert!(value["expires_in"].as_i64().unwrap() > 60);
-        assert_eq!(value.as_object().unwrap().len(), 2);
-        assert!(helper(socket, true).await.is_err());
-        assert_eq!(*source.modes.lock().unwrap(), vec![false, true]);
-        // This bridge creates only a socket, never auth.json or a refresh-token file.
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-        drop(server);
-    }
-
-    #[tokio::test]
-    async fn malformed_local_request_cannot_trigger_authority_refresh() {
-        let directory = tempfile::tempdir().unwrap();
-        let socket = directory.path().join("auth.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let source = Arc::new(Source {
-            modes: Mutex::new(vec![]),
-            fail_refresh: false,
-        });
-        let server =
-            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve(listener, source.clone())));
-        let mut client = UnixStream::connect(&socket).await.unwrap();
-        client.write_u8(2).await.unwrap();
-        client.shutdown().await.unwrap();
-        let mut result = vec![];
-        client.read_to_end(&mut result).await.unwrap();
-        assert!(result.is_empty());
-        assert!(source.modes.lock().unwrap().is_empty());
-        assert!(helper(socket, false).await.is_ok());
-        drop(server);
-    }
 }

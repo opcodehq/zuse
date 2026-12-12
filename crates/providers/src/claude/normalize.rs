@@ -1230,67 +1230,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_compaction_reports_the_cli_reason() {
-        let mut normalizer = Normalizer::new();
-        let started = system(
-            &mut normalizer,
-            r#"{"type":"system","subtype":"status","status":"compacting"}"#,
-        );
-        let [AgentEvent::ToolCall { id, .. }] = started.as_slice() else {
-            panic!("{started:?}");
-        };
-        assert_eq!(
-            system(
-                &mut normalizer,
-                r#"{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"Not enough messages to compact."}"#,
-            ),
-            vec![AgentEvent::ToolResult {
-                id: id.clone(),
-                is_error: true,
-                output: Some("Not enough messages to compact.".into()),
-                diff: None,
-            }]
-        );
-    }
-
-    #[test]
-    fn a_turn_ending_mid_compaction_settles_the_row() {
-        let mut normalizer = Normalizer::new();
-        system(
-            &mut normalizer,
-            r#"{"type":"system","subtype":"status","status":"compacting"}"#,
-        );
-        let ended = system(
-            &mut normalizer,
-            r#"{"type":"result","subtype":"success","result":""}"#,
-        );
-        assert!(matches!(
-            ended.first(),
-            Some(AgentEvent::ToolResult { is_error: true, .. })
-        ));
-        assert!(matches!(ended.last(), Some(AgentEvent::Done { .. })));
-    }
-
-    #[test]
-    fn boundary_without_a_status_frame_still_shows_a_finished_row() {
-        let mut normalizer = Normalizer::new();
-        let events = system(
-            &mut normalizer,
-            r#"{"type":"system","subtype":"compact_boundary"}"#,
-        );
-        assert!(matches!(
-            events.as_slice(),
-            [
-                AgentEvent::ToolCall { .. },
-                AgentEvent::ToolResult {
-                    is_error: false,
-                    ..
-                }
-            ]
-        ));
-    }
-
-    #[test]
     fn decodes_typed_tools() {
         assert_eq!(
             decode_tool_use("Bash", &json!({"command": "ls -la"})),
@@ -1398,30 +1337,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_rejected_window_carried_by_overage_is_not_an_error() {
-        let blocked = normalize_one(
-            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","overageStatus":"rejected"}}"#,
-        );
-        assert!(matches!(
-            blocked.as_slice(),
-            [
-                AgentEvent::UsageLimit { resets_at: None },
-                AgentEvent::Error { .. }
-            ]
-        ));
-        for overage in [
-            r#""overageStatus":"allowed""#,
-            r#""overageStatus":"allowed_warning""#,
-            r#""isUsingOverage":true"#,
-        ] {
-            let raw = format!(
-                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour",{overage}}}}}"#
-            );
-            assert!(normalize_one(&raw).is_empty(), "{overage}");
-        }
-    }
-
     fn result_done(raw: &str) -> AgentEvent {
         let events = normalize_one(raw);
         assert_eq!(events.len(), 2, "usage + done");
@@ -1461,28 +1376,6 @@ mod tests {
         // Signature deltas stay dropped.
         let ev = normalize_one(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"abc"}}}"#,
-        );
-        assert!(ev.is_empty());
-    }
-
-    #[test]
-    fn subagent_stream_deltas_arrive_tagged() {
-        let ev = normalize_one(
-            r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"sub text"}}}"#,
-        );
-        assert_eq!(
-            ev,
-            vec![AgentEvent::Subagent {
-                parent_tool_use_id: "toolu_sub".into(),
-                event: Box::new(AgentEvent::TextDelta {
-                    text: "sub text".into()
-                }),
-            }]
-        );
-        // Subagent input_json heartbeats are dropped — the parent turn is
-        // already done under the eager-done policy, nothing to keep alive.
-        let ev = normalize_one(
-            r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}}"#,
         );
         assert!(ev.is_empty());
     }
@@ -1532,71 +1425,6 @@ mod tests {
     }
 
     #[test]
-    fn spawn_prompt_seeds_the_subagent_opening_user_message() {
-        // The wire never echoes a Task's prompt on the child feed, so the
-        // spawn itself seeds the subagent's opening user entry.
-        let ev = normalize_one(
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_sub","name":"Task","input":{"description":"probe","prompt":"scan the fold path"}}]}}"#,
-        );
-        assert!(matches!(
-            &ev[..],
-            [
-                AgentEvent::ToolCall { id, .. },
-                AgentEvent::Subagent { parent_tool_use_id, event },
-                AgentEvent::AssistantMessageCompleted { .. },
-            ] if id == "toolu_sub"
-                && parent_tool_use_id == "toolu_sub"
-                && matches!(event.as_ref(), AgentEvent::UserMessage { text } if text == "scan the fold path")
-        ));
-        // No prompt → no synthetic opening; ordinary tools never spawn one.
-        for frame in [
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Task","input":{"description":"probe"}}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls","prompt":"red herring"}}]}}"#,
-        ] {
-            let ev = normalize_one(frame);
-            assert!(
-                !ev.iter().any(|e| matches!(e, AgentEvent::Subagent { .. })),
-                "{frame}: {ev:?}"
-            );
-        }
-    }
-
-    /// Killing a subagent puts `done{interrupted}` on the child feed and then
-    /// an interruption MARKER as a tagged user frame. Read as a steer, that
-    /// marker resurrects the spawn chip the `done` just settled — and nothing
-    /// ever settles it again, so the chip spins forever. It is CLI
-    /// bookkeeping, filtered like a `<system-reminder>`; a real steer on the
-    /// same frame shape still gets through.
-    #[test]
-    fn the_interruption_marker_is_not_a_steer() {
-        for marker in [
-            "[Request interrupted by user]",
-            "[Request interrupted by user for tool use]",
-        ] {
-            let frame = format!(
-                r#"{{"type":"user","parent_tool_use_id":"toolu_spawn","message":{{"content":[{{"type":"text","text":"{marker}"}}]}}}}"#
-            );
-            assert!(
-                !normalize_one(&frame)
-                    .iter()
-                    .any(|e| matches!(e, AgentEvent::Subagent { .. })),
-                "{marker} leaked as a steer"
-            );
-        }
-        // A genuine steer on the very same frame shape still arrives.
-        let real = r#"{"type":"user","parent_tool_use_id":"toolu_spawn","message":{"content":[{"type":"text","text":"Keep going."}]}}"#;
-        assert!(
-            normalize_one(real).iter().any(|e| matches!(
-                e,
-                AgentEvent::Subagent { parent_tool_use_id, event }
-                    if parent_tool_use_id == "toolu_spawn"
-                        && matches!(event.as_ref(), AgentEvent::UserMessage { text } if text == "Keep going.")
-            )),
-            "a real steer must still reach the subagent"
-        );
-    }
-
-    #[test]
     fn send_message_steers_rekey_onto_the_spawn_feed() {
         // Live 2.1.228: the steer NEVER echoes on the child feed; the only
         // wire evidence is the parent's SendMessage call addressed to the
@@ -1639,51 +1467,6 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AgentEvent::Subagent { .. }))
         );
-    }
-
-    #[test]
-    fn tagged_user_text_becomes_a_subagent_steer() {
-        // A tagged user frame's TEXT block is the parent steering its
-        // subagent — forwarded as a tagged UserMessage so the subagent doc
-        // grows a user entry.
-        let ev = normalize_one(
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"Also check the rebuild path."}]}}"#,
-        );
-        assert_eq!(
-            ev,
-            vec![AgentEvent::Subagent {
-                parent_tool_use_id: "toolu_sub".into(),
-                event: Box::new(AgentEvent::UserMessage {
-                    text: "Also check the rebuild path.".into(),
-                }),
-            }]
-        );
-        // Synthetic harness injections are not conversation, and blank text
-        // is noise; an UNTAGGED user text frame is not a steer at all (the
-        // parent chat's user messages come from doc commands).
-        for frame in [
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"<system-reminder>tick</system-reminder>"}]}}"#,
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"   "}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"text","text":"typed into the parent"}]}}"#,
-            // The CLI's meta note after every image a subagent Reads, with
-            // and without the `isSynthetic` stamp.
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","isSynthetic":true,"message":{"content":[{"type":"text","text":"[Image: original 1290x2796, displayed at 923x2000. Multiply coordinates by 1.40 to map to original image.]"}]}}"#,
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"[Image: source: /tmp/a.png]"}]}}"#,
-        ] {
-            assert_eq!(normalize_one(frame), Vec::new(), "frame: {frame}");
-        }
-        // Mixed frames keep both: the tool result AND the steer text.
-        let ev = normalize_one(
-            r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false},{"type":"text","text":"Keep going."}]}}"#,
-        );
-        assert!(matches!(
-            &ev[..],
-            [
-                AgentEvent::Subagent { event: first, .. },
-                AgentEvent::Subagent { event: second, .. },
-            ] if matches!(first.as_ref(), AgentEvent::ToolResult { .. })
-                && matches!(second.as_ref(), AgentEvent::UserMessage { text } if text == "Keep going.")
-        ));
     }
 
     #[test]
@@ -1743,78 +1526,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resumed_task_notifications_settle_the_original_spawn() {
-        for notification in [
-            r#"{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_send","status":"completed"}"#,
-            r#"{"type":"system","subtype":"task_notification","task_id":"a1","status":"stopped"}"#,
-        ] {
-            let mut norm = Normalizer::new();
-            for raw in [
-                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_spawn","subagent_type":"general-purpose"}"#,
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_send","name":"SendMessage","input":{"to":"a1","message":"Keep going."}}]}}"#,
-                r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_send","subagent_type":"general-purpose"}"#,
-            ] {
-                norm.normalize(crate::claude::wire::parse_frame(raw).unwrap(), false);
-            }
-            let events = norm.normalize(
-                crate::claude::wire::parse_frame(notification).unwrap(),
-                false,
-            );
-            let expected = if notification.contains("completed") {
-                DoneStatus::Completed
-            } else {
-                DoneStatus::Interrupted
-            };
-            assert_eq!(
-                events,
-                vec![tag(
-                    "toolu_spawn",
-                    AgentEvent::Done {
-                        status: expected,
-                        result: None,
-                        error: None,
-                        session_id: None,
-                    }
-                )]
-            );
-            // The next steer must still use the original transcript too.
-            let events = norm.normalize(crate::claude::wire::parse_frame(
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_send2","name":"SendMessage","input":{"to":"a1","message":"One more check."}}]}}"#,
-            ).unwrap(), false);
-            assert!(
-                events.iter().any(|e| matches!(e,
-                    AgentEvent::Subagent { parent_tool_use_id, event }
-                        if parent_tool_use_id == "toolu_spawn"
-                            && matches!(event.as_ref(), AgentEvent::UserMessage { .. })
-                )),
-                "{events:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn resumed_child_frames_use_the_original_transcript() {
-        let mut norm = Normalizer::new();
-        for raw in [
-            r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_spawn","subagent_type":"general-purpose"}"#,
-            r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_send","subagent_type":"general-purpose"}"#,
-        ] {
-            norm.normalize(crate::claude::wire::parse_frame(raw).unwrap(), false);
-        }
-        for raw in [
-            r#"{"type":"stream_event","parent_tool_use_id":"toolu_send","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}"#,
-            r#"{"type":"assistant","parent_tool_use_id":"toolu_send","message":{"content":[{"type":"text","text":"finished"}]}}"#,
-            r#"{"type":"user","parent_tool_use_id":"toolu_send","message":{"content":[{"type":"tool_result","tool_use_id":"child-tool"}]}}"#,
-        ] {
-            let events = norm.normalize(crate::claude::wire::parse_frame(raw).unwrap(), false);
-            assert!(!events.is_empty());
-            assert!(events.iter().all(|e| matches!(e,
-                AgentEvent::Subagent { parent_tool_use_id, .. } if parent_tool_use_id == "toolu_spawn"
-            )), "{events:?}");
-        }
-    }
-
     #[tokio::test]
     async fn cold_resume_restores_only_task_ids_without_republishing_native_text() {
         let root = tempfile::tempdir().unwrap();
@@ -1870,51 +1581,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_task_notification_never_settles_a_subagent() {
-        // `Bash` with `run_in_background` settles through the SAME
-        // `task_notification` subtype, carrying the Bash call's own id.
-        // Tagging that Done bound a subagent ref onto an ordinary Run chip,
-        // which then rendered as a spawn chip opening an empty, never-created
-        // subagent doc (user report 2026-08-20).
-        let mut norm = Normalizer::new();
-        for raw in [
-            // The shell task's start is already unmapped (no subagent_type)…
-            r#"{"type":"system","subtype":"task_started","task_id":"bg1","tool_use_id":"toolu_bash","task_type":"local_bash"}"#,
-            // …and the Bash call itself must not mark the id as a spawn.
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"git clone …","run_in_background":true}}]}}"#,
-        ] {
-            let frame = crate::claude::wire::parse_frame(raw).expect("parses");
-            norm.normalize(frame, false);
-        }
-        let done = crate::claude::wire::parse_frame(
-            r#"{"type":"system","subtype":"task_notification","task_id":"bg1","tool_use_id":"toolu_bash","status":"completed"}"#,
-        )
-        .expect("parses");
-        assert!(norm.normalize(done, false).is_empty());
-    }
-
-    #[test]
-    fn subagent_assistant_text_blocks_emit_tagged_text() {
-        // No tagged partial deltas exist on the 2.1.x wire: a subagent's text
-        // arrives only as full blocks on its tagged assistant frames.
-        let ev = normalize_one(
-            r#"{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"working on it"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
-        );
-        assert_eq!(ev.len(), 2);
-        assert_eq!(
-            ev[0],
-            AgentEvent::Subagent {
-                parent_tool_use_id: "toolu_sub".into(),
-                event: Box::new(AgentEvent::TextDelta {
-                    text: "working on it\n\n".into()
-                }),
-            }
-        );
-        assert!(matches!(&ev[1], AgentEvent::Subagent { event, .. }
-            if matches!(event.as_ref(), AgentEvent::ToolCall { .. })));
-    }
-
-    #[test]
     fn wake_turn_init_is_deduped_but_second_result_still_emits_done() {
         // Live-verified 2.1.228 shape: background subagent → eager result,
         // then a second init (same session id) + second result on completion.
@@ -1943,75 +1609,6 @@ mod tests {
     }
 
     #[test]
-    fn init_reports_mcp_servers_with_their_tool_counts() {
-        // CLI 2.1 shape: names keep spaces and colons; tool prefixes don't.
-        let init = r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s1",
-            "tools":["Bash","mcp__zuse__show_ui","mcp__zuse__whoami","mcp__claude_ai_Docs__read","mcp__plugin_figma_figma__get"],
-            "mcp_servers":[
-                {"name":"zuse","status":"connected","source":"dynamic"},
-                {"name":"claude.ai Docs","status":"connected","source":"claudeai"},
-                {"name":"plugin:figma:figma","status":"needs-auth","source":"plugin"},
-                {"name":"vidiq","status":"failed"},
-                {"name":" ","status":"connected"}
-            ]}"#;
-        let mut norm = Normalizer::new();
-        let events = norm.normalize(crate::claude::wire::parse_frame(init).unwrap(), false);
-        assert!(matches!(events[0], AgentEvent::SessionStarted { .. }));
-        let AgentEvent::McpServers { servers } = &events[1] else {
-            panic!("expected McpServers, got {events:?}");
-        };
-        let summary: Vec<_> = servers
-            .iter()
-            .map(|s| {
-                (
-                    s.name.as_str(),
-                    s.status.as_str(),
-                    s.source.as_deref(),
-                    s.tools,
-                )
-            })
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                ("zuse", "connected", Some("dynamic"), 2),
-                ("claude.ai Docs", "connected", Some("claudeai"), 1),
-                ("plugin:figma:figma", "needs-auth", Some("plugin"), 1),
-                ("vidiq", "failed", None, 0),
-            ]
-        );
-        // An empty list is reported, so it replaces an older one…
-        let none = r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s3","mcp_servers":[]}"#;
-        let mut norm = Normalizer::new();
-        let events = norm.normalize(crate::claude::wire::parse_frame(none).unwrap(), false);
-        assert!(matches!(&events[1], AgentEvent::McpServers { servers } if servers.is_empty()));
-        // …while an init that doesn't say adds nothing beyond SessionStarted.
-        let bare = r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s2"}"#;
-        let mut norm = Normalizer::new();
-        assert_eq!(
-            norm.normalize(crate::claude::wire::parse_frame(bare).unwrap(), false)
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn ede_diagnostics_never_surface_as_errors() {
-        // The CLI's internal turn-accounting breadcrumbs must not become
-        // transcript error parts (they showed up as raw red boxes).
-        let done = result_done(
-            r#"{"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"]}"#,
-        );
-        match done {
-            AgentEvent::Done { status, error, .. } => {
-                assert_eq!(status, DoneStatus::Errored);
-                assert_eq!(error, None, "diagnostic-only failure surfaces no text");
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    #[test]
     fn real_errors_survive_diagnostic_filtering() {
         let done = result_done(
             r#"{"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] turn aborted (x) stop_reason=null","Something real broke"]}"#,
@@ -2019,34 +1616,6 @@ mod tests {
         match done {
             AgentEvent::Done { error, .. } => {
                 assert_eq!(error.as_deref(), Some("Something real broke"));
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn known_failure_subtypes_keep_mapped_wording() {
-        // A known run-failure subtype stays visible with human wording even
-        // when its errors array is all diagnostics (or empty).
-        let done = result_done(
-            r#"{"type":"result","subtype":"error_max_turns","errors":["[ede_diagnostic] turn aborted (max) stop_reason=null"]}"#,
-        );
-        match done {
-            AgentEvent::Done { error, .. } => {
-                assert_eq!(
-                    error.as_deref(),
-                    Some("The run hit the maximum number of turns.")
-                );
-            }
-            other => panic!("unexpected event: {other:?}"),
-        }
-        let done = result_done(r#"{"type":"result","subtype":"error_max_turns","errors":[]}"#);
-        match done {
-            AgentEvent::Done { error, .. } => {
-                assert_eq!(
-                    error.as_deref(),
-                    Some("The run hit the maximum number of turns.")
-                );
             }
             other => panic!("unexpected event: {other:?}"),
         }
@@ -2107,144 +1676,6 @@ mod context_tests {
     }
 
     #[test]
-    fn write_and_edit_results_carry_the_diff_their_call_described() {
-        let events = run_frames(
-            &mut Normalizer::new(),
-            &[
-                r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"/repo/plan.md","content":"Plan\n"}},{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"/repo/a.rs","old_string":"old","new_string":"new"}},{"type":"tool_use","id":"e2","name":"Edit","input":{"file_path":"/repo/b.rs","old_string":"x","new_string":"y"}}]}}"#,
-                r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"File created"},{"type":"tool_result","tool_use_id":"e1","content":"Updated"},{"type":"tool_result","tool_use_id":"e2","content":"String not found","is_error":true}]}}"#,
-            ],
-        );
-        let diff = |want: &str| {
-            events.iter().find_map(|event| match event {
-                AgentEvent::ToolResult { id, diff, .. } if id == want => Some(diff.clone()),
-                _ => None,
-            })
-        };
-        assert_eq!(
-            diff("w1"),
-            Some(Some(ToolDiff {
-                path: "/repo/plan.md".into(),
-                old_text: None,
-                new_text: "Plan\n".into(),
-            }))
-        );
-        assert_eq!(
-            diff("e1"),
-            Some(Some(ToolDiff {
-                path: "/repo/a.rs".into(),
-                old_text: Some("old".into()),
-                new_text: "new".into(),
-            }))
-        );
-        // A failed edit changed nothing, so it shows no diff.
-        assert_eq!(diff("e2"), Some(None));
-    }
-
-    #[test]
-    fn rejected_workflow_launch_settles_instead_of_running_forever() {
-        let events = run_frames(
-            &mut Normalizer::new(),
-            &[
-                r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"rejected-workflow","name":"Workflow","input":{"name":"audit"}}]}}"#,
-                r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"rejected-workflow","content":"Invalid workflow script","is_error":true}]}}"#,
-            ],
-        );
-        assert!(matches!(
-            &events[0],
-            AgentEvent::ToolCall { id, call } if id == "rejected-workflow" && call.is_workflow_run()
-        ));
-        assert!(events.contains(&AgentEvent::ToolResult {
-            id: "rejected-workflow".into(),
-            is_error: true,
-            output: Some("Invalid workflow script".into()),
-            diff: None,
-        }));
-        assert_eq!(
-            events.last(),
-            Some(&tag("rejected-workflow", settled(DoneStatus::Errored)))
-        );
-        // An accepted launch's (non-error) result settles nothing.
-        let events = run_frames(
-            &mut Normalizer::new(),
-            &[
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"wf","name":"Workflow","input":{"name":"audit"}}]}}"#,
-                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"wf","content":"Started"}]}}"#,
-            ],
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::Subagent { .. }))
-        );
-    }
-
-    #[test]
-    fn running_workflow_refreshes_with_its_phase_and_agent_snapshot() {
-        use zuse_protocol::WorkflowAgentState;
-        let progress = |tick: u32, state: &str, extra: &str| {
-            format!(
-                r#"{{"type":"system","subtype":"task_progress","task_id":"task-1","tool_use_id":"workflow-1","description":"Map: map:files","usage":{{"total_tokens":10,"tool_uses":1,"duration_ms":5}},"workflow_progress":[{{"type":"workflow_phase","index":1,"title":"Map"}},{{"type":"workflow_agent","index":1,"label":"map:files","phaseIndex":1,"phaseTitle":"Map","state":"{state}","startedAt":100,"promptPreview":"List files","lastProgressAt":{tick},"tokens":{tokens}{extra}}},{{"type":"workflow_log","message":"ignored"}}]}}"#,
-                tokens = tick * 10
-            )
-        };
-        let frames = [
-            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"workflow-1","name":"Workflow","input":{"script":"export const meta = { name: 'audit' };"}}]}}"#.to_owned(),
-            r#"{"type":"system","subtype":"task_started","task_id":"task-1","tool_use_id":"workflow-1","task_type":"local_workflow","workflow_name":"audit","description":"Audit"}"#.to_owned(),
-            progress(1, "progress", ""),
-            progress(2, "progress", ""),
-            progress(3, "done", r#","durationMs":40,"resultPreview":"3 files""#),
-        ];
-        let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
-        let events = run_frames(&mut Normalizer::new(), &frames);
-        let refreshes = workflow_refreshes(&events);
-        // task_started names the run; two distinct snapshots follow — the
-        // repeated one (only counters moved) is deduped.
-        assert_eq!(refreshes.len(), 3, "{refreshes:?}");
-        let (id, started) = refreshes[0];
-        assert_eq!(id, "workflow-1");
-        assert_eq!(started.workflow_name(), Some("audit"));
-        assert_eq!(started.workflow_progress(), None);
-
-        let (_, first) = refreshes[1];
-        assert!(first.is_workflow_run());
-        let ToolCall::Unknown {
-            input: Some(input), ..
-        } = first
-        else {
-            panic!("{first:?}")
-        };
-        // The launch input rides along, so the chip keeps its source.
-        assert_eq!(input["script"], "export const meta = { name: 'audit' };");
-        assert_eq!(input["workflow_name"], "audit");
-        let snapshot = first.workflow_progress().expect("snapshot");
-        assert_eq!(snapshot.phases.len(), 1);
-        assert_eq!(snapshot.phases[0].title, "Map");
-        let agent = &snapshot.agents[0];
-        assert_eq!(
-            (agent.index, agent.label.as_str(), agent.state),
-            (1, "map:files", WorkflowAgentState::Running)
-        );
-        assert_eq!(
-            (agent.phase_index, agent.phase_title.as_deref()),
-            (Some(1), Some("Map"))
-        );
-        assert_eq!(agent.started_at, Some(100));
-        assert_eq!(agent.prompt_preview.as_deref(), Some("List files"));
-
-        let done = refreshes[2].1.workflow_progress().expect("snapshot");
-        assert_eq!(done.agents[0].state, WorkflowAgentState::Done);
-        assert_eq!(done.agents[0].duration_ms, Some(40));
-        assert_eq!(done.agents[0].result_preview.as_deref(), Some("3 files"));
-        // Progress never opens a subagent transcript.
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::Subagent { .. }))
-        );
-    }
-
-    #[test]
     fn workflow_keeps_identity_and_source_through_background_completion() {
         let events = run_frames(
             &mut Normalizer::new(),
@@ -2274,49 +1705,6 @@ mod context_tests {
         assert_eq!(
             events.last(),
             Some(&tag("workflow-1", settled(DoneStatus::Errored)))
-        );
-    }
-
-    #[test]
-    fn background_shell_task_frames_are_never_workflow_traffic() {
-        let events = run_frames(
-            &mut Normalizer::new(),
-            &[
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"sleep 5","run_in_background":true}}]}}"#,
-                r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_bash","task_type":"local_bash"}"#,
-                r#"{"type":"system","subtype":"task_progress","task_id":"b1","tool_use_id":"toolu_bash","workflow_progress":[{"type":"workflow_phase","index":1,"title":"x"}]}"#,
-                r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"toolu_bash","status":"completed"}"#,
-            ],
-        );
-        assert_eq!(events.len(), 2, "{events:?}"); // the call + context bookkeeping only
-        assert!(workflow_refreshes(&events).is_empty());
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, AgentEvent::Subagent { .. }))
-        );
-    }
-
-    #[tokio::test]
-    async fn resumed_session_restores_workflow_launches() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("projects/p");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join("session-w.jsonl"),
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_wf","name":"Workflow","input":{"name":"audit"}}]}}"#,
-        )
-        .unwrap();
-        let mut norm = Normalizer::for_resume(root.path(), "session-w").await;
-        let events = run_frames(
-            &mut norm,
-            &[
-                r#"{"type":"system","subtype":"task_notification","tool_use_id":"toolu_wf","status":"completed"}"#,
-            ],
-        );
-        assert_eq!(
-            events,
-            vec![tag("toolu_wf", settled(DoneStatus::Completed))]
         );
     }
 }

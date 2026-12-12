@@ -23,9 +23,13 @@ pub async fn run(
     credentials: &watch::Sender<CloudRuntimeBootstrap>,
     updates: &watch::Receiver<CloudRuntimeBootstrap>,
     broker: Option<&zuse_cloud_runtime::grants::ProviderBrokers>,
+    workload: &zuse_cloud_runtime::workload_secrets::Broker,
     progress: Option<&Arc<zuse_cloud_runtime::task_progress::Publisher>>,
     runtime_updates: Option<&RuntimeUpdates>,
+    preview_startup: bool,
 ) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = preview_startup;
     loop {
         let boot = identity
             .bootstrap()
@@ -35,6 +39,16 @@ pub async fn run(
         let mailbox = mailbox(
             core, authority, identity, &boot, database, checkout, allow_test, updates, progress,
         )?;
+        #[cfg(target_os = "linux")]
+        let preview_startup_task = preview_startup.then(|| {
+            AbortOnDropHandle::new(tokio::spawn(zuse_cloud_runtime::preview_startup::run(
+                core.clone(),
+                authority.clone(),
+                updates.clone(),
+                checkout.to_path_buf(),
+                cycle.clone(),
+            )))
+        });
         let projection = publisher.map(|publisher| {
             let publisher = publisher.clone();
             let core = core.clone();
@@ -75,6 +89,11 @@ pub async fn run(
             }
         };
         cycle.cancel();
+        workload.clear_inference().await;
+        #[cfg(target_os = "linux")]
+        if let Some(task) = preview_startup_task {
+            let _ = task.await;
+        }
         if let Some(mut projection) = projection {
             let _ = (&mut projection).await;
         }
@@ -283,9 +302,9 @@ impl RuntimeUpdates {
             if !self.activity.quiescent() {
                 return Ok(false);
             }
-            let parked = core.park_execution().await?;
+            let parked = core.chat_runtime.park().await?;
             if !self.activity.mailbox_quiescent() {
-                core.resume_execution(parked)?;
+                core.chat_runtime.resume(parked)?;
                 return Ok(false);
             }
             match self.updater.install(cancel).await {
@@ -294,7 +313,7 @@ impl RuntimeUpdates {
                     Ok(true)
                 }
                 None => {
-                    core.resume_execution(parked)?;
+                    core.chat_runtime.resume(parked)?;
                     Ok(false)
                 }
             }
@@ -346,7 +365,7 @@ struct EngineActivity {
 #[cfg(unix)]
 impl zuse_cloud_runtime::updates::Activity for EngineActivity {
     fn turn_active(&self) -> bool {
-        self.core.sessions.any_active()
+        self.core.chat_runtime.any_active()
     }
     fn mailbox_quiescent(&self) -> bool {
         zuse_cloud_runtime::updates::agent::mailbox_quiescent(&self.database)
