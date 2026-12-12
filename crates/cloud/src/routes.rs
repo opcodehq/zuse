@@ -1391,25 +1391,34 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     } else {
         None
     };
-    let catalog = if let Some(connections) = &connections {
-        state
-            .store
-            .managed_launch_catalog_for(&access.owner_id, connections)
-            .await?
-    } else {
-        crate::model_catalog::launch_catalog()
-    };
     let provider_catalogs = if let Some(connections) = &connections {
-        serde_json::to_value(
+        Some(
             state
                 .store
                 .provider_launch_catalogs_for(&access.owner_id, connections)
                 .await?,
         )
-        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?
     } else {
-        Value::Null
+        None
     };
+    let catalog = if let Some(catalogs) = &provider_catalogs {
+        let mut providers = Vec::new();
+        for catalog in catalogs.values() {
+            for provider in &catalog.providers {
+                if !providers
+                    .iter()
+                    .any(|p: &zuse_protocol::cloud_catalog::CloudAgentModels| p.id == provider.id)
+                {
+                    providers.push(provider.clone());
+                }
+            }
+        }
+        zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
+    } else {
+        crate::model_catalog::launch_catalog()
+    };
+    let provider_catalogs = serde_json::to_value(provider_catalogs)
+        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?;
     let capabilities = state
         .store
         .computer_capabilities_for_actor(

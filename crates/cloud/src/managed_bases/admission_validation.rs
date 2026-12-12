@@ -42,7 +42,7 @@ pub(crate) fn source_from_locked_records(
         let eligible = release
             .harnesses
             .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+            .any(|h| h.agent.as_str() == agent && h.catalog.launch_model(model).is_some())
             && release.capabilities.sizes.iter().any(|s| s.id == size);
         if eligible {
             if release.provider == ProviderId::Boxd

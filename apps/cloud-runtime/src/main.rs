@@ -1401,12 +1401,8 @@ async fn run() -> Result<()> {
             core.registry.register(harness);
         }
     }
-        if let Some(catalogs) = bootstrap.extra.get("managedAgentCatalogs") {
-            let catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = serde_json::from_value(catalogs.clone())?;
-            for (_, catalog) in catalogs {
-                core.registry.pin_models(catalog.id, catalog.models);
-            }
-        }
+
+        // Selected harnesses discover current models with their brokered account.
         workload.attach_terminals(core.terminals.clone()).await?;
         // Reopen the chat terminals that were open before a restart (fresh
         // shells, same ids, a restart notice). After the workload environment

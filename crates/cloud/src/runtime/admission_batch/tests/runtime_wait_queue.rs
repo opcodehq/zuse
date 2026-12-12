@@ -337,7 +337,7 @@ pub(super) async fn exercise(
         ..
     } = &mut request.action
     {
-        request.model = Some("not-installed".into());
+        request.model = Some("invalid model id".into());
     }
     set_capabilities(owner, id, &without).await;
     let refused = control

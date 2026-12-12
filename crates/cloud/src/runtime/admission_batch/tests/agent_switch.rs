@@ -399,7 +399,7 @@ async fn queued_selection(
         ),
     ] {
         if suffix == "model" {
-            choice.model = "not-installed".into();
+            choice.model = "invalid model id".into();
         }
         let q = format!("denied-{suffix}");
         control

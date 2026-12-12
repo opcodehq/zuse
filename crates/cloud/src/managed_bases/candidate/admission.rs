@@ -56,7 +56,7 @@ impl StagingBasePin {
         if !candidate
             .harnesses
             .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+            .any(|h| h.agent.as_str() == agent && h.catalog.launch_model(model).is_some())
             || !candidate.capabilities.sizes.iter().any(|s| s.id == size)
         {
             return Err(ApiError::conflict(

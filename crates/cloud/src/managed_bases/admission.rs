@@ -364,7 +364,7 @@ async fn admission_case_with(
     assert_eq!(catalog.providers[0].id, zuse_protocol::HarnessId::Codex);
     assert_eq!(catalog.providers[0].default_model, "fixture");
     let mut unknown_model = copy(&body);
-    unknown_model.model = "uninstalled-model".into();
+    unknown_model.model = "invalid model id".into();
     assert_eq!(
         control
             .create_workspace(&access, unknown_model, now)

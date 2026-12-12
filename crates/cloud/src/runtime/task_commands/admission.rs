@@ -41,7 +41,7 @@ impl RuntimeControl {
         let session = required(row, "initial_session_id")?;
         // Creation holds the managed-base admission fence and has already
         // validated this exact release/candidate. Snapshot its real installed
-        // catalogue; future turns never select an arbitrary uninstalled model.
+        // catalogue; installed harness authority stays fixed while model ids evolve.
         let release_id = required(&row["request_config"], "managedReleaseId")?;
         let record:Value=sqlx::query_scalar("SELECT CASE WHEN $3 THEN candidate_manifest ELSE runtime_manifest END FROM cloud_managed_bases WHERE provider=$1 AND release_id=$2").bind(required(row,"provider")?).bind(release_id).bind(row["request_config"]["managedCandidateSha256"].is_string()).fetch_optional(&mut **tx).await?.ok_or_else(||error("cloud_task_managed_policy_required"))?;
         let agent = required(&row["request_config"], "agent")?;
@@ -715,20 +715,21 @@ impl RuntimeControl {
                 .ok_or_else(|| error("cloud_task_agent_required"))?;
             let catalog = policy.catalog_for(harness)?;
             let model = catalog
-                .resolve_model(
+                .launch_model(
                     request
                         .model
                         .as_deref()
                         .ok_or_else(|| error("cloud_task_model_required"))?,
                 )
                 .ok_or_else(|| error("cloud_task_model_not_installed"))?;
-            if request
-                .reasoning
-                .is_some_and(|r| !model.reasoning_levels.contains(&r))
+            if catalog.resolve_model(&model.id).is_some()
+                && request
+                    .reasoning
+                    .is_some_and(|r| !model.reasoning_levels.contains(&r))
             {
                 return Err(error("cloud_task_model_reasoning_invalid"));
             }
-            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
+            if let Some(name) = super::invalid_model_option(&model, &request.model_options) {
                 tracing::warn!(
                     agent = ?harness,
                     model = %model.id,

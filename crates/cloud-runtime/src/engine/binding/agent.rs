@@ -47,13 +47,14 @@ pub(super) fn resolve(
                 "cloud_command_agent_catalog_invalid",
             )?;
         }
-        let catalog = catalogs
+        let _catalog = catalogs
             .get(selected_key)
             .ok_or_else(|| reject("cloud_command_agent_changed"))?;
         require(
-            request.model.as_deref().is_some_and(|model| {
-                !model.trim().is_empty() && catalog.resolve_model(model).is_some()
-            }),
+            request
+                .model
+                .as_deref()
+                .is_some_and(|model| zuse_protocol::cloud_catalog::valid_model_id(model)),
             "cloud_command_model_changed",
         )?;
     } else {
@@ -79,6 +80,24 @@ mod tests {
     }
     fn request(harness: HarnessId, model: &str) -> RunRequest {
         serde_json::from_value(json!({"prompt":"controlled","harness":harness,"model":model,"cwd":".","sandbox":"workspace-write"})).unwrap()
+    }
+    #[test]
+    fn authenticated_new_model_passes_through_to_installed_harness() {
+        let request = request(HarnessId::Codex, "future-provider-model");
+        assert_eq!(
+            resolve(&boot(), &request, |_| true).unwrap(),
+            HarnessId::Codex
+        );
+        assert_eq!(request.model.as_deref(), Some("future-provider-model"));
+        assert!(resolve(&boot(), &request, |_| false).is_err());
+        assert!(
+            resolve(
+                &boot(),
+                &super::tests::request(HarnessId::Codex, "bad model"),
+                |_| true
+            )
+            .is_err()
+        );
     }
     #[test]
     fn legacy_or_single_agent_catalog_does_not_expand_authority() {

@@ -294,6 +294,61 @@ impl crate::store::Store {
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
         }
+        // Discovery uses only the member-visible connected rows passed by the
+        // launch-context route. Never probe an unrelated provider/account.
+        if let Some(control) = &self.connections {
+            let mut selected: Vec<_> = connections
+                .iter()
+                .filter(|c| c.state == zuse_protocol::cloud_connections::ConnectionState::Connected)
+                .collect();
+            selected.sort_by_key(|c| {
+                (
+                    c.owner == Some(zuse_protocol::cloud_connections::ConnectionOwner::Shared),
+                    c.connection_id.as_str(),
+                )
+            });
+            let mut discovered = std::collections::HashSet::new();
+            for connection in selected {
+                if !discovered.insert(connection.agent) {
+                    continue;
+                }
+                let agent = connection.agent.as_str();
+                if !catalogs.values().any(|c| {
+                    c.providers.iter().any(|p| match (p.id, agent) {
+                        (zuse_protocol::HarnessId::Codex, "codex")
+                        | (zuse_protocol::HarnessId::ClaudeCode, "claude") => true,
+                        _ => false,
+                    })
+                }) {
+                    continue;
+                }
+                let control = control.clone();
+                let owner = owner.to_owned();
+                let id = connection.connection_id.clone();
+                let agent_owned = agent.to_owned();
+                let probe =
+                    tokio::spawn(
+                        async move { control.live_models(&owner, &id, &agent_owned).await },
+                    );
+                // Return the certified fallback promptly. A slow probe finishes
+                // in the background and is available on the next context refresh.
+                if let Ok(Ok(Ok(models))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), probe).await
+                {
+                    for catalog in catalogs.values_mut() {
+                        for provider in &mut catalog.providers {
+                            if matches!(
+                                (provider.id, agent),
+                                (zuse_protocol::HarnessId::Codex, "codex")
+                                    | (zuse_protocol::HarnessId::ClaudeCode, "claude")
+                            ) {
+                                provider.merge_live(models.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(catalogs)
     }
 }
@@ -486,7 +541,7 @@ pub(crate) async fn source_for(
         let eligible = release
             .harnesses
             .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+            .any(|h| h.agent.as_str() == agent && h.catalog.launch_model(model).is_some())
             && release.capabilities.sizes.iter().any(|s| s.id == size);
         if eligible {
             if release.provider == ProviderId::Boxd
@@ -730,6 +785,32 @@ mod tests {
             "harnesses":[{"agent":"codex","version":"fixture-1","sha256":"b".repeat(64),"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}],
             "manifest":{"managedBase":true,"rustRuntimeSupervisorVersion":1,"version":1,"buildId":"managed-fixture-v1","templateVersion":"fixture","configurationDigest":"fixture","planDigest":"c".repeat(64),"runtimeRpcProtocol":"zuse-rpc-v1","rustRuntimeStorageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"rustSessionCommandVersion":1,"credentialsRemoved":true,"repositories":[],"rustRepositoryFetchVersion":1,"rustEnvironmentRecipeVersion":1,"rustLaunchModelConfigVersion":1,"rustLaunchAssetsVersion":1}
         })).unwrap()
+    }
+    #[test]
+    fn newer_model_uses_the_same_verified_base() {
+        let r = release();
+        let record = json!({"release_id":r.release_id,"state":"verified","artifact_id":r.artifact_id,"architecture":r.architecture,"capabilities":r.capabilities,"runtime_manifest":r});
+        let source = source_from_locked_records(
+            &[record.clone()],
+            "boxd",
+            "codex",
+            "future-model",
+            "default",
+            false,
+        )
+        .unwrap();
+        assert_eq!(source["snapshot_id"], record["artifact_id"]);
+        assert!(
+            source_from_locked_records(
+                &[record],
+                "boxd",
+                "missing-agent",
+                "future-model",
+                "default",
+                false
+            )
+            .is_err()
+        );
     }
     #[test]
     fn recreation_target_must_restore_the_captured_state() {

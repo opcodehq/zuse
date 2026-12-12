@@ -91,15 +91,19 @@ impl RuntimeControl {
         };
         let model = policy
             .catalog
-            .resolve_model(&policy.initial_model)
+            .launch_model(&policy.initial_model)
             .ok_or_else(|| error("cloud_task_model_not_installed"))?;
         if policy
-            .reasoning
-            .is_some_and(|r| !model.reasoning_levels.contains(&r))
+            .catalog
+            .resolve_model(&policy.initial_model)
+            .is_some()
+            && policy
+                .reasoning
+                .is_some_and(|r| !model.reasoning_levels.contains(&r))
         {
             return Err(error("cloud_task_model_reasoning_invalid"));
         }
-        if let Some(name) = invalid_model_option(model, &policy.model_options) {
+        if let Some(name) = invalid_model_option(&model, &policy.model_options) {
             tracing::warn!(
                 agent = %configured,
                 model = %model.id,

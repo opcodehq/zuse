@@ -1,4 +1,4 @@
-//! Installed agent choices belong to the pinned guest, not a local CLI catalogue.
+//! Installed harness authority belongs to the guest; model ids can evolve live.
 use super::*;
 use std::collections::BTreeMap;
 use zuse_protocol::{HarnessId, cloud_catalog::CloudAgentModels};
