@@ -314,6 +314,12 @@ impl<'a> Sources<'a> {
         }
     }
 
+    fn revalidate_local_model(&self, catalog: &Catalog) -> bool {
+        self.draft.revalidate_local_model
+            && matches!(self.mode, Mode::Composer(Chat::New))
+            && !catalog.is_cloud()
+    }
+
     fn settings(&self) -> bool {
         matches!(self.mode, Mode::Titles(_) | Mode::DefaultModel)
     }
@@ -364,7 +370,16 @@ fn resolve_harness(s: &Sources, c: &Catalog) -> Option<(HarnessId, Origin)> {
             .or_else(|| providers.first().map(|p| p.id))
             .map(|h| (h, Origin::Explicit));
     }
-    if let Some(harness) = s.draft.harness {
+    let draft = if s.revalidate_local_model(c) {
+        let list = c.fresh_harnesses()?;
+        let offered = offered_harnesses(list);
+        s.draft
+            .harness
+            .filter(|harness| offered.iter().any(|d| d.id == *harness))
+    } else {
+        s.draft.harness
+    };
+    if let Some(harness) = draft {
         return Some((harness, Origin::Explicit));
     }
     let (harness, origin) = remembered_harness(s, c)
@@ -438,7 +453,10 @@ fn resolve_model_id<'a>(
         // The cloud catalogue resolves aliases and offers its own default.
         let provider = c.cloud_provider(harness?)?;
         return [
-            s.draft.model.as_deref(),
+            s.draft
+                .model
+                .as_deref()
+                .filter(|_| s.draft.harness == Some(provider.id)),
             saved(provider.id),
             remembered(provider.id),
         ]
@@ -447,6 +465,19 @@ fn resolve_model_id<'a>(
         .find_map(|id| provider.resolve_model(id))
         .map(|model| model.id.as_str())
         .or(Some(provider.default_model.as_str()));
+    }
+    if s.revalidate_local_model(c) {
+        let harness = harness?;
+        let models = c.models_of(harness).filter(|_| !c.stale(harness))?;
+        let draft = s
+            .draft
+            .model
+            .as_deref()
+            .filter(|_| s.draft.harness == Some(harness));
+        return [draft, saved(harness), remembered(harness)]
+            .into_iter()
+            .flatten()
+            .find(|id| models.iter().any(|model| model.id == *id));
     }
     // An explicit or remembered id is kept as-is, listed or not.
     s.draft
@@ -479,11 +510,17 @@ impl<'a> Selection<'a> {
             Chat::Listed(Some(config)) => config.reasoning,
             Chat::Listed(None) => s.draft.reasoning,
             // The level last used with this model, else the last overall.
-            Chat::New | Chat::Unlisted => s.draft.reasoning.or_else(|| {
-                self.harness
-                    .and_then(|h| s.sticky.reasoning_for(h, self.model_id))
-                    .or(s.sticky.reasoning)
-            }),
+            Chat::New | Chat::Unlisted => {
+                let draft_matches = !s.revalidate_local_model(&self.catalog)
+                    || (self.harness == s.draft.harness
+                        && self.model_id.is_some()
+                        && self.model_id == s.draft.model.as_deref());
+                s.draft.reasoning.filter(|_| draft_matches).or_else(|| {
+                    self.harness
+                        .and_then(|h| s.sticky.reasoning_for(h, self.model_id))
+                        .or(s.sticky.reasoning)
+                })
+            }
         }
     }
 
@@ -658,7 +695,9 @@ impl<'a> Selection<'a> {
         let s = &self.sources;
         let remembered = self.harness.and_then(|h| s.sticky.model_for(h));
         let Some(id) = self.model_id else {
-            return remembered.map(|m| m.label.clone());
+            return remembered
+                .filter(|_| !s.revalidate_local_model(&self.catalog))
+                .map(|m| m.label.clone());
         };
         Some(
             remembered
@@ -1025,6 +1064,10 @@ mod tests {
         assert_eq!(selection.model_id, Some("gpt-sol"));
         assert_eq!(selection.label().as_deref(), Some("gpt-sol"));
 
+        world.draft.harness = Some(HarnessId::Opencode);
+        world.draft.model = Some("gpt-luna".into());
+        assert_eq!(world.new_chat().model_id, Some("gpt-sol"));
+
         world.draft.harness = Some(HarnessId::ClaudeCode);
         world.draft.model = Some("opus".into());
         let selection = world.new_chat();
@@ -1152,6 +1195,38 @@ mod tests {
         let existing = chat_config(HarnessId::Codex, "gpt-a", json!({}));
         let selection = world.select(Mode::Composer(Chat::Listed(Some(&existing))));
         assert_eq!(selection.harness, Some(HarnessId::Codex));
+    }
+
+    #[test]
+    fn a_cloud_model_pick_must_exist_in_the_fresh_local_catalog() {
+        let mut world = World::local(&[HarnessId::Zuse]).models(
+            HarnessId::Zuse,
+            vec![
+                laddered("local-model", "Local model"),
+                laddered("shared-model", "Shared model"),
+            ],
+        );
+        world.draft = DraftConfig {
+            harness: Some(HarnessId::Zuse),
+            model: Some("cloud-model".into()),
+            reasoning: Some(ReasoningLevel::Low),
+            revalidate_local_model: true,
+            ..Default::default()
+        };
+        world
+            .sticky
+            .remember_model(HarnessId::Zuse, "cloud-model".into(), "Cloud model".into());
+        let resolved = world.new_chat().resolved();
+        assert_eq!(resolved.model.as_deref(), Some("local-model"));
+        assert_eq!(resolved.reasoning, Some(ReasoningLevel::High));
+
+        world.draft.model = Some("shared-model".into());
+        world.stale_models.insert(HarnessId::Zuse);
+        assert_eq!(world.new_chat().resolved().model, None);
+        world.stale_models.clear();
+        let resolved = world.new_chat().resolved();
+        assert_eq!(resolved.model.as_deref(), Some("shared-model"));
+        assert_eq!(resolved.reasoning, Some(ReasoningLevel::Low));
     }
 
     /// Only an unset choice follows the default.
