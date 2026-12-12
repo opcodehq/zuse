@@ -179,33 +179,6 @@ fn validate_content(
 }
 
 impl crate::store::Store {
-    /// Only promoted harnesses with a usable account are launch choices. Legacy deployments
-    /// retain their existing catalogue until they opt into the credential authority.
-    pub(crate) async fn managed_launch_catalog(
-        &self,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        self.managed_launch_catalog_for("", connections).await
-    }
-    pub(crate) async fn managed_launch_catalog_for(
-        &self,
-        owner: &str,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        let catalogues = self
-            .provider_launch_catalogs_for(owner, connections)
-            .await?;
-        let mut seen = std::collections::HashSet::new();
-        let mut providers = Vec::new();
-        for catalog in catalogues.into_values() {
-            for agent in catalog.providers {
-                if seen.insert(agent.id.clone()) {
-                    providers.push(agent);
-                }
-            }
-        }
-        Ok(zuse_protocol::cloud_catalog::CloudAgentCatalog { providers })
-    }
     pub(crate) async fn provider_launch_catalogs_for(
         &self,
         owner: &str,

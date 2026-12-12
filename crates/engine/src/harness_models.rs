@@ -183,14 +183,18 @@ pub(crate) fn inventory(provider: Provider, body: Value) -> Result<Vec<HarnessMo
         else {
             continue;
         };
-        if provider == Provider::Supergrok {
-            let lower = id.to_ascii_lowercase();
-            if ["image", "video", "imagine", "embed", "voice", "audio"]
-                .iter()
-                .any(|term| lower.contains(term))
-            {
-                continue;
-            }
+        let lower = id.to_ascii_lowercase();
+        if "image video imagine embed voice audio tts whisper transcrib moderation realtime dall-e"
+            .split_whitespace()
+            .any(|term| lower.contains(term))
+            || (provider == Provider::Chatgpt
+                && body["data"].is_array()
+                && !lower.starts_with("gpt-")
+                && !lower.starts_with("chatgpt-")
+                && !(lower.starts_with('o')
+                    && lower.as_bytes().get(1).is_some_and(u8::is_ascii_digit)))
+        {
+            continue;
         }
         let positive = |key: &str| {
             row[key]

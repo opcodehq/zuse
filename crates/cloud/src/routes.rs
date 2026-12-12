@@ -1363,6 +1363,22 @@ pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
         .map(|(_, token)| token)
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))
 }
+pub(crate) fn merged_launch_catalog(
+    catalogs: &std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+) -> zuse_protocol::cloud_catalog::CloudAgentCatalog {
+    let mut providers = Vec::new();
+    for catalog in catalogs.values() {
+        for provider in &catalog.providers {
+            if !providers
+                .iter()
+                .any(|p: &zuse_protocol::cloud_catalog::CloudAgentModels| p.id == provider.id)
+            {
+                providers.push(provider.clone());
+            }
+        }
+    }
+    zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
+}
 async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let mut projects = state.store.launch_projects(&access.owner_id).await?;
@@ -1406,18 +1422,7 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
         None
     };
     let catalog = if let Some(catalogs) = &provider_catalogs {
-        let mut providers = Vec::new();
-        for catalog in catalogs.values() {
-            for provider in &catalog.providers {
-                if !providers
-                    .iter()
-                    .any(|p: &zuse_protocol::cloud_catalog::CloudAgentModels| p.id == provider.id)
-                {
-                    providers.push(provider.clone());
-                }
-            }
-        }
-        zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
+        merged_launch_catalog(catalogs)
     } else {
         crate::model_catalog::launch_catalog()
     };

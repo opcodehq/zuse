@@ -2599,15 +2599,27 @@ impl CloudApi {
                     .await?;
                 let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
                 if let Some(workspace) = params["workspaceId"].as_str() {
-                    let task = self
-                        .request_scoped(
+                    let task = match self
+                        .request_unmapped(
                             &token,
                             &["v1", "cloud", "workspaces", workspace, "model-catalog"],
                             None,
                             organization.as_deref(),
-                            &[],
+                            reqwest::Method::GET,
                         )
-                        .await?;
+                        .await
+                    {
+                        Ok(task) => task,
+                        Err(error)
+                            if error.downcast_ref::<CloudHttpFailure>().is_some_and(|e| {
+                                e.status() == 404
+                                    && e.code() == Some("cloud_task_command_not_found")
+                            }) =>
+                        {
+                            json!({"catalog":value["agentCatalog"]})
+                        }
+                        Err(error) => return Err(error),
+                    };
                     context["taskWorkspaceId"] = json!(workspace);
                     context["taskAgentCatalog"] = task["catalog"].clone();
                     context["taskModelCatalogRevision"] = task["policyRevision"].clone();
@@ -3495,10 +3507,6 @@ mod tests {
     }
     #[tokio::test]
     async fn general_account_authorizes_cloud_and_retires_after_sign_out() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
         let dir = tempfile::tempdir().unwrap();
         let account = crate::account::Account::fixture_signed_in(
             dir.path(),
@@ -3510,39 +3518,43 @@ mod tests {
             dir.path(),
         ))
         .with_account(Some(account.clone()));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.windows(4).any(|v| v == b"\r\n\r\n") {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buf[..n]);
-            }
-            let headers = String::from_utf8(bytes).unwrap();
-            assert!(headers.starts_with("GET /v1/cloud/projects "));
+        let app = axum::Router::new().fallback(|request: axum::extract::Request| async move {
+            use axum::response::IntoResponse;
             assert!(
-                headers
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer fixture.")
+                request.headers()["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("Bearer fixture.")
             );
-            assert!(!headers.contains("dev-user"));
-            let body = r#"{"projects":[]}"#;
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+            match request.uri().path() {
+                "/v1/cloud/context" => {
+                    axum::Json(json!({"projects":[],"agentCatalog":{"providers":[]}}))
+                        .into_response()
+                }
+                "/v1/cloud/workspaces/legacy/model-catalog" => (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error":"cloud_task_command_not_found"})),
+                )
+                    .into_response(),
+                _ => panic!("unexpected request"),
+            }
         });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let value = api
             .handle(
                 &identity,
-                zuse_protocol::methods::CLOUD_PROJECTS,
-                json!({"expectedAccountId":"general-account"}),
+                zuse_protocol::methods::CLOUD_CONTEXT,
+                json!({"expectedAccountId":"general-account","workspaceId":"legacy"}),
             )
             .await
             .unwrap();
+        assert_eq!(value["taskAgentCatalog"], value["agentCatalog"]);
+        assert_eq!(value["taskWorkspaceId"], "legacy");
         assert_eq!(value["accountId"], "general-account");
         assert!(value["organizationId"].is_null());
-        server.await.unwrap();
+        server.abort();
         let mut status = identity.status_stream();
         use futures::StreamExt;
         assert_eq!(
