@@ -38,6 +38,8 @@ pub use zuse::{Origin, Zuse};
 /// How `zuse mcp` finds the engine and who it speaks for.
 #[derive(Debug, Clone)]
 pub struct McpConfig {
+    /// Host-owned chat choice (`ZUSE_COMPUTER_USE=1`). Execution rechecks it.
+    pub computer_use: bool,
     /// Loopback IPC port of the engine to proxy (`ZUSE_IPC_PORT`, default 27654).
     pub ipc_port: u16,
     /// The chat whose agent spawned this server, when injected by the engine.
@@ -60,6 +62,7 @@ impl McpConfig {
             .unwrap_or(27654);
         Self {
             ipc_port,
+            computer_use: std::env::var("ZUSE_COMPUTER_USE").as_deref() == Ok("1"),
             origin: Origin::from_env(),
             cloud_computers: std::env::var("ZUSE_CLOUD_COMPUTERS").as_deref() == Ok("1"),
             machine_setup: std::env::var(zuse_protocol::machine_setup::MCP_ENV).as_deref()
@@ -72,9 +75,12 @@ impl McpConfig {
 pub async fn run(config: McpConfig) -> anyhow::Result<()> {
     let zuse = Zuse::new(format!("ws://127.0.0.1:{}", config.ipc_port), config.origin);
     let tools = Tools::new(std::sync::Arc::new(zuse))
+        .with_computer_use(config.computer_use)
         .with_cloud_computers(config.cloud_computers)
         .with_machine_setup(config.machine_setup);
     serve_stdio(std::sync::Arc::new(tools)).await
 }
 
+#[cfg(unix)]
+pub mod desktop;
 pub mod simulators;

@@ -2,6 +2,8 @@
 use crate::{Error, ToolCategory, ToolDefinition, Tools};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
+mod desktop;
+pub(super) const DESKTOP_INSTRUCTIONS: &str = desktop::INSTRUCTIONS;
 // Stable native-tool guidance belongs with the schemas, not provider adapters.
 pub(super) const INSTRUCTIONS: &str = "Native coding workflow:
 - Paths are checkout-relative; exec_command starts there. When the task names files, start with read_file on those paths together. Use discovery only for unknown paths or genuinely missing context.
@@ -15,6 +17,7 @@ enum Shape {
     JsonObject,
     Text(usize, usize, Option<&'static str>),
     Number(u64, u64),
+    SignedNumber(i64, i64),
     Boolean,
     Nullable(Box<Shape>),
     Array(Box<Shape>, usize, usize),
@@ -66,6 +69,7 @@ impl Shape {
                 value
             }
             Self::Number(min, max) => json!({"type":"integer","minimum":min,"maximum":max}),
+            Self::SignedNumber(min, max) => json!({"type":"integer","minimum":min,"maximum":max}),
             Self::Boolean => json!({"type":"boolean"}),
             Self::Nullable(shape) => json!({"anyOf":[shape.schema(),{"type":"null"}]}),
             Self::Array(item, min, max) => {
@@ -108,6 +112,7 @@ impl Shape {
                     }
             }),
             Self::Number(min, max) => value.as_u64().is_some_and(|n| n >= *min && n <= *max),
+            Self::SignedNumber(min, max) => value.as_i64().is_some_and(|n| n >= *min && n <= *max),
             Self::Boolean => value.is_boolean(),
             Self::Choice(values) => value.as_str().is_some_and(|text| values.contains(&text)),
             Self::Nullable(shape) => {
@@ -195,6 +200,7 @@ fn specifications() -> &'static BTreeMap<&'static str, Specification> {
         add("update_plan",Read,"Update the visible plan. At most one step may be in progress.",vec![field("steps",Array(Box::new(Object(vec![field("step",Text(1,500,None)),field("status",Choice(&["pending","in_progress","completed"]))])),0,30))]);
         add("request_secret",Execute,"Ask for a secret in a private masked card, then execute the exact approved operation. Never ask for secrets in chat or put them in tool arguments. mode=https (default): one public HTTPS bearer request; only HTTP status is returned. mode=command: run an absolute executable with args and absolute cwd; deliver secret via stdin (exact bytes then EOF) or env (requires env_var). Command mode can save credentials in configuration or authenticate CLIs; the command can read/save/transmit the secret and saved files can be read by the agent. All command output is discarded. Only completion status is returned. Use public metadata in arguments; never interpolate a credential. HTTPS requires url and method. Command requires program, args, cwd and delivery; timeout_seconds defaults to 60 (1-300).",vec![field("label",Text(1,200,None)),field("reason",Text(1,2000,None)),field("mode",Choice(&["https","command"])).optional(),field("url",Text(1,2048,None)).optional(),field("method",Choice(&["GET","POST","PUT","PATCH","DELETE"])).optional(),field("body",Text(0,16000,None)).optional(),field("program",Text(1,2048,None)).optional(),field("args",Array(Box::new(Text(0,16000,None)),0,128)).optional(),field("cwd",Text(1,4096,None)).optional(),field("delivery",Choice(&["stdin","env"])).optional(),field("env_var",Text(1,128,None)).optional(),field("timeout_seconds",Number(1,300)).optional()]);
         add("request_user_input",Read,"Ask the user a question and wait for an answer. Never request credentials here; use request_secret for supported private operations.",vec![field("question",Text(1,2000,None)),field("options",Array(Box::new(Text(1,300,None)),2,5)).optional()]);
+        specs.extend(desktop::specifications());
         specs
     })
 }
@@ -202,7 +208,7 @@ pub(super) fn definitions(questions: bool, plans: bool) -> Tools {
     specifications()
         .iter()
         .filter(|(name, _)| {
-            if name.starts_with("mcp_") {
+            if name.starts_with("mcp_") || name.starts_with("desktop_") {
                 return false;
             }
             (!matches!(**name, "request_user_input" | "request_secret") || questions)
@@ -229,9 +235,17 @@ pub(super) fn validate(name: &str, value: &mut Value) -> Result<(), Error> {
 }
 
 pub(super) fn extension_definitions() -> Tools {
+    prefixed_definitions("mcp_")
+}
+
+pub(super) fn desktop_definitions() -> Tools {
+    prefixed_definitions("desktop_")
+}
+
+fn prefixed_definitions(prefix: &str) -> Tools {
     specifications()
         .iter()
-        .filter(|(name, _)| name.starts_with("mcp_"))
+        .filter(|(name, _)| name.starts_with(prefix))
         .map(|(name, spec)| {
             (
                 (*name).into(),

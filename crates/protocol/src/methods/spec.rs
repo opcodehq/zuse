@@ -330,6 +330,15 @@ pub const METHODS: &[Method] = &[
     m(SIMULATOR_SCREENSHOT).device().deadline(8 * 60),
     m(SIMULATOR_FRAMES).device().versioned_stream(),
     m(SIMULATOR_TOOL).device().deadline(8 * 60),
+    // Native computer use.
+    m(COMPUTER_USE_STATUS).device().read().deadline(100),
+    m(COMPUTER_USE_SETUP).device().deadline(12 * 60),
+    m(COMPUTER_USE_PERMISSION).device().deadline(11 * 60),
+    m(DESKTOP_ACCESS).device().deadline(100),
+    m(DESKTOP_TOOL).device().deadline(11 * 60),
+    m(WATCH_DESKTOP).device().stream(),
+    m(WATCH_DESKTOP_FRAMES).device().stream(),
+    m(DESKTOP_PREVIEW).device(),
     // Voice.
     m(VOICE_CAPABILITIES_V2).device(),
     m(PREPARE_VOICE_V2)

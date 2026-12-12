@@ -10,6 +10,10 @@ pub const SIMULATOR_INPUT: &str = "SimulatorInput";
 pub const SIMULATOR_SCREENSHOT: &str = "SimulatorScreenshot";
 pub const SIMULATOR_FRAMES: &str = "SimulatorFrames";
 pub const SIMULATOR_TOOL: &str = "SimulatorTool";
+pub const DESKTOP_TOOL: &str = "DesktopTool";
+pub const WATCH_DESKTOP: &str = "WatchDesktop";
+pub const WATCH_DESKTOP_FRAMES: &str = "WatchDesktopFrames";
+pub const DESKTOP_PREVIEW: &str = "DesktopPreview";
 pub const VOICE_CAPABILITIES_V2: &str = "VoiceCapabilitiesV2";
 pub const PREPARE_VOICE_V2: &str = "PrepareVoiceV2";
 pub const OWN_VOICE_V2: &str = "OwnVoiceV2";
@@ -546,6 +550,11 @@ pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
 
+// Device-owned computer setup and explicit chat access.
+pub const COMPUTER_USE_STATUS: &str = "ComputerUseStatus";
+pub const COMPUTER_USE_SETUP: &str = "ComputerUseSetup";
+pub const COMPUTER_USE_PERMISSION: &str = "ComputerUsePermission";
+pub const DESKTOP_ACCESS: &str = "DesktopAccess";
 pub const PUBLISH_OUTPUT: &str = "PublishOutput";
 pub const LIST_PUBLICATIONS: &str = "ListPublications";
 pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";

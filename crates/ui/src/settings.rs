@@ -26,6 +26,7 @@ pub mod cloud_billing;
 pub mod cloud_chat_computers;
 mod command_labels;
 pub mod composer;
+pub mod computer_use;
 pub mod defaults;
 pub mod devices;
 pub mod files;

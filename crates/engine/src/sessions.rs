@@ -43,6 +43,8 @@ use crate::doc_host::{ChatDocHandle, DocHost, WeakDocHost};
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
+#[cfg(unix)]
+mod desktop;
 
 /// Background work the chat runtimes hold (see
 /// [`SessionsEngine::background_work`]).
@@ -159,7 +161,10 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    /// Shared only by calls in this run. Never a chat-wide or persistent grant.
+    desktop_consent: Arc<tokio::sync::Mutex<Option<bool>>>,
     external_grant: Option<String>,
+
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -329,6 +334,10 @@ struct CompletedTurn {
 
 struct Inner {
     analytics: OnceLock<zuse_analytics::Analytics>,
+    #[cfg(unix)]
+    desktop_extensions: OnceLock<Arc<zuse_harness_extensions::live::LiveRegistry>>,
+    #[cfg(unix)]
+    desktops: OnceLock<crate::desktop::Desktops>,
     secret_namespace: String,
     preparation: Mutex<(u64, bool)>,
     managed_recovery: std::sync::atomic::AtomicBool,
@@ -598,6 +607,10 @@ impl SessionsEngine {
         Self {
             inner: Arc::new(Inner {
                 analytics: OnceLock::new(),
+                #[cfg(unix)]
+                desktop_extensions: OnceLock::new(),
+                #[cfg(unix)]
+                desktops: OnceLock::new(),
                 secret_namespace: new_id(),
                 preparation: Mutex::new((0, true)),
                 managed_recovery: std::sync::atomic::AtomicBool::new(false),
@@ -1607,6 +1620,20 @@ impl SessionsEngine {
         // cross-harness delivery before recording or routing the user turn.
         zuse_protocol::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
+        #[cfg(unix)]
+        if !idle && self.desktops().access(chat_id).mode != zuse_protocol::desktop::AccessMode::Off
+        {
+            let registry = self.desktop_registry().ok_or_else(|| {
+                EngineError::Other("Computer use is unavailable on this host".into())
+            })?;
+            let _setup = registry.setup_admission.lock().await;
+            let status = crate::computer_setup::status(registry.profile())
+                .await
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+            if !status.enabled || !status.ready {
+                return Err(EngineError::Other("Computer access needs setup on the execution computer. Finish Settings → Computer use, then send again. No agent turn was started.".into()));
+            }
+        }
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1633,7 +1660,14 @@ impl SessionsEngine {
             }
             let user_id = message_id.clone().unwrap_or_else(new_id);
             let mut bootstrap = None;
-            let same_runtime = route.is_some();
+            #[cfg(unix)]
+            let once =
+                self.desktops().access(chat_id).mode == zuse_protocol::desktop::AccessMode::Once;
+            #[cfg(not(unix))]
+            let once = false;
+            // A once-only grant belongs to the new user turn, never a warm
+            // runtime or an idle provider connection carried across turns.
+            let same_runtime = route.is_some() && !once;
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
                 bootstrap =
@@ -1949,6 +1983,10 @@ impl SessionsEngine {
             turn: turn.clone(),
         };
 
+        #[cfg(unix)]
+        if !idle {
+            self.desktops().begin_turn(chat_id, &run_id);
+        }
         let parked_seq = Arc::new(std::sync::atomic::AtomicU64::new(if idle {
             next_parked_seq()
         } else {
@@ -1960,11 +1998,13 @@ impl SessionsEngine {
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                desktop_consent: Arc::new(tokio::sync::Mutex::new(None)),
                 external_grant: self
                     .inner
                     .mcp_access
                     .get()
                     .and_then(|access| access.bound_grant(chat_id).ok().flatten()),
+
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -3366,6 +3406,12 @@ impl Inner {
             return None;
         }
         let command = mcp_command(std::env::current_exe().ok()?.to_str()?);
+        #[cfg(unix)]
+        let computer_use = self.desktops.get().is_some_and(|desktop| {
+            desktop.access(chat_id).mode != zuse_protocol::desktop::AccessMode::Off
+        });
+        #[cfg(not(unix))]
+        let computer_use = false;
         Some(zuse_protocol::McpServer {
             name: "zuse".into(),
             command,
@@ -3376,6 +3422,7 @@ impl Inner {
                 ("ZUSE_DEVICE_ID".to_owned(), self.device_id.clone()),
             ]
             .into_iter()
+            .chain(computer_use.then(|| ("ZUSE_COMPUTER_USE".to_owned(), "1".to_owned())))
             .chain(
                 self.mcp_access
                     .get()
@@ -3628,6 +3675,10 @@ impl Inner {
     fn remove_run(&self, chat_id: &str, run_id: &str) {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
+            #[cfg(unix)]
+            if let Some(desktops) = self.desktops.get() {
+                desktops.end_turn(chat_id, run_id);
+            }
             runs.remove(chat_id);
             if let Some(access) = self.mcp_access.get() {
                 access.retire_session(chat_id);
@@ -6323,6 +6374,16 @@ async fn drive_run(
         }
         analytics_turn.observe(&event);
         if let AgentEvent::Done { status, error, .. } = &event {
+            #[cfg(unix)]
+            if let Some(desktops) = inner.desktops.get() {
+                desktops.end_turn(&chat_id, &run_id);
+            }
+            if let Some(handle) = lock(&inner.runs)
+                .get_mut(&chat_id)
+                .filter(|h| h.run_id == run_id)
+            {
+                handle.desktop_consent = Arc::new(tokio::sync::Mutex::new(None));
+            }
             open_tools.clear();
             if analytics_turn_open {
                 if let Some(analytics) = inner.analytics.get() {
@@ -7419,6 +7480,315 @@ mod tests {
         );
         core.sessions.shutdown().await;
         assert!(delivered.try_recv().is_err());
+    }
+
+    /// Provider desktop calls must pass host policy before starting the runtime.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_bridge_enforces_host_approval_plan_mode_and_cancellation() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let peer = dir.path().join("cu-fixture");
+        let marker = dir.path().join("desktop-effects");
+        std::fs::write(&peer, format!(r#"#!/usr/bin/env python3
+import sys,json
+with open({starts:?},'a') as f:f.write('started\n')
+for line in sys.stdin:
+ p=json.loads(line)
+ if 'id' not in p:continue
+ if p.get('method')=='initialize':result={{'protocolVersion':p['params']['protocolVersion'],'capabilities':{{'tools':{{}}}},'serverInfo':{{'name':'fixture','version':'1'}}}}
+ elif p.get('method')=='tools/call':
+  with open({marker:?},'a') as f:f.write(p['params']['name']+'\n')
+  result={{'content':[{{'type':'text','text':'desktop-status-ok'}}]}}
+  if p['params']['name']=='desktop_observe':result={{'content':[{{'type':'text','text':json.dumps({{'id':'agent-snapshot','windowId':7,'title':'Demo window','pid':42}})}}]}}
+  if p['params']['name']=='desktop_capture':result={{'content':[{{'type':'image','mimeType':'image/png','data':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZioAAAAASUVORK5CYII='}}]}}
+ else:result={{'tools':[]}}
+ print(json.dumps({{'jsonrpc':'2.0','id':p['id'],'result':result}}),flush=True)
+"#, marker=marker.to_str().unwrap(), starts=dir.path().join("desktop-starts").to_str().unwrap())).unwrap();
+        std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir_all(dir.path().join("harness")).unwrap();
+        std::fs::write(dir.path().join("harness/extensions.json"), json!({"servers":{"opcode-cu":{"trusted":true,"connection":{"type":"stdio","executable":peer}}}}).to_string()).unwrap();
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        assert!(
+            core.sessions
+                .desktop_tool("inactive", "desktop_status", json!({}))
+                .await
+                .is_err()
+        );
+        let chat = "desktop-chat";
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        let mut request = request();
+        request.cwd = dir.path().to_string_lossy().into_owned();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request, None)
+            .await
+            .unwrap();
+        core.sessions
+            .desktops()
+            .set_access(chat, zuse_protocol::desktop::AccessMode::Chat)
+            .unwrap();
+        {
+            lock(&core.sessions.inner.runs)
+                .get_mut(chat)
+                .unwrap()
+                .runtime_config
+                .request
+                .plan = true;
+        }
+        assert!(
+            core.sessions
+                .desktop_tool(chat, "desktop_status", json!({}))
+                .await
+                .is_err()
+        );
+        lock(&core.sessions.inner.runs)
+            .get_mut(chat)
+            .unwrap()
+            .runtime_config
+            .request
+            .plan = false;
+        let (_, mut events) = core.sessions.subscribe(chat, 0).unwrap();
+        for allowed in [false, true] {
+            let consent = lock(&core.sessions.inner.runs)[chat]
+                .desktop_consent
+                .clone();
+            *consent.lock().await = None;
+            let sessions = core.sessions.clone();
+            let task = tokio::spawn(async move {
+                sessions
+                    .desktop_tool(chat, "desktop_status", json!({}))
+                    .await
+            });
+            let (id, question) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let AgentEvent::InputRequested {
+                        request_id,
+                        questions,
+                    } = events.recv().await.unwrap().event
+                    {
+                        break (request_id, questions[0].clone());
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                !marker.exists(),
+                "a desktop process must not run before approval"
+            );
+            assert!(question.approval_prompt.is_some());
+            core.sessions
+                .respond_input(
+                    chat,
+                    &id,
+                    vec![UserInputAnswer {
+                        question_id: question.id,
+                        labels: vec![if allowed { "Allow this task" } else { "Deny" }.into()],
+                    }],
+                )
+                .unwrap();
+            let result = task.await.unwrap();
+            assert_eq!(result.is_ok(), allowed);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "desktop_status\n"
+        );
+        // A second input shares this turn's consent, without another card.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            core.sessions.desktop_tool(
+                chat,
+                "desktop_click",
+                json!({"app":"42","snapshotId":"s","ref":"1"}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let consent = lock(&core.sessions.inner.runs)[chat]
+            .desktop_consent
+            .clone();
+        *consent.lock().await = None;
+        let sessions = core.sessions.clone();
+        let task = tokio::spawn(async move {
+            sessions
+                .desktop_tool(chat, "desktop_status", json!({}))
+                .await
+        });
+        let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let AgentEvent::InputRequested { request_id, .. } =
+                    events.recv().await.unwrap().event
+                {
+                    break request_id;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!lock(&lock(&core.sessions.inner.runs)[chat].pending_inputs).contains_key(&id));
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "desktop_status\ndesktop_click\n"
+        );
+        // Auto delegates to the provider's reviewer. Once its MCP call reaches
+        // the host, routine input must not trigger a second human approval.
+        {
+            let mut runs = lock(&core.sessions.inner.runs);
+            let request = &mut runs.get_mut(chat).unwrap().runtime_config.request;
+            request.sandbox = SandboxLevel::Auto;
+            request.auto_approve = false;
+        }
+        for (name, input) in [
+            ("desktop_observe", json!({"app":"42","windowId":7})),
+            (
+                "desktop_click",
+                json!({"app":"42","snapshotId":"agent-snapshot","ref":"1"}),
+            ),
+            (
+                "desktop_type",
+                json!({"app":"42","snapshotId":"agent-snapshot","ref":"1","text":"hello"}),
+            ),
+        ] {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                core.sessions.desktop_tool(chat, name, input),
+            )
+            .await
+            .expect("provider-reviewed desktop input must not wait for another approval")
+            .unwrap();
+        }
+        assert!(lock(&lock(&core.sessions.inner.runs)[chat].pending_inputs).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "desktop_status\ndesktop_click\ndesktop_observe\ndesktop_click\ndesktop_type\n"
+        );
+        {
+            let mut runs = lock(&core.sessions.inner.runs);
+            let request = &mut runs.get_mut(chat).unwrap().runtime_config.request;
+            request.sandbox = SandboxLevel::DangerFullAccess;
+            request.auto_approve = true;
+        }
+        core.sessions
+            .desktop_tool(chat, "desktop_observe", json!({"app":"42","windowId":7}))
+            .await
+            .unwrap();
+        let state = core.sessions.desktops().current(chat).0;
+        assert_eq!(state.title.as_deref(), Some("Demo window"));
+        assert_eq!(state.phase, "idle");
+        let starts = std::fs::read_to_string(dir.path().join("desktop-starts"))
+            .unwrap()
+            .lines()
+            .count();
+        let preview = core.sessions.desktop_preview(chat, true).await.unwrap();
+        assert!(preview.live);
+        assert_eq!(preview.frame.unwrap().width, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("desktop-starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts + 1,
+            "viewer capture must have its own CU connection"
+        );
+        let unchanged = core.sessions.desktops().current(chat).0;
+        assert_eq!(unchanged.revision, state.revision);
+        assert_eq!(unchanged.tool.as_deref(), Some("desktop_observe"));
+        assert!(
+            unchanged.captured_at.is_none(),
+            "viewer captures must not impersonate what the model observed"
+        );
+        // A once-only grant expires on Done while the provider stays warm.
+        let run_id = lock(&core.sessions.inner.runs)[chat].run_id.clone();
+        core.sessions
+            .desktops()
+            .set_access(chat, zuse_protocol::desktop::AccessMode::Once)
+            .unwrap();
+        core.sessions.desktops().begin_turn(chat, &run_id);
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while core.sessions.desktops().access(chat).mode
+                != zuse_protocol::desktop::AccessMode::Off
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            lock(&core.sessions.inner.runs).contains_key(chat),
+            "turn expiry must not depend on killing the warm provider"
+        );
+        assert!(
+            core.sessions
+                .desktop_tool(chat, "desktop_status", json!({}))
+                .await
+                .is_err()
+        );
+        drop(feed);
+        core.shutdown().await;
+    }
+
+    /// Feed-by-hand harness: the test controls when the event stream ends.
+    struct FeedHarness {
+        feed: Mutex<Option<mpsc::UnboundedReceiver<AgentEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Harness for FeedHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Feed"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[zuse_protocol::ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            _request: RunRequest,
+            _controls: RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            let mut feed = self
+                .feed
+                .lock()
+                .unwrap()
+                .take()
+                .expect("FeedHarness serves one run per test");
+            Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
+        }
     }
 
     struct ContinuityFixture {

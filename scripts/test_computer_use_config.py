@@ -28,7 +28,7 @@ class ComputerUseConfiguration(unittest.TestCase):
         self.assertFalse(server["trusted"])
         self.assertEqual(server["readOnlyTools"], [])
         self.assertEqual(server["connection"]["env_refs"], {})
-        self.assertEqual(server["connection"]["args"], ["mcp"])
+        self.assertEqual(server["connection"]["args"], ["mcp", "--no-preview"])
 
 
 if __name__ == "__main__":

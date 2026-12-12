@@ -14,6 +14,7 @@ use zuse_i18n::messages as msg;
 mod add_menu;
 mod archive;
 mod background_tray;
+mod desktop;
 pub(crate) mod file_preview;
 mod permission_inspector;
 mod permission_prompt;
@@ -6429,6 +6430,7 @@ pub enum WorkspaceCommand {
     New,
     Resume,
     Settings,
+    ComputerUse,
     Diff,
     Files,
     Terminal,
@@ -6468,6 +6470,12 @@ impl WorkspaceCommand {
                 false,
             ),
             (Self::Settings, "settings", "Zuse: open settings", false),
+            (
+                Self::ComputerUse,
+                "computer-use",
+                "Zuse: set up computer use and Mac permissions",
+                false,
+            ),
             (
                 Self::Mcp,
                 "mcp",
@@ -6785,9 +6793,11 @@ struct ProfileDrafts {
 }
 
 pub struct Composer {
+    desktop: desktop::Desktop,
     profile_scope: String,
     pub(crate) profile_epoch: u64,
     profile_drafts: HashMap<String, ProfileDrafts>,
+
     cloud: cloud::Launch,
     /// Commands the cloud chat in front asks to run on the owner's computers.
     computers: computers::State,
@@ -7800,6 +7810,7 @@ impl Composer {
             send_task: None,
             cloud: Default::default(),
             computers: Default::default(),
+            desktop: Default::default(),
             computer_focus: cx.focus_handle(),
             focus_computer_approval: false,
             plan_review: Default::default(),
@@ -10709,6 +10720,10 @@ impl Composer {
     /// `Some(Some(refusal))` for one the user must see. A submit refused for a
     /// stated reason shows it inline instead of doing nothing.
     pub(crate) fn send_block(&self, cx: &App) -> Option<Option<Refusal>> {
+        if self.desktop.busy || self.desktop.preflight.is_some() {
+            return Some(None);
+        }
+
         if self.pickers.read(cx).importing_chat(cx) {
             return Some(None);
         }
@@ -11109,6 +11124,13 @@ impl Composer {
         if cloud_handled {
             return true;
         }
+        self.sync_desktop(cx);
+        if self.desktop.busy {
+            return false;
+        }
+        if self.desktop_preflight(&text, queue, steer, keep_draft, cx) {
+            return false;
+        }
         let engine = self.state.read(cx).engine().cloned();
         let target = self.engine_target(engine.as_ref(), cx);
         let outgoing = Outgoing {
@@ -11135,6 +11157,11 @@ impl Composer {
         let (chat_id, is_new) = match self.state.read(cx).selected_chat.clone() {
             Some(id) => (id, false),
             None => (uuid::Uuid::new_v4().to_string(), true),
+        };
+        let new_desktop_mode = if is_new {
+            self.desktop.access.mode
+        } else {
+            zuse_protocol::desktop::AccessMode::Off
         };
         // Where the new session runs (Current checkout / reuse an existing
         // worktree / fresh worktree off the picked base) — resolved NOW so
@@ -11657,6 +11684,13 @@ impl Composer {
                     {
                         tracing::warn!(error = %err, "CreateChat mutate unavailable; doc host will materialize the chat");
                     }
+                }
+                if is_new && new_desktop_mode != zuse_protocol::desktop::AccessMode::Off {
+                    attachments::call_with_timeout(
+                        &engine, cx.background_executor(), methods::DESKTOP_ACCESS,
+                        serde_json::json!({"chatId":chat_id,"targetDeviceId":device_id,"mode":new_desktop_mode}),
+                        std::time::Duration::from_secs(60),
+                    ).await.map_err(|e| format!("Computer access could not be enabled: {e}. Your message was not sent."))?;
                 }
                 // A hand-started side chat is minted by its first send. Unlike
                 // a fresh session this one must land: the doc host would
@@ -14693,6 +14727,7 @@ impl Render for Composer {
                 el.max_w(px(surface_width * 0.45 * beneath_voice))
                     .overflow_hidden()
             });
+        let desktop_control = self.render_desktop_control(&theme, cx);
         let permission = self
             .render_permission_control(&theme, cx)
             .opacity(beneath_voice);
@@ -14839,6 +14874,9 @@ impl Render for Composer {
                             // level the engine pins, so there's nothing to pick.
                             .when(!zapper_coordinator, |el| el.child(permission))
                             .children(plan_chip)
+                            .when(!self.side_chat && !self.cached_cloud(), |el| {
+                                el.child(desktop_control)
+                            })
                             .when(
                                 !self.side_chat && zuse_viewport::cloud_gate::enabled(),
                                 |el| el.child(plugins),

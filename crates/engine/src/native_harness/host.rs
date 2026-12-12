@@ -29,10 +29,16 @@ pub(super) type Input =
     Arc<dyn Fn(Vec<UserInputQuestion>) -> oneshot::Receiver<Vec<UserInputAnswer>> + Send + Sync>;
 pub(super) struct Callbacks {
     pub input: Input,
+    desktop_consent: Mutex<Arc<tokio::sync::Mutex<Option<bool>>>>,
     attached_images: Mutex<VecDeque<(String, Image)>>,
     image_manifest: OnceLock<PathBuf>,
 }
 impl Callbacks {
+    pub(super) fn end_desktop_turn(&self) {
+        // A background request may still hold the old turn's consent lock.
+        // Replace its cache without waiting for that request or sharing its grant.
+        *lock(&self.desktop_consent) = Arc::new(tokio::sync::Mutex::new(None));
+    }
     /// Retain the very bytes admitted as inline attachments, not authority to
     /// reopen their paths later. Replacing a file or symlink cannot widen this.
     /// Configure only from RootStore::directory while its lease is held.
@@ -104,39 +110,76 @@ impl NativeCallbacks for Callbacks {
         true
     }
     async fn approve(&self, request: ApprovalRequest, context: ToolContext) -> Result<bool, Error> {
+        let desktop = request.tool.starts_with("desktop_");
+        let mut grant = if desktop {
+            let consent = lock(&self.desktop_consent).clone();
+            Some(tokio::select! {
+                biased;
+                _ = context.cancel.cancelled() => return Err(Error::Interrupted),
+                grant = consent.lock_owned() => grant,
+            })
+        } else {
+            None
+        };
+        if let Some(grant) = grant.as_ref() {
+            if let Some(allowed) = **grant {
+                return Ok(allowed);
+            }
+        }
+        let allow = if desktop {
+            "Allow this task"
+        } else {
+            "Allow once"
+        };
         let question = UserInputQuestion {
             approval_prompt: None,
             approval: Some({
                 let mut approval = zuse_protocol::permission::ToolApproval::new(
-                    format!("zuse:{}", request.tool),
+                    if desktop {
+                        "zuse:desktop_task".into()
+                    } else {
+                        format!("zuse:{}", request.tool)
+                    },
                     request.input.clone(),
-                    "Allow once",
+                    allow,
                     "Deny",
                 );
-                approval.force_prompt = request
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| permission::sensitive(path));
+                approval.force_prompt = desktop
+                    || request
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| permission::sensitive(path));
                 approval
             }),
             id: format!("{}:{}", context.agent_id, context.call_id),
             header: "Permission".into(),
-            question: format!(
-                "Allow {}?\n{}",
-                request.tool,
-                request
-                    .input
-                    .to_string()
-                    .chars()
-                    .take(8000)
-                    .collect::<String>()
-            ),
-            options: vec!["Allow once".into(), "Deny".into()],
+            question: if desktop {
+                format!(
+                    "Allow computer use for this task? Routine observations, clicks and typing may continue until the turn ends.\nFirst action: {}",
+                    request.tool
+                )
+            } else {
+                format!(
+                    "Allow {}?\n{}",
+                    request.tool,
+                    request
+                        .input
+                        .to_string()
+                        .chars()
+                        .take(8000)
+                        .collect::<String>()
+                )
+            },
+            options: vec![allow.into(), "Deny".into()],
             multi_select: false,
             prefill: None,
             multiline: false,
         };
-        Ok(self.ask(question, &context).await? == ["Allow once"])
+        let allowed = self.ask(question, &context).await? == [allow];
+        if let Some(grant) = grant.as_mut() {
+            **grant = Some(allowed);
+        }
+        Ok(allowed)
     }
     async fn question(
         &self,
@@ -264,6 +307,9 @@ impl Host for Application {
                 tools
                     .list()
                     .into_iter()
+                    // The kernel already exposes desktop tools with its own
+                    // approval and multimodal path; do not advertise aliases.
+                    .filter(|tool| !tool.name.starts_with("desktop_"))
                     .map(|tool| {
                         (
                             format!("zuse_{}", tool.name),
@@ -361,7 +407,7 @@ impl Host for Application {
         let tools = self
             .tools
             .as_ref()
-            .filter(|tools| tools.has(name))
+            .filter(|tools| !name.starts_with("desktop_") && tools.has(name))
             .ok_or_else(|| Error::Tool("Unavailable application tool".into()))?;
         let mode = if context.read_only {
             PermissionMode::Plan
@@ -474,6 +520,7 @@ pub(super) fn callbacks(controls: &mut RunControls) -> Arc<Callbacks> {
     );
     Arc::new(Callbacks {
         input: Arc::from(input),
+        desktop_consent: Mutex::new(Arc::new(tokio::sync::Mutex::new(None))),
         attached_images: Mutex::new(VecDeque::new()),
         image_manifest: OnceLock::new(),
     })
@@ -488,6 +535,7 @@ mod simulator_tests {
         let profile = tempfile::tempdir().unwrap();
         let callbacks = || Callbacks {
             input: Arc::new(|_| panic!("image reads must not request input")),
+            desktop_consent: Mutex::new(Arc::new(tokio::sync::Mutex::new(None))),
             attached_images: Mutex::new(VecDeque::new()),
             image_manifest: OnceLock::new(),
         };
@@ -536,6 +584,7 @@ mod simulator_tests {
     fn uploaded_image_callbacks_isolate_conversations_and_evict_old_snapshots() {
         let callbacks = || Callbacks {
             input: Arc::new(|_| panic!("image reads must not request input")),
+            desktop_consent: Mutex::new(Arc::new(tokio::sync::Mutex::new(None))),
             attached_images: Mutex::new(VecDeque::new()),
             image_manifest: OnceLock::new(),
         };
@@ -615,5 +664,65 @@ mod simulator_tests {
             application_output("device_list", json!([])),
             ToolOutput::Text(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod desktop_consent_tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_new_turn_asks_again_without_waiting_for_an_old_background_approval() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = count.clone();
+        let callbacks = Callbacks {
+            input: Arc::new(move |questions| {
+                let attempt = observed.fetch_add(1, Ordering::SeqCst);
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(vec![UserInputAnswer {
+                    question_id: questions[0].id.clone(),
+                    labels: vec![
+                        if attempt == 0 {
+                            "Allow this task"
+                        } else {
+                            "Deny"
+                        }
+                        .into(),
+                    ],
+                }]);
+                rx
+            }),
+            desktop_consent: Mutex::new(Arc::new(tokio::sync::Mutex::new(None))),
+            attached_images: Mutex::new(VecDeque::new()),
+            image_manifest: OnceLock::new(),
+        };
+        let request = || ApprovalRequest {
+            tool: "desktop_status".into(),
+            input: json!({}),
+            path: None,
+        };
+        let context = || ToolContext {
+            agent_id: "agent".into(),
+            call_id: "call".into(),
+            cancel: CancellationToken::new(),
+            permission_mode: PermissionMode::Default,
+            read_only: false,
+        };
+        assert!(callbacks.approve(request(), context()).await.unwrap());
+        assert!(callbacks.approve(request(), context()).await.unwrap());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let previous = lock(&callbacks.desktop_consent).clone();
+        let _background = previous.lock().await;
+        callbacks.end_desktop_turn();
+        assert!(
+            !tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                callbacks.approve(request(), context())
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        assert!(!callbacks.approve(request(), context()).await.unwrap());
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 }

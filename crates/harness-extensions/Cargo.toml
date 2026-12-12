@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 [dependencies]
 zuse-harness = { path = "../harness" }
+zuse-providers.workspace = true
 rmcp = { version = "=3.8.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client"] }
 http = "1"
 sse-stream = "0.2.4"

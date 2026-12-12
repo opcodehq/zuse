@@ -70,6 +70,11 @@ pub struct ServeArgs {
 pub enum Command {
     /// Manage project automations through the running engine.
     Automations(zuse_mcp::automation_cli::AutomationArgs),
+    /// Configure the installed Opcode desktop runtime for this Zuse profile.
+    Computer {
+        #[command(subcommand)]
+        command: ComputerCommand,
+    },
     Serve(Box<ServeArgs>),
     Headless,
     Pair {
@@ -123,6 +128,25 @@ pub enum Command {
     Update {
         #[arg(long)]
         check: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ComputerCommand {
+    /// Trust an installed CU executable and merge its configuration atomically.
+    Setup {
+        #[arg(long)]
+        cu: PathBuf,
+        /// Run this executable's installer before configuring it.
+        #[arg(long)]
+        install: bool,
+    },
+    /// Check the configured runtime and the operating system's actual grants.
+    Status,
+    /// Open Opcode's permission setup for this host.
+    Permission {
+        #[arg(value_parser = ["accessibility", "capture", "input"])]
+        kind: String,
     },
 }
 

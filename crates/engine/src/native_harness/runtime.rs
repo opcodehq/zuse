@@ -297,10 +297,21 @@ pub(super) async fn start(
     let root_id = root.clone();
     let mode_source = mode.clone();
     let extension_mode = mode.clone();
-    let extensions = harness.extensions.scope(
+    let extensions = harness.extensions.current().scope(
         cwd.clone(),
         Arc::new(move || format!("{:?}", *host::lock(&extension_mode))),
     );
+    let extensions = extensions.map(|scope| {
+        let chat = request
+            .mcp
+            .as_ref()
+            .and_then(|m| m.env.get("ZUSE_CHAT_ID"))
+            .cloned()
+            .or_else(|| identity.as_ref().map(|i| i.chat_id.clone()))
+            .unwrap_or_else(|| root.clone());
+        harness.desktops.wrap(chat, scope)
+    });
+    let turn_callbacks = callbacks.clone();
     let engine = Engine::open_native_owned(store, options, move |directory| async move {
         let mut processes = ProcessOptions::new(root_id, directory.join("artifacts"), notice_host)?;
         processes.command_host = command_host;
@@ -437,6 +448,7 @@ pub(super) async fn start(
                     if ended {
                         if let Some(task) = task.take() { let _ = task.await; }
                         working = false;
+                        turn_callbacks.end_desktop_turn();
                     }
                     let route = match engine.route(Mapper::agent(&event)).await {
                         Ok(route) => route,

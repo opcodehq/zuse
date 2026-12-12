@@ -4,6 +4,7 @@
 
 mod auth;
 mod cli;
+mod computer;
 pub mod config;
 mod daemon;
 pub mod legacy;
@@ -37,6 +38,7 @@ impl Command {
 pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result<()> {
     let port = global.ipc_port();
     match command {
+        Command::Computer { command } => block_on(computer::run(command)),
         Command::Serve(args) => serve::main(*args, global.ipc_port, l10n),
         Command::Headless => zuse_engine::runtime()?.block_on(async {
             zuse_engine::Engine::new(config::engine_config(port))

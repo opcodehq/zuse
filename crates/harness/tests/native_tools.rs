@@ -526,3 +526,218 @@ async fn external_tools_cannot_bypass_plan_or_runtime_permissions() {
     fixture.call("mcp_call", args("write")).await.unwrap();
     assert_eq!(extensions.0.load(Ordering::SeqCst), 2);
 }
+
+#[derive(Default)]
+struct ComputerFixture {
+    calls: Mutex<Vec<(String, String, Value)>>,
+    uncertain: AtomicBool,
+}
+#[async_trait]
+impl Extensions for ComputerFixture {
+    fn servers(&self) -> Value {
+        json!({"servers":[{"id":COMPUTER_USE_SERVER,"trusted":true}]})
+    }
+    fn computer_use(&self) -> bool {
+        true
+    }
+    fn read_only(&self, _: &str, _: &str) -> bool {
+        // Native desktop policy must not inherit external annotations.
+        true
+    }
+    async fn tools(&self, _: &str, _: Option<String>, _: ToolContext) -> Result<Value, Error> {
+        panic!("Native desktop tools must not require a discovery round trip")
+    }
+    async fn call(
+        &self,
+        server: &str,
+        tool: &str,
+        input: Value,
+        _: ToolContext,
+    ) -> Result<ToolOutput, Error> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((server.into(), tool.into(), input));
+        if self.uncertain.load(Ordering::Acquire) {
+            return Err(Error::paused("Inspect before retrying"));
+        }
+        if tool == "desktop_capture" {
+            return Ok(ToolOutput::Mixed {
+                r#type: "mixed".into(),
+                parts: vec![
+                    json!({"type":"file","mediaType":"image/png","data":{"type":"data","data":"AQID"}}),
+                ],
+            });
+        }
+        Ok("observed".to_owned().into())
+    }
+}
+
+#[tokio::test]
+async fn desktop_tools_require_an_explicit_runtime_capability() {
+    for extensions in [
+        None,
+        Some(Arc::new(ExtensionFixture::default()) as Arc<dyn Extensions>),
+    ] {
+        let fixture = Fixture::with_extensions(None, extensions).await;
+        assert!(
+            !fixture
+                .tools
+                .definitions()
+                .keys()
+                .any(|name| name.starts_with("desktop_"))
+        );
+        assert!(fixture.call("desktop_status", json!({})).await.is_err());
+        fixture.tools.close().await;
+    }
+    let fixture = Fixture::with_extensions(None, Some(Arc::new(ComputerFixture::default()))).await;
+    let definitions = fixture.tools.definitions();
+    assert!(definitions.contains_key("desktop_status"));
+    assert!(definitions.contains_key("desktop_execute"));
+    assert!(!definitions.contains_key("desktop_act"));
+    assert!(!definitions.contains_key("desktop_viewer"));
+    assert!(!definitions.contains_key("desktop_browser"));
+    fixture.tools.close().await;
+}
+
+#[tokio::test]
+async fn desktop_dispatch_validates_refs_preserves_images_and_never_retries() {
+    let computer = Arc::new(ComputerFixture::default());
+    let fixture = Fixture::with_extensions(None, Some(computer.clone())).await;
+    for invalid in [
+        json!({"app":"Editor","ref":"button","operation":"press"}),
+        json!({"app":"Editor","snapshotId":"","ref":"button","operation":"press"}),
+        json!({"app":"Editor","snapshotId":"fresh","ref":"button","operation":"shell"}),
+        json!({"app":"Editor","snapshotId":"fresh","ref":"button","operation":"press","unexpected":true}),
+    ] {
+        assert!(fixture.call("desktop_execute", invalid).await.is_err());
+    }
+    assert!(
+        fixture
+            .call(
+                "desktop_capture",
+                json!({"app":"Editor","outputPath":"/tmp/image.png"})
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .call("desktop_observe", json!({"app":"Editor","nodeLimit":2501}))
+            .await
+            .is_err()
+    );
+    for action in [
+        json!({"kind":"shell","text":"echo test"}),
+        json!({"kind":"click","x":-1,"y":20}),
+        json!({"kind":"scroll","amount":1.5}),
+        json!({"kind":"click","x":20,"y":30,"unexpected":true}),
+    ] {
+        assert!(
+            fixture
+                .call(
+                    "desktop_input",
+                    json!({"app":"Editor","snapshotId":"fresh","action":action})
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(computer.calls.lock().unwrap().is_empty());
+    let input = json!({"app":"Editor","snapshotId":"fresh","ref":"field","operation":"insertText","text":"exact\ntext","expectedOutput":"Saved"});
+    fixture
+        .call("desktop_execute", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        computer.calls.lock().unwrap()[0],
+        (COMPUTER_USE_SERVER.into(), "desktop_execute".into(), input)
+    );
+    let capture = fixture
+        .call("desktop_capture", json!({"app":"Editor","windowId":7}))
+        .await
+        .unwrap();
+    assert!(matches!(capture, ToolOutput::Mixed { .. }));
+    assert!(capture.validate());
+    computer.uncertain.store(true, Ordering::Release);
+    assert!(matches!(
+        fixture
+            .call(
+                "desktop_click",
+                json!({"app":"Editor","snapshotId":"fresh","ref":"button"})
+            )
+            .await,
+        Err(Error::Paused(_))
+    ));
+    assert_eq!(computer.calls.lock().unwrap().len(), 3);
+    fixture.tools.close().await;
+}
+
+#[tokio::test]
+async fn every_desktop_tool_requires_approval_and_is_denied_in_plan_mode() {
+    let computer = Arc::new(ComputerFixture::default());
+    let callbacks = Arc::new(Callbacks::default());
+    let fixture = Fixture::with_extensions(Some(callbacks.clone()), Some(computer.clone())).await;
+    fixture.mode.store(2, Ordering::Release);
+    let target = json!({"app":"Editor","snapshotId":"fresh","ref":"field"});
+    let mut cases = vec![
+        ("desktop_status", json!({})),
+        ("desktop_apps", json!({})),
+        ("desktop_windows", json!({"app":"Editor"})),
+        ("desktop_observe", json!({"app":"Editor"})),
+        ("desktop_capture", json!({"app":"Editor"})),
+        (
+            "desktop_input",
+            json!({"app":"Editor","snapshotId":"fresh","action":{"kind":"scroll","x":12,"y":34,"amount":-3}}),
+        ),
+        ("desktop_click", target.clone()),
+        ("desktop_pause", json!({})),
+        ("desktop_resume", json!({})),
+        ("desktop_wait", json!({"app":"Editor","waitText":"Saved"})),
+    ];
+    for (name, key, value) in [
+        ("desktop_execute", "operation", "press"),
+        ("desktop_type", "text", "hello"),
+        ("desktop_key", "key", "Enter"),
+    ] {
+        let mut input = target.clone();
+        input[key] = json!(value);
+        cases.push((name, input));
+    }
+    assert_eq!(
+        cases.len(),
+        fixture
+            .tools
+            .definitions()
+            .keys()
+            .filter(|n| n.starts_with("desktop_"))
+            .count()
+    );
+    for (name, input) in &cases {
+        for (permission_mode, read_only) in [
+            (PermissionMode::Plan, false),
+            (PermissionMode::Default, true),
+        ] {
+            let mut context = context("root");
+            context.read_only = read_only;
+            context.permission_mode = permission_mode;
+            assert!(
+                fixture
+                    .tools
+                    .execute(name, input.clone(), context)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(fixture.call(name, input.clone()).await.is_err());
+    }
+    assert!(computer.calls.lock().unwrap().is_empty());
+    assert_eq!(callbacks.approvals.load(Ordering::Acquire), cases.len());
+    callbacks.allow.store(true, Ordering::Release);
+    for (name, input) in &cases {
+        fixture.call(name, input.clone()).await.unwrap();
+    }
+    assert_eq!(computer.calls.lock().unwrap().len(), cases.len());
+    assert_eq!(callbacks.approvals.load(Ordering::Acquire), 2 * cases.len());
+    fixture.tools.close().await;
+}
