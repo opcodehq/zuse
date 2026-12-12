@@ -524,17 +524,27 @@ impl Form {
             return None;
         }
         if kind != "checkout" {
+            const LINK_BOUNDARY: char = '\u{1f}';
             doc.select("button").remove();
-            for region in doc.select("nav, [role=navigation], header, footer").iter() {
-                let links = region.select("a");
-                let letters = |node: &Selection<'_>| {
-                    node.text().chars().filter(|c| c.is_alphanumeric()).count()
-                };
-                if letters(&region) == links.iter().map(|link| letters(&link)).sum::<usize>() {
-                    links.remove();
-                }
+            for link in doc
+                .select("nav a, [role=navigation] a, header a, footer a")
+                .iter()
+            {
+                let label = link.formatted_text().replace(['\r', '\n'], " ");
+                link.set_text(format!("{LINK_BOUNDARY}{label}{LINK_BOUNDARY}").as_str());
             }
-            if price(&form.text) || purchase_terms(&body.formatted_text()) {
+            let terms = body
+                .formatted_text()
+                .lines()
+                .filter(|line| {
+                    line.split(LINK_BOUNDARY)
+                        .step_by(2)
+                        .any(|outside| outside.chars().any(char::is_alphanumeric))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace(LINK_BOUNDARY, "");
+            if price(&form.text) || purchase_terms(&terms) {
                 return None;
             }
         }

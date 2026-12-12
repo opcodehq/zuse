@@ -772,6 +772,10 @@ impl Scenario {
                 "continue",
                 "<nav><a href='/orders'>My orders</a> <a href='/gifts'>Gift cards</a></nav><a href='/options'>Use another sign-in method</a>",
             ),
+            (
+                "continue",
+                "<nav><h2>My account</h2><a href='/orders'>My orders</a> <a href='/gifts'>Gift cards</a></nav><a href='/options'>Use another sign-in method</a>",
+            ),
         ] {
             *self.merchant.notice.lock().unwrap() = notice;
             let before = posts.lock().unwrap().len();
@@ -794,7 +798,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 15);
+        assert_eq!(posts.lock().unwrap().len(), 16);
         self.assert_private();
     }
 }
