@@ -575,6 +575,23 @@ impl PluginControl {
             rows: Arc::new(rows.iter().map(ConnectionRow::from_row).collect()),
             servers: Arc::new(servers),
         };
+        let mut rows = (*view.rows).clone();
+        for row in &mut rows {
+            let Some(definition) = Self::view_definition(&view, &row.plugin_id) else {
+                continue;
+            };
+            if Self::scope_reconnect_required(row, &definition)? {
+                // Compare the hash so a concurrent reconnect cannot be marked stale.
+                sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2 AND state='connected' AND definition_hash IS NOT DISTINCT FROM $4")
+                    .bind(tenant).bind(&row.id).bind(now()).bind(&row.definition_hash)
+                    .execute(&self.pool).await?;
+                row.state = "needs-auth".into();
+            }
+        }
+        let view = views::View {
+            rows: Arc::new(rows),
+            ..view
+        };
         self.views.store(tenant, generation, view.clone());
         Ok(view)
     }
@@ -768,6 +785,8 @@ impl PluginControl {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
         let _guard = self.admit(&identity.tenant).await?;
+        // Persist any legacy scope grants before reconnect checks read their rows.
+        self.view(&identity.tenant).await?;
         let _changes = (!matches!(&input, PluginRequest::List { .. }))
             .then(|| self.views.changes(&identity.tenant));
         match input {
@@ -1699,9 +1718,27 @@ impl PluginControl {
     }
 
     fn definition_hash(definition: &Definition, auth: Auth) -> Result<String, ApiError> {
-        Ok(digest(
-            &serde_json::to_string(&(definition, auth.as_str())).map_err(|_| failed())?,
-        ))
+        // Automatic MCP scope selection changed. Saved grants made with no
+        // scope cannot gain permissions through refresh; require new consent.
+        let encoded = if auth == Auth::Oauth && definition.scopes.as_ref().is_none_or(Vec::is_empty)
+        {
+            serde_json::to_string(&(definition, auth.as_str(), "mcp-read-scopes-v1"))
+        } else {
+            serde_json::to_string(&(definition, auth.as_str()))
+        };
+        Ok(digest(&encoded.map_err(|_| failed())?))
+    }
+
+    fn scope_reconnect_required(
+        row: &ConnectionRow,
+        definition: &Definition,
+    ) -> Result<bool, ApiError> {
+        Ok(row.state == "connected"
+            && !row.template()
+            && row.auth.as_deref() == Some("oauth")
+            && definition.scopes.as_ref().is_none_or(Vec::is_empty)
+            && row.definition_hash.as_deref()
+                != Some(Self::definition_hash(definition, Auth::Oauth)?.as_str()))
     }
     async fn save_ref(
         &self,
