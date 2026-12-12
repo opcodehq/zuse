@@ -697,7 +697,8 @@ mod tests {
         };
         store.set_reaction(r.clone()).unwrap();
         let first = turn(&store, HarnessId::Codex, "Hi");
-        assert!(first.prompt.contains("👍"));
+        assert!(store.open_requests("release").unwrap().is_empty());
+        assert!(first.prompt.contains(r#""reaction":"👍""#));
         assert!(first.prompt.contains("Looks good"));
         assert_eq!(first.prompt.matches("\n## User message\n").count(), 1);
         assert!(
@@ -708,7 +709,8 @@ mod tests {
         r.emoji = Some("❤️".into());
         store.set_reaction(r.clone()).unwrap();
         let updated = turn(&store, HarnessId::Codex, "Next");
-        assert!(updated.prompt.contains("❤️"));
+        assert!(updated.prompt.contains(r#""reaction":"❤️""#));
+        assert!(!updated.prompt.contains(r#""reaction":"👍""#));
         r.emoji = None;
         store.set_reaction(r.clone()).unwrap();
         assert!(
@@ -716,6 +718,17 @@ mod tests {
                 .prompt
                 .contains("\n[]\n\n## User message")
         );
+        r.emoji = Some("not an emoji".into());
+        assert!(store.set_reaction(r.clone()).is_err());
+        r.emoji = Some("👍".into());
+        for i in 0..7 {
+            r.entry_id = format!("message-{i}");
+            r.excerpt = format!("excerpt-{i}");
+            store.set_reaction(r.clone()).unwrap();
+        }
+        let recent = turn(&store, HarnessId::Codex, "Catch up");
+        assert!(recent.prompt.contains("excerpt-6"));
+        assert!(!recent.prompt.contains("excerpt-0"));
         r.chat_id = "worker".into();
         assert!(store.set_reaction(r).is_err());
     }

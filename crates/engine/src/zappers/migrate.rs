@@ -311,6 +311,7 @@ mod tests {
             "zapper_remote_reports",
             "zapper_pending_repairs",
             "zapper_introductions",
+            "zapper_reactions",
         ];
         assert_eq!(
             tables
