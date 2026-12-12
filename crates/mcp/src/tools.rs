@@ -570,6 +570,11 @@ fn catalog() -> Vec<ToolDef> {
         }),
     });
     tools.push(ToolDef {
+        name: "plugins_create",
+        description: "Build and test a new Zuse-hosted MCP integration from an HTTP API definition. Works in desktop chats, cloud chats and automations after the user connects. Never pass credentials or executable source. Each tool requires a passing request fixture. Supports public HTTPS JSON APIs with no auth or a key entered in Zuse's secure UI; OAuth-only APIs require a separately configured provider. Creates an immutable personal draft and shows its Connect card; does not activate it. Changed definitions create a new revision to connect separately.",
+        input_schema: serde_json::from_str(include_str!("plugin-adapter-schema.json")).expect("valid adapter tool schema"),
+    });
+    tools.push(ToolDef {
         name: PLUGINS_CONNECT,
         description: PLUGINS_CONNECT_DESCRIPTION,
         input_schema: json!({
@@ -1447,9 +1452,8 @@ impl Tools {
                     .ok_or_else(|| "Computer tasks require an originating chat".to_owned())?;
                 self.computer_tool(chat, name, args).await
             }
-            "plugins_list" | "plugins_search" | "plugins_schema" | "plugins_call" => {
-                self.plugin_tool(name, args).await
-            }
+            "plugins_list" | "plugins_search" | "plugins_schema" | "plugins_call"
+            | "plugins_create" => self.plugin_tool(name, args).await,
             "device_list" | "device_open" | "device_close" | "device_screenshot"
             | "device_input" | "device_install" => self.device_tool(name, args).await,
             "automation_catalog" | "automation_save" | "automation_run" | "automation_runs"
@@ -1713,6 +1717,9 @@ impl Tools {
                 .ok_or_else(|| anyhow::anyhow!("Missing {key}."))
         };
         let request = match name {
+            "plugins_create" => {
+                json!({"action":"createAdapter","name":text("name")?,"adapter":args.get("adapter").filter(|a| a.is_object()).ok_or_else(||anyhow::anyhow!("adapter must be an object."))?})
+            }
             "plugins_list" => json!({"action":"list"}),
             "plugins_search" => json!({"action":"search","query":text("query")?}),
             "plugins_schema" => json!({"action":"schema","address":text("address")?}),
@@ -1722,7 +1729,20 @@ impl Tools {
             _ => anyhow::bail!("Unknown plugin tool."),
         };
         let params = json!({"chatId":chat_id,"request":request});
-        if name == "plugins_call" {
+        if name == "plugins_create" {
+            let created = self
+                .zuse
+                .call_once(zuse_rpc::methods::PLUGIN_TOOLS, params)
+                .await?;
+            if created["state"] == "validationFailed" {
+                return Ok(created);
+            }
+            let plugin = created["pluginId"]
+                .as_str()
+                .context("Missing generated plugin id")?;
+            self.plugins_connect(PluginsConnectArgs { plugin: plugin.into(), reason: Some(created["summary"].as_str().unwrap_or("Tested API integration, hosted by Zuse for desktop, cloud and automations. Review its tools and connect below.").chars().take(300).collect()), reconnect: false }).await?;
+            Ok(created)
+        } else if name == "plugins_call" {
             self.zuse
                 .call_once(zuse_rpc::methods::PLUGIN_TOOLS, params)
                 .await
@@ -3134,6 +3154,64 @@ mod tests {
         assert!(!human.has("plugins_call"));
         assert!(human.call("plugins_list", json!({})).await.is_err());
         assert_eq!(capture.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn generated_integrations_are_origin_bound_and_publish_a_connect_card() {
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<(String, Value)>>);
+        #[async_trait]
+        impl RpcService for Capture {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push((method.into(), params));
+                Ok(RpcReply::Value(if method == methods::PLUGIN_TOOLS {
+                    json!({"pluginId":"custom-tested","testsPassed":1,"connected":false})
+                } else {
+                    assert_eq!(method, methods::PUBLISH_UI_BLOCK);
+                    json!({"id":"card"})
+                }))
+            }
+        }
+        let capture = Arc::new(Capture::default());
+        let agent = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin {
+                chat_id: Some("origin".into()),
+                device_id: None,
+            },
+        )));
+        assert!(agent.has("plugins_create"));
+        let result = agent
+            .call(
+                "plugins_create",
+                json!({"name":"Reports","adapter":{},"chatId":"other"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["connected"], false);
+        let requests = capture.0.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].1["chatId"], "origin");
+        assert_eq!(requests[0].1["request"]["action"], "createAdapter");
+        assert_eq!(requests[1].1["chatId"], "origin");
+        assert!(
+            requests[1].1["spec"]
+                .as_str()
+                .unwrap()
+                .contains("custom-tested")
+        );
+        let human = Tools::new(Arc::new(Zuse::with_client(
+            memory_client(capture.clone()),
+            Origin::default(),
+        )));
+        assert!(!human.has("plugins_create"));
+        assert!(
+            human
+                .call("plugins_create", json!({"name":"Reports","adapter":{}}))
+                .await
+                .is_err()
+        );
+        assert_eq!(capture.0.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

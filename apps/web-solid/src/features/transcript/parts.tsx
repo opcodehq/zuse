@@ -1,3 +1,5 @@
+import { parseConnectCard } from "./connect-card";
+import { PluginConnectCard } from "./PluginConnectCard";
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
@@ -214,8 +216,12 @@ export function GeneratedImage(props: { part: Part<"image">; device: string | nu
   );
 }
 
-/** Agent UI blocks have no web renderer yet; say so plainly and keep the source readable. */
+/** Connection cards work on the web; other blocks retain their readable source fallback. */
 export function UiBlockNotice(props: { part: Part<"uiBlock"> }) {
+  return <Show when={parseConnectCard(props.part.spec)} fallback={<UiBlockSource part={props.part} />}>{card => <PluginConnectCard card={card()} />}</Show>;
+}
+
+function UiBlockSource(props: { part: Part<"uiBlock"> }) {
   const [open, setOpen] = createSignal(false);
   return (
     <div class="t-uiblock">

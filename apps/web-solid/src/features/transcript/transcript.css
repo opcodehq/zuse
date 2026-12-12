@@ -472,3 +472,8 @@
 .t-annotation-popover button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 ::highlight(chat-annotation) { background: var(--selection); color: inherit; }
+
+.t-connect-card { border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: grid; gap: 10px; background: var(--bg); }
+.t-connect-heading { display: flex; align-items: center; gap: 10px; }
+.t-connect-card p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.t-connect-card .btn { justify-self: start; }

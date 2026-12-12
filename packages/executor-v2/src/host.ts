@@ -1,3 +1,4 @@
+import { AdapterValidationError, validateAdapter } from "./adapter.ts";
 /** Private process boundary. The public Rust API authenticates every caller. */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -273,6 +274,31 @@ async function serveMcp(input: any) {
 
 async function dispatch(input: any) {
 	if (input.operation === "mcp") return serveMcp(input);
+	if (input.operation === "validateAdapter") {
+		try {
+			const adapter = validateAdapter(
+				input.adapter,
+				process.env.ZUSE_EXECUTOR_TEST_LOOPBACK === "1",
+			);
+			return {
+				valid: true,
+				endpoint: adapter.origin + adapter.healthPath,
+				tests: adapter.fixtures.length,
+			};
+		} catch (error) {
+			return {
+				valid: false,
+				issue:
+					error instanceof AdapterValidationError
+						? error.issue
+						: "invalid_definition",
+				...(error instanceof AdapterValidationError &&
+				error.fixtureIndex !== undefined
+					? { fixtureIndex: error.fixtureIndex }
+					: {}),
+			};
+		}
+	}
 	const engine = await sharedEngine();
 	// Serve forwards database change notifications as an epoch.
 	engine.observe(
@@ -365,6 +391,7 @@ const server = createServer(async (req, res) => {
 		const input = JSON.parse(Buffer.concat(chunks).toString());
 		(req as any).executorOperation = [
 			"ready",
+			"validateAdapter",
 			"mcp",
 			"prepare",
 			"start",

@@ -305,7 +305,7 @@ export function cancelAttempt() {
 }
 
 export function selectWorkspace(id: string) {
-  void request({ action: "list", tenantId: id }, true);
+  return request({ action: "list", tenantId: id }, true);
 }
 
 export function askRemoval(kind: RemovalKind, id: string) {
