@@ -8,7 +8,7 @@ import { selectedZapper } from "@/features/zappers/state";
 import { activityLabel, zapperActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
-import { AttachmentFile } from "@/ui/AttachmentFile";
+import { AttachmentFile, AttachmentIcon } from "@/ui/AttachmentFile";
 import { AttachmentDownload } from "@/ui/AttachmentDownload";
 import { AttachmentDetails } from "@/ui/AttachmentDetails";
 import { attachmentSizeFor, loadAttachmentInfo } from "@/ui/attachmentInfo";
@@ -132,7 +132,7 @@ export function Attachments(props: { items: MessageAttachment[]; device: string 
           createEffect(() => [props.device, item.path], () => { void loadAttachmentInfo(props.device, item.path); });
           const size = () => attachmentSizeFor(props.device, item.path);
           return (
-          <Show when={isImagePath(item.path)} fallback={<AttachmentFile card class="t-file-pill" name={item.name} path={item.path} device={props.device}><span class="attachment-card-icon"><Icon name="document" style={{ width: "100%", height: "100%" }} /></span><AttachmentDetails name={item.name} size={size()} /></AttachmentFile>}>
+          <Show when={isImagePath(item.path)} fallback={<AttachmentFile card class="t-file-pill" name={item.name} path={item.path} device={props.device}><span class="attachment-card-icon"><AttachmentIcon name={item.name} /></span><AttachmentDetails name={item.name} size={size()} /></AttachmentFile>}>
             <ImageThumb path={item.path} name={item.name} device={props.device} size={size()} />
           </Show>
         ); }}

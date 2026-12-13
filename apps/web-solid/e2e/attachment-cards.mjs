@@ -26,9 +26,9 @@ const minimumFont = Number(process.env.ZUSE_MIN_FONT_SIZE ?? 0);
 const page = await openBrowser(engine.url, { width: 1280, height: 820, args: minimumFont ? [`--blink-settings=minimumFontSize=${minimumFont},minimumLogicalFontSize=${minimumFont}`] : [] });
 const E = expression => page.eval(expression);
 const iconFillsBox = selector => E(`(() => {
-  const box = document.querySelector('${selector} [data-icon="document"]')?.parentElement;
-  const svg = box?.querySelector('svg')?.getBoundingClientRect();
-  return !!svg && svg.width === box.clientWidth && svg.height === box.clientHeight;
+  const box = document.querySelector('${selector} .attachment-type-icon')?.parentElement;
+  const icon = box?.querySelector('.attachment-type-icon')?.getBoundingClientRect();
+  return !!icon && icon.width === box.clientWidth && icon.height === box.clientHeight;
 })()`);
 try {
   await page.waitFor(`window.__zuse?.state.connection.kind === 'connected' && window.__zuse.state.workspaceSynced`);
@@ -44,6 +44,28 @@ try {
   await page.waitFor(`document.querySelector('.cmp-model')?.textContent.includes('Sonnet')`);
   const doc = await page.call('DOM.getDocument', {});
   const input = await page.call('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '.cmp-root input[type=file]' });
+  for (const [name, content] of [
+    ['colors.json', '{"hello": 42, "active": true}'],
+    ['format.md', 'Try <kbd>Enter</kbd> and H<sub>2</sub>O.<br>Next <b onclick="bad()">unsafe</b> <img src="invalid">'],
+    ['source.html', '<script>window.__executed = true</script>'],
+  ]) {
+    const path = join(scratch, name);
+    writeFileSync(path, content);
+    await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: [path] });
+    await page.waitFor(`!!document.querySelector('.cmp-thumb[data-state=ready]')`);
+    await page.press(`button[aria-label="Open ${name}"]`);
+    if (name.endsWith('.md')) {
+      await page.waitFor(`document.querySelector('.attachment-markdown kbd')?.textContent === 'Enter'`);
+      assert.ok(await E(`document.querySelector('.attachment-markdown sub')?.textContent === '2' && !document.querySelector('.attachment-markdown :is(img,script,[onclick])')`));
+    } else {
+      await page.waitFor(`!!document.querySelector('.attachment-preview code span[style]')`);
+      assert.equal(await E(`document.querySelector('.attachment-preview code').textContent`), content);
+      assert.ok(await E(`!window.__executed && !document.querySelector('.attachment-preview :is(script,iframe)')`));
+    }
+    await page.press('[role=dialog] [aria-label="Close dialog"]');
+    await page.waitFor(`!document.querySelector('[role=dialog]')`);
+    await page.press('.cmp-thumb-remove');
+  }
   await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: [oversized] });
   await page.waitFor(`document.querySelector('.cmp-thumb[data-state=error]') !== null`);
   assert.equal(await E(`document.querySelector('.cmp-thumb .attachment-meta').textContent`), '33 MB · BIN');
@@ -131,6 +153,7 @@ try {
   if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'attachment-types-uploading.png'));
   await E(`(() => { WebSocket.prototype.send = window.__attachmentSend; for (const [socket, data] of window.__heldAttachmentUploads) socket.send(data); return true; })()`);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=ready]').length === 6`);
+  await page.waitFor(`new Set([...document.querySelectorAll('.cmp-attachment-icon img')].map(img => img.src)).size >= 4`);
   assert.ok(await iconFillsBox('.cmp-attachment-icon'), 'staged document icon fills the thumbnail');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')`), 'staged file sizes are never truncated');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '251 KB')`));

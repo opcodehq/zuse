@@ -5,7 +5,7 @@ import { navigate, view } from "@/core/view";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
-import { AttachmentFile } from "@/ui/AttachmentFile";
+import { AttachmentFile, AttachmentIcon } from "@/ui/AttachmentFile";
 import { attachmentSize } from "@/ui/attachmentName";
 import { AttachmentDetails } from "@/ui/AttachmentDetails";
 import { Spinner, toast } from "@/ui/primitives";
@@ -366,7 +366,7 @@ function AttachmentsRow() {
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
                 <Show when={preview()} fallback={
                   <AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}>
-                    <span class="cmp-attachment-icon" title={progressTitle()}><Icon name={item.error ? "alert-circle" : "document"} style={{ width: "100%", height: "100%" }} /></span>
+                    <span class="cmp-attachment-icon" title={progressTitle()}><Show when={item.error} fallback={<AttachmentIcon name={item.name} />}><Icon name="alert-circle" style={{ width: "100%", height: "100%" }} /></Show></span>
                     {details()}
                   </AttachmentFile>
                 }>

@@ -6,7 +6,8 @@ import { Empty } from "../parts";
 import { readErrorText, type Target } from "../store";
 import type { WorkspaceFileText } from "../types";
 import { type FileChunk, readPdf } from "./pdf";
-import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+// Use the compatibility build in both realms, including workers without Uint8Array.toHex.
+import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 
 export function PdfPreview(props: { target: Target; file: WorkspaceFileText }) {
@@ -46,7 +47,7 @@ export function PdfDocumentPreview(props: { load: (cancelled: () => boolean) => 
     void (async () => {
       try {
         const data = await load(cancelled);
-        const pdfjs = await import("pdfjs-dist");
+        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
         if (cancelled()) return;
         pdfjs.GlobalWorkerOptions.workerSrc = pdfWorker;
         const task = pdfjs.getDocument({ data, useWasm: false });

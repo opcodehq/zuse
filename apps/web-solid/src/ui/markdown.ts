@@ -50,3 +50,15 @@ provider.use(untrustedRenderer);
 export function providerMarkdownHtml(text: string): string {
   return purify(provider.parse(text, { async: false }) as string);
 }
+
+// Only attribute-free formatting tags are markup in attachment Markdown.
+// Keep the shared image policy and sanitize the complete result as usual.
+const attachment = new Marked({ gfm: true, breaks: true });
+attachment.use(untrustedRenderer);
+attachment.use({ renderer: {
+  html: token => /^<(?:(?:br|hr)\s*\/?|\/?(?:b|i|u|s|em|strong|del|sub|sup|kbd|mark|code|small))>$/i.test(token.text) ? token.text : false,
+} });
+
+export function attachmentMarkdownHtml(text: string): string {
+  return purify(attachment.parse(text, { async: false }) as string);
+}

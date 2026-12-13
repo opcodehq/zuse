@@ -1,3 +1,4 @@
+import { fileIconUrl } from "@/features/workspace/fileIcons";
 import { rpc } from "@/core/connection";
 import type { JSX } from "@solidjs/web";
 import { M } from "@/core/methods";
@@ -12,6 +13,10 @@ import "./attachment-file.css";
 const Pdf = lazy(async () => ({ default: (await import("@/features/workspace/files/PdfPreview")).PdfDocumentPreview }));
 const Preview = lazy(async () => ({ default: (await import("./AttachmentPreview")).AttachmentPreview }));
 
+export function AttachmentIcon(props: { name: string }) {
+  return <img class="attachment-type-icon" src={fileIconUrl(props.name)} alt="" draggable={false} />;
+}
+
 export function AttachmentFile(props: { name: string; path?: string; device: string | null; class: string; download?: boolean; card?: boolean; children?: JSX.Element }) {
   const [open, setOpen] = createSignal(false);
   let opener: HTMLButtonElement | undefined;
@@ -25,7 +30,7 @@ export function AttachmentFile(props: { name: string; path?: string; device: str
     </span>
     <Show when={open()}>
       <Dialog open onOpenChange={value => { if (!value) close(); }} title={props.name} footer={<><Show when={props.download !== false}><AttachmentDownload name={props.name} path={props.path} device={props.device} /></Show><button type="button" class="btn" onClick={close}>Close</button></>}>
-        <Show when={preview()?.kind === "pdf"} fallback={<div class="attachment-preview"><Preview path={props.path!} device={props.device} kind={preview()!.kind} mime={preview()?.mime} /></div>}>
+        <Show when={preview()?.kind === "pdf"} fallback={<div class="attachment-preview"><Preview name={props.name} path={props.path!} device={props.device} kind={preview()!.kind} mime={preview()?.mime} /></div>}>
         <div class="attachment-pdf"><Pdf load={cancelled => readAttachmentBytes(
           offset => rpc.call<AttachmentChunk>(M.READ_ATTACHMENT_CHUNK, { path: props.path, offset, targetDeviceId: props.device }), cancelled,
         )} /></div>

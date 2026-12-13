@@ -191,7 +191,7 @@ try {
         await page.waitFor(`document.querySelector('.attachment-markdown h1')?.textContent === 'Preview heading'`);
         expect(await E(`document.querySelectorAll('.attachment-markdown script, .attachment-markdown img, .attachment-markdown [href^="javascript:"]').length === 0`), 'Markdown blocks active content and remote images');
       } else {
-        await page.waitFor(`document.querySelector('.attachment-text')?.textContent === ${q(readFileSync(file, 'utf8'))}`);
+        await page.waitFor(`document.querySelector('.attachment-text, .attachment-preview .code-body code')?.textContent === ${q(readFileSync(file, 'utf8'))}`);
       }
       expect(!await E(`window.__attachmentExecuted`), 'preview did not execute HTML');
       await pick('[role=dialog] button', 'Close');
