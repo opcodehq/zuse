@@ -120,8 +120,19 @@ class LaunchRepairTest(unittest.TestCase):
         }
 
     def install(self, data):
-        self.installed.write_bytes(data)
-        self.installed.chmod(0o755)
+        # A real swap protects the installed file with mode 0555. Reinstall
+        # this owned fixture by replacement, without opening that file writable.
+        replacement = self.installed.with_suffix('.fixture')
+        replacement.write_bytes(data)
+        replacement.chmod(0o755)
+        replacement.replace(self.installed)
+
+    def test_fixture_reinstall_replaces_a_read_only_runtime(self):
+        self.installed.chmod(0o555)
+        replacement = runtime('1.2.0')
+        self.install(replacement)
+        self.assertEqual(self.installed.read_bytes(), replacement)
+        self.assertEqual(self.installed.stat().st_mode & 0o777, 0o755)
 
     def launch(self):
         self.launched.unlink(missing_ok=True)

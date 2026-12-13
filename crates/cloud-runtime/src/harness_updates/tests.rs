@@ -263,7 +263,10 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
     authority.update_wake.wake();
     busy.0.store(false, Ordering::SeqCst);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while store.current("codex").unwrap().version != "0.177.3" {
+        // Adoption is local; the durable report completes asynchronously.
+        while store.current("codex").unwrap().version != "0.177.3"
+            || !store.pending_attestations().is_empty()
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

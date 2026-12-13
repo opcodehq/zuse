@@ -19,6 +19,9 @@ max-threads = 4
 [test-groups.cloud-staging]
 max-threads = 1
 
+[test-groups.cloud-account-deletion]
+max-threads = 1
+
 [test-groups.mermaid-corpus]
 max-threads = 2
 
@@ -27,6 +30,13 @@ max-threads = 2
 # Their in-process STAGING_SCHEMA_LOCK cannot serialize nextest processes.
 filter = 'package(zuse-cloud) & (test(managed_bases::admission::) | test(runtime::admission_batch::))'
 test-group = 'cloud-staging'
+
+[[profile.ci.overrides]]
+# These private schemas intentionally reuse user-alice/user-bob. The production
+# deletion fence is an account-wide advisory lock, shared across schemas.
+# Concurrent fixtures otherwise fence each other's legitimate Drive writes.
+filter = 'package(zuse-cloud) & test(account_deletion::tests::)'
+test-group = 'cloud-account-deletion'
 
 [[profile.ci.overrides]]
 # Each test process tree has private temporary storage for effect locks. Bound

@@ -73,6 +73,9 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     for (actor, user) in [("actor-one", 42), ("actor-two", 43)] {
         sqlx::query("INSERT INTO api_github_enrollments VALUES('team',$1,9,$2)").bind(actor).bind(json!({"blocked":false,"githubUserId":user,"githubOrgId":81,"installationId":9,"revision":format!("enrollment-{actor}"),"memberId":format!("membership-{actor}")})).execute(pool).await.unwrap();
     }
+    // This scenario exercises a paid team's delivery, not the plan gate.
+    crate::inference::tests::subscription_fixture(pool).await;
+    crate::inference::tests::fixture_subscription(pool, "organization:team", "cloud", now()).await;
     let member = access("actor-one");
     let mut admin = access("actor-two");
     admin.membership.as_mut().unwrap().role.slug = "admin".into();
