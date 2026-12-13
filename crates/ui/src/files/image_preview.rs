@@ -9,6 +9,24 @@ use std::{sync::Arc, time::Duration};
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
+fn preview_read_error(error: super::client::FilesClientError) -> String {
+    use super::client::FilesClientError;
+    tracing::debug!(%error, "media preview read failed");
+    match error {
+        FilesClientError::Transport(_) => "Lost contact with the computer. Reconnect and retry.",
+        FilesClientError::Unsupported(_) => {
+            "Update Zuse on the computer that owns this file to preview it."
+        }
+        FilesClientError::Decode(message) | FilesClientError::Request(message)
+            if message.contains("MiB preview limit") =>
+        {
+            return message;
+        }
+        _ => "Could not load the preview. Check that the file is still available and retry.",
+    }
+    .into()
+}
+
 pub(super) fn is_image(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         matches!(
@@ -117,7 +135,7 @@ impl ImagePreview {
     pub fn deleted(&mut self, cx: &mut Context<Self>) {
         self.suspend(cx);
         self.suspended = false;
-        self.error = Some("This image was removed from the workspace.".into());
+        self.error = Some("This file was removed from the workspace.".into());
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -142,40 +160,17 @@ impl ImagePreview {
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let load = async {
-                // Legacy chats and plain folders may not carry a checkout ID in
-                // synced metadata. Obtain only its identity from the owning host;
-                // no text response is retained or used to render the image.
-                // Outside files skip the probe entirely — they read by
-                // absolute path with an empty checkout id.
-                let outside = super::path_is_outside(&path);
-                let checkout = if outside {
-                    String::new()
-                } else {
-                    match context.checkout_id.clone().filter(|id| !id.is_empty()) {
-                        Some(id) => id,
-                        None => {
-                            client
-                                .read_file(zuse_protocol::ReadWorkspaceFileRequest {
-                                    target: context.target.clone(),
-                                    path: path.clone(),
-                                })
-                                .await
-                                .map_err(|e| e.to_string())?
-                                .checkout_id
-                        }
-                    }
-                };
-                if checkout.is_empty() && !outside {
-                    return Err("Workspace checkout identity unavailable".into());
-                }
                 if is_pdf(&path) {
+                    let checkout = context
+                        .checkout_id
+                        .filter(|id| !id.is_empty() && !super::path_is_outside(&path));
                     let bytes = match pdf {
                         Some(bytes) => bytes,
                         None => Arc::new(
                             client
-                                .read_preview_file(path, (!checkout.is_empty()).then_some(checkout))
+                                .read_preview_file(path, checkout)
                                 .await
-                                .map_err(|e| e.to_string())?
+                                .map_err(preview_read_error)?
                                 .1,
                         ),
                     };
@@ -191,9 +186,9 @@ impl ImagePreview {
                         .await
                 } else {
                     let (mime, bytes) = client
-                        .read_image(path, checkout)
+                        .read_preview_image(path)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(preview_read_error)?;
                     executor
                         .spawn(
                             async move { decode_image(&mime, bytes).map(|media| (media, None, 0)) },
@@ -203,12 +198,15 @@ impl ImagePreview {
             };
             let result = match futures::future::select(
                 Box::pin(load),
-                Box::pin(executor.timer(Duration::from_secs(30))),
+                // A relay-safe transfer can require hundreds of round trips.
+                Box::pin(executor.timer(Duration::from_secs(120))),
             )
             .await
             {
                 futures::future::Either::Left((result, _)) => result,
-                futures::future::Either::Right(_) => Err("Image preview timed out".into()),
+                futures::future::Either::Right(_) => Err(
+                    "The preview timed out. Check the connection to the computer and retry.".into(),
+                ),
             };
             let _ = this.update(cx, |view, cx| view.complete(generation, result, cx));
         }));
@@ -367,5 +365,30 @@ impl Render for ImagePreview {
                 )
             })
             .child(root.flex_1())
+            .when(self.source.is_some() && !is_pdf(&self.path), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .py(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .when(self.bounds.size.width > px(300.0), |bar| {
+                            bar.child("Pinch or Ctrl + scroll to zoom · Drag to pan")
+                        })
+                        .child(
+                            super::toolbar_button("image-fit", "Reset zoom and center image")
+                                .w(px(40.0))
+                                .child("Fit")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.viewer.reset();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
     }
 }

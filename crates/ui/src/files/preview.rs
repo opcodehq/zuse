@@ -1172,7 +1172,7 @@ impl FilesSurface {
         } else if self.preview.documents.get(&path).is_some_and(|d| {
             d.image.is_none()
                 && (super::image_preview::supported(&path)
-                    || (d.file.is_none() && d.read_task.is_none()))
+                    || (d.file.is_none() && d.web_bytes.is_none() && d.read_task.is_none()))
         }) {
             self.read_file(path, cx);
         } else {
@@ -1211,6 +1211,8 @@ impl FilesSurface {
             }
             return;
         };
+        let remote_web =
+            super::web_preview::supported(&path) && self.system_open_path(&path, cx).is_none();
         let Some(document) = self.preview.documents.get_mut(&path) else {
             return;
         };
@@ -1225,12 +1227,31 @@ impl FilesSurface {
         let task_path = path.clone();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
-            let mut result = client.read_file(request.clone()).await;
-            if result.as_ref().is_err_and(|error| error.retryable()) {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(250))
-                    .await;
-                result = client.read_file(request).await;
+            // Media goes straight to the byte service. HTML normally also
+            // supplies editable source, but an entire text response can be
+            // too large for the relay even below the editor's size limit.
+            let mut result = if remote_web && !super::web_preview::is_html(&task_path) {
+                Ok(None)
+            } else {
+                let mut text = client.read_file(request.clone()).await;
+                if text.as_ref().is_err_and(|error| error.retryable()) {
+                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                    text = client.read_file(request).await;
+                }
+                match text {
+                    Err(error) if remote_web && error.retryable() => Ok(None),
+                    other => other.map(Some),
+                }
+            };
+            let mut web_bytes = None;
+            if remote_web && let Ok(file) = &result && file.as_ref().is_none_or(|f| f.truncated) {
+                let checkout = file.as_ref().map(|f| f.checkout_id.clone()).or_else(|| {
+                    context.checkout_id.clone().filter(|id| !id.is_empty() && !super::path_is_outside(&task_path))
+                });
+                match super::web_preview::read_bytes(&client, &task_path, checkout).await {
+                    Ok(bytes) => web_bytes = Some(Arc::new(bytes)),
+                    Err(error) => result = Err(error),
+                }
             }
             let _ = this.update(cx, |surface, cx| {
                 if surface.request_context.as_ref() != Some(&context) {
@@ -1244,13 +1265,24 @@ impl FilesSurface {
                 }
                 document.read_task = None;
                 match result {
-                    Ok(file) => {
+                    Ok(None) => {
+                        document.file = None;
+                        document.editor = None;
+                        document.editor_events = None;
+                        document.editor_observer = None;
+                        document.lines = Arc::new(Vec::new());
+                        document.web_bytes = web_bytes;
+                        document.phase = DocumentPhase::ReadOnly(WorkspaceReadOnlyReason::Binary);
+                        surface.sync_preview_list();
+                    }
+                    Ok(Some(file)) => {
                         let highlight = file
                             .text
                             .as_ref()
                             .zip(file.content_hash.as_ref())
                             .map(|(source, hash)| (source.clone(), hash.clone()));
                         document.set_loaded(file);
+                        document.web_bytes = web_bytes;
                         surface.sync_preview_list();
                         if let Some((source, hash)) = highlight {
                             surface.request_file_highlight(task_path.clone(), source, hash, cx);
@@ -2365,11 +2397,10 @@ impl FilesSurface {
             .map(|context| std::path::Path::new(&context.cwd).join(path))
     }
 
-    /// The text of an HTML document on another machine, ready to preview:
-    /// it was read through the workspace file service. `None` while it is
-    /// still loading or could not be read — the tab then shows that state.
-    fn remote_html(&self, path: &str, cx: &App) -> Option<(String, Option<String>)> {
-        if !super::web_preview::is_html(path)
+    /// A remote snapshot that needs a new preview origin. Never copy HTML
+    /// again on repaint or fall back to the viewer's disk.
+    fn remote_entry(&self, path: &str, cx: &App) -> Option<(Arc<Vec<u8>>, Option<String>)> {
+        if !super::web_preview::supported(path)
             || self.request_context.is_none()
             || self.system_open_path(path, cx).is_some()
         {
@@ -2382,8 +2413,22 @@ impl FilesSurface {
         ) {
             return None;
         }
-        let file = document.file.as_ref()?;
-        Some((file.text.clone()?, file.content_hash.clone()))
+        let file = document.file.as_ref();
+        let hash = file.and_then(|file| file.content_hash.as_ref());
+        if document
+            .web
+            .as_ref()
+            .is_some_and(|web| web.serves(path, hash.map(String::as_str)))
+        {
+            return None;
+        }
+        let bytes = document.web_bytes.clone().or_else(|| {
+            file?
+                .text
+                .as_ref()
+                .map(|html| Arc::new(html.as_bytes().to_vec()))
+        })?;
+        Some((bytes, hash.cloned()))
     }
 
     /// Whether `path` has a rendered web preview here: a file on this disk,
@@ -2393,26 +2438,15 @@ impl FilesSurface {
             || (super::web_preview::is_html(path) && self.request_context.is_some())
     }
 
-    /// Serve a remote HTML page from its text, reading its relative assets
-    /// from the same machine. A page that was renamed or whose source
-    /// changed is rebuilt.
+    /// Serve a remote document and resolve its assets on the same machine.
     fn ensure_remote_web(
         &mut self,
         path: &str,
-        html: String,
+        bytes: Arc<Vec<u8>>,
         content_hash: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self
-            .preview
-            .documents
-            .get(path)
-            .and_then(|d| d.web.as_ref())
-            .is_some_and(|web| web.serves(path, content_hash.as_deref()))
-        {
-            return Ok(());
-        }
         let context = self
             .request_context
             .clone()
@@ -2429,7 +2463,7 @@ impl FilesSurface {
             super::web_preview::remote_fetch(client, context, missing.clone(), cx);
         let web = super::web_preview::WebPreview::remote(
             path,
-            html,
+            bytes,
             content_hash,
             fetch,
             missing,
@@ -2561,7 +2595,13 @@ impl FilesSurface {
             .child(crumbs)
             .when_some(download, |el, download| el.child(download))
             .when(
-                super::web_preview::is_html(path) && web_preview_available,
+                super::web_preview::is_html(path)
+                    && web_preview_available
+                    && self
+                        .preview
+                        .documents
+                        .get(path)
+                        .is_some_and(|d| d.web_bytes.is_none()),
                 |el| {
                     el.child(
                         toolbar_button("files-web-preview", "Toggle preview and source")
@@ -2596,6 +2636,7 @@ impl FilesSurface {
             // images, untracked files and files without changes leave it out.
             .when(
                 !super::image_preview::supported(path)
+                    && (!super::web_preview::supported(path) || super::web_preview::is_html(path))
                     && self
                         .git_decoration(path, false, cx)
                         .is_some_and(|decoration| decoration.has_history()),
@@ -2971,8 +3012,9 @@ impl FilesSurface {
                 // A newer version staged from the chat's machine is
                 // installed first, so the page shows it (as the source does).
                 self.apply_pending_external_reload(path, window, cx);
-                if let Some((html, content_hash)) = self.remote_html(path, cx)
-                    && let Err(error) = self.ensure_remote_web(path, html, content_hash, window, cx)
+                if let Some((bytes, content_hash)) = self.remote_entry(path, cx)
+                    && let Err(error) =
+                        self.ensure_remote_web(path, bytes, content_hash, window, cx)
                 {
                     tracing::debug!(path, %error, "remote web preview unavailable");
                 }
@@ -2990,6 +3032,7 @@ impl FilesSurface {
                 if !web.missing_assets() {
                     return browser;
                 }
+                let retry_path = path.to_owned();
                 return div()
                     .flex_1()
                     .min_h_0()
@@ -3003,7 +3046,25 @@ impl FilesSurface {
                             .py(px(4.0))
                             .text_size(px(11.0))
                             .text_color(theme.text_faint)
-                            .child("Some files this page uses could not be loaded."),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child("Some page assets couldn’t load.")
+                            .child(
+                                toolbar_button("files-retry-assets", "Reload page assets")
+                                    .w(px(52.0))
+                                    .text_color(theme.text_muted)
+                                    .child(tr(cx, msg::chat::attempts_retry))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        // Rebuild the origin, not the editor or any unsaved buffer.
+                                        if let Some(document) =
+                                            this.preview.documents.get_mut(&retry_path)
+                                        {
+                                            document.web = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
                     )
                     .child(div().flex_1().min_h_0().min_w_0().child(browser))
                     .into_any_element();
@@ -3687,6 +3748,18 @@ fn read_error_message(error: &super::client::FilesClientError) -> SharedString {
         super::client::FilesClientError::Request(message) if message == "file not found" => {
             "File not found.".into()
         }
+        super::client::FilesClientError::Request(message)
+            if message.contains("32 MiB preview limit") =>
+        {
+            "This file exceeds the 32 MiB remote preview limit.".into()
+        }
+        super::client::FilesClientError::Unsupported(_) => {
+            "Update Zuse on the computer that owns this file to preview it.".into()
+        }
+        super::client::FilesClientError::Transport(_) => {
+            "Could not reach the computer that owns this file. Check the connection and retry."
+                .into()
+        }
         _ => error.to_string().into(),
     }
 }
@@ -3694,7 +3767,9 @@ fn read_error_message(error: &super::client::FilesClientError) -> SharedString {
 fn read_only_message(reason: Option<WorkspaceReadOnlyReason>) -> SharedString {
     match reason {
         Some(WorkspaceReadOnlyReason::Archived) => "Archived thread: unarchive to edit files.",
-        Some(WorkspaceReadOnlyReason::Binary) => "Binary files cannot be previewed.",
+        Some(WorkspaceReadOnlyReason::Binary) => {
+            "No preview for this format. Download the file to open it in another app."
+        }
         Some(WorkspaceReadOnlyReason::UnsupportedEncoding) => {
             "This file encoding is not supported."
         }
@@ -3914,7 +3989,7 @@ mod markdown_buffer_tests {
                     .insert(path.into(), FileDocument::loading(key));
                 assert!(surface.web_preview_available(path, cx));
                 // Still loading: the tab shows its loading state, not a page.
-                assert_eq!(surface.remote_html(path, cx), None);
+                assert_eq!(surface.remote_entry(path, cx), None);
                 if !cloud {
                     // A local chat keeps serving the page from this disk.
                     assert_eq!(
@@ -3929,7 +4004,7 @@ mod markdown_buffer_tests {
                         .get_mut(path)
                         .unwrap()
                         .set_loaded(html_file(path, "<h1>Guide</h1>"));
-                    assert_eq!(surface.remote_html(path, cx), None);
+                    assert_eq!(surface.remote_entry(path, cx), None);
                     return;
                 }
                 assert_eq!(surface.system_open_path(path, cx), None);
@@ -3940,8 +4015,8 @@ mod markdown_buffer_tests {
                     .unwrap()
                     .set_loaded(html_file(path, "<h1>Guide</h1>"));
                 assert_eq!(
-                    surface.remote_html(path, cx),
-                    Some(("<h1>Guide</h1>".into(), Some("hash-1".into())))
+                    surface.remote_entry(path, cx),
+                    Some((Arc::new(b"<h1>Guide</h1>".to_vec()), Some("hash-1".into())))
                 );
                 // A file that is gone shows the document's quiet missing
                 // state with Retry, never a disk error.
@@ -3951,7 +4026,7 @@ mod markdown_buffer_tests {
                     .get_mut(path)
                     .unwrap()
                     .set_error("File not found.");
-                assert_eq!(surface.remote_html(path, cx), None);
+                assert_eq!(surface.remote_entry(path, cx), None);
                 assert_eq!(
                     surface.preview.documents.get(path).unwrap().phase,
                     DocumentPhase::Error("File not found.".into())

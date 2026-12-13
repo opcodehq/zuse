@@ -46,6 +46,8 @@ pub(super) struct FileDocument {
     pub show_diff: bool,
     pub web: Option<super::web_preview::WebPreview>,
     pub show_web: bool,
+    /// A remote archive, media file or HTML page beyond the editor limit.
+    pub web_bytes: Option<Arc<Vec<u8>>>,
     pub download: Option<Entity<super::download::FileDownload>>,
     pub image: Option<Entity<super::image_preview::ImagePreview>>,
     pub markdown: Option<Entity<super::markdown_preview::MarkdownPreview>>,
@@ -83,6 +85,7 @@ impl FileDocument {
             inline_diff: None,
             show_diff: false,
             web: None,
+            web_bytes: None,
             show_web: super::web_preview::supported(&key.path),
             image: None,
             markdown: None,
@@ -116,6 +119,8 @@ impl FileDocument {
     pub fn begin_load(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.phase = DocumentPhase::Loading;
+        self.web_bytes = None;
+        self.web = None;
         self.read_task = None;
         self.highlight_task = None;
         self.autosave_task = None;
@@ -351,6 +356,7 @@ impl FileDocument {
             .unwrap_or(0);
 
         std::mem::size_of::<Self>()
+            .saturating_add(self.web_bytes.as_ref().map_or(0, |bytes| bytes.capacity()))
             .saturating_add(file_text_bytes)
             .saturating_add(pending_reload_bytes)
             .saturating_add(line_bytes)

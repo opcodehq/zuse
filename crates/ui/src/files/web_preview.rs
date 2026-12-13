@@ -93,6 +93,12 @@ fn mime(path: &Path) -> &'static str {
         "webp" => "image/webp",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "vtt" => "text/vtt",
         _ => "application/octet-stream",
     }
 }
@@ -112,12 +118,8 @@ impl WebPreview {
             resized(height.clamp(32.0, 2048.0));
             Some(Vec::new())
         });
-        let (url, stop) = serve_remote("index.html", html, fetch)?;
-        let preview = Self::open(url, stop, None, window, cx);
-        preview
-            .browser
-            .update(cx, |browser, _| browser.hide_toolbar());
-        Ok(preview)
+        let (url, stop) = serve_remote("index.html", Arc::new(html.into_bytes()), fetch)?;
+        Ok(Self::open(url, stop, None, window, cx))
     }
 
     pub fn new(
@@ -136,7 +138,7 @@ impl WebPreview {
     #[allow(clippy::too_many_arguments)]
     pub fn remote(
         entry: &str,
-        html: String,
+        bytes: Arc<Vec<u8>>,
         content_hash: Option<String>,
         fetch: RemoteFetch,
         missing_assets: Arc<AtomicBool>,
@@ -144,7 +146,7 @@ impl WebPreview {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Result<Self, String> {
-        let (url, stop) = serve_remote(entry, html, fetch)?;
+        let (url, stop) = serve_remote(entry, bytes, fetch)?;
         let mut preview = Self::open(url, stop, Some(bridge), window, cx);
         preview.source = Some((entry.to_owned(), content_hash));
         preview.missing_assets = missing_assets;
@@ -161,6 +163,7 @@ impl WebPreview {
         let browser =
             cx.new(|cx| crate::browser::BrowserSurface::new(Default::default(), false, window, cx));
         browser.update(cx, |view, cx| {
+            view.hide_toolbar();
             view.set_presentation(crate::browser::model::Presentation::Live, cx);
             view.navigate(&url, window, cx);
         });
@@ -200,7 +203,7 @@ enum Source {
     /// other file is read through `fetch`. Nothing touches this disk.
     Remote {
         entry: String,
-        html: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
         fetch: RemoteFetch,
     },
 }
@@ -228,7 +231,7 @@ fn serve(root: &Path, path: &Path) -> Result<(String, Arc<AtomicBool>), String> 
 
 fn serve_remote(
     entry: &str,
-    html: String,
+    bytes: Arc<Vec<u8>>,
     fetch: RemoteFetch,
 ) -> Result<(String, Arc<AtomicBool>), String> {
     // External documents use their containing directory as the preview root,
@@ -256,7 +259,7 @@ fn serve_remote(
         segments,
         Source::Remote {
             entry,
-            html: html.into_bytes(),
+            bytes,
             fetch,
         },
     )
@@ -363,14 +366,18 @@ fn serve_source(
                         Source::Local(root) => {
                             respond_local(&mut stream, &request, root, &decoded, &token)
                         }
-                        Source::Remote { entry, html, fetch } => {
+                        Source::Remote {
+                            entry,
+                            bytes,
+                            fetch,
+                        } => {
                             let Some(path) = remote_relative_path(&decoded) else {
                                 not_found(&mut stream);
                                 continue;
                             };
                             let fetched;
                             let body = if &path == entry {
-                                html.as_slice()
+                                bytes.as_slice()
                             } else if let Some(bytes) = fetch(&path) {
                                 fetched = bytes;
                                 fetched.as_slice()
@@ -378,15 +385,15 @@ fn serve_source(
                                 not_found(&mut stream);
                                 continue;
                             };
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: zuse_preview_{token}=1; Path=/; HttpOnly; SameSite=Strict\r\n\r\n",
-                                remote_content_type(&path),
-                                body.len()
+                            respond_file(
+                                &mut stream,
+                                &request,
+                                Path::new(&path),
+                                &token,
+                                std::io::Cursor::new(body),
+                                body.len() as u64,
+                                &remote_content_type(&path),
                             );
-                            if !request.starts_with("HEAD ") {
-                                let _ = stream.write_all(body);
-                            }
                         }
                     }
                 }
@@ -405,6 +412,7 @@ fn respond_local(
     token: &str,
 ) {
     let Ok(mut file_path) = root.join(decoded).canonicalize() else {
+        not_found(stream);
         return;
     };
     if file_path.is_dir() {
@@ -418,9 +426,31 @@ fn respond_local(
         not_found(stream);
         return;
     }
-    let Ok(mut file) = std::fs::File::open(&file_path) else {
+    let Ok(file) = std::fs::File::open(&file_path) else {
+        not_found(stream);
         return;
     };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    respond_file(
+        stream,
+        request,
+        &file_path,
+        token,
+        file,
+        len,
+        mime(&file_path),
+    );
+}
+
+fn respond_file(
+    stream: &mut std::net::TcpStream,
+    request: &str,
+    file_path: &Path,
+    token: &str,
+    mut file: impl Read + Seek,
+    len: u64,
+    content_type: &str,
+) {
     if file_path
         .extension()
         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("zip"))
@@ -432,30 +462,42 @@ fn respond_local(
                     if rows.len() > 2 * 1024 * 1024 {
                         break;
                     }
-                    if let Ok(entry) = archive.by_index(i) {
+                    if let Ok(entry) = archive.by_index_raw(i) {
                         rows.push_str(&format!(
-                            "<tr><td>{}</td><td>{} bytes</td></tr>",
+                            "<tr><td>{}</td><td>{}</td></tr>",
                             escape(entry.name()),
-                            entry.size()
+                            if entry.is_dir() {
+                                "Folder".into()
+                            } else {
+                                file_size(entry.size())
+                            }
                         ));
                     }
                 }
                 format!(
-                    "<!doctype html><meta charset=utf-8><style>body{{font:14px system-ui;background:#181818;color:#ddd;padding:24px}}td{{padding:6px 20px}}table{{width:100%}}</style><h2>Archive contents</h2><p>{} entries (showing up to 10,000)</p><table>{rows}</table>",
-                    archive.len()
+                    "<!doctype html><meta charset=utf-8><style>:root{{color-scheme:light dark}}body{{font:13px system-ui;margin:0}}h2{{padding:16px;margin:0;font-size:15px}}table{{border-collapse:collapse;width:100%}}td,th{{padding:9px 16px;text-align:left;border-bottom:1px solid #8883;overflow-wrap:anywhere}}th{{position:sticky;top:0;background:Canvas;font-size:12px;color:GrayText}}td:last-child,th:last-child{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}tr:hover{{background:#8881}}</style><h2>Archive · {} entries</h2><table><thead><tr><th>Path</th><th>Size</th></tr></thead>{rows}</table>{}",
+                    archive.len(),
+                    if rows.matches("<tr>").count() < archive.len() {
+                        "<p>Showing a partial listing.</p>"
+                    } else {
+                        ""
+                    }
                 )
             }
-            Err(e) => escape(&e.to_string()),
+            Err(_) => "This ZIP could not be opened. Check that the archive is complete.".into(),
         };
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: zuse_preview_{token}=1; Path=/; HttpOnly; SameSite=Strict\r\n\r\n{}",
             body.len(),
-            body
+            if request.starts_with("HEAD ") {
+                ""
+            } else {
+                &body
+            }
         );
         return;
     }
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let range = request.lines().find_map(|l| {
         l.split_once(':')
             .filter(|(k, _)| k.eq_ignore_ascii_case("range"))
@@ -480,7 +522,7 @@ fn respond_local(
         } else {
             "200 OK"
         },
-        mime(&file_path),
+        content_type,
         count
     );
     if range.is_some() {
@@ -534,8 +576,22 @@ pub(super) fn remote_fetch(
     (fetch, task)
 }
 
-/// Read one workspace-relative asset of a remote page through the
-/// workspace file service: images as bytes, everything else as text.
+/// Restart a dropped transfer once, never mixing chunks from different reads.
+pub(super) async fn read_bytes(
+    client: &super::client::WorkspaceFilesClient,
+    path: &str,
+    checkout: Option<String>,
+) -> Result<Vec<u8>, super::client::FilesClientError> {
+    let read = || client.read_preview_file(path.to_owned(), checkout.clone());
+    let result = match read().await {
+        Err(error) if error.retryable() => read().await,
+        other => other,
+    };
+    result.map(|(_, bytes)| bytes)
+}
+
+/// Preserve decoded text on older hosts. Fonts, media and large scripts need
+/// the byte transfer service rather than the editor's text representation.
 pub(super) async fn read_remote_asset(
     client: &super::client::WorkspaceFilesClient,
     context: &super::client::FilesRequestContext,
@@ -545,27 +601,49 @@ pub(super) async fn read_remote_asset(
         target: context.target.clone(),
         path: path.to_owned(),
     };
-    if super::image_preview::is_image(path) {
-        let checkout = match context.checkout_id.clone().filter(|id| !id.is_empty()) {
-            Some(id) => Some(id),
-            None => client
-                .read_file(request.clone())
-                .await
-                .ok()
-                .map(|file| file.checkout_id),
-        };
-        if let Some(checkout) = checkout.filter(|id| !id.is_empty())
-            && let Ok((_, bytes)) = client.read_image(path.to_owned(), checkout).await
-        {
-            return Some(bytes);
+    if super::image_preview::is_image(path)
+        && let Ok((_, bytes)) = client.read_preview_image(path.to_owned()).await
+    {
+        return Some(bytes);
+    }
+    let mut checkout = context
+        .checkout_id
+        .clone()
+        .filter(|id| !id.is_empty() && !super::path_is_outside(path));
+    let kind = mime(Path::new(path));
+    if kind.starts_with("text/")
+        || matches!(
+            kind,
+            "application/json" | "image/svg+xml" | "application/octet-stream"
+        )
+    {
+        match client.read_file(request).await {
+            Ok(file) => {
+                if let Some(text) = file.text.filter(|_| !file.truncated) {
+                    return Some(text.into_bytes());
+                }
+                checkout = Some(file.checkout_id);
+            }
+            Err(error) if !error.retryable() => return None,
+            Err(_) => (),
         }
     }
-    client
-        .read_file(request)
-        .await
-        .ok()?
-        .text
-        .map(String::into_bytes)
+    read_bytes(client, path, checkout).await.ok()
+}
+
+fn file_size(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB"] {
+        if size < 1024.0 {
+            return if unit == "B" {
+                format!("{bytes} B")
+            } else {
+                format!("{size:.1} {unit}")
+            };
+        }
+        size /= 1024.0;
+    }
+    format!("{size:.1} TiB")
 }
 
 fn byte_range(header: Option<&str>, len: u64) -> Result<(u64, u64), ()> {
@@ -677,6 +755,64 @@ mod tests {
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
         response
+    }
+
+    #[test]
+    fn remote_video_serves_ranges_from_one_snapshot() {
+        let (address, stop) = serve_remote(
+            "demo clip.mp4",
+            Arc::new(b"abcdef".to_vec()),
+            Arc::new(|_| None),
+        )
+        .unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let response = get(&address, url.path(), "Range: bytes=1-3\r\n");
+        assert!(response.starts_with("HTTP/1.1 206"));
+        assert!(response.contains("Content-Type: video/mp4"));
+        assert!(response.contains("Content-Range: bytes 1-3/6"));
+        assert!(response.ends_with("bcd"));
+        assert!(get(&address, url.path(), "Range: bytes=9-\r\n").starts_with("HTTP/1.1 416"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn remote_zip_lists_escaped_paths_without_extracting() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("docs/<intro>.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&[42; 1024]).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let (address, stop) =
+            serve_remote("docs.zip", Arc::new(bytes), Arc::new(|_| None)).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let response = get(&address, url.path(), "");
+        assert!(response.contains("docs/&lt;intro&gt;.txt"));
+        assert!(response.contains("1.0 KiB"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn remote_page_resolves_nested_and_root_assets_on_its_owner() {
+        let fetch: RemoteFetch = Arc::new(|path| match path {
+            "/remote/site/style.css" => Some(b"body{}".to_vec()),
+            "/remote/site/font.woff2" => Some(b"font".to_vec()),
+            _ => None,
+        });
+        let (address, stop) =
+            serve_remote("/remote/site/index.html", Arc::new(b"home".to_vec()), fetch).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let token = url.path().split('/').nth(1).unwrap();
+        assert!(get(&address, url.path(), "").ends_with("home"));
+        assert!(get(&address, &format!("/{token}/style.css"), "").ends_with("body{}"));
+        assert!(get(&address, "/font.woff2", "").starts_with("HTTP/1.1 404"));
+        let response = get(
+            &address,
+            "/font.woff2",
+            &format!("Cookie: zuse_preview_{token}=1\r\n"),
+        );
+        assert!(response.contains("Content-Type: font/woff2"));
+        assert!(response.ends_with("font"));
+        stop.store(true, Ordering::Relaxed);
     }
 
     #[test]
