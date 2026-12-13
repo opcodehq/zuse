@@ -1,4 +1,5 @@
 name: Cloud runtime release
+run-name: Cloud runtime release ${{ inputs.ship_id || github.sha }}
 
 # Builds the guest runtime exactly as infra/cloud/runtime.Dockerfile does,
 # packages it as a signed, content-addressed release and uploads it to R2.
@@ -8,6 +9,9 @@ name: Cloud runtime release
 on:
   workflow_dispatch:
     inputs:
+      ship_id:
+        description: Operator release correlation ID (also copy to production storage)
+        type: string
       environment:
         description: Release channel to publish to (each GitHub environment holds its own signing key and R2 secrets)
         type: choice
@@ -109,3 +113,20 @@ jobs:
           name: cloud-runtime-release-${{ steps.package.outputs.sha256 }}
           path: out/release.json
           retention-days: 90
+      - if: inputs.ship_id != ''
+        run: test "$HAS_SIGNING_KEY:$HAS_R2:$GITHUB_REF" = true:true:refs/heads/main
+      - uses: actions/upload-artifact@v4
+        if: inputs.ship_id != ''
+        with:
+          name: signed-staging
+          path: |
+            out/release.json
+            out/*.zst
+          retention-days: 1
+          compression-level: 0
+  copy:
+    needs: release
+    if: inputs.ship_id != '' && inputs.environment == 'staging'
+    uses: ./.github/workflows/cloud-publish-signed.yml
+    with:
+      kind: runtime

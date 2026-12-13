@@ -185,6 +185,20 @@ impl RuntimeControl {
             config.as_object_mut().ok_or_else(fenced)?.remove(key);
         }
         super::runtime_updates::fresh_machine(&mut config);
+        // Never advertise the retired machine's CLI while the replacement
+        // boots. Explicit recreation must also give it a fresh retry budget.
+        // The actual session files and bundle store live in the archive.
+        let workspace = required(row, "workspace_id")?;
+        sqlx::query("DELETE FROM zuse_rust_harness_bindings WHERE workspace_id=$1")
+            .bind(workspace)
+            .execute(&mut **tx)
+            .await?;
+        if super::recreation::target_release(row).is_some() {
+            sqlx::query("WITH cleared AS (DELETE FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1) DELETE FROM zuse_rust_harness_update_failures WHERE workspace_id=$1")
+                .bind(workspace)
+                .execute(&mut **tx)
+                .await?;
+        }
         config
             .as_object_mut()
             .ok_or_else(fenced)?

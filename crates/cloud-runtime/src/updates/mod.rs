@@ -33,6 +33,7 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod admission;
 pub mod agent;
 pub mod stage;
 pub mod swap;

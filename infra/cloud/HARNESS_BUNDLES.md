@@ -1,5 +1,8 @@
 # Cloud harness bundles
 
+For the operator release command, staging checks and fleet query see
+[Update rollout](UPDATE_ROLLOUT.md). The individual steps below are also useful for recovery.
+
 A harness bundle is one exact agent CLI version (for one agent and one
 architecture) that cloud computers can adopt **without a new machine image**,
 the same way they already move to new guest runtimes

@@ -124,13 +124,13 @@ impl Updater {
     pub fn poll_now(&self) {
         self.poll.notify_one();
     }
-    /// After a memory resume: restart the first-turn clock and poll.
+    /// Memory resume already triggered a fresh poll via the admission barrier.
+    /// Reset the grace clock for subsequent background downloads.
     pub fn woke(&self) {
         *self
             .woke
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-        self.poll_now();
     }
     pub fn ready(&self) -> Option<Ready> {
         self.ready.borrow().clone()
@@ -142,13 +142,25 @@ impl Updater {
             .is_some_and(|ready| stage::load(&self.config, &ready.sha256).is_some())
     }
 
-    pub async fn run(
+    pub fn run(
+        self: Arc<Self>,
+        authority: Authority,
+        boot: watch::Receiver<CloudRuntimeBootstrap>,
+        activity: Arc<dyn Activity>,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = ()> {
+        authority.admission.runtime();
+        self.poll_loop(authority, boot, activity, cancel)
+    }
+
+    async fn poll_loop(
         self: Arc<Self>,
         authority: Authority,
         boot: watch::Receiver<CloudRuntimeBootstrap>,
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) {
+        let mut checked = None;
         let nudges = zuse_rpc::cloud::runtime_update_poll_requests();
         *self
             .link
@@ -159,6 +171,12 @@ impl Updater {
             if cancel.is_cancelled() {
                 return;
             }
+            let generation = authority.admission.generation();
+            let before_work = checked != Some(generation);
+            if before_work {
+                // Never act on a pre-sleep offer until it is reconfirmed.
+                self.ready.send_replace(None);
+            }
             // Never poll with the credential a sleep left expired.
             if super::usable_credential(&boot, &cancel).await.is_none() {
                 return;
@@ -167,16 +185,34 @@ impl Updater {
             let current = boot.borrow().clone();
             match authority.runtime_update(&current).await {
                 Ok(offer) => match offer.directive {
-                    Some(directive) => {
-                        self.handle(&authority, &boot, activity.as_ref(), &cancel, directive)
-                            .await
+                    Some(mut directive) => {
+                        // The first check must not wait for a turn we are holding
+                        // back. Now still requires a quiescent engine and mailbox.
+                        if before_work {
+                            directive.urgency = Urgency::Now;
+                        }
+                        self.handle(
+                            &authority,
+                            &boot,
+                            activity.as_ref(),
+                            &cancel,
+                            directive,
+                            generation,
+                        )
+                        .await
                     }
                     None => self.withdrawn(),
                 },
                 // Older servers have no route; keep polling quietly.
-                Err(error) => tracing::debug!(%error, "runtime_update_poll_failed"),
+                Err(error) => tracing::warn!(%error, "runtime_update_poll_failed"),
+            }
+            if before_work {
+                checked = Some(generation);
+                let swap = self.ready().is_some() && activity.quiescent();
+                authority.admission.runtime_done(generation, swap);
             }
             tokio::select! {
+                _ = authority.admission.changed(generation) => {}
                 _ = cancel.cancelled() => return,
                 _ = self.poll.notified() => {}
                 _ = nudges.notified() => {}
@@ -192,6 +228,7 @@ impl Updater {
         activity: &dyn Activity,
         cancel: &CancellationToken,
         directive: UpdateDirective,
+        generation: u64,
     ) {
         let id = directive.update_id.clone();
         let release = directive.artifact.release.clone();
@@ -248,6 +285,7 @@ impl Updater {
         if directive.urgency == Urgency::Background {
             tokio::select! {
                 _ = cancel.cancelled() => return,
+                _ = authority.admission.changed(generation) => return,
                 _ = self.background_gate(activity) => {}
             }
         }
@@ -258,8 +296,11 @@ impl Updater {
         }
         let downloaded = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download(&directive) => result,
+            result = self.download_until(&directive, authority.admission.changed(generation)) => result,
         };
+        if generation != authority.admission.generation() {
+            return;
+        }
         match downloaded {
             Ok(_) => {
                 tracing::info!(update = %id, "Runtime update staged");
@@ -315,6 +356,14 @@ impl Updater {
         &self,
         directive: &UpdateDirective,
     ) -> std::result::Result<stage::Staged, &'static str> {
+        self.download_until(directive, std::future::pending()).await
+    }
+
+    async fn download_until(
+        &self,
+        directive: &UpdateDirective,
+        wake: impl std::future::Future<Output = ()>,
+    ) -> std::result::Result<stage::Staged, &'static str> {
         let artifact = &directive.artifact;
         let url = reqwest::Url::parse(&artifact.url).map_err(|_| ARTIFACT_INVALID)?;
         let loopback = url.host_str().is_some_and(|h| {
@@ -331,30 +380,39 @@ impl Updater {
         let dir = stage::incoming(&self.config).map_err(|_| DOWNLOAD_FAILED)?;
         let result = async {
             let compressed = dir.join("artifact.zst");
-            let mut response = self
-                .download
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            if !response.status().is_success() {
-                return Err(DOWNLOAD_FAILED);
-            }
-            let mut file = tokio::fs::File::create(&compressed)
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            let mut total = 0u64;
-            while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
-                total += chunk.len() as u64;
-                if total > artifact.compressed_size_bytes {
-                    return Err(ARTIFACT_INVALID);
+            // Interrupt only the network transfer. Once verification has begun,
+            // join the worker before re-polling to avoid competing stage writers.
+            let transfer = async {
+                let mut response = self
+                    .download
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                if !response.status().is_success() {
+                    return Err(DOWNLOAD_FAILED);
                 }
-                file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
-            }
-            file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
-            drop(file);
-            if total != artifact.compressed_size_bytes {
-                return Err(DOWNLOAD_FAILED);
+                let mut file = tokio::fs::File::create(&compressed)
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                let mut total = 0u64;
+                while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
+                    total += chunk.len() as u64;
+                    if total > artifact.compressed_size_bytes {
+                        return Err(ARTIFACT_INVALID);
+                    }
+                    file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                }
+                file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
+                drop(file);
+                if total != artifact.compressed_size_bytes {
+                    return Err(DOWNLOAD_FAILED);
+                }
+                Ok(())
+            };
+            tokio::select! {
+                _ = wake => return Err(DOWNLOAD_FAILED),
+                result = transfer => result?,
             }
             // A dedicated low-priority thread: a reused blocking-pool thread
             // would keep the lowered priority for unrelated work.
@@ -392,10 +450,18 @@ impl Updater {
     pub async fn now_ready(&self, activity: &dyn Activity) -> Ready {
         let mut changes = self.ready.subscribe();
         loop {
+            let admission = self.admission();
+            let can_swap = admission.as_ref().is_none_or(|gate| gate.can_swap());
             let ready = changes.borrow_and_update().clone();
-            if let Some(ready) = ready {
-                if ready.urgency == Urgency::Now && activity.quiescent() {
-                    return ready;
+            if can_swap {
+                if let Some(ready) = ready {
+                    if ready.urgency == Urgency::Now && activity.quiescent() {
+                        return ready;
+                    }
+                }
+                // A turn or pending receipt needs normal serving to drain.
+                if let Some(gate) = admission {
+                    gate.release_swap();
                 }
             }
             tokio::select! {
@@ -405,11 +471,28 @@ impl Updater {
         }
     }
 
+    fn admission(&self) -> Option<super::admission::Admission> {
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(authority, _)| authority.admission.clone())
+    }
+
     /// Install the ready release. The caller proved quiescence and closed
     /// execution admission. Returns the binary to exec.
     pub async fn install(&self, cancel: &CancellationToken) -> Option<PathBuf> {
+        // The gateway and mailbox futures have now been dropped. If the
+        // installation fails the next active cycle must be able to serve.
+        if let Some(gate) = self.admission() {
+            gate.release_swap();
+        }
         let ready = self.ready()?;
-        let staged = stage::load(&self.config, &ready.sha256)?;
+        let Some(staged) = stage::load(&self.config, &ready.sha256) else {
+            self.ready.send_replace(None);
+            self.poll_now();
+            return None;
+        };
         let (config, running, token) = (self.config.clone(), self.running.clone(), cancel.clone());
         let installed = tokio::task::spawn_blocking(move || {
             swap::install(&config, &staged, &running, ROOT_WAIT, &|| {

@@ -1,5 +1,8 @@
 # Cloud runtime releases
 
+For the operator release command, staging checks and fleet query see
+[Update rollout](UPDATE_ROLLOUT.md). The individual steps below are also useful for recovery.
+
 `runtime-release.py` packages the guest runtime (`zuse-cloud-runtime`) as a
 signed, content-addressed release that existing cloud computers can move to
 without a new base image. Design: [cloud runtime updates](../../internal-docs/cloud-runtime-updates.md).

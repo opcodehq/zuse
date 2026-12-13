@@ -2,7 +2,7 @@
 //!
 //! Contract: `zuse_protocol::cloud_harness_updates`; operator flow:
 //! `infra/cloud/HARNESS_BUNDLES.md`. The runtime polls for signed harness
-//! bundles, downloads them in the background (never on the first-turn path),
+//! bundles, downloads them before serving and in the background,
 //! verifies and installs each version side by side under its digest, and
 //! adopts a staged bundle only at a quiescent boundary. Adoption changes the
 //! path *new* harness processes start from ([`Harnesses::executable`]); a

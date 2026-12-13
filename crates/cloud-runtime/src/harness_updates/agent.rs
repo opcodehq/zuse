@@ -41,14 +41,31 @@ impl Updater {
         }))
     }
 
-    pub async fn run(
+    pub fn run(
+        self: Arc<Self>,
+        authority: Authority,
+        boot: watch::Receiver<CloudRuntimeBootstrap>,
+        activity: Arc<dyn Activity>,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = ()> {
+        authority.admission.harness();
+        self.poll_loop(authority, boot, activity, cancel)
+    }
+
+    async fn poll_loop(
         self: Arc<Self>,
         authority: Authority,
         boot: watch::Receiver<CloudRuntimeBootstrap>,
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) {
+        let mut checked = None;
         loop {
+            let generation = authority.admission.generation();
+            let before_work = checked != Some(generation);
+            if before_work {
+                self.harnesses.require_confirmation();
+            }
             if cancel.is_cancelled() {
                 return;
             }
@@ -59,19 +76,34 @@ impl Updater {
             {
                 return;
             }
-            self.cycle(&authority, &boot, activity.as_ref(), &cancel)
-                .await;
+            self.poll(
+                &authority,
+                &boot,
+                activity.as_ref(),
+                &cancel,
+                before_work,
+                generation,
+            )
+            .await;
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
             while Instant::now() < deadline {
+                if cancel.is_cancelled() || authority.admission.generation() != generation {
+                    break;
+                }
                 if self.harnesses.has_staged()
                     && activity.quiescent()
                     && boot.borrow().runtime_credential_expires_at > crate::now_ms()
                 {
                     self.adopt(&authority, &boot).await;
                 }
+                if checked != Some(generation) {
+                    checked = Some(generation);
+                    authority.admission.harness_done(generation);
+                }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
+                    _ = authority.admission.changed(generation) => break,
                     _ = tokio::time::sleep(BOUNDARY_CHECK) => {}
                 }
             }
@@ -86,6 +118,26 @@ impl Updater {
         activity: &dyn Activity,
         cancel: &CancellationToken,
     ) {
+        self.poll(
+            authority,
+            boot,
+            activity,
+            cancel,
+            false,
+            authority.admission.generation(),
+        )
+        .await;
+    }
+
+    async fn poll(
+        &self,
+        authority: &Authority,
+        boot: &watch::Receiver<CloudRuntimeBootstrap>,
+        activity: &dyn Activity,
+        cancel: &CancellationToken,
+        before_work: bool,
+        generation: u64,
+    ) {
         self.attest(authority, boot).await;
         let poll = self.harnesses.poll();
         if poll.agents.is_empty() {
@@ -96,7 +148,7 @@ impl Updater {
             Ok(offer) => offer,
             // Older servers have no route; keep polling quietly.
             Err(error) => {
-                tracing::debug!(%error, "harness_update_poll_failed");
+                tracing::warn!(%error, "harness_update_poll_failed");
                 return;
             }
         };
@@ -104,10 +156,18 @@ impl Updater {
             tracing::warn!(%error, "harness_update_confirmation_failed");
         }
         for directive in offer.directives {
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled() || authority.admission.generation() != generation {
                 return;
             }
-            self.handle(activity, cancel, directive).await;
+            self.handle(
+                activity,
+                cancel,
+                directive,
+                before_work,
+                &authority.admission,
+                generation,
+            )
+            .await;
         }
         self.attest(authority, boot).await;
     }
@@ -128,6 +188,9 @@ impl Updater {
         activity: &dyn Activity,
         cancel: &CancellationToken,
         directive: HarnessDirective,
+        before_work: bool,
+        admission: &crate::updates::admission::Admission,
+        generation: u64,
     ) {
         let artifact = &directive.artifact;
         let bundle = &artifact.bundle;
@@ -167,9 +230,12 @@ impl Updater {
             }
             return;
         }
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = self.background_gate(activity) => {}
+        if !before_work {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = admission.changed(generation) => return,
+                _ = self.background_gate(activity) => {}
+            }
         }
         if artifact.url_expires_at <= crate::now_ms() + 5_000 {
             // The next poll brings a fresh URL.
@@ -177,8 +243,11 @@ impl Updater {
         }
         let result = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download(&directive) => result,
+            result = self.download_until(&directive, admission.changed(generation)) => result,
         };
+        if generation != admission.generation() {
+            return;
+        }
         match result {
             Ok(()) => {
                 tracing::info!(agent = %bundle.agent, version = %bundle.version, "Harness bundle staged")
@@ -223,6 +292,14 @@ impl Updater {
 
     /// Download, decompress, verify, extract and probe, then stage. Errors are codes.
     pub async fn download(&self, directive: &HarnessDirective) -> Result<(), &'static str> {
+        self.download_until(directive, std::future::pending()).await
+    }
+
+    async fn download_until(
+        &self,
+        directive: &HarnessDirective,
+        wake: impl std::future::Future<Output = ()>,
+    ) -> Result<(), &'static str> {
         let artifact = &directive.artifact;
         let url = reqwest::Url::parse(&artifact.url).map_err(|_| ARTIFACT_INVALID)?;
         let loopback = url.host_str().is_some_and(|h| {
@@ -239,30 +316,37 @@ impl Updater {
         let dir = self.incoming().map_err(|_| DOWNLOAD_FAILED)?;
         let result = async {
             let compressed = dir.join("bundle.tar.zst");
-            let mut response = self
-                .download
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            if !response.status().is_success() {
-                return Err(DOWNLOAD_FAILED);
-            }
-            let mut file = tokio::fs::File::create(&compressed)
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            let mut total = 0u64;
-            while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
-                total += chunk.len() as u64;
-                if total > artifact.compressed_size_bytes {
-                    return Err(ARTIFACT_INVALID);
+            let transfer = async {
+                let mut response = self
+                    .download
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                if !response.status().is_success() {
+                    return Err(DOWNLOAD_FAILED);
                 }
-                file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
-            }
-            file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
-            drop(file);
-            if total != artifact.compressed_size_bytes {
-                return Err(DOWNLOAD_FAILED);
+                let mut file = tokio::fs::File::create(&compressed)
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                let mut total = 0u64;
+                while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
+                    total += chunk.len() as u64;
+                    if total > artifact.compressed_size_bytes {
+                        return Err(ARTIFACT_INVALID);
+                    }
+                    file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                }
+                file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
+                drop(file);
+                if total != artifact.compressed_size_bytes {
+                    return Err(DOWNLOAD_FAILED);
+                }
+                Ok(())
+            };
+            tokio::select! {
+                _ = wake => return Err(DOWNLOAD_FAILED),
+                result = transfer => result?,
             }
             // A dedicated low-priority thread, so verification never competes
             // with a turn and never lowers a shared blocking-pool thread.

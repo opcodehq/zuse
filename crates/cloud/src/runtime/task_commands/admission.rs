@@ -82,6 +82,7 @@ impl RuntimeControl {
             &policy.agent,
             &policy.initial_model,
         )?;
+        catalogs::cli::require_initial(&record, &policy)?;
         policy.seal_initial_model()?;
 
         let ciphertext = self
@@ -759,13 +760,13 @@ impl RuntimeControl {
                     .await);
             }
             let catalog = policy.catalog_for(harness)?;
+            let selected = request
+                .model
+                .as_deref()
+                .ok_or_else(|| error("cloud_task_model_required"))?;
+            catalogs::cli::require_run(tx, id, *harness, selected).await?;
             let model = catalog
-                .resolve_model(
-                    request
-                        .model
-                        .as_deref()
-                        .ok_or_else(|| error("cloud_task_model_required"))?,
-                )
+                .resolve_model(selected)
                 .ok_or_else(|| error("cloud_task_model_not_installed"))?;
             if request
                 .reasoning

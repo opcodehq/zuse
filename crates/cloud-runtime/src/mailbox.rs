@@ -544,6 +544,10 @@ impl Mailbox {
         bootstrap: watch::Receiver<CloudRuntimeBootstrap>,
         cancel: CancellationToken,
     ) -> Result<()> {
+        #[cfg(unix)]
+        if !authority.admission.wait(&cancel).await {
+            return Ok(());
+        }
         self.recover().await?;
         if self.canonical {
             return self.run_concurrent(authority, bootstrap, cancel).await;

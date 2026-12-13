@@ -1396,6 +1396,19 @@ async fn main() -> Result<()> {
                     }
                 }))
             };
+            // Never hold up lifecycle jobs on a legacy launcher upgrade.
+            let launcher_task = (!once).then(|| {
+                let runtime = runtime.clone();
+                let registry = registry.clone();
+                tokio::spawn(async move {
+                    loop {
+                        if let Err(error) = runtime.upgrade_runtime_launchers(&registry).await {
+                            tracing::warn!(code = error.code, "Runtime launcher sweep deferred");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                })
+            });
             // Compare what providers say is running with what the database
             // expects (and check daily compute cost). Kicked by the worker loop
             // when the schedule row is due; it never polls the provider.
@@ -1662,13 +1675,12 @@ async fn main() -> Result<()> {
                     grant_cleanup_at = now_ms() + MAINTENANCE_MS;
                 }
                 if now_ms() >= runtime_update_expiry_at {
-                    // Deadline for in-flight runtime updates: never
-                    // "Downloading" forever on an online computer.
+                    // Expire runtime and CLI attempts even on sleeping computers.
                     match runtime.expire_runtime_updates(now_ms()).await {
                         Ok(0) => {}
-                        Ok(expired) => tracing::warn!(expired, "Runtime updates timed out"),
+                        Ok(expired) => tracing::warn!(expired, "Runtime or CLI updates timed out"),
                         Err(error) => {
-                            tracing::warn!(code = error.code, "Runtime update expiry deferred")
+                            tracing::warn!(code = error.code, "Runtime or CLI update expiry deferred")
                         }
                     }
                     runtime_update_expiry_at =
@@ -1976,6 +1988,9 @@ async fn main() -> Result<()> {
                 task.abort();
             }
             if let Some(task) = connection_task {
+                task.abort();
+            }
+            if let Some(task) = launcher_task {
                 task.abort();
             }
             if let Some(task) = reconciliation_task {

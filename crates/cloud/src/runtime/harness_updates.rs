@@ -57,6 +57,28 @@ fn poll_valid(poll: &wire::HarnessPoll) -> bool {
         })
 }
 
+/// Only the most recent failed offer matters. Retirement or successful
+/// adoption clears the user-facing warning without erasing failure history.
+pub(super) async fn exhausted(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    agent: Option<&str>,
+) -> Result<Option<(String, String)>, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT u.update_id,COALESCE(f.error_code,'harness_update_retries_exhausted')
+         FROM zuse_rust_harness_updates u
+         JOIN zuse_rust_harness_update_failures f ON f.workspace_id=u.workspace_id AND f.sha256=u.target_sha256
+         JOIN zuse_rust_harness_bundles b ON b.sha256=u.target_sha256
+         WHERE u.workspace_id=$1 AND u.state='failed' AND f.failures >= $2 AND b.state<>'retired'
+           AND ($3::text IS NULL OR u.agent=$3) ORDER BY u.updated_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(registry::MAX_FAILURES)
+    .bind(agent)
+    .fetch_optional(conn)
+    .await?)
+}
+
 impl RuntimeControl {
     pub fn with_harness_bundles(mut self, config: HarnessBundleConfig) -> Self {
         self.harness_bundles = config;
@@ -115,6 +137,17 @@ impl RuntimeControl {
                     .bind(&binding.sha256)
                     .bind(&binding.version)
                     .bind(&binding.state_format)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            // A lost adoption response (including a timeout during sleep)
+            // is repaired by the next binding report, not another download.
+            if let Some(sha) = agent.current.as_ref().and_then(|b| b.sha256.as_deref()) {
+                sqlx::query("UPDATE zuse_rust_harness_updates SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2 AND target_sha256=$3 AND state<>'adopted'")
+                    .bind(id)
+                    .bind(&agent.agent)
+                    .bind(sha)
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
@@ -179,7 +212,7 @@ impl RuntimeControl {
                     }
                     _ => uuid::Uuid::new_v4().to_string(),
                 };
-                sqlx::query("INSERT INTO zuse_rust_harness_updates(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'offered',NULL,$5,$5,$5) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,offered_at=EXCLUDED.offered_at,attested_at=NULL,updated_at=EXCLUDED.updated_at")
+                sqlx::query("INSERT INTO zuse_rust_harness_updates(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'offered',NULL,$5,$5,$5) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,offered_at=CASE WHEN zuse_rust_harness_updates.update_id=EXCLUDED.update_id THEN zuse_rust_harness_updates.offered_at ELSE EXCLUDED.offered_at END,attested_at=NULL,updated_at=EXCLUDED.updated_at")
                     .bind(id)
                     .bind(&target.signed.agent)
                     .bind(&update_id)

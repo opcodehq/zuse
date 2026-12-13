@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -126,6 +127,52 @@ class LaunchRepairTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_upgrade_legacy_gate_then_cold_launch_verified_runtime(self):
+        installer = runpy.run_path(str(ROOT / 'runtime-gate-install.py'))
+        current = (ROOT / 'harness-release.py').read_text()
+        start, rest = current.split('# BEGIN verified-runtime-gate-v1')
+        source, end = rest.split('# END verified-runtime-gate-v1')
+        legacy = (start + end).replace(installer['CURRENT'], installer['LEGACY'])
+        gate = self.root / 'usr/local/lib/zuse/harness-release.py'
+        gate.parent.mkdir(parents=True)
+        gate.write_text(legacy)
+        self.env['ZUSE_HARNESS_RELEASE_TOOL'] = self.env['ZUSE_LAUNCH_REPAIR_GATE'] = str(gate)
+        shutil.copyfile(ROOT / 'launch-runtime.sh', gate.with_name('launch-rust-runtime-core'))
+        for path, fixture in [('libexec/zuse/runtime-update.py', ROOT / 'runtime-update.py'),
+                              ('share/zuse/runtime-release-signing.pub', ROOT / 'launch-runtime.sh'),
+                              ('bin/zuse-cloud-runtime', self.installed)]:
+            dest = self.root / 'usr/local' / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(fixture, dest)
+        stored = self.runtime_root / 'releases' / sha(self.new) / 'zuse-cloud-runtime'
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes(self.new)
+        self.assertNotEqual(self.launch().returncode, 0)
+        # Substitute fixture paths in the injected code, never via guest env.
+        source = (source.strip().replace('/usr/local/bin/zuse-cloud-runtime', str(self.installed))
+                  .replace('/opt/zuse/runtime/releases', str(self.runtime_root / 'releases'))
+                  .replace('parent in path.parents:', f'parent in path.parents:\n            if parent == Path({str(self.root)!r}): break')
+                  .replace('st_uid != 0', f'st_uid != {os.getuid()}')
+                  .replace('st_uid == 0', f'st_uid == {os.getuid()}'))
+        for _ in range(2):
+            installer['install'](source, self.root, os.getuid())
+        pin = self.data / 'cloud-harness-release.json'
+        before = pin.read_bytes()
+        launched = self.launch()
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertTrue(self.launched.read_text().startswith('1.1.0 --workspace-id'))
+        self.assertEqual(pin.read_bytes(), before)
+        self.assertEqual(self.repair()['code'], 'verified_runtime_gate')
+        # Neither writable evidence nor an unverified binary with the same
+        # --version output may satisfy the cross-version exception.
+        stored.chmod(0o666)
+        self.assertNotEqual(self.launch().returncode, 0)
+        stored.chmod(0o555)
+        self.install(self.new + b'# unverified\n')
+        self.assertNotEqual(self.launch().returncode, 0)
+        self.install(self.old)
+        self.assertEqual(self.launch().returncode, 0)
 
     def test_an_incompatible_in_place_update_is_rolled_back_and_launches(self):
         # The repro: the committed update reports a version the gate refuses,

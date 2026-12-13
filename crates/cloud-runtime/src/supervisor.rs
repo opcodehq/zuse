@@ -85,6 +85,10 @@ pub async fn serve(
                 }
             }
         }
+        #[cfg(unix)]
+        if !authority.admission.wait(&cancel).await {
+            return Ok(());
+        }
         let connection_started = std::time::Instant::now();
         let mut grant = authority.gateway(&bootstrap)?;
         if identity.acknowledged() {

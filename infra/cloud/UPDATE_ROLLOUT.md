@@ -1,0 +1,67 @@
+# Update rollout
+
+Run from a trusted operator checkout after merging the workflows to main:
+
+```sh
+python3 infra/cloud/release.py runtime <current-main-sha>
+python3 infra/cloud/release.py codex 0.177.3
+```
+
+Each invocation publishes one architecture (x86_64 by default; CLI bundles also
+support `--arch aarch64`). For Claude, Grok and subsequent Codex versions, pass
+`--reader codex-claude-grok-candidate-v1` **only after testing that specific CLI
+against the image format**, and repeat `--reader` for other supported formats.
+The Codex 0.177.3 candidate includes that reader declaration automatically.
+Do not treat the declaration as evidence: use an isolated staging session with
+a backup, not user data. Never introduce an incompatible writer before shipping
+a reader on both sides of the rollback boundary. The driver uses the existing
+v1 CLI writers; do not use it for a format transition without updating the tests.
+
+## Operator setup and safety
+
+* Use Python 3 with psycopg 3, authenticated `gh` for this repo and a trusted
+  `zuse-cloud-api` on PATH. Configure `ZUSE_STAGING_RELEASE_DATABASE_URL` and
+  `ZUSE_PRODUCTION_RELEASE_DATABASE_URL` privately with operator access and
+  `options=-csearch_path%3Dzuse_staging` or `options=-csearch_path%3Dzuse_production`
+  respectively. Do not place operator URLs in Actions. Use the existing environment
+  signing and bucket secrets; protect both environments and restrict to main.
+* Configure `ZUSE_RELEASE_STAGING_WORKSPACE` with an already running, disposable
+  staging computer on the correct architecture and staging channels. The driver
+  never wakes one. It requires **a matching attestation and online binding**
+  before and after certification. It times out after 30 minutes per wait.
+* `ZUSE_RELEASE_CERTIFY` must be the absolute path to a trusted site-specific
+  check. It receives `workspace_id runtime|codex|claude|grok manifest_path`.
+  Exit zero only after verifying the exact digest, the supported base matrix
+  (including retained cold launch), session continuation and rollback, and
+  for the first Codex release a real ChatGPT-account Astra turn. Do not
+  automatically start or stop paid computers. The driver does not supply
+  test accounts or a live provider certification harness. Missing configuration,
+  an unsuccessful check, or no adoption blocks promotion.
+* The staging build signs once. Actions copies those same verified bytes into
+  production object storage, **not the registry**. The driver verifies the main
+  revision and metadata, registers staging, checks staging, then registers and
+  promotes in production using the operator CLI. Run only one rollout per
+  component at a time. If interrupted, inspect both registries before retrying;
+  use the existing manual runbooks to retire a failed staging release. Do not
+  deploy the API implicitly with a release; review other pending server changes.
+
+## Inspect and recover
+
+Run `infra/cloud/update-fleet.sql` with the operator search path. Its comments
+explain channel overrides. A channel head isn't an offer. Null current means
+unknown, not up-to-date. A null base compatibility flag may be superseded by a
+machine-specific launcher receipt. Inspect worker logs for `Runtime launcher
+upgrade deferred`. The worker only inspects already-online managed Boxd/Boat
+machines and patches a recognized, protected helper layout. No root patch on
+Prized, custom provider connections or unknown layouts. An old runtime must
+already support polling to bootstrap; the new pre-work barrier only applies
+after installation. The barrier times out after 45 seconds and lets the previous
+version serve while idle update checks continue.
+
+A worker sweep every five minutes expires attempts after 30 minutes, including
+sleep. Refreshing the URL does not extend the attempt. Timeouts are retryable,
+not counted as bad releases. Two explicit failures suppress that digest. The
+existing Update computer action is available for blocked sends, not an automatic
+recreation. A replacement must report its own bindings before the picker can
+trust CLI-dependent models. Run `python3 infra/cloud/tests/update-rollout.py`
+for offline orchestration tests (not a real promotion).

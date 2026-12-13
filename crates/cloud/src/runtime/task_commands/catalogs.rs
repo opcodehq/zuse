@@ -6,6 +6,9 @@ use zuse_protocol::{
     cloud_catalog::{CatalogUpdate, CloudAgentCatalog},
 };
 
+pub(super) mod cli;
+use cli::CliSupport;
+
 impl Policy {
     pub(super) fn installed_catalogs(
         &self,
@@ -17,7 +20,7 @@ impl Policy {
             .or_insert_with(|| self.catalog.clone());
         catalogs
     }
-    fn picker_catalog(&self) -> CloudAgentCatalog {
+    fn picker_catalog(&self, support: &CliSupport) -> CloudAgentCatalog {
         CloudAgentCatalog {
             providers: self
                 .installed_catalogs()
@@ -26,14 +29,25 @@ impl Policy {
                     self.catalog.id != HarnessId::Zuse
                         || !matches!(c.id, HarnessId::Codex | HarnessId::Grok)
                 })
+                .filter_map(|mut catalog| {
+                    support.filter(&mut catalog);
+                    (!catalog.models.is_empty()).then_some(catalog)
+                })
                 .collect(),
         }
     }
-    fn extend_models(&mut self, provider: &str, models: Vec<Model>) -> bool {
+    fn extend_models(&mut self, provider: &str, models: Vec<Model>, support: &CliSupport) -> bool {
         let mut changed = false;
         for catalog in std::iter::once(&mut self.catalog).chain(self.catalogs.values_mut()) {
             if agents::agent(&catalog.id) == Some(provider) {
-                changed |= catalog.merge_live(models.clone());
+                let harness = catalog.id;
+                changed |= catalog.merge_live(
+                    models
+                        .iter()
+                        .filter(|m| support.allows(harness, &m.id))
+                        .cloned()
+                        .collect(),
+                );
             } else if catalog.id == HarnessId::Zuse && matches!(provider, "codex" | "grok") {
                 let mut source = catalog.clone();
                 source.models = models.clone();
@@ -75,6 +89,7 @@ impl RuntimeControl {
             return Err(error("workspace_sharing_changed"));
         }
         let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
+        let support = CliSupport::for_picker(&mut tx, id, &policy, &[]).await?;
         tx.commit().await?;
         let can_refresh = self.authorize_task_command_row(&row, access, true).is_ok()
             && super::super::runtime_capable(
@@ -133,7 +148,7 @@ impl RuntimeControl {
         }
         if discovered.is_empty() {
             return Ok(
-                json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog()}),
+                json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support)}),
             );
         }
         // Serialize with command admission and recheck permission after provider I/O.
@@ -151,6 +166,7 @@ impl RuntimeControl {
         }
         self.authorize_task_command_row(&current, access, false)?;
         let (mut policy, mut revision) = self.task_policy_tx(&mut tx, &current).await?;
+        let support = CliSupport::for_picker(&mut tx, id, &policy, &discovered).await?;
         let mut changed = false;
         if self
             .authorize_task_command_row(&current, access, true)
@@ -163,7 +179,7 @@ impl RuntimeControl {
                 == row["request_config"]["agentConnectionBindings"]
         {
             for (provider, models) in discovered {
-                changed |= policy.extend_models(&provider, models);
+                changed |= policy.extend_models(&provider, models, &support);
             }
         }
         if changed {
@@ -176,7 +192,9 @@ impl RuntimeControl {
                 .await?;
         }
         tx.commit().await?;
-        Ok(json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog()}))
+        Ok(
+            json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support)}),
+        )
     }
 }
 
@@ -185,13 +203,14 @@ mod tests {
     use super::*;
     #[test]
     fn existing_picker_uses_its_policy_and_additive_discovery_keeps_agent_authority() {
+        let support = CliSupport::default();
         let base = json!({"id":"codex","name":"Fixture","defaultModel":"old","models":[{"id":"old","label":"Certified"}]});
         let mut policy: Policy = serde_json::from_value(json!({"agent":"codex","connectionId":"c","connectionOwnerId":"owner","runtimeMode":"approval-required","initialModel":"old","reasoning":null,"modelOptions":{},"catalog":base})).unwrap();
-        assert_eq!(policy.picker_catalog().providers[0].models.len(), 1);
+        assert_eq!(policy.picker_catalog(&support).providers[0].models.len(), 1);
         let new: Model = serde_json::from_value(json!({"id":"future","label":"Future"})).unwrap();
-        assert!(policy.extend_models("codex", vec![new.clone()]));
-        assert!(!policy.extend_models("grok", vec![new]));
-        let after = policy.picker_catalog();
+        assert!(policy.extend_models("codex", vec![new.clone()], &support));
+        assert!(!policy.extend_models("grok", vec![new], &support));
+        let after = policy.picker_catalog(&support);
         assert_eq!(after.providers.len(), 1);
         assert_eq!(after.providers[0].models[1].id, "future");
         assert_eq!(after.providers[0].models[0].label, "Certified");

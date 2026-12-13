@@ -220,6 +220,11 @@ def run_helper(update, previous):
 
 
 def repair():
+    # On upgraded gates a version difference no longer diagnoses a failed
+    # launch. Never roll back a healthy update for an unrelated failure.
+    gate = Path(env('GATE', '/usr/local/lib/zuse/harness-release.py'))
+    if gate.exists() and 'and not verified_runtime(args):' in gate.read_text():
+        raise not_applicable('verified_runtime_gate')
     journal = read_json(STATE / 'journal.json')
     if not isinstance(journal, dict) or journal.get('phase') != 'committed':
         raise not_applicable('runtime_update_not_committed')

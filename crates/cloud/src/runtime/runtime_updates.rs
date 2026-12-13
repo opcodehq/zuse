@@ -14,6 +14,7 @@
 //! ```
 //! The registry is operator-written (`crate::runtime_releases`); this module
 //! only reads it and keeps the per-computer offer in `zuse_rust_runtime_updates`.
+mod launcher;
 use super::*;
 use crate::runtime_releases::{self as registry, Channel, Release, Version};
 use sqlx::PgConnection;
@@ -21,9 +22,8 @@ use zuse_protocol::cloud_runtime_updates as wire;
 
 /// After this many failed attempts a release is not offered to that computer.
 const MAX_FAILURES: i32 = 2;
-/// A running guest polls at least every 10 minutes and every poll re-stamps
-/// `offered_at`; a download (10 min timeout) plus swap stays well inside this.
-/// An online computer silent for longer lost the attempt.
+/// Fixed deadline per attempt, including time asleep. Neither refreshing a
+/// signed URL nor waking the workspace grants more time.
 pub const IN_FLIGHT_DEADLINE_MS: i64 = 30 * 60_000;
 /// How often the worker applies `IN_FLIGHT_DEADLINE_MS`.
 pub const EXPIRY_SWEEP_MS: i64 = 5 * 60_000;
@@ -131,6 +131,7 @@ fn current_sha(config: &Value) -> Option<&str> {
 pub(super) fn fresh_machine(config: &mut Value) {
     if let Some(config) = config.as_object_mut() {
         config.remove("runtimeRelease");
+        config.remove("rustVerifiedRuntimeGate");
     }
 }
 
@@ -150,8 +151,8 @@ pub(crate) const HARNESS_COMPATIBILITY_FIELD: &str = "rustHarnessRuntimeCompatib
 
 /// Which runtimes a computer's base image can cold-launch.
 ///
-/// Every launch goes through the image's harness gate
-/// (`infra/cloud/harness-release.py exec`), which today refuses any runtime
+/// Every launch goes through the image's harness gate. Until the worker
+/// confirms an upgrade on this machine the legacy gate refuses any runtime
 /// whose `--version` differs from the harness release's `runtimeVersion`.
 /// An in-place swap re-execs without that gate, so a computer updated to
 /// another version keeps working until its first cold launch (a sleep
@@ -326,11 +327,17 @@ impl RuntimeControl {
             .map(Release::from_row),
             None => None,
         };
-        let gate = HarnessGate::of_base(
-            base.as_ref()
-                .map(|(_, _, compatibility)| compatibility.as_deref()),
-            base_release.as_ref(),
-        );
+        let gate = if launcher::confirmed(row) {
+            HarnessGate::Any
+        } else if row["managed_release_id"].is_string() && base.is_none() {
+            HarnessGate::Unknown
+        } else {
+            HarnessGate::of_base(
+                base.as_ref()
+                    .map(|(_, _, compatibility)| compatibility.as_deref()),
+                base_release.as_ref(),
+            )
+        };
         let rows: Vec<registry::ReleaseRow> = sqlx::query_as(&format!(
             "SELECT {} FROM zuse_rust_runtime_releases WHERE architecture=$1 AND state=ANY($2)",
             registry::RELEASE_COLUMNS
@@ -413,7 +420,7 @@ impl RuntimeControl {
             Some(o) => (o.update_id.clone(), o.urgency.clone()),
             None => (uuid::Uuid::new_v4().to_string(), "background".to_owned()),
         };
-        sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'downloading',NULL,$5,$5,$5) ON CONFLICT(workspace_id) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,urgency=EXCLUDED.urgency,state='downloading',error_code=CASE WHEN zuse_rust_runtime_updates.update_id=EXCLUDED.update_id THEN zuse_rust_runtime_updates.error_code END,offered_at=EXCLUDED.offered_at,updated_at=EXCLUDED.updated_at")
+        sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'downloading',NULL,$5,$5,$5) ON CONFLICT(workspace_id) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,urgency=EXCLUDED.urgency,state='downloading',error_code=CASE WHEN zuse_rust_runtime_updates.update_id=EXCLUDED.update_id THEN zuse_rust_runtime_updates.error_code END,offered_at=CASE WHEN zuse_rust_runtime_updates.update_id=EXCLUDED.update_id THEN COALESCE(zuse_rust_runtime_updates.offered_at,zuse_rust_runtime_updates.created_at) ELSE EXCLUDED.offered_at END,attested_at=NULL,updated_at=EXCLUDED.updated_at")
             .bind(id)
             .bind(&update_id)
             .bind(sha)
@@ -652,26 +659,37 @@ impl RuntimeControl {
         Ok(json!({"recorded": true}))
     }
 
-    /// Deadline for `pending`/`downloading`: an online computer whose runtime
-    /// stopped reporting for `IN_FLIGHT_DEADLINE_MS` resolves to `failed`
-    /// (`runtime_update_timed_out`, visible in the update status). The next
-    /// poll or message starts a fresh attempt, so this is the retry. Not
-    /// counted toward `MAX_FAILURES`: a busy guest is not a bad release.
-    /// Sleeping computers don't poll and swap a staged update on their next
-    /// start; the workspace's `updated_at` (bumped on wake) restarts the clock.
+    /// A timeout records a failed attempt, not evidence of a bad release:
+    /// sleeping twice must not permanently exclude a digest. Only explicit
+    /// guest failures consume the retry budget. Never touch workspace state.
     pub async fn expire_runtime_updates(&self, now: i64) -> Result<u64, ApiError> {
-        let expired = sqlx::query("UPDATE zuse_rust_runtime_updates u SET state='failed',error_code=$2,urgency='background',attested_at=$1,updated_at=$1 FROM api_cloud_workspaces w WHERE w.workspace_id=u.workspace_id AND u.state IN ('pending','downloading') AND w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online' AND GREATEST(COALESCE(u.offered_at,u.updated_at),u.updated_at,w.updated_at)<=$1-$3")
-            .bind(now)
-            .bind(TIMED_OUT)
-            .bind(IN_FLIGHT_DEADLINE_MS)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
+        let cutoff = now.saturating_sub(IN_FLIGHT_DEADLINE_MS);
+        let expired = sqlx::query(
+            "UPDATE zuse_rust_runtime_updates SET state='failed',error_code=$2,
+             urgency='background',updated_at=$1 WHERE state IN ('pending','downloading')
+             AND COALESCE(offered_at,created_at)<=$3",
+        )
+        .bind(now)
+        .bind(TIMED_OUT)
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
         if expired > 0 {
             // Messages that waited for the update are judged again now.
             self.notify_task_drain();
         }
-        Ok(expired)
+        let bundles = sqlx::query(
+            "UPDATE zuse_rust_harness_updates SET state='failed',
+             error_code='harness_update_timed_out',updated_at=$1
+             WHERE state='offered' AND COALESCE(offered_at,created_at)<=$2",
+        )
+        .bind(now)
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(expired + bundles)
     }
 
     /// `GET /v1/cloud/workspaces/{id}/runtime-update` for an authorized user.
@@ -699,6 +717,15 @@ impl RuntimeControl {
                     wire::UpdateState::Unavailable,
                     None,
                     Some(REQUIRES_RECREATION.into()),
+                ));
+            }
+            if let Some((attempt, code)) =
+                super::harness_updates::exhausted(&mut conn, id, None).await?
+            {
+                return Ok(status(
+                    wire::UpdateState::Unavailable,
+                    Some(attempt),
+                    Some(code),
                 ));
             }
             return Ok(match prior {
@@ -789,7 +816,7 @@ impl RuntimeControl {
                     .await?;
             }
             None => {
-                sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,created_at,updated_at) VALUES($1,$2,$3,'now','pending',$4,$4) ON CONFLICT(workspace_id) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,urgency='now',state='pending',error_code=NULL,offered_at=NULL,attested_at=NULL,updated_at=EXCLUDED.updated_at")
+                sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,created_at,updated_at) VALUES($1,$2,$3,'now','pending',$4,$4) ON CONFLICT(workspace_id) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,urgency='now',state='pending',created_at=EXCLUDED.created_at,error_code=NULL,offered_at=NULL,attested_at=NULL,updated_at=EXCLUDED.updated_at")
                     .bind(id)
                     .bind(uuid::Uuid::new_v4().to_string())
                     .bind(sha)

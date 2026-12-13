@@ -40,9 +40,20 @@ pub fn install(
     provider: CloudAuthProvider,
     broker: Arc<zuse_cloud_runtime::grants::ProviderBroker>,
     workload: Arc<zuse_cloud_runtime::workload_secrets::Broker>,
+    source: Option<zuse_providers::ExecutableSource>,
 ) -> Result<()> {
+    // As in the normal registry, resolve the active bundle for each process.
+    macro_rules! bound {
+        ($harness:expr) => {{
+            let harness = $harness;
+            match source {
+                Some(source) => harness.with_executable_source(source),
+                None => harness,
+            }
+        }};
+    }
     match provider {
-        CloudAuthProvider::Codex => core.registry.register(Arc::new(
+        CloudAuthProvider::Codex => core.registry.register(Arc::new(bound!(
             zuse_providers::CodexHarness::new()
                 .with_managed_startup()
                 .with_managed_memory_sessions(
@@ -56,13 +67,13 @@ pub fn install(
                 )
                 .with_credentials(
                     zuse_cloud_runtime::workload_secrets::CodexCredentials::wrap(broker, workload),
-                ),
-        )),
-        CloudAuthProvider::Claude => core.registry.register(Arc::new(
+                )
+        ))),
+        CloudAuthProvider::Claude => core.registry.register(Arc::new(bound!(
             zuse_providers::ClaudeHarness::new().with_credentials(
                 zuse_cloud_runtime::workload_secrets::Credentials::wrap(broker, workload),
-            ),
-        )),
+            )
+        ))),
         CloudAuthProvider::Grok => {
             let helper = std::env::var_os("ZUSE_GROK_AUTH_HELPER")
                 .map(PathBuf::from)
@@ -72,20 +83,17 @@ pub fn install(
                 helper,
                 data.join("grok-managed"),
             );
-            core.registry.register(Arc::new(
+            core.registry.register(Arc::new(bound!(
                 zuse_providers::AcpHarness::grok()
                     .with_sessions_root(data.join("grok-managed/sessions"))
                     .with_credentials(zuse_cloud_runtime::workload_secrets::Credentials::wrap(
                         auth, workload,
-                    )),
-            ));
+                    ))
+            )));
         }
-        CloudAuthProvider::Antigravity => {
-            core.registry
-                .register(Arc::new(zuse_cloud_runtime::antigravity_auth::harness(
-                    broker, data, workload,
-                )?))
-        }
+        CloudAuthProvider::Antigravity => core.registry.register(Arc::new(bound!(
+            zuse_cloud_runtime::antigravity_auth::harness(broker, data, workload,)?
+        ))),
         _ => anyhow::bail!("runtime_agent_unsupported"),
     }
     // Leave discovery live; bootstrap catalogs describe base certification.
