@@ -223,6 +223,19 @@ pub(crate) struct ToolImages {
 }
 
 impl ToolImages {
+    /// Gallery navigation reuses already decoded reply thumbnails without
+    /// reading full-size files ahead of the selected image.
+    pub(crate) fn cached(&self, key: &ImageKey) -> Option<Thumb> {
+        Some(match &self.entries.get(key)?.state {
+            State::Ready { image, aspect, .. } => Thumb::Ready {
+                image: image.clone(),
+                aspect: *aspect,
+            },
+            State::Failed => Thumb::Failed,
+            State::Loading(_) => Thumb::Loading,
+        })
+    }
+
     pub(crate) fn is_idle(&self) -> bool {
         self.entries.is_empty()
     }

@@ -1,4 +1,5 @@
 //! Shared image geometry and native pointer gestures. Scaling reuses the texture.
+use crate::tooltip::TooltipExt as _;
 use gpui::{
     AnyElement, App, Bounds, Image, MouseButton, Pixels, Point, ScrollDelta, Size, TouchPhase,
     Window, div, point, prelude::*, px, size,
@@ -147,7 +148,9 @@ impl ViewState {
     }
     fn wheel(&mut self, event: &gpui::ScrollWheelEvent) -> bool {
         let delta = scroll_pixels(event.delta);
-        if event.modifiers.control {
+        if event.modifiers.control
+            || (matches!(event.delta, ScrollDelta::Lines(_)) && delta.y.abs() > delta.x.abs())
+        {
             let scale = self.geometry.scale * (delta.y * 0.0025).clamp(-2.0, 2.0).exp();
             self.geometry.zoom(scale, self.local(event.position));
             true
@@ -221,6 +224,14 @@ impl Swipe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Zoom {
+    In,
+    Out,
+    Fit,
+    Actual,
+}
+
 pub(crate) type ImageClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl ImageView {
@@ -238,14 +249,106 @@ impl ImageView {
         *self.0.borrow_mut() = ViewState::default();
     }
 
+    fn adjust(&self, action: Zoom, cx: &mut App) {
+        let mut state = self.0.borrow_mut();
+        let g = &mut state.geometry;
+        let center = point(g.viewport.width / 2., g.viewport.height / 2.);
+        match action {
+            Zoom::Fit => g.fit(),
+            Zoom::Actual => g.zoom(1., center),
+            Zoom::In => g.zoom(g.scale * 1.25, center),
+            Zoom::Out => g.zoom(g.scale / 1.25, center),
+        }
+        if let Some(owner) = state.owner {
+            cx.notify(owner);
+        }
+    }
+
+    pub(crate) fn key(&self, event: &gpui::KeyDownEvent, cx: &mut App) -> bool {
+        let action = match event.keystroke.key.as_str() {
+            "+" | "=" => Zoom::In,
+            "-" | "_" => Zoom::Out,
+            "0" => Zoom::Fit,
+            "1" => Zoom::Actual,
+            _ => return false,
+        };
+        self.adjust(action, cx);
+        cx.stop_propagation();
+        true
+    }
+
+    fn controls(&self, cx: &App) -> AnyElement {
+        let theme = crate::theme::Theme::of(cx);
+        let percent = format!("{:.0}%", self.0.borrow().geometry.scale * 100.);
+        let button = |id: &'static str, label: &'static str, text: String, width, action| {
+            let viewer = self.clone();
+            div()
+                .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .tip(label)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .w(px(width))
+                .h(px(28.))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.element_hover))
+                .text_size(px(if width < 32. { 18. } else { 12. }))
+                .child(text)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    viewer.adjust(action, cx);
+                })
+        };
+        div()
+            .id("image-zoom-controls")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.panel_bg())
+            .text_color(theme.text)
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(button(
+                "zoom-out",
+                "Zoom out (−)",
+                "−".into(),
+                28.,
+                Zoom::Out,
+            ))
+            .child(button(
+                "zoom-actual",
+                "Actual size (1)",
+                percent,
+                54.,
+                Zoom::Actual,
+            ))
+            .child(button("zoom-in", "Zoom in (+)", "+".into(), 28., Zoom::In))
+            .child(div().w(px(1.)).h(px(14.)).bg(theme.border))
+            .child(button(
+                "zoom-fit",
+                "Fit to window (0)",
+                "Fit".into(),
+                40.,
+                Zoom::Fit,
+            ))
+            .into_any_element()
+    }
+
     pub fn render(
         &self,
         image: Arc<Image>,
         natural: Size<Pixels>,
         on_image_click: Option<ImageClick>,
         plate: Option<gpui::Hsla>,
-        _window: &mut Window,
-        _cx: &mut App,
+        fit_radius: Pixels,
+        cx: &mut App,
     ) -> AnyElement {
         let natural = size(f32::from(natural.width), f32::from(natural.height));
         {
@@ -262,6 +365,7 @@ impl ImageView {
         };
         let geometry = self.0.borrow().geometry;
         let origin = geometry.image_origin();
+        let radius = if geometry.fitted { fit_radius } else { px(0.) };
         let measure = self.clone();
         let wheel = self.clone();
         let pinch = self.clone();
@@ -319,9 +423,21 @@ impl ImageView {
                     && local.x <= origin.x + geometry.natural.width * geometry.scale
                     && local.y <= origin.y + geometry.natural.height * geometry.scale;
                 drop(state);
-                if inside && let Some(on_click) = &on_image_click {
+                if inside {
                     cx.stop_propagation();
-                    on_click(window, cx);
+                    if let Some(on_click) = &on_image_click {
+                        on_click(window, cx);
+                    } else if event.click_count() == 2 {
+                        let mut state = click.0.borrow_mut();
+                        if geometry.fitted {
+                            state.geometry.zoom((geometry.scale * 2.).max(1.), local);
+                        } else {
+                            state.geometry.fit();
+                        }
+                        if let Some(owner) = state.owner {
+                            cx.notify(owner);
+                        }
+                    }
                 }
             })
             .when_some(plate, |viewport, plate| {
@@ -332,7 +448,7 @@ impl ImageView {
                         .top(px(origin.y))
                         .w(px(natural.width * geometry.scale))
                         .h(px(natural.height * geometry.scale))
-                        .rounded(px(10.0))
+                        .rounded(radius)
                         .bg(plate),
                 )
             })
@@ -344,6 +460,7 @@ impl ImageView {
                         .top(px(origin.y))
                         .w(px(natural.width * geometry.scale))
                         .h(px(natural.height * geometry.scale))
+                        .rounded(radius)
                         .object_fit(gpui::ObjectFit::Contain),
                 )
             })
@@ -390,7 +507,30 @@ impl ImageView {
             .min_h_0()
             .flex()
             .flex_col()
+            .items_center()
+            .gap(px(8.))
             .child(viewport)
+            .child(self.controls(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn image_zoom_preserves_pointer_and_fit_clears_pan() {
+        let mut g = Geometry::default();
+        g.resize(size(1600., 1200.), size(800., 600.));
+        assert_eq!(g.scale, 0.5);
+        let cursor = point(320., 220.);
+        let pixel = (cursor - g.image_origin()) / g.scale;
+        g.zoom(1., cursor);
+        assert_eq!(cursor - g.image_origin(), pixel);
+        g.pan_by(point(9999., 9999.));
+        assert_eq!(g.pan, point(400., 300.));
+        g.fit();
+        assert_eq!(g.scale, 0.5);
+        assert_eq!(g.pan, point(0., 0.));
     }
 }

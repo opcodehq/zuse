@@ -719,17 +719,26 @@ impl RowModel {
                     }
                 }
             }
-            // A closed work fold hides its body rows.
-            entry_rows.retain(|row| {
-                row.compact_fold
-                    .as_ref()
-                    .is_none_or(|fold| !source.coordinator && (source.fold_open)(fold))
-            });
             if source.coordinator {
+                // The prepared fold body already contains the original assistant
+                // text in order. Drop the duplicate header and let coordinator_rows
+                // filter the individual calls, keeping visible progress messages.
+                entry_rows.retain_mut(|row| {
+                    row.compact_fold = None;
+                    !matches!(
+                        row.kind,
+                        RowKind::ToolGroup {
+                            compact_shell: true,
+                            ..
+                        }
+                    )
+                });
                 coordinator_rows(&mut entry_rows);
                 if attach_agent_reaction(rows.last_mut(), entry, &entry_rows) {
                     continue;
                 }
+            } else {
+                entry_rows.retain(|row| row.compact_fold.as_ref().is_none_or(source.fold_open));
             }
             rows.extend(entry_rows);
         }
@@ -827,6 +836,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_automated_zapper_summaries_get_compact_spacing() {
+        let mut entry = user("notice", "body", "1 thread report");
+        let mut rows = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
+        coordinator_rows(&mut rows);
+        assert!(!rows[0].is_zapper_update());
+        entry.parts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "source", "kind": "messageSource",
+                "source": {"_tag":"zapper", "text":"1 thread report",
+                    "sender":{"zapperId":"z", "chatId":"c", "name":"ai", "activity":false}}
+            }))
+            .unwrap(),
+        );
+        let mut report = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
+        coordinator_rows(&mut report);
+        assert!(report[0].is_zapper_update());
+        assert_eq!(top_gap_for(Some(&rows[0]), &report[0]), Theme::SPACE_SM);
+        assert_eq!(top_gap_for(Some(&report[0]), &rows[0]), Theme::SPACE_SM);
+    }
+
     fn prepare(
         worker: &mut TranscriptPreparation,
         frame: TranscriptFrame,
@@ -880,6 +910,43 @@ mod tests {
             assert_eq!(rows.len(), if expected { 1 } else { 2 });
             assert!(matches!(&rows[0].kind, RowKind::User { agent_reaction, .. }
                 if *agent_reaction == expected.then_some(text)));
+        }
+    }
+
+    #[test]
+    fn zapper_keeps_progress_text_across_tools_and_completion() {
+        for status in [MessageStatus::Streaming, MessageStatus::Complete] {
+            let entries = [assistant(
+                "work",
+                status,
+                vec![
+                    text_part("start", "I’ll check the current layout."),
+                    tool_part("read", "pwd"),
+                    text_part("result", "The review is ready."),
+                ],
+            )];
+            let prepared = prepare(
+                &mut TranscriptPreparation::default(),
+                TranscriptFrame::reset(&entries),
+                None,
+            );
+            for prepared in [None, Some(prepared.as_ref())] {
+                let mut model = RowModel::default();
+                model.update(RowSource {
+                    entries: &entries,
+                    echoes: &[],
+                    prepared,
+                    baseline: None,
+                    compact: true,
+                    coordinator: true,
+                    authoritative_empty: false,
+                    last_elapsed: &HashMap::new(),
+                    fold_open: &|_| false,
+                    now: Instant::now(),
+                });
+                assert_eq!(model.rows().len(), 2);
+                assert!(model.rows().iter().all(Row::is_reply_text));
+            }
         }
     }
 

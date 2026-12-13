@@ -2,6 +2,7 @@
 mod events;
 mod host;
 mod image_snapshots;
+mod pr_review;
 mod runtime;
 use crate::harness_models::{HarnessModel, HarnessModels};
 use async_trait::async_trait;

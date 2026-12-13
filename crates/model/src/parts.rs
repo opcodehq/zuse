@@ -757,7 +757,8 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 ///
 /// Keeps: command / path / pattern / url / query / todo items / server+tool names,
 /// and a subagent spawn's model/type (see [`spawn_badge`] — a couple of short
-/// identifiers the chip names the child by), plus a computer command's target.
+/// identifiers the chip names the child by), a computer command's target, and
+/// the fixed action name for Zapper progress.
 /// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, and
 /// Mcp/Unknown input beyond the short identifiers above.
 /// Full inputs remain only in the host's local run journal. Idempotent.
@@ -779,7 +780,9 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         ToolCall::Mcp { server, tool, .. } => ToolCall::Mcp {
             server: server.clone(),
             tool: tool.clone(),
-            input: computer_badge(call).or_else(|| spawn_badge(call)),
+            input: zapper_badge(call)
+                .or_else(|| computer_badge(call))
+                .or_else(|| spawn_badge(call)),
         },
         ToolCall::Unknown { name, .. } if call.is_workflow_run() => ToolCall::Unknown {
             name: name.clone(),
@@ -790,6 +793,36 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             input: computer_badge(call).or_else(|| spawn_badge(call)),
         },
         other => other.clone(),
+    }
+}
+
+// Keep only known display categories. Never forward issue content,
+// file paths, worker prompts, or arbitrary model-provided labels.
+fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    let ToolCall::Mcp {
+        server,
+        tool,
+        input: Some(input),
+    } = call
+    else {
+        return None;
+    };
+    if server != "zuse" || tool != "zapper_command" {
+        return None;
+    }
+    let action = input.get("action")?;
+    let decoded;
+    let action = if let Some(raw) = action.as_str() {
+        decoded = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        &decoded
+    } else {
+        action
+    };
+    let kind = action.get("type")?.as_str()?;
+    match kind {
+        "createIssue" | "editIssue" | "commentIssue" | "linkIssueThread" | "delegate"
+        | "messageWorker" | "writeFile" => Some(serde_json::json!({"action":{"type":kind}})),
+        _ => None,
     }
 }
 
@@ -1074,6 +1107,30 @@ mod tests {
             }
         );
         assert_eq!(sanitize_tool_call(&clean), clean);
+    }
+
+    #[test]
+    fn zapper_badge_only_keeps_known_actions() {
+        let call = |action| ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "zapper_command".into(),
+            input: Some(serde_json::json!({"action":action,"commandId":"private"})),
+        };
+        let action = serde_json::json!({"type":"delegate","prompt":"private"});
+        for value in [
+            action.clone(),
+            serde_json::Value::String(action.to_string()),
+        ] {
+            let clean = sanitize_tool_call(&call(value));
+            assert_eq!(sanitize_tool_call(&clean), clean);
+            assert!(
+                matches!(clean, ToolCall::Mcp { input:Some(v), .. } if v == serde_json::json!({"action":{"type":"delegate"}}))
+            );
+        }
+        assert!(matches!(
+            sanitize_tool_call(&call(serde_json::json!({"type":"private"}))),
+            ToolCall::Mcp { input: None, .. }
+        ));
     }
 
     #[test]
