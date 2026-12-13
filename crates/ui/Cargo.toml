@@ -253,6 +253,11 @@ zip.workspace = true
 x11rb = { version = "0.14.0", features = ["image"] }
 
 [dev-dependencies]
+zuse-engine = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+zuse-mcp.workspace = true
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 zuse-serve.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 mimalloc.workspace = true
@@ -260,6 +265,13 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = [
+    "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+] }
 
 [target.'cfg(windows)'.dependencies]
 # Embedded browser: WebView2 in visual-hosting mode, composited by the Zkit
@@ -274,6 +286,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [[example]]
 name = "private-secrets-fixture"
 required-features = ["appshots-fixture"]
+
+[[example]]
+name = "website-fixture"
+required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
 name = "approval-rules-fixture"

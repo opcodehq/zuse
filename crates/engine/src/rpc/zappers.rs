@@ -2,6 +2,102 @@ use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
 impl EngineRpc {
+    pub fn set_website_connector(
+        &mut self,
+        connector: std::sync::Arc<dyn crate::website::Connector>,
+    ) {
+        self.website_connector = connector;
+    }
+
+    pub(super) async fn zapper_website(
+        &self,
+        zapper: zuse_protocol::zappers::Zapper,
+        args: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        use crate::website::{Prompt, Site};
+        use zuse_protocol::zappers::ZapperStatus;
+        let denied = || RpcError::Failed("Private website request unavailable".into());
+        let prompt: Prompt = serde_json::from_value(args).map_err(|_| denied())?;
+        let store = self.zappers.as_ref().ok_or_else(denied)?;
+        let chat = &zapper.coordinator_chat_id;
+        let turn = self.sessions.website_turn(chat).ok_or_else(denied)?;
+        let (owner, session, _) = self
+            .account
+            .as_ref()
+            .and_then(|a| a.website_session())
+            .ok_or_else(denied)?;
+        if prompt.zapper_id != zapper.id {
+            return Err(denied());
+        }
+        let url = Site::parse_url(&prompt.url).ok_or_else(denied)?;
+        let operation = turn.child_token();
+        let site = std::sync::Arc::new(Site {
+            store: store.clone(),
+            cancel: operation.clone(),
+            profile: self.engine_info.profile_id.clone().ok_or_else(denied)?,
+            device: self.engine_info.device_id.clone(),
+            requested: prompt.fields,
+            owner,
+            zapper_id: prompt.zapper_id,
+            name: zapper.config.name.clone(),
+            chat: chat.clone(),
+            purpose: prompt.purpose,
+            kind: prompt.kind,
+            url,
+        });
+        let current = {
+            let site = site.clone();
+            let session = session.clone();
+            let sessions = self.sessions.clone();
+            move || {
+                !turn.is_cancelled()
+                    && !session.is_cancelled()
+                    && sessions.turn_in_flight(&site.chat)
+                    && site.store.get(&site.zapper_id).is_ok_and(|z| {
+                        z.status == ZapperStatus::Active
+                            && z.coordinator_chat_id == site.chat
+                            && z.config.name == site.name
+                            && z.config.home_device_id == site.device
+                    })
+            }
+        };
+        let mut changes = store.watch();
+        let registration = {
+            let _admission = site.admission(&current).ok_or_else(denied)?;
+            site.register()
+        };
+        let Some(registration) = registration else {
+            return RpcReply::value(&serde_json::json!({"outcome": "busy"}));
+        };
+        let _cancel = operation.drop_guard_ref();
+        let request = async {
+            let client = tokio::select! {
+                biased;
+                _ = operation.cancelled() => return Ok("cancelled"),
+                client = self.website_connector.connect(&site.url) => client.ok_or_else(denied)?,
+            };
+            Ok::<_, RpcError>(site.request(client, current.clone(), registration).await)
+        };
+        tokio::pin!(request);
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = session.cancelled() => {
+                    operation.cancel();
+                    break request.await;
+                }
+                changed = changes.changed() => {
+                    if changed.is_err() || !current() {
+                        operation.cancel();
+                        break request.await;
+                    }
+                }
+                result = &mut request => break result,
+            }
+        };
+        RpcReply::value(&serde_json::json!({"outcome": outcome?}))
+    }
+
     pub(super) async fn zapper_command(
         &self,
         params: serde_json::Value,

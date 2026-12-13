@@ -26,6 +26,11 @@ pub(crate) const LOCAL_MEMBERSHIP: &str = "local";
 pub(crate) const LEGACY_DEV_ORG: &str = "dev-org";
 pub(crate) const LEGACY_DEV_USER: &str = "dev-user";
 
+pub(crate) fn desktop_profile_id(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(path.to_string_lossy().as_bytes()))
+}
+
 /// The workspace a runtime's folder belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ProfileWorkspace {

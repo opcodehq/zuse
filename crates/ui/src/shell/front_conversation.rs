@@ -140,7 +140,17 @@ impl ChatSurface {
         };
         // Notified even when the selection stays (a cloud conversation
         // leaving for the canvas), so the active chat follows it.
-        self.source().select_chat(selection, cx);
+        self.select_front_chat(selection, cx);
+    }
+
+    pub(super) fn select_front_chat(&self, selection: Option<String>, cx: &mut Context<Self>) {
+        let source = self.source();
+        if self.chrome.route == Route::Chat && source.read(cx).selected_chat != selection {
+            self.chat
+                .composer()
+                .update(cx, |composer, cx| composer.leave_website_chat(cx));
+        }
+        source.select_chat(selection, cx);
     }
 
     /// The history entry for chat `id` on the computer in front (the canvas

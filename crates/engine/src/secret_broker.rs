@@ -243,6 +243,28 @@ pub(crate) fn public_address(ip: std::net::IpAddr) -> bool {
     }
 }
 
+pub(crate) async fn public_client(
+    url: &reqwest::Url,
+) -> Result<reqwest::ClientBuilder, zuse_harness::Error> {
+    use zuse_harness::Error;
+    let fail = || Error::Tool("Private secret operation failed".into());
+    let host = url.host_str().ok_or_else(fail)?;
+    let addresses: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::lookup_host((host, url.port_or_known_default().ok_or_else(fail)?)),
+    )
+    .await
+    .map_err(|_| fail())?
+    .map_err(|_| fail())?
+    .collect();
+    if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) {
+        return Err(Error::Tool(
+            "Private secret operations require a public HTTPS destination".into(),
+        ));
+    }
+    Ok(reqwest::Client::builder().resolve_to_addrs(host, &addresses))
+}
+
 pub(crate) async fn execute<F, Fut>(
     input: serde_json::Value,
     context: zuse_harness::ToolContext,
@@ -336,25 +358,16 @@ where
     // Resolve once, reject local/private ranges, and pin the validated addresses.
     // This prevents DNS rebinding from turning an approved public URL into an
     // authenticated request to a local service or cloud metadata endpoint.
-    let host = url.host_str().ok_or_else(fail)?.to_owned();
-    let port = url.port_or_known_default().ok_or_else(fail)?;
-    let addresses: Vec<_> = tokio::select! {
+    let client = tokio::select! {
         biased;
         _ = context.cancel.cancelled() => return Err(Error::Interrupted),
-        result = tokio::time::timeout(std::time::Duration::from_secs(10), tokio::net::lookup_host((host.as_str(), port))) => result.map_err(|_| fail())?.map_err(|_| fail())?.collect(),
-    };
-    if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) {
-        return Err(Error::Tool(
-            "Private secret operations require a public HTTPS destination".into(),
-        ));
+        result = public_client(&url) => result?,
     }
-    let client = reqwest::Client::builder()
-        .resolve_to_addrs(&host, &addresses)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| fail())?;
+    .redirect(reqwest::redirect::Policy::none())
+    .no_proxy()
+    .timeout(std::time::Duration::from_secs(30))
+    .build()
+    .map_err(|_| fail())?;
     let request = client
         .request(method, url)
         .header(reqwest::header::AUTHORIZATION, auth)

@@ -216,7 +216,7 @@ impl ChatSurface {
     /// computer) or this computer's selection clears.
     fn leave_front_source(&mut self, cx: &mut Context<Self>) {
         let source = self.source();
-        source.select_chat(None, cx);
+        self.select_front_chat(None, cx);
         if source.remote().is_some() {
             source.update(cx, |state, cx| state.set_sidebar_only(true, cx));
         }

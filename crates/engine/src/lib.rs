@@ -124,6 +124,7 @@ pub mod uploads;
 pub mod usage;
 mod visuals;
 pub mod voice;
+pub mod website;
 pub mod workspace_files;
 pub mod workspace_folders;
 pub mod workspace_host;
@@ -269,6 +270,7 @@ pub struct EngineCore {
     profile_selection: Option<(String, String)>,
     workspace_account_profile: Option<(String, String)>,
     desktop_import_profile: PathBuf,
+    _website_desktop: Arc<website::Desktop>,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
@@ -817,6 +819,12 @@ impl EngineCore {
             sessions.clone(),
         );
         let core = Self {
+            _website_desktop: website::Desktop::register(
+                profile.store_root(),
+                &device_id,
+                account.clone(),
+                zappers.clone(),
+            ),
             analytics,
             pr_watches,
             usage,
