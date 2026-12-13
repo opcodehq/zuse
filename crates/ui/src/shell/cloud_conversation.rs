@@ -264,7 +264,7 @@ impl CloudConversation {
             }
             state
         });
-        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         let conversation = cx.weak_entity();
         transcript.update(cx, |transcript, _| {
             transcript.set_turn_source(move |cx| {

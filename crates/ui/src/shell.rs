@@ -2929,7 +2929,7 @@ pub(super) struct ConversationViews {
 
 impl ConversationViews {
     pub(super) fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
-        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         let links = ChatSurface::session_links(None, cx);
