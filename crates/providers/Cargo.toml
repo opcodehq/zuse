@@ -26,6 +26,7 @@ zeroize = "1"
 zuse-voice-media.workspace = true
 zuse-protocol.workspace = true
 base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 reqwest.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io-util", "codec"] }
@@ -52,6 +53,7 @@ libc.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["bmp"] }
 zuse-model.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

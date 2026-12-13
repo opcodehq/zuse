@@ -15295,6 +15295,7 @@ dependencies = [
  "chrono",
  "deser-hjson",
  "futures",
+ "image",
  "libc",
  "reqwest 0.12.28",
  "rusqlite",
