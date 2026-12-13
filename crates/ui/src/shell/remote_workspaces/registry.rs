@@ -633,7 +633,23 @@ impl Shell {
         }
     }
 
+    /// Coalesce redraws before cloning, encoding and hashing the sidebar lists.
+    /// Don't restart the timer: continuous streaming must still make progress.
+    pub(in crate::shell) fn schedule_computer_snapshot(&mut self, cx: &mut Context<Self>) {
+        if !self.computers.saved.loaded || self.computers.saved.pending_snapshot.is_some() {
+            return;
+        }
+        self.computers.saved.pending_snapshot = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |shell, cx| shell.persist_computers(cx));
+        }));
+    }
+
     pub(in crate::shell) fn persist_computers(&mut self, cx: &mut Context<Self>) {
+        // Explicit removal and flush also come here and need fresh state now.
+        self.computers.saved.pending_snapshot = None;
         if !self.computers.saved.loaded {
             return;
         }

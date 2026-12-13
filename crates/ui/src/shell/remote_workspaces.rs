@@ -1062,6 +1062,7 @@ impl Shell {
         boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
+            state.sidebar_only = true;
             state.computer_label = Some(label.clone());
             state.watch_clock_transitions(cx);
             state
@@ -1600,7 +1601,11 @@ mod tests {
             });
             root.update(cx, |root, cx| {
                 for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
-                    let state = cx.new(|_| AppState::new());
+                    let state = cx.new(|_| {
+                        let mut state = AppState::new();
+                        state.sidebar_only = true;
+                        state
+                    });
                     seed_state(&state, name, device, cx);
                     let remote = RemoteComputer::new(
                         name.into(),
@@ -2007,6 +2012,10 @@ mod tests {
             open_on(&root, computer, chat, cx);
             root.read_with(cx, |root, cx| {
                 let surface = root.chat_surface.read(cx);
+                for key in ["server", "macbook"] {
+                    let remote = root.computers.client_of(key).unwrap();
+                    assert_eq!(remote.read(cx).sidebar_only, key != computer);
+                }
                 assert_eq!(root.state, local, "the window's state never changes");
                 assert_eq!(surface.local_state, local);
                 assert_eq!(surface.chat.own_composer, own_composer);
