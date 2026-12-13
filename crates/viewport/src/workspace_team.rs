@@ -7,6 +7,7 @@ use zuse_protocol::methods;
 mod admin;
 mod automation;
 mod defaults;
+mod fixture;
 mod incoming;
 mod style;
 mod view;
