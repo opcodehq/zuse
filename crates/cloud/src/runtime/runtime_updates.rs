@@ -22,8 +22,8 @@ use zuse_protocol::cloud_runtime_updates as wire;
 
 /// After this many failed attempts a release is not offered to that computer.
 const MAX_FAILURES: i32 = 2;
-/// Fixed deadline per attempt, including time asleep. Neither refreshing a
-/// signed URL nor waking the workspace grants more time.
+/// No-progress deadline, including time asleep. Verified byte/phase progress
+/// extends it; refreshing a URL or waking does not.
 pub const IN_FLIGHT_DEADLINE_MS: i64 = 30 * 60_000;
 /// How often the worker applies `IN_FLIGHT_DEADLINE_MS`.
 pub const EXPIRY_SWEEP_MS: i64 = 5 * 60_000;
@@ -132,6 +132,14 @@ pub(super) fn fresh_machine(config: &mut Value) {
     if let Some(config) = config.as_object_mut() {
         config.remove("runtimeRelease");
         config.remove("rustVerifiedRuntimeGate");
+        for field in [
+            "rustRuntimeGateRetryAfter",
+            "rustRuntimeGateInstallerVersion",
+            "rustRuntimeGateStatus",
+            "rustRuntimeGateError",
+        ] {
+            config.remove(field);
+        }
     }
 }
 
@@ -332,11 +340,7 @@ impl RuntimeControl {
         } else if row["managed_release_id"].is_string() && base.is_none() {
             HarnessGate::Unknown
         } else {
-            HarnessGate::of_base(
-                base.as_ref()
-                    .map(|(_, _, compatibility)| compatibility.as_deref()),
-                base_release.as_ref(),
-            )
+            HarnessGate::of_base(base.as_ref().map(|_| None), base_release.as_ref())
         };
         let rows: Vec<registry::ReleaseRow> = sqlx::query_as(&format!(
             "SELECT {} FROM zuse_rust_runtime_releases WHERE architecture=$1 AND state=ANY($2)",
@@ -492,8 +496,34 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         let prior = offer(&mut tx, id, true).await?;
+        let reported_id = attestation.update_id.clone().or_else(|| {
+            prior
+                .as_ref()
+                .filter(|o| matches!(o.state.as_str(), "pending" | "downloading"))
+                .map(|o| o.update_id.clone())
+        });
         match attestation.outcome {
             wire::Outcome::Committed => {
+                if !super::update_attempts::may_pin(
+                    &mut tx,
+                    id,
+                    "runtime",
+                    attestation.update_id.as_deref(),
+                    &attestation.sha256,
+                )
+                .await?
+                {
+                    super::update_attempts::outcome(
+                        &mut tx,
+                        id,
+                        "runtime",
+                        attestation.update_id.as_deref(),
+                        "committed",
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    return Ok(json!({"recorded":true}));
+                }
                 let version: String = sqlx::query_scalar(
                     "SELECT version FROM zuse_rust_runtime_releases WHERE sha256=$1",
                 )
@@ -521,6 +551,9 @@ impl RuntimeControl {
                     })
                 };
                 config["runtimeRelease"] = release;
+                if let Some(attempt) = attestation.update_id.as_deref() {
+                    config["runtimeRelease"]["attemptId"] = json!(attempt);
+                }
                 if config["runtimeBootstrapReceipt"].is_object() {
                     config["runtimeBootstrapReceipt"]["capabilities"] =
                         json!(attestation.capabilities);
@@ -535,12 +568,12 @@ impl RuntimeControl {
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
-                let update_id = prior
-                    .as_ref()
-                    .map(|o| o.update_id.clone())
-                    .or(attestation.update_id.clone())
+                let update_id = attestation
+                    .update_id
+                    .clone()
+                    .or_else(|| prior.as_ref().map(|o| o.update_id.clone()))
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,attested_at,created_at,updated_at) VALUES($1,$2,$3,'background','committed',$4,$4,$4) ON CONFLICT(workspace_id) DO UPDATE SET target_sha256=EXCLUDED.target_sha256,urgency='background',state='committed',error_code=NULL,attested_at=EXCLUDED.attested_at,updated_at=EXCLUDED.updated_at")
+                sqlx::query("INSERT INTO zuse_rust_runtime_updates(workspace_id,update_id,target_sha256,urgency,state,attested_at,created_at,updated_at) VALUES($1,$2,$3,'background','committed',$4,$4,$4) ON CONFLICT(workspace_id) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,urgency='background',state='committed',error_code=NULL,attested_at=EXCLUDED.attested_at,updated_at=EXCLUDED.updated_at")
                     .bind(id)
                     .bind(update_id)
                     .bind(&attestation.sha256)
@@ -551,6 +584,8 @@ impl RuntimeControl {
                 Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
             }
             wire::Outcome::Installed => {
+                sqlx::query("UPDATE zuse_rust_update_attempts SET phase=2,progress_at=$3,deadline_at=$4 WHERE workspace_id=$1 AND component='runtime' AND update_id=$2 AND phase<2 AND state IN ('in-flight','expired')")
+                    .bind(id).bind(attestation.update_id.as_deref()).bind(now).bind(now+IN_FLIGHT_DEADLINE_MS).execute(&mut *tx).await?;
                 let version: String = sqlx::query_scalar(
                     "SELECT version FROM zuse_rust_runtime_releases WHERE sha256=$1",
                 )
@@ -561,14 +596,15 @@ impl RuntimeControl {
                 let mut config = row["request_config"].clone();
                 // Only for the attempt still in flight, named by its id: a late
                 // or anonymous report must not re-pin a rolled-back release.
-                let in_flight = prior.as_ref().is_some_and(|o| {
-                    (matches!(o.state.as_str(), "pending" | "downloading")
-                        || (o.state == "failed" && o.error_code.as_deref() == Some(TIMED_OUT)))
-                        && attestation
-                            .update_id
-                            .as_deref()
-                            .is_some_and(|u| u == o.update_id)
-                });
+                let in_flight = attestation.update_id.is_some()
+                    && super::update_attempts::may_pin(
+                        &mut tx,
+                        id,
+                        "runtime",
+                        attestation.update_id.as_deref(),
+                        &attestation.sha256,
+                    )
+                    .await?;
                 if in_flight && config["runtimeRelease"]["sha256"] != attestation.sha256.as_str() {
                     let current = current_sha(&config).map(str::to_owned);
                     config["runtimeRelease"] = json!({
@@ -577,6 +613,7 @@ impl RuntimeControl {
                         "previousSha256": current.or(attestation.previous_sha256.clone()),
                         "appliedAt": now,
                         "provisional": true,
+                        "attemptId": attestation.update_id,
                     });
                     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
                         .bind(id)
@@ -594,10 +631,13 @@ impl RuntimeControl {
                 let owns_attempt = names_current_attempt(
                     prior.as_ref().map(|o| o.update_id.as_str()),
                     attestation.update_id.as_deref(),
-                );
+                ) || (attestation.update_id.is_some()
+                    && row["request_config"]["runtimeRelease"]["attemptId"].as_str()
+                        == attestation.update_id.as_deref());
                 let mut config = row["request_config"].clone();
                 if owns_attempt
-                    && config["runtimeRelease"]["provisional"] == true
+                    && (config["runtimeRelease"]["provisional"] == true
+                        || outcome == wire::Outcome::RolledBack)
                     && config["runtimeRelease"]["sha256"] != attestation.sha256.as_str()
                 {
                     let base = config["initialRuntimeBootstrap"]["runtimeSha256"].clone();
@@ -627,30 +667,22 @@ impl RuntimeControl {
                     .error_code
                     .clone()
                     .unwrap_or_else(|| default_code.to_owned());
-                // Only the attempt in flight counts; a duplicate or stale
-                // report changes nothing.
-                if let Some(offer) = prior.filter(|o| {
-                    (matches!(o.state.as_str(), "pending" | "downloading")
-                        || (o.state == "failed" && o.error_code.as_deref() == Some(TIMED_OUT)))
-                        && attestation
-                            .update_id
-                            .as_deref()
-                            .is_none_or(|u| u == o.update_id)
-                }) {
-                    sqlx::query("INSERT INTO zuse_rust_runtime_update_failures(workspace_id,sha256,failures,error_code,updated_at) VALUES($1,$2,1,$3,$4) ON CONFLICT(workspace_id,sha256) DO UPDATE SET failures=zuse_rust_runtime_update_failures.failures+1,error_code=EXCLUDED.error_code,updated_at=EXCLUDED.updated_at")
-                        .bind(id)
-                        .bind(&offer.target_sha256)
-                        .bind(&code)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
+                if super::update_attempts::failure(
+                    &mut tx,
+                    id,
+                    "runtime",
+                    reported_id.as_deref(),
+                    &code,
+                    now,
+                )
+                .await?
+                .is_some()
+                    && prior
+                        .as_ref()
+                        .is_some_and(|o| Some(o.update_id.as_str()) == reported_id.as_deref())
+                {
                     sqlx::query("UPDATE zuse_rust_runtime_updates SET state=$2,error_code=$3,urgency='background',attested_at=$4,updated_at=$4 WHERE workspace_id=$1")
-                        .bind(id)
-                        .bind(state)
-                        .bind(&code)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
+                        .bind(id).bind(state).bind(&code).bind(now).execute(&mut *tx).await?;
                 }
             }
         }
@@ -665,33 +697,20 @@ impl RuntimeControl {
     /// sleeping twice must not permanently exclude a digest. Only explicit
     /// guest failures consume the retry budget. Never touch workspace state.
     pub async fn expire_runtime_updates(&self, now: i64) -> Result<u64, ApiError> {
-        let cutoff = now.saturating_sub(IN_FLIGHT_DEADLINE_MS);
-        let expired = sqlx::query(
-            "UPDATE zuse_rust_runtime_updates SET state='failed',error_code=$2,
-             urgency='background',updated_at=$1 WHERE state IN ('pending','downloading')
-             AND COALESCE(offered_at,created_at)<=$3",
-        )
-        .bind(now)
-        .bind(TIMED_OUT)
-        .bind(cutoff)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        if expired > 0 {
-            // Messages that waited for the update are judged again now.
+        // Commit ledger expiry before locking latest-offer rows: their triggers
+        // acquire ledger locks in the opposite order.
+        sqlx::query("UPDATE zuse_rust_update_attempts SET state='expired' WHERE state='in-flight' AND deadline_at<=$1")
+            .bind(now).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        let runtime=sqlx::query("UPDATE zuse_rust_runtime_updates u SET state='failed',error_code=$2,urgency='background',updated_at=$1 FROM zuse_rust_update_attempts a WHERE a.workspace_id=u.workspace_id AND a.component='runtime' AND a.update_id=u.update_id AND a.state='expired' AND u.state IN ('pending','downloading')")
+            .bind(now).bind(TIMED_OUT).execute(&mut *tx).await?.rows_affected();
+        let harness=sqlx::query("UPDATE zuse_rust_harness_updates u SET state='failed',error_code='harness_update_timed_out',updated_at=$1 FROM zuse_rust_update_attempts a WHERE a.workspace_id=u.workspace_id AND a.component=u.agent AND a.update_id=u.update_id AND a.state='expired' AND u.state='offered'")
+            .bind(now).execute(&mut *tx).await?.rows_affected();
+        tx.commit().await?;
+        if runtime + harness > 0 {
             self.notify_task_drain();
         }
-        let bundles = sqlx::query(
-            "UPDATE zuse_rust_harness_updates SET state='failed',
-             error_code='harness_update_timed_out',updated_at=$1
-             WHERE state='offered' AND COALESCE(offered_at,created_at)<=$2",
-        )
-        .bind(now)
-        .bind(cutoff)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(expired + bundles)
+        Ok(runtime + harness)
     }
 
     /// `GET /v1/cloud/workspaces/{id}/runtime-update` for an authorized user.

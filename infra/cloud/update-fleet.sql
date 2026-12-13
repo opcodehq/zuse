@@ -28,6 +28,9 @@ WITH settings AS (
            w.state, w.runtime_state, b.architecture AS base_arch,
            b.runtime_manifest #>> '{manifest,rustHarnessRuntimeCompatibilityVersion}' AS base_launcher_compat,
            w.request_config #>> '{rustVerifiedRuntimeGate,version}' AS installed_launcher_receipt,
+           COALESCE(w.request_config->>'rustRuntimeGateStatus', CASE WHEN w.provider NOT IN ('boxd','boat') OR jsonb_typeof(w.request_config->'providerConnectionId') = 'string' THEN 'unsupported' ELSE 'pending' END) AS launcher_state,
+           w.request_config->>'rustRuntimeGateError' AS launcher_error,
+           w.request_config->>'rustRuntimeGateRetryAfter' AS launcher_retry_after,
            CASE WHEN w.request_config #>> '{runtimeRelease,provisional}' = 'true'
                 THEN w.request_config #>> '{runtimeRelease,sha256}' END AS provisional_sha,
            COALESCE(CASE WHEN w.request_config #>> '{runtimeRelease,provisional}' = 'true'
@@ -71,10 +74,10 @@ WITH settings AS (
     ORDER BY component, architecture, channel, v[1]::numeric DESC, v[2]::numeric DESC,
              v[3]::numeric DESC, v[4] COLLATE "C" DESC NULLS FIRST, created_at DESC, sha256
 ), attempts AS (
-    SELECT workspace_id, 'runtime' AS component, target_sha256, state, error_code, created_at, offered_at, attested_at
+    SELECT workspace_id, 'runtime' AS component, update_id, target_sha256, state, error_code, created_at, offered_at, attested_at
     FROM zuse_rust_runtime_updates
     UNION ALL
-    SELECT workspace_id, agent, target_sha256, state, error_code, created_at, offered_at, attested_at
+    SELECT workspace_id, agent, update_id, target_sha256, state, error_code, created_at, offered_at, attested_at
     FROM zuse_rust_harness_updates
 ), failures AS (
     SELECT workspace_id, 'runtime' AS component, sha256, failures, error_code, updated_at
@@ -84,13 +87,15 @@ WITH settings AS (
     FROM zuse_rust_harness_update_failures f JOIN zuse_rust_harness_bundles b USING (sha256)
 )
 SELECT f.workspace_id, f.account_id, f.provider, f.state, f.runtime_state, f.managed_release_id,
-       f.architecture, f.base_launcher_compat, f.installed_launcher_receipt, f.component, f.channel,
+       f.architecture, f.base_launcher_compat, f.installed_launcher_receipt, f.launcher_state, f.launcher_error, f.launcher_retry_after, f.component, f.channel,
        f.current_version, t.version AS target_version, t.state AS target_publication,
        f.current_sha256, t.sha256 AS target_sha256,
        CASE WHEN f.component = 'runtime' THEN f.provisional_sha END AS provisional_sha256,
        to_timestamp(f.reported_at / 1000.0) AS cli_reported_at, f.state_format,
        t.reads_state_formats ? f.state_format AS target_reads_current_state,
        a.state AS attempt_state, a.target_sha256 AS attempt_sha256,
+       history.update_id AS attempt_id, history.bytes_downloaded, history.phase AS progress_phase,
+       to_timestamp(history.progress_at/1000.0) AS last_progress_at, to_timestamp(history.deadline_at/1000.0) AS attempt_deadline_at,
        -- Upserts reuse created_at across offers; only pending has no offer yet.
        CASE WHEN a.state = 'pending' THEN to_timestamp(a.created_at / 1000.0) END AS pending_since,
        to_timestamp(a.offered_at / 1000.0) AS offered_at,
@@ -102,5 +107,6 @@ SELECT f.workspace_id, f.account_id, f.provider, f.state, f.runtime_state, f.man
 FROM fleet f
 LEFT JOIN heads t USING (component, architecture, channel)
 LEFT JOIN attempts a ON a.workspace_id = f.workspace_id AND a.component = f.component
+LEFT JOIN zuse_rust_update_attempts history ON history.workspace_id=f.workspace_id AND history.component=f.component AND history.update_id=a.update_id
 LEFT JOIN failures e ON e.workspace_id = f.workspace_id AND e.component = f.component AND e.sha256 = t.sha256
 ORDER BY f.workspace_id, f.component;

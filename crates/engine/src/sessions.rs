@@ -1147,6 +1147,23 @@ impl SessionsEngine {
     /// An archived chat's status
     /// never counts: its runs are fenced, and a status left behind by one
     /// must not block updates forever.
+    pub(crate) fn update_has_pending_work(&self) -> bool {
+        lock(&self.inner.runs)
+            .values()
+            .any(|run| run.turn.background_live() || !lock(&run.routed_steers).is_empty())
+    }
+    /// Called only while the execution boundary is held and no turn exists.
+    /// Fresh turns must resolve the adopted CLI rather than reuse an old child.
+    pub(crate) fn retire_idle_for_cli_update(&self) {
+        let runs = std::mem::take(&mut *lock(&self.inner.runs));
+        for (_, run) in runs {
+            run.retiring
+                .store(true, std::sync::atomic::Ordering::Release);
+            let _ = run.cancel.send(true);
+            run.interrupt_token.cancel();
+        }
+    }
+
     pub(crate) fn any_active(&self) -> bool {
         self.active_turn_count() > 0
             || lock(&self.inner.runs)

@@ -84,6 +84,30 @@ class RuntimeUpdateTest(unittest.TestCase):
         os.replace(tmp, self.data / 'request.json')
         return request_sha
 
+    def test_prepare_keeps_previous_and_commit_only_renames_verified_copies(self):
+        from unittest.mock import patch
+        digest=self.stage(runtime_bytes('prepared'))
+        paths=helper.Paths()
+        previous=paths.previous
+        previous.write_bytes(b'earlier rollback');previous.chmod(0o555)
+        prepared=helper.prepare(paths,digest,'update-1')
+        self.assertTrue(prepared['prepared'])
+        self.assertEqual(self.installed.read_bytes(),self.old)
+        self.assertEqual(previous.read_bytes(),b'earlier rollback')
+        with patch.object(helper,'stage_copy',side_effect=AssertionError('copy on swap')), patch.object(helper,'probe',side_effect=AssertionError('probe on swap')), patch.object(helper,'copy_path',side_effect=AssertionError('copy on swap')):
+            result=helper.commit_prepared(paths,digest,'update-1')
+        self.assertEqual(result['outcome'],'committed')
+        self.assertEqual(paths.previous.read_bytes(),self.old)
+        self.assertEqual(sha(self.installed.read_bytes()),digest)
+
+    def test_prepared_identity_changes_fail_without_touching_installed_or_previous(self):
+        digest=self.stage(runtime_bytes('prepared'))
+        paths=helper.Paths();helper.prepare(paths,digest,'update-1')
+        self.installed.write_bytes(self.old+b'#changed')
+        with self.assertRaises(helper.Failed):helper.commit_prepared(paths,digest,'update-1')
+        self.assertEqual(self.installed.read_bytes(),self.old+b'#changed')
+        self.assertFalse(paths.previous.exists())
+
     def run_helper(self, action='run'):
         self.assertEqual(helper.main([action]), 0)
         return json.loads((self.state / 'result.json').read_text())

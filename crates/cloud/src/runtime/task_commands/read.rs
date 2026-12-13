@@ -65,7 +65,11 @@ impl RuntimeControl {
                 .map_err(|_| ApiError::unavailable("cloud_task_queue_unavailable"))?;
             queue.push(json!({"id":key,"messageId":row["message_id"],"revision":row["revision"],"position":row["position"],"input":input,"text":input.text,"attachments":input.attachments,"computerFiles":input.computer_files,"fileRefs":input.file_refs,"skillRefs":input.skill_refs,"annotations":input.annotations,"asGoal":input.as_goal,"holdForTurnEnd":row["hold_for_turn_end"],"createdAt":row["created_at"],"editing":if row["edit_lease_hash"].is_string(){json!({"actorId":row["edit_actor_id"],"expiresAt":row["edit_expires_at"],"reviewRequired":true})}else{Value::Null}}));
         }
-        let queue_error:Option<String>=sqlx::query_scalar("SELECT last_error FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).fetch_optional(&mut *tx).await?.flatten();
+        let mut queue_error:Option<String>=sqlx::query_scalar("SELECT last_error FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).fetch_optional(&mut *tx).await?.flatten();
+        if queue_error.is_none() {
+            queue_error=sqlx::query_scalar("SELECT e.error_code FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND e.state='queued' AND NOT c.ever_leased AND e.error_code=ANY($3) ORDER BY c.workspace_sequence LIMIT 1")
+                .bind(id).bind(session).bind(&[zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED,zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE][..]).fetch_optional(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(json!({"sessionId":session,"items":queue,"paused":paused,"queueError":queue_error}))
     }

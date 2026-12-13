@@ -57,6 +57,8 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0026_task_command_admission.sql"),
         include_str!("../../../migrations/0034_runtime_releases.sql"),
         include_str!("../../../migrations/0036_harness_bundles.sql"),
+        include_str!("../../../migrations/0100_update_attempt_history.sql"),
+        include_str!("../../../migrations/0101_update_swap_leases.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
         include_str!("../../../migrations/0089_member_agent_connections.sql"),
     ] {
@@ -437,6 +439,16 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         now,
     )
     .await;
+    update_contracts::exercise(
+        &harness_control(None),
+        &pool,
+        &application,
+        &access,
+        &master,
+        |id| plan(id, false),
+        now,
+    )
+    .await;
     // A partially installed optional schema must fail before acknowledging
     // any new queue/control mutation, even when all table grants are present.
     sqlx::query("ALTER TABLE zuse_rust_task_command_execution RENAME COLUMN priority TO incomplete_priority").execute(&pool).await.unwrap();
@@ -505,3 +517,4 @@ mod send_wake;
 mod turn_liveness;
 
 mod publications;
+mod update_contracts;

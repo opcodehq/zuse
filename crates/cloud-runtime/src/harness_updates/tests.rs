@@ -225,6 +225,12 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
         }],
     };
     let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/updates/swap",
+            post(|| async {
+                Json(serde_json::json!({"token":"swap-test","expiresAt":crate::now_ms()+5000}))
+            }),
+        )
         .route("/bundle", get(move || async move { compressed }))
         .route(
             "/v1/cloud/workspaces/workspace/runtime/harness-updates",

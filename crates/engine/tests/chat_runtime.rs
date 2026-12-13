@@ -395,6 +395,10 @@ async fn a_held_queue_stays_held_across_an_engine_restart() {
         wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(rig.prompts(), vec!["long task".to_owned()]);
+        assert!(
+            runtime.try_park_idle().is_none(),
+            "held queued messages exclude a swap"
+        );
         rig.core.shutdown().await;
     }
 
@@ -635,5 +639,61 @@ async fn archived_and_unattended_chats_are_not_woken() {
     );
     wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
     rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_swap_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime
+        .admit(
+            CHAT,
+            mailbox("before-swap", run("before-message", "before"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| !rig.prompts().is_empty(), "first turn").await;
+    assert!(
+        runtime.try_park_idle().is_none(),
+        "a live turn excludes every swap"
+    );
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
+    wait_for(
+        || {
+            rig.command("before-swap")
+                .is_some_and(|c| c.status == SessionCommandStatus::Applied)
+        },
+        "first durable outcome",
+    )
+    .await;
+    let parked = runtime.try_park_idle().expect("idle swap");
+    let arriving = mailbox("during-swap", run("during-message", "during"), None);
+    assert!(runtime.admit(CHAT, arriving.clone(), None).await.is_err());
+    assert!(
+        rig.command("during-swap").is_none(),
+        "closed admission cannot partially deliver"
+    );
+    runtime.resume(parked).unwrap();
+    // The mailbox retains and retries the very same envelope after the
+    // bounded swap; duplicate acknowledgements cannot cause a second turn.
+    runtime.admit(CHAT, arriving.clone(), None).await.unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| rig.prompts().len() == 2, "message arriving during swap").await;
+    runtime.admit(CHAT, arriving, None).await.unwrap();
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "second completion").await;
+    assert_eq!(rig.prompts(), vec!["before", "during"]);
+    assert_eq!(
+        rig.entries()
+            .iter()
+            .filter(|e| e.id == "during-message")
+            .count(),
+        1
+    );
     rig.core.shutdown().await;
 }

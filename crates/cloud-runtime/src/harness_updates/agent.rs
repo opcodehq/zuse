@@ -21,12 +21,14 @@ pub const BOUNDARY_CHECK: Duration = Duration::from_secs(2);
 pub struct Updater {
     harnesses: Arc<Harnesses>,
     download: reqwest::Client,
+    link: std::sync::Mutex<Option<(Authority, watch::Receiver<CloudRuntimeBootstrap>)>>,
 }
 
 impl Updater {
     pub fn new(harnesses: Arc<Harnesses>) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             harnesses,
+            link: Default::default(),
             // Presigned object URL: never send the runtime credential, never follow.
             download: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -43,6 +45,12 @@ impl Updater {
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) -> impl std::future::Future<Output = ()> {
+        *self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((authority.clone(), boot.clone()));
+        authority.report_harness_binding(self.harnesses.poll());
         self.poll_loop(authority, boot, activity, cancel)
     }
 
@@ -81,7 +89,22 @@ impl Updater {
                     && activity.quiescent()
                     && boot.borrow().runtime_credential_expires_at > crate::now_ms()
                 {
-                    self.adopt(&authority, &boot).await;
+                    let current = boot.borrow().clone();
+                    if let Some(lease) = authority.begin_update_swap(&current, "harness").await {
+                        if lease.expires_at - crate::now_ms() > 1000 {
+                            if let Some(boundary) = activity.try_swap() {
+                                if let Err(error) = self.harnesses.adopt_staged() {
+                                    tracing::warn!(%error,"harness_update_adoption_failed");
+                                }
+                                boundary.retire_idle_clis();
+                                drop(boundary);
+                                authority.report_harness_binding(self.harnesses.poll());
+                            }
+                        }
+                        authority.end_update_swap(&current, &lease).await;
+                        self.harnesses.collect_garbage();
+                        self.attest(&authority, &boot).await;
+                    }
                 }
                 if checked != Some(generation) {
                     checked = Some(generation);
@@ -137,6 +160,7 @@ impl Updater {
         if let Err(error) = self.harnesses.adopt_staged() {
             tracing::warn!(%error, "harness_update_adoption_failed");
         }
+        authority.report_harness_binding(self.harnesses.poll());
         self.attest(authority, boot).await;
     }
 
@@ -220,6 +244,33 @@ impl Updater {
         Ok(dir)
     }
 
+    async fn progress(
+        &self,
+        directive: &HarnessDirective,
+        bytes: u64,
+        phase: zuse_protocol::cloud_runtime_updates::ProgressPhase,
+    ) {
+        let link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((authority, boot)) = link {
+            let current = boot.borrow().clone();
+            authority
+                .update_progress(
+                    &current,
+                    zuse_protocol::cloud_runtime_updates::UpdateProgress {
+                        component: directive.artifact.bundle.agent.clone(),
+                        update_id: directive.update_id.clone(),
+                        bytes_downloaded: bytes,
+                        phase,
+                    },
+                )
+                .await;
+        }
+    }
+
     /// Download, decompress, verify, extract and probe, then stage. Errors are codes.
     pub async fn download(&self, directive: &HarnessDirective) -> Result<(), &'static str> {
         self.download_until(directive, std::future::pending()).await
@@ -265,12 +316,22 @@ impl Updater {
                     .await
                     .map_err(|_| DOWNLOAD_FAILED)?;
                 let mut total = 0u64;
+                let mut reported = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
                 while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
                     total += chunk.len() as u64;
                     if total > artifact.compressed_size_bytes {
                         return Err(ARTIFACT_INVALID);
                     }
                     file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                    if reported.elapsed() >= Duration::from_secs(5) {
+                        self.progress(
+                            directive,
+                            total,
+                            zuse_protocol::cloud_runtime_updates::ProgressPhase::Downloading,
+                        )
+                        .await;
+                        reported = Instant::now();
+                    }
                 }
                 file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
                 drop(file);
@@ -302,7 +363,14 @@ impl Updater {
             receiver
                 .await
                 .map_err(|_| DOWNLOAD_FAILED)?
-                .map_err(|error| store::code_of(&error))
+                .map_err(|error| store::code_of(&error))?;
+            self.progress(
+                directive,
+                artifact.compressed_size_bytes,
+                zuse_protocol::cloud_runtime_updates::ProgressPhase::Staged,
+            )
+            .await;
+            Ok(())
         }
         .await;
         let _ = std::fs::remove_dir_all(&dir);

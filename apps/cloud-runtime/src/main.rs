@@ -457,8 +457,8 @@ async fn run() -> Result<()> {
         .transpose()?;
     let _data_lock = DataLock::acquire(&directory, inherited)?;
     let directory = std::fs::canonicalize(directory)?;
-    // Cold-boot boundary: finish or roll back an owned swap, or install an
-    // already staged release, before enrolling or serving anything.
+    // Recover an interrupted swap before enrollment. Staged releases are
+    // confirmed and prepared by the background poller while serving work.
     #[cfg(unix)]
     if let Some(next) = zuse_cloud_runtime::updates::cold_boot(&directory) {
         zuse_cloud_runtime::updates::request_exec(next);
@@ -1607,6 +1607,8 @@ async fn run() -> Result<()> {
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]
         zuse_cloud_runtime::updates::startup_healthy();
+        #[cfg(unix)]
+        authority.enable_combined_updates(harnesses.as_ref().map(|h| h.poll()));
         #[cfg(unix)]
         let _harness_updates = harnesses.as_ref().and_then(|harnesses| {
             active::harness_updates(

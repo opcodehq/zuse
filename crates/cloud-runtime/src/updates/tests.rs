@@ -140,6 +140,7 @@ fn owned_swap_probes_keeps_previous_and_commits_after_probation() {
         unreachable!()
     };
 
+    swap::prepare_owned(&f.config, &journal, &staged, &sha(&old)).unwrap();
     let next = swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false).unwrap();
     assert_eq!(next.as_deref(), Some(f.config.binary.as_path()));
     assert_eq!(std::fs::read(&f.config.binary).unwrap(), new);
@@ -188,6 +189,7 @@ fn owned_swap_rolls_back_when_the_new_runtime_never_becomes_healthy() {
     let Layout::Owned { journal } = f.config.layout.clone() else {
         unreachable!()
     };
+    swap::prepare_owned(&f.config, &journal, &staged, &sha(&old)).unwrap();
     swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false)
         .unwrap()
         .unwrap();
@@ -546,6 +548,7 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
     let authority = crate::Authority::new(&origin).unwrap();
     let (_credentials, watched) = tokio::sync::watch::channel(serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":"test","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+600_000,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap());
     let fixture = owned();
+    write_executable(&fixture.config.binary, b"old");
     let updater = Updater::new(fixture.config.clone(), sha(b"old"), vec![]).unwrap();
     let activity = Arc::new(ActivityState {
         acknowledged: AtomicBool::new(false),

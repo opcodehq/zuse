@@ -394,9 +394,6 @@ impl Harnesses {
                 (Ok(()), None) => unreachable!("checked bundles have a file"),
             }
         }
-        if !adopted.is_empty() {
-            self.collect_garbage();
-        }
         Ok(adopted)
     }
 

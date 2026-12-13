@@ -108,6 +108,8 @@ impl Pinned {
 pub struct Authority {
     #[cfg(unix)]
     pub(crate) update_wake: crate::updates::wake::Wake,
+    #[cfg(unix)]
+    pub(crate) update_checks: std::sync::Arc<crate::updates::checks::Checks>,
     client: reqwest::Client,
     origin: reqwest::Url,
     /// Attachment parts fetched at once, across every file being fetched.
@@ -138,6 +140,8 @@ impl Authority {
                 .build()?,
             #[cfg(unix)]
             update_wake: Default::default(),
+            #[cfg(unix)]
+            update_checks: Default::default(),
             origin: parsed,
             parts: std::sync::Arc::new(tokio::sync::Semaphore::new(PARTS_IN_FLIGHT)),
         })
@@ -825,6 +829,10 @@ impl Authority {
         &self,
         bootstrap: &CloudRuntimeBootstrap,
     ) -> Result<zuse_protocol::cloud_runtime_updates::UpdateOffer> {
+        #[cfg(unix)]
+        if self.combined_updates_enabled() {
+            return Ok(self.computer_updates(bootstrap).await?.runtime);
+        }
         let value = self
             .get(
                 &bootstrap.workspace_id,
@@ -855,6 +863,11 @@ impl Authority {
         bootstrap: &CloudRuntimeBootstrap,
         poll: &zuse_protocol::cloud_harness_updates::HarnessPoll,
     ) -> Result<zuse_protocol::cloud_harness_updates::HarnessOffer> {
+        #[cfg(unix)]
+        if self.combined_updates_enabled() {
+            self.report_harness_binding(poll.clone());
+            return Ok(self.computer_updates(bootstrap).await?.harness);
+        }
         let value = self
             .post(
                 &bootstrap.workspace_id,

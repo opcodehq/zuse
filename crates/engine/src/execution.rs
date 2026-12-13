@@ -57,6 +57,20 @@ impl ExecutionAdmission {
     pub fn is_closed(&self) -> bool {
         state(&self.inner).closed
     }
+    /// Close only when there is no admitted operation. A racing send either
+    /// owns its permit first or remains outside this bounded swap boundary.
+    pub fn try_close_idle(&self) -> Option<ExecutionDrain> {
+        let mut s = state(&self.inner);
+        if s.closed || s.active != 0 {
+            return None;
+        }
+        s.epoch = s.epoch.checked_add(1)?;
+        s.closed = true;
+        Some(ExecutionDrain {
+            inner: self.inner.clone(),
+            epoch: s.epoch,
+        })
+    }
     pub fn close(&self) -> Result<ExecutionDrain, EngineError> {
         let mut s = state(&self.inner);
         if s.closed {
@@ -113,5 +127,29 @@ impl ExecutionDrain {
         }
         s.closed = false;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_pending_send_excludes_swap_and_a_send_during_swap_is_retried_once() {
+        let admission = ExecutionAdmission::default();
+        let send = admission.enter().unwrap();
+        assert!(
+            admission.try_close_idle().is_none(),
+            "pending send wins the boundary"
+        );
+        drop(send);
+        let swap = admission.try_close_idle().unwrap();
+        assert!(admission.enter().is_err(), "a swap never admits execution");
+        // The server's durable envelope stays unleased while this fence is
+        // closed; its existing command identity is used after reopening.
+        swap.reopen(&admission).unwrap();
+        let delivered = admission.enter().unwrap();
+        assert!(admission.try_close_idle().is_none());
+        drop(delivered);
+        assert!(admission.try_close_idle().is_some());
     }
 }

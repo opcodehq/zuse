@@ -32,7 +32,7 @@ class GateInstallation(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output), self.assertRaises(ValueError):
                 installer['install'](source, root, os.getuid())
-            self.assertTrue(executed.exists(), 'verification must execute the installed code')
+            self.assertEqual((root / 'usr/local/lib/zuse/harness-release.py').read_text(), files['usr/local/lib/zuse/harness-release.py'], 'failed verification must preserve the old gate')
             self.assertEqual(output.getvalue(), '', 'failed verification must not issue a receipt')
 
 

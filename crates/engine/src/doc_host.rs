@@ -1404,6 +1404,18 @@ impl DocHost {
         lock(&self.inner.seed_waiting).clear();
     }
 
+    pub(crate) fn has_queued_work(&self) -> bool {
+        lock(&self.inner.handles).values().any(|handle| {
+            !lock(&handle.mailbox_pending).is_empty()
+                || !handle.doc.read_queue().is_ok_and(|q| q.is_empty())
+                || !handle.doc.read_commands().is_ok_and(|commands| {
+                    commands
+                        .iter()
+                        .all(|c| c.status != SessionCommandStatus::Pending)
+                })
+        })
+    }
+
     /// Freeze every open queue before settling live runs during shutdown.
     /// Interrupting a run publishes Idle, which normally wakes the turn-end
     /// queue drainer; without this barrier quitting the host could promote a

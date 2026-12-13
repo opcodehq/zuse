@@ -79,16 +79,30 @@ pub async fn run(
                 }
             };
             tokio::pin!(reporter);
-            // Ending the cycle stops the gateway and mailbox before a swap.
+            // Keep serving while the prepared update acquires both idle fences.
             let swap = RuntimeUpdates::now_ready(runtime_updates);
             tokio::pin!(swap);
             if let Some(mailbox) = mailbox {
-                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),result=mailbox.run(authority.clone(),updates.clone(),cycle.clone())=>Cycle::Ended(result),()=&mut swap=>Cycle::SwapNow}
+                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),result=mailbox.run(authority.clone(),updates.clone(),cycle.clone())=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
             } else {
-                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),()=&mut swap=>Cycle::SwapNow}
+                tokio::select! {result=&mut supervisor=>Cycle::Ended(result),result=&mut reporter=>Cycle::Ended(result),permit=&mut swap=>Cycle::SwapNow(permit)}
             }
         };
         cycle.cancel();
+        if let Cycle::SwapNow(permit) = result {
+            // Durable publisher outboxes resume after exec. Never wait on a
+            // network flush after disconnecting delivery for a bounded swap.
+            drop(projection);
+            #[cfg(target_os = "linux")]
+            drop(preview_startup_task);
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            if let Some(updates) = runtime_updates {
+                updates.swap_now(cancel, permit).await;
+            }
+            continue;
+        }
         workload.clear_inference().await;
         #[cfg(target_os = "linux")]
         if let Some(task) = preview_startup_task {
@@ -102,15 +116,7 @@ pub async fn run(
         }
         let result = match result {
             Cycle::Ended(result) => result,
-            Cycle::SwapNow => {
-                if let Some(updates) = runtime_updates {
-                    if updates.swap_now(core, cancel).await? {
-                        // `main` shuts the engine down, then execs the new binary.
-                        return Ok(());
-                    }
-                }
-                continue;
-            }
+            Cycle::SwapNow(_) => unreachable!(),
         };
         let current = identity
             .bootstrap()
@@ -129,13 +135,6 @@ pub async fn run(
                     && !d.full_shutdown
                     && d.phase == "quiescing"
                 {
-                    if RuntimeUpdates::staged_for_next_start(runtime_updates) {
-                        // Swapping in a frozen process is not supported: take
-                        // the non-memory pause so the next start swaps at cold
-                        // boot. Costs one wake without memory per update.
-                        tracing::info!("Runtime update staged; pausing without memory");
-                        return result;
-                    }
                     if zuse_cloud_runtime::lifecycle::memory_sleep(
                         core,
                         authority,
@@ -205,10 +204,23 @@ pub fn mailbox(
     )
 }
 
+struct SwapPermit {
+    #[cfg(unix)]
+    updater: Arc<zuse_cloud_runtime::updates::Updater>,
+    #[cfg(unix)]
+    authority: Authority,
+    #[cfg(unix)]
+    boot: CloudRuntimeBootstrap,
+    #[cfg(unix)]
+    lease: zuse_protocol::cloud_runtime_updates::SwapLease,
+    #[cfg(unix)]
+    boundary: Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>,
+}
+
 enum Cycle {
     Ended(Result<()>),
     /// A `now` runtime update is staged and the engine is quiescent.
-    SwapNow,
+    SwapNow(SwapPermit),
 }
 
 /// The runtime-update poller and what the swap boundaries need from it.
@@ -249,8 +261,17 @@ impl RuntimeUpdates {
             // Detection hashes a large executable. Even that local work belongs
             // to the background path; serving must connect immediately.
             let poller = AbortOnDropHandle::new(tokio::spawn(async move {
-                let detected = tokio::task::spawn_blocking(move || Updater::detect(&data)).await;
-                let updater = match detected {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let _ = std::thread::Builder::new()
+                    .name("runtime-update-detect".into())
+                    .spawn(move || {
+                        #[cfg(target_os = "linux")]
+                        unsafe {
+                            libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
+                        }
+                        let _ = send.send(Updater::detect(&data));
+                    });
+                let updater = match receive.await {
                     Ok(Ok(updater)) => updater,
                     _ => {
                         tracing::warn!("runtime_update_poller_unavailable");
@@ -272,34 +293,38 @@ impl RuntimeUpdates {
             None
         }
     }
-    async fn now_ready(this: Option<&Self>) {
+    async fn now_ready(this: Option<&Self>) -> SwapPermit {
         #[cfg(unix)]
         if let Some(this) = this {
             let mut ready = this.updater.clone();
             if ready.wait_for(|updater| updater.is_some()).await.is_ok() {
                 let updater = ready.borrow().clone().unwrap();
-                updater.now_ready(this.activity.as_ref()).await;
-            } else {
-                std::future::pending::<()>().await;
+                loop {
+                    updater.now_ready(this.activity.as_ref()).await;
+                    // Lease acquisition and retries happen while the gateway
+                    // still serves work. Disconnect only after both fences hold.
+                    if let Some((authority, boot)) = updater.authority() {
+                        if let Some(lease) = authority.begin_update_swap(&boot, "runtime").await {
+                            if lease.expires_at - zuse_cloud_runtime::now_ms() > 3500 {
+                                if let Some(boundary) = this.activity.try_swap() {
+                                    return SwapPermit {
+                                        updater,
+                                        authority,
+                                        boot,
+                                        lease,
+                                        boundary,
+                                    };
+                                }
+                            }
+                            authority.end_update_swap(&boot, &lease).await;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
             }
-            return;
         }
         let _ = this;
-        std::future::pending::<()>().await
-    }
-    fn staged_for_next_start(this: Option<&Self>) -> bool {
-        #[cfg(unix)]
-        return this.is_some_and(|this| {
-            this.updater
-                .borrow()
-                .as_ref()
-                .is_some_and(|updater| updater.staged_for_next_start())
-        });
-        #[cfg(not(unix))]
-        {
-            let _ = this;
-            false
-        }
+        std::future::pending().await
     }
     fn woke(this: Option<&Self>) {
         #[cfg(unix)]
@@ -310,41 +335,27 @@ impl RuntimeUpdates {
         }
         let _ = this;
     }
-    /// The gateway and mailbox are stopped. Park execution and install;
-    /// `true` means the new binary is installed and this process must exec it.
-    /// Otherwise execution reopens and serving resumes.
-    async fn swap_now(&self, core: &EngineCore, cancel: &CancellationToken) -> Result<bool> {
+    /// Both fences hold; commit locally and exec without shutdown waits.
+    async fn swap_now(&self, cancel: &CancellationToken, permit: SwapPermit) {
         #[cfg(unix)]
         {
-            // A command leased just before the mailbox stopped still blocks.
-            if !self.activity.quiescent() {
-                return Ok(false);
+            let SwapPermit {
+                updater,
+                authority,
+                boot,
+                lease,
+                boundary,
+            } = permit;
+            if let Some(binary) = updater.install(cancel).await {
+                let error = zuse_cloud_runtime::updates::exec(&binary);
+                tracing::warn!(%error,"runtime_update_exec_failed");
+                updater.exec_failed().await;
             }
-            let parked = core.chat_runtime.park().await?;
-            if !self.activity.mailbox_quiescent() {
-                core.chat_runtime.resume(parked)?;
-                return Ok(false);
-            }
-            let Some(updater) = self.updater.borrow().clone() else {
-                core.chat_runtime.resume(parked)?;
-                return Ok(false);
-            };
-            match updater.install(cancel).await {
-                Some(binary) => {
-                    zuse_cloud_runtime::updates::request_exec(binary);
-                    Ok(true)
-                }
-                None => {
-                    core.chat_runtime.resume(parked)?;
-                    Ok(false)
-                }
-            }
+            drop(boundary);
+            authority.end_update_swap(&boot, &lease).await;
         }
         #[cfg(not(unix))]
-        {
-            let _ = (core, cancel);
-            Ok(false)
-        }
+        let _ = (cancel, permit);
     }
 }
 
@@ -391,5 +402,35 @@ impl zuse_cloud_runtime::updates::Activity for EngineActivity {
     }
     fn mailbox_quiescent(&self) -> bool {
         zuse_cloud_runtime::updates::agent::mailbox_quiescent(&self.database)
+    }
+    fn try_swap(&self) -> Option<Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>> {
+        let parked = self.core.chat_runtime.try_park_idle()?;
+        if !self.mailbox_quiescent() {
+            let _ = self.core.chat_runtime.resume(parked);
+            return None;
+        }
+        Some(Box::new(EngineBoundary {
+            core: self.core.clone(),
+            parked: Some(parked),
+        }))
+    }
+}
+#[cfg(unix)]
+struct EngineBoundary {
+    core: Arc<EngineCore>,
+    parked: Option<zuse_engine::chat_runtime::ParkedExecution>,
+}
+#[cfg(unix)]
+impl zuse_cloud_runtime::updates::agent::SwapBoundary for EngineBoundary {
+    fn retire_idle_clis(&self) {
+        self.core.chat_runtime.retire_idle_for_cli_update();
+    }
+}
+#[cfg(unix)]
+impl Drop for EngineBoundary {
+    fn drop(&mut self) {
+        if let Some(parked) = self.parked.take() {
+            let _ = self.core.chat_runtime.resume(parked);
+        }
     }
 }

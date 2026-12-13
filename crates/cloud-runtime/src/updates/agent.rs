@@ -25,7 +25,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// How long a `now` or sleep swap waits for the root helper's result.
-pub const ROOT_WAIT: Duration = Duration::from_secs(5);
+pub const ROOT_WAIT: Duration = Duration::from_secs(2);
 
 /// What the swap boundaries need to know about the engine.
 pub trait Activity: Send + Sync {
@@ -36,7 +36,16 @@ pub trait Activity: Send + Sync {
     fn quiescent(&self) -> bool {
         !self.turn_active() && self.mailbox_quiescent()
     }
+    fn try_swap(&self) -> Option<Box<dyn SwapBoundary>> {
+        self.quiescent()
+            .then(|| Box::new(IdleBoundary) as Box<dyn SwapBoundary>)
+    }
 }
+pub trait SwapBoundary: Send {
+    fn retire_idle_clis(&self) {}
+}
+struct IdleBoundary;
+impl SwapBoundary for IdleBoundary {}
 
 /// Leased commands without an acknowledgment, or acknowledgments the server
 /// has not received, block a swap. Unreadable means busy.
@@ -46,7 +55,7 @@ pub fn mailbox_quiescent(database: &Path) -> bool {
     else {
         return false;
     };
-    let _ = db.busy_timeout(Duration::from_secs(2));
+    let _ = db.busy_timeout(Duration::ZERO);
     let table: rusqlite::Result<i64> = db.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='zuse_cloud_command_receipts'",
         [],
@@ -132,16 +141,16 @@ impl Updater {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
     }
+    pub fn authority(&self) -> Option<(Authority, CloudRuntimeBootstrap)> {
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(a, b)| (a.clone(), b.borrow().clone()))
+    }
     pub fn ready(&self) -> Option<Ready> {
         self.ready.borrow().clone()
     }
-    /// A verified release is staged and still on disk. At a memory pause the
-    /// runtime then skips memory sleep so the next start swaps at cold boot.
-    pub fn staged_for_next_start(&self) -> bool {
-        self.ready()
-            .is_some_and(|ready| stage::load(&self.config, &ready.sha256).is_some())
-    }
-
     pub fn run(
         self: Arc<Self>,
         authority: Authority,
@@ -269,7 +278,20 @@ impl Updater {
         };
         if stage::load(&self.config, &release.sha256).is_some_and(|s| s.file.update_id == id) {
             ready.urgency = self.confirmed_urgency(directive.urgency);
-            self.ready.send_replace(Some(ready));
+            if let Some(staged) = stage::load(&self.config, &release.sha256) {
+                match self.prepare(staged).await {
+                    Ok(()) if generation == authority.update_wake.generation() => {
+                        self.ready.send_replace(Some(ready));
+                    }
+                    Err(code)
+                        if code != UNAVAILABLE
+                            && generation == authority.update_wake.generation() =>
+                    {
+                        self.refuse(authority, boot, &directive, code).await
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
         // The server targets another release: the staged one is stale.
@@ -294,9 +316,20 @@ impl Updater {
             return;
         }
         match downloaded {
-            Ok(_) => {
+            Ok(staged) => {
                 tracing::info!(update = %id, "Runtime update staged");
-                self.ready.send_replace(Some(ready));
+                match self.prepare(staged).await {
+                    Ok(()) if generation == authority.update_wake.generation() => {
+                        self.ready.send_replace(Some(ready));
+                    }
+                    Err(code)
+                        if code != UNAVAILABLE
+                            && generation == authority.update_wake.generation() =>
+                    {
+                        self.refuse(authority, boot, &directive, code).await
+                    }
+                    _ => {}
+                }
             }
             Err(code) => self.refuse(authority, boot, &directive, code).await,
         }
@@ -340,6 +373,75 @@ impl Updater {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn prepare(&self, staged: stage::Staged) -> Result<(), &'static str> {
+        let (config, own) = (self.config.clone(), self.running.clone());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let _ = std::thread::Builder::new()
+            .name("runtime-prepare".into())
+            .spawn(move || {
+                lower_priority();
+                let result = match &config.layout {
+                    Layout::Owned { journal } => {
+                        swap::prepare_owned(&config, journal, &staged, &own)
+                            .map_err(|_| super::PROBE_FAILED)
+                    }
+                    Layout::Root { .. } => {
+                        if !swap::root_command(
+                            &config,
+                            "capabilities",
+                            &staged,
+                            Duration::from_secs(2),
+                        )
+                        .unwrap_or(false)
+                        {
+                            Err(UNAVAILABLE)
+                        } else {
+                            match swap::root_command(
+                                &config,
+                                "prepare",
+                                &staged,
+                                Duration::from_secs(30),
+                            ) {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err(super::PROBE_FAILED),
+                                Err(_) => Err(UNAVAILABLE),
+                            }
+                        }
+                    }
+                    Layout::Unsupported => Err(UNAVAILABLE),
+                };
+                let _ = send.send(result);
+            });
+        receive.await.unwrap_or(Err(UNAVAILABLE))
+    }
+
+    async fn progress(
+        &self,
+        update_id: &str,
+        bytes: u64,
+        phase: zuse_protocol::cloud_runtime_updates::ProgressPhase,
+    ) {
+        let link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((authority, boot)) = link {
+            let current = boot.borrow().clone();
+            authority
+                .update_progress(
+                    &current,
+                    zuse_protocol::cloud_runtime_updates::UpdateProgress {
+                        component: "runtime".into(),
+                        update_id: update_id.into(),
+                        bytes_downloaded: bytes,
+                        phase,
+                    },
+                )
+                .await;
         }
     }
 
@@ -388,12 +490,22 @@ impl Updater {
                     .await
                     .map_err(|_| DOWNLOAD_FAILED)?;
                 let mut total = 0u64;
+                let mut reported = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
                 while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
                     total += chunk.len() as u64;
                     if total > artifact.compressed_size_bytes {
                         return Err(ARTIFACT_INVALID);
                     }
                     file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                    if reported.elapsed() >= Duration::from_secs(5) {
+                        self.progress(
+                            &directive.update_id,
+                            total,
+                            zuse_protocol::cloud_runtime_updates::ProgressPhase::Downloading,
+                        )
+                        .await;
+                        reported = Instant::now();
+                    }
                 }
                 file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
                 drop(file);
@@ -428,7 +540,15 @@ impl Updater {
                 })
                 .map_err(|_| DOWNLOAD_FAILED)?;
             match receiver.await.map_err(|_| DOWNLOAD_FAILED)? {
-                Ok(staged) => Ok(staged),
+                Ok(staged) => {
+                    self.progress(
+                        &directive.update_id,
+                        artifact.compressed_size_bytes,
+                        zuse_protocol::cloud_runtime_updates::ProgressPhase::Staged,
+                    )
+                    .await;
+                    Ok(staged)
+                }
                 Err(error) if error.to_string() == ARTIFACT_INVALID => Err(ARTIFACT_INVALID),
                 Err(_) => Err(DOWNLOAD_FAILED),
             }
@@ -491,6 +611,18 @@ impl Updater {
         }
     }
 
+    pub async fn exec_failed(&self) {
+        let Some(pending) = stage::read_pending(&self.config) else {
+            return;
+        };
+        let Some(staged) = stage::load(&self.config, &pending.sha256) else {
+            return;
+        };
+        let config = self.config.clone();
+        let _ = tokio::task::spawn_blocking(move || swap::rollback_exec(&config, &staged)).await;
+        self.poll_now();
+    }
+
     /// Tell the server the new binary is on disk before restarting into it,
     /// so a computer stopped before the new runtime commits still resumes
     /// against the file it has. One bounded attempt; never blocks the swap,
@@ -515,7 +647,7 @@ impl Updater {
         };
         let current = boot.borrow().clone();
         match tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_millis(750),
             authority.runtime_update_attestation(&current, &attestation),
         )
         .await

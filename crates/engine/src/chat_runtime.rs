@@ -237,6 +237,27 @@ impl ChatRuntime {
         Ok(ParkedExecution { drain })
     }
 
+    /// An update never settles or cancels an active turn. This non-waiting
+    /// boundary closes execution atomically with pending execution permits.
+    pub fn try_park_idle(&self) -> Option<ParkedExecution> {
+        let drain = self.runs.execution_admission().try_close_idle()?;
+        if self.runs.any_active()
+            || self.runs.update_has_pending_work()
+            || self.docs.has_queued_work()
+        {
+            let _ = drain.reopen(self.runs.execution_admission());
+            return None;
+        }
+        if self.docs.flush_all_checked().is_err() {
+            let _ = drain.reopen(self.runs.execution_admission());
+            return None;
+        }
+        Some(ParkedExecution { drain })
+    }
+    pub fn retire_idle_for_cli_update(&self) {
+        self.runs.retire_idle_for_cli_update();
+    }
+
     /// Reopen what [`Self::park`] closed and drain held work. Only after the
     /// authority renewed and the resume handshake passed.
     pub fn resume(&self, parked: ParkedExecution) -> Result<(), EngineError> {

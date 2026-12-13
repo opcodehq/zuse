@@ -38,7 +38,10 @@ pub(super) fn waiting(code: &str) -> Option<Waiting> {
         zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => Some(Waiting::Codex),
         RUNTIME_UPDATING => Some(Waiting::Update),
         RECREATING => Some(Waiting::Recreation),
-        RUNTIME_UPDATE_UNAVAILABLE => Some(Waiting::UpdateComputer),
+        RUNTIME_UPDATE_UNAVAILABLE
+        | zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => {
+            Some(Waiting::UpdateComputer)
+        }
         _ => None,
     }
 }

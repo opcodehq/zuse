@@ -161,6 +161,11 @@ async fn in_flight_deadline(
         status(control, pool, id).await.state,
         u::UpdateState::Downloading
     );
+    sqlx::query("DELETE FROM zuse_rust_update_attempts WHERE workspace_id=$1")
+        .bind(id)
+        .execute(owner)
+        .await
+        .unwrap();
     sqlx::query("UPDATE zuse_rust_runtime_updates SET update_id=$2,urgency='now',state='downloading',error_code=NULL,attested_at=NULL WHERE workspace_id=$1").bind(id).bind(update_id).execute(owner).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET state=$2,desired_state=$3,runtime_state=$4 WHERE workspace_id=$1").bind(id).bind(&saved.0).bind(&saved.1).bind(&saved.2).execute(owner).await.unwrap();
 }

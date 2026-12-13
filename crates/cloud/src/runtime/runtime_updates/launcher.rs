@@ -5,6 +5,7 @@ use crate::providers::{MachineState, registry::Registry};
 use std::time::Duration;
 
 const GATE: &str = include_str!("../../../../../infra/cloud/harness-release.py");
+const HELPER: &str = include_str!("../../../../../infra/cloud/runtime-update.py");
 const INSTALL: &str = include_str!("../../../../../infra/cloud/runtime-gate-install.py");
 
 fn command() -> String {
@@ -16,7 +17,11 @@ fn command() -> String {
         .unwrap()
         .0
         .trim();
-    let script = format!("GATE_SOURCE = {}\n{INSTALL}", json!(source));
+    let script = format!(
+        "GATE_SOURCE = {}\nHELPER_SOURCE = {}\n{INSTALL}",
+        json!(source),
+        json!(HELPER)
+    );
     format!(
         "sudo -n /usr/bin/python3 -I -B -c '{}'",
         script.replace('\'', "'\\''")
@@ -30,7 +35,7 @@ fn receipt(row: &Value) -> Option<Value> {
         return None;
     }
     Some(json!({
-        "version": 1,
+        "version": 2,
         "provider": provider,
         "machine": row["provider_sandbox_id"].as_str()?,
         "base": row["managed_release_id"].as_str()?,
@@ -52,9 +57,8 @@ impl RuntimeControl {
                 AND o.backend='rust' AND o.generation::text=w.request_config->>'runtimeGeneration'
              JOIN cloud_managed_bases b ON b.provider=w.provider AND b.release_id=w.managed_release_id
              WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
-                AND w.provider IN ('boxd','boat') AND w.provider_sandbox_id IS NOT NULL
-                AND b.runtime_manifest#>>'{manifest,rustHarnessRuntimeCompatibilityVersion}' IS NULL
-                AND COALESCE((w.request_config->>'rustRuntimeGateRetryAfter')::bigint,0) <= $2
+                AND w.provider IN ('boxd','boat','prized') AND w.provider_sandbox_id IS NOT NULL
+                AND (w.request_config->>'rustRuntimeGateInstallerVersion' IS DISTINCT FROM '2' OR COALESCE((w.request_config->>'rustRuntimeGateRetryAfter')::bigint,0) <= $2)
                 AND w.request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1",
         )
         .bind(wire::CAPABILITY)
@@ -63,6 +67,8 @@ impl RuntimeControl {
         .await?;
         for row in rows {
             let Some(expected) = receipt(&row) else {
+                sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('rustRuntimeGateInstallerVersion',2,'rustRuntimeGateStatus','unsupported','rustRuntimeGateError','launcher_layout_unsupported','rustRuntimeGateRetryAfter',$2::bigint) WHERE workspace_id=$1")
+                    .bind(required(&row,"workspace_id")?).bind(chrono::Utc::now().timestamp_millis()+6*60*60_000).execute(&self.pool).await?;
                 continue;
             };
             if confirmed(&row) || blocked(&row) {
@@ -75,21 +81,24 @@ impl RuntimeControl {
                 let provider = self.resolver(registry).for_workspace(&row).await.ok()?;
                 let actual = provider.inspect(machine).await.ok()??;
                 if actual.id != machine || actual.state != MachineState::Running {
-                    return None;
+                    return Some((false, false));
                 }
                 let result = provider.execute(machine, &command()).await.ok()?;
-                (result.exit_code == 0 && result.stdout.trim_ascii() == b"verified-runtime-gate-v1")
-                    .then_some(())
+                Some((
+                    result.exit_code == 0
+                        && result.stdout.trim_ascii() == b"verified-runtime-gate-v2",
+                    result.exit_code == 3,
+                ))
             };
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(20), upgrade).await,
-                Ok(Some(()))
-            ) {
+            let outcome = tokio::time::timeout(Duration::from_secs(20), upgrade).await;
+            if !matches!(outcome, Ok(Some((true, _)))) {
+                let unsupported = matches!(outcome, Ok(Some((false, true))));
+                let retry = if unsupported { 6 * 60 * 60_000 } else { 60_000 };
                 tracing::warn!(workspace = %id, "Runtime launcher upgrade deferred");
                 // Unsupported/unsafe layouts need operator attention, not a
                 // provider exec on every sweep. Metadata never changes command revision.
-                sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustRuntimeGateRetryAfter}',to_jsonb($2::bigint)) WHERE workspace_id=$1 AND provider_sandbox_id=$3")
-                    .bind(id).bind(chrono::Utc::now().timestamp_millis() + 6 * 60 * 60_000).bind(machine)
+                sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('rustRuntimeGateRetryAfter',$2::bigint,'rustRuntimeGateInstallerVersion',2,'rustRuntimeGateStatus',$4::text,'rustRuntimeGateError','launcher_verification_failed') WHERE workspace_id=$1 AND provider_sandbox_id=$3")
+                    .bind(id).bind(chrono::Utc::now().timestamp_millis() + retry).bind(machine).bind(if unsupported {"unsupported"} else {"deferred"})
                     .execute(&self.pool).await?;
                 continue;
             }
@@ -99,7 +108,7 @@ impl RuntimeControl {
             if receipt(&current).as_ref() != Some(&expected) || confirmed(&current) {
                 continue;
             }
-            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustVerifiedRuntimeGate}',$2) WHERE workspace_id=$1")
+            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustVerifiedRuntimeGate}',$2)||jsonb_build_object('rustRuntimeGateInstallerVersion',2,'rustRuntimeGateStatus','verified','rustRuntimeGateError',NULL) WHERE workspace_id=$1")
                 .bind(id).bind(expected).execute(&mut *tx).await?;
             tx.commit().await?;
         }
@@ -123,6 +132,9 @@ mod tests {
             changed[field] = json!("other");
             assert!(!confirmed(&changed));
         }
+        let mut unsupported = row.clone();
+        unsupported["provider"] = json!("prized");
+        assert!(receipt(&unsupported).is_none());
         fresh_machine(&mut row["request_config"]);
         assert!(!confirmed(&row));
         assert!(command().contains("def verified_runtime"));

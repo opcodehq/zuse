@@ -33,11 +33,12 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
-pub(crate) mod wake;
 pub mod agent;
+pub(crate) mod checks;
 pub mod stage;
 pub mod swap;
 pub mod verify;
+pub(crate) mod wake;
 
 pub use agent::{Activity, Ready, Updater};
 
@@ -297,8 +298,8 @@ pub fn restart_command(
     }
     command
 }
-/// Engine shutdown already awaited agents, terminals and services; end any
-/// direct child that is somehow still running so none outlives the old image.
+/// The idle fence excludes live work. Retire leftover idle child processes
+/// without waiting on process exit inside the bounded swap.
 fn stop_children() {
     #[cfg(target_os = "linux")]
     {
@@ -316,7 +317,7 @@ fn stop_children() {
         for pid in children {
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
             }
         }
     }

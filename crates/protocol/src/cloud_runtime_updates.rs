@@ -210,3 +210,51 @@ mod tests {
         );
     }
 }
+
+/// One cheap wake poll carries the real CLI bindings and returns both update offers.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePoll {
+    pub harness: Option<crate::cloud_harness_updates::HarnessPoll>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUpdates {
+    pub runtime: UpdateOffer,
+    pub harness: crate::cloud_harness_updates::HarnessOffer,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProgressPhase {
+    Downloading,
+    Staged,
+    Swapped,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub component: String,
+    pub update_id: String,
+    pub bytes_downloaded: u64,
+    pub phase: ProgressPhase,
+}
+impl UpdateProgress {
+    pub fn valid(&self) -> bool {
+        (self.component == "runtime"
+            || crate::cloud_harness_updates::AGENTS.contains(&self.component.as_str()))
+            && !self.update_id.is_empty()
+            && self.update_id.len() <= 128
+            && self
+                .update_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            && self.bytes_downloaded <= 1024 * 1024 * 1024
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapLease {
+    pub token: String,
+    pub expires_at: i64,
+}

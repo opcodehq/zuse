@@ -400,16 +400,44 @@ impl RuntimeControl {
         } else {
             ""
         };
+        let swap_schema = *self
+            .update_swap_schema_ready
+            .get_or_try_init(|| async {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT to_regclass('zuse_rust_update_swaps') IS NOT NULL",
+                )
+                .fetch_one(&mut *tx)
+                .await
+            })
+            .await?;
+        let swap_guard = if swap_schema {
+            " AND NOT EXISTS(SELECT 1 FROM zuse_rust_update_swaps s WHERE s.workspace_id=c.workspace_id AND s.expires_at>$3)"
+        } else {
+            " AND $3::bigint IS NOT NULL"
+        };
+        // A page of deferred initial turns must not starve runnable work in
+        // other chats. Preserve per-chat FIFO, but revisit known refusals last.
+        let deferred_order = if canonical {
+            "EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=c.workspace_id AND e.command_id=c.command_id AND e.error_code IS NOT NULL),"
+        } else {
+            ""
+        };
         let page_limit = request.max_items.unwrap_or(16);
         let mut leases = Vec::new();
         if !fence_required {
-            let candidates=sqlx::query(&format!("SELECT command_id,envelope,workspace_sequence FROM zuse_rust_mailbox_commands c WHERE workspace_id=$1 AND state IN ('accepted','waiting-for-runtime') AND ($2 OR envelope->>'kind' NOT IN ('zuse.session.run','zuse.session.steer','zuse.session.interrupt','zuse.session.respond-input','zuse.session.stop-background-task')){fifo_guard}{execution_guard}{asset_guard}{control_filter} ORDER BY workspace_sequence LIMIT {page_limit}"))
-                .bind(id).bind(native_commands_supported(&row)).fetch_all(&mut *tx).await?;
+            let candidates=sqlx::query(&format!("SELECT command_id,envelope,workspace_sequence FROM zuse_rust_mailbox_commands c WHERE workspace_id=$1 AND state IN ('accepted','waiting-for-runtime') AND ($2 OR envelope->>'kind' NOT IN ('zuse.session.run','zuse.session.steer','zuse.session.interrupt','zuse.session.respond-input','zuse.session.stop-background-task')){fifo_guard}{execution_guard}{asset_guard}{control_filter}{swap_guard} ORDER BY {deferred_order}workspace_sequence LIMIT {page_limit}"))
+                .bind(id).bind(native_commands_supported(&row)).bind(now).fetch_all(&mut *tx).await?;
             for candidate in candidates {
                 let command_id: String = candidate.get("command_id");
                 let token = uuid::Uuid::new_v4().to_string();
                 let deadline = now + wire::LEASE_TTL_MS;
                 if canonical {
+                    if !self
+                        .task_cli_ready_tx(&mut tx, &row, candidate.get("envelope"), now)
+                        .await?
+                    {
+                        continue;
+                    }
                     self.task_lease_dispatch_tx(
                         &mut tx,
                         id,
