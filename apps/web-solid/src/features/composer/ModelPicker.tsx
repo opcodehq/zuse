@@ -108,7 +108,9 @@ export function ModelPill() {
   // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
   const summary = () => [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
   return (
-    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
+    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}
+      // The pill shifts with its label, so the picker aligns to the composer card, which stays put.
+      getAnchorRect={anchor => (anchor?.closest(".cmp-card") ?? anchor)?.getBoundingClientRect()}>
       <Popover.Trigger
         class="cmp-model"
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
