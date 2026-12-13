@@ -4,4 +4,12 @@ export function attachmentName(name: string) {
   if (dot <= 0 || dot === name.length - 1) return { stem: name, type: "FILE" };
   return { stem: name.slice(0, dot), type: name.slice(dot + 1).toUpperCase() };
 }
-export const attachmentSize = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} MB`;
+
+export function attachmentSize(bytes: number) {
+  if (bytes < 100) return `${bytes} B`;
+  const kb = bytes / 1024;
+  const useMB = Math.round(kb) >= 100;
+  const value = useMB ? kb / 1024 : kb;
+  const tenths = Math.round(value * 10);
+  return `${tenths < 100 ? (tenths / 10).toFixed(1) : Math.round(value)} ${useMB ? "MB" : "KB"}`;
+}

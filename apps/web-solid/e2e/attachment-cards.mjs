@@ -45,8 +45,11 @@ try {
   assert.equal(await E(`document.querySelector('.cmp-thumb').offsetHeight`), 64, 'a rejected BIN file keeps the compact card height');
   assert.ok(await E(`document.querySelector('.cmp-thumb .cmp-attachment-icon').title.includes('32 MB')`), 'the warning icon explains the limit');
   assert.ok(await E(`document.querySelector('.cmp-thumb').getAttribute('aria-label').includes('32 MB')`), 'the error remains accessible');
+  const limitAlert = `[...document.querySelectorAll('[role="alert"]')].some(e => e.offsetHeight && e.textContent.includes('32 MB'))`;
+  assert.ok(await E(limitAlert), 'the limit is visible without hovering');
   if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'oversized-attachment.png'));
   await E(`document.querySelector('.cmp-thumb-remove').click(); true`);
+  assert.equal(await E(limitAlert), false);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 0`);
   // Hold actual upload RPCs so status/type layout is checked before completion.
   await E(`(() => {
@@ -68,7 +71,7 @@ try {
   await E(`(() => { WebSocket.prototype.send = window.__attachmentSend; for (const [socket, data] of window.__heldAttachmentUploads) socket.send(data); return true; })()`);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=ready]').length === 6`);
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')`), 'staged file sizes are never truncated');
-  assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '251 KB')`));
+  assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '0.2 MB')`));
   await page.press('.cmp-input');
   await page.type('Check the attached files.');
   await page.key('Enter', 'Enter', 13);

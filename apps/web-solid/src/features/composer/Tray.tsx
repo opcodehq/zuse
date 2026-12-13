@@ -6,6 +6,7 @@ import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { AttachmentFile } from "@/ui/AttachmentFile";
+import { attachmentSize } from "@/ui/attachmentName";
 import { AttachmentDetails } from "@/ui/AttachmentDetails";
 import { Spinner, toast } from "@/ui/primitives";
 import { Dialog } from "@kobalte/core/dialog";
@@ -16,7 +17,7 @@ import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, remove
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
 import { useUsageResume } from "./usageResume";
-import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
+import { MAX_ATTACHMENT, draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
 
@@ -319,7 +320,6 @@ function ProviderRows() {
   );
 }
 
-const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
 
@@ -345,15 +345,23 @@ function AttachmentsRow() {
     <>
     <Lightbox />
     <Show when={attachmentsFor(key()).length}>
+      <For each={[...new Set(attachmentsFor(key()).flatMap(item => item.error ? [item.error] : []))]}>
+        {(error) => <TrayPill role="alert" tone="danger" icon="alert-circle" title={error} />}
+      </For>
       <div class="cmp-attachments" role="list" aria-label="Attachments">
         <For each={attachmentsFor(key())}>
           {(item) => {
             const state = () => (item.error ? "error" : item.path ? "ready" : "uploading");
-            const label = () => `${item.name}, ${sizeText(item.size)}${item.error ? `, ${item.error}` : state() === "uploading" ? ", uploading" : ""}`;
+            const size = () => attachmentSize(item.size);
+            const status = () => {
+              if (state() === "uploading") return "Uploading…";
+              if (item.size > MAX_ATTACHMENT && size() === attachmentSize(MAX_ATTACHMENT)) return `>${size()}`;
+            };
+            const label = () => `${item.name}, ${size()}${item.error ? `, ${item.error}` : state() === "uploading" ? ", uploading" : ""}`;
             // A rejected or unreadable image falls back to the file chip, which can show the error.
             const [broken, setBroken] = createSignal(false);
             const preview = () => (item.error || broken() ? undefined : item.preview);
-            const details = () => <AttachmentDetails name={item.name} size={item.size} status={state() === "uploading" ? "Uploading…" : undefined} />;
+            const details = () => <AttachmentDetails name={item.name} size={item.size} status={status()} />;
             return (
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
                 <Show when={preview()} fallback={<AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}><span class="cmp-attachment-icon" title={item.error}><Show when={state() === "uploading"} fallback={<Icon name={item.error ? "alert-circle" : "document"} size={20} />}><Spinner label="Uploading" /></Show></span>{details()}</AttachmentFile>}>
