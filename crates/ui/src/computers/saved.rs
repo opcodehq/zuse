@@ -377,6 +377,7 @@ pub(crate) struct Registry {
     pub(crate) digest: Option<[u8; 32]>,
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) removing: std::collections::HashMap<String, Task<()>>,
+    pub(crate) pending_snapshot: Option<Task<()>>,
     pub(crate) save: Option<Task<()>>,
     pub(crate) catalog: Option<Task<()>>,
     /// The chat and revision each computer last queued for its cache.

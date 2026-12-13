@@ -16348,7 +16348,7 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
-        self.persist_computers(cx);
+        self.schedule_computer_snapshot(cx);
         self.computers.note_health(cx);
         self.reconcile_zapper_experiment(cx);
         // The chat area lays out against this frame's chrome.

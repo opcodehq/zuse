@@ -184,6 +184,8 @@ impl ChatSurface {
             return;
         }
         self.leave_front_source(cx);
+        let client = source.read(cx).client().clone();
+        client.update(cx, |state, cx| state.set_sidebar_only(false, cx));
         if self
             .chat
             .remote
@@ -213,7 +215,11 @@ impl ChatSurface {
     /// The chat in front stops: its computer's stream ends (another
     /// computer) or this computer's selection clears.
     fn leave_front_source(&mut self, cx: &mut Context<Self>) {
-        self.source().select_chat(None, cx);
+        let source = self.source();
+        source.select_chat(None, cx);
+        if source.remote().is_some() {
+            source.update(cx, |state, cx| state.set_sidebar_only(true, cx));
+        }
     }
 
     /// A computer was removed: its conversation goes, and if it was in
@@ -265,6 +271,8 @@ impl ChatSurface {
         self.chat.remote.entry(to.to_owned()).or_insert(remote);
         if front {
             self.chat.front.set_remote(to.to_owned());
+            self.source()
+                .update(cx, |state, cx| state.set_sidebar_only(false, cx));
         }
         cx.notify();
     }
