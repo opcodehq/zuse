@@ -187,7 +187,11 @@ function ChatTranscript(props: { chatId: string }) {
 
   // Growth while pinned follows the end in the same frame it lays out.
   const stick = () => {
-    if (pinned() && restored && !heldSelection() && !dragging) toBottom();
+    if (pinned() && restored && !heldSelection() && !dragging) {
+      toBottom();
+      // The scroll event for this write is still pending. The user's next move must compare with the new position.
+      lastTop = scroller.scrollTop;
+    }
     // Content that grows or shrinks moves the view by itself; the next scroll event must not read that as the user.
     lastDistance = distance();
     readPosition();
