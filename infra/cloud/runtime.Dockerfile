@@ -10,13 +10,13 @@ WORKDIR /src
 COPY infra/cloud/monitor/stream/*.rs infra/cloud/monitor/stream/*.c infra/cloud/monitor/stream/*.h infra/cloud/monitor/stream/Cargo.* ./
 COPY infra/cloud/monitor/stream/src ./src
 RUN rustc --edition=2021 -O --crate-type staticlib scroll_delta.rs -o libdelta.a \
-    && cc -O3 -Wall -Werror capture.c raster.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lyuv -lx264 -llz4 -ldeflate \
+    && cc -O3 -Wall -Werror capture.c raster.c libdelta.a -o /usr/local/bin/zuse-capture -lX11 -lXext -lXdamage -lXfixes -lyuv -lx264 -llz4 -ldeflate \
     && cargo build --release --locked
 
 # Prepared workspace images derive from this guest base and install their selected CLIs.
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-aiohttp python3-xlib chromium chromium-sandbox openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter fonts-dejavu-core papirus-icon-theme libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 \
+    python3-aiohttp python3-xlib chromium chromium-sandbox openbox xvfb xauth xdotool ffmpeg python3-gi gir1.2-gtk-3.0 thunar mousepad xterm dbus-daemon x11-xserver-utils fonts-inter fonts-dejavu-core papirus-icon-theme librsvg2-common picom libxdamage1 liblz4-1 libdeflate0 libyuv0 libx264-164 \
     ca-certificates zlib1g git openssh-client ripgrep python3 build-essential sudo util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 zuse \

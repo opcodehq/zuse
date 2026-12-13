@@ -1,44 +1,43 @@
 border.width: 1
-padding.width: 10
-padding.height: 9
+padding.width: 8
+padding.height: 6
 window.handle.width: 0
 window.client.padding.width: 0
 window.client.padding.height: 0
-window.label.text.justify: left
+window.label.text.justify: center
 window.active.title.bg: flat solid
-window.active.title.bg.color: #202b39
+window.active.title.bg.color: #323139
 window.inactive.title.bg: flat solid
-window.inactive.title.bg.color: #1b2430
+window.inactive.title.bg.color: #292830
 window.active.label.bg: parentrelative
 window.inactive.label.bg: parentrelative
 window.active.label.text.color: #edf2f9
 window.inactive.label.text.color: #889bb3
-window.active.border.color: #40516a
-window.inactive.border.color: #2d3a4c
-window.active.title.separator.color: #303d4e
-window.inactive.title.separator.color: #2d3a4c
+window.active.border.color: #787583
+window.inactive.border.color: #393742
+window.active.title.separator.color: #323139
+window.inactive.title.separator.color: #393742
 window.*.button.*.bg: parentrelative
-window.active.button.*.image.color: #bdcce0
-window.inactive.button.*.image.color: #788ba4
-window.*.button.*.hover.bg: flat solid
-window.*.button.*.hover.bg.color: #354760
-window.*.button.close.hover.bg.color: #804854
-window.*.button.*.pressed.bg: flat solid
-window.*.button.*.pressed.bg.color: #415c80
+window.inactive.button.*.image.color: #85838e
+window.active.button.close.*.image.color: #ff605c
+window.active.button.iconify.*.image.color: #ffbd44
+window.active.button.max.*.image.color: #33c94d
+window.*.button.*.hover.image.color: #ffffff
+window.*.button.*.pressed.image.color: #cccccc
 menu.border.width: 1
-menu.border.color: #40516a
-menu.separator.color: #40516a
+menu.border.color: #54515e
+menu.separator.color: #54515e
 menu.title.bg: flat solid
-menu.title.bg.color: #202b39
+menu.title.bg.color: #323139
 menu.title.text.color: #edf2f9
 menu.items.bg: flat solid
-menu.items.bg.color: #202b39
+menu.items.bg.color: #323139
 menu.items.text.color: #dce6f3
 menu.items.disabled.text.color: #788ba4
 menu.items.active.bg: flat solid
-menu.items.active.bg.color: #344e70
+menu.items.active.bg.color: #3668bc
 menu.items.active.text.color: #ffffff
 osd.bg: flat solid
-osd.bg.color: #202b39
-osd.border.color: #40516a
+osd.bg.color: #323139
+osd.border.color: #54515e
 osd.label.text.color: #edf2f9

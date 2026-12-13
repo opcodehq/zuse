@@ -47,7 +47,7 @@ fn index(
 
 // The XImage owns stride_bytes * height readable bytes. The capture worker
 // allocates 256 palette entries and width * height index bytes per session.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn poof_palette(
     pixels: *const u32,
     stride_bytes: usize,
@@ -58,17 +58,17 @@ pub unsafe extern "C" fn poof_palette(
 ) -> usize {
     let stride = stride_bytes / 4;
     index(
-        slice::from_raw_parts(pixels, stride * height),
+        unsafe { slice::from_raw_parts(pixels, stride * height) },
         stride,
         width,
         palette,
-        slice::from_raw_parts_mut(indices, width * height),
+        unsafe { slice::from_raw_parts_mut(indices, width * height) },
     )
 }
 
 /// Pack repeated palette-index rows into a little-endian row map followed by
 /// distinct rows. A fixed output budget bounds the dictionary for noisy images.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn poof_fold_rows(
     indices: *const u8,
     width: usize,
@@ -80,8 +80,8 @@ pub unsafe extern "C" fn poof_fold_rows(
     if capacity < height * 2 || width == 0 || height > u16::MAX as usize {
         return 0;
     }
-    let rows = slice::from_raw_parts(indices, width * height);
-    let output = slice::from_raw_parts_mut(output, capacity);
+    let rows = unsafe { slice::from_raw_parts(indices, width * height) };
+    let output = unsafe { slice::from_raw_parts_mut(output, capacity) };
     let (refs, pixels) = output.split_at_mut(height * 2);
     let mut seen: HashMap<&[u8], u16> = HashMap::new();
     let mut used = 0;
@@ -101,5 +101,46 @@ pub unsafe extern "C" fn poof_fold_rows(
         used + refs.len()
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn indexes_visible_pixels_only() {
+        let mut palette = [0; 256];
+        let mut out = [0; 4];
+        assert_eq!(
+            index(
+                &[0xff123456, 0, 42, 0, 0x123456, 99],
+                3,
+                2,
+                &mut palette,
+                &mut out
+            ),
+            2
+        );
+        assert_eq!(out, [0, 1, 1, 0]);
+        assert_eq!(palette[0].to_ne_bytes(), [0x12, 0x34, 0x56, 255]);
+        let pixels: Vec<_> = (0..257).collect();
+        assert_eq!(index(&pixels, 257, 257, &mut palette, &mut [0; 257]), 0);
+    }
+
+    #[test]
+    fn repeated_rows_reconstruct_exactly_with_a_bounded_dictionary() {
+        let input = [
+            1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8,
+        ];
+        let mut packet = [0; 24];
+        let encode = |packet: &mut [u8]| unsafe {
+            poof_fold_rows(input.as_ptr(), 4, 6, packet.as_mut_ptr(), packet.len())
+        };
+        assert_eq!(encode(&mut packet), 20);
+        for (row, reference) in input.chunks_exact(4).zip(packet[..12].chunks_exact(2)) {
+            let pos = 12 + usize::from(u16::from_le_bytes([reference[0], reference[1]])) * 4;
+            assert_eq!(row, &packet[pos..pos + 4]);
+        }
+        assert_eq!(encode(&mut packet[..19]), 0);
     }
 }
