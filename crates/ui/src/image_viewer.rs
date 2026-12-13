@@ -26,6 +26,8 @@ struct Geometry {
     scale: f32,
     pan: Point<f32>,
     fitted: bool,
+    /// Space a fitted image keeps clear on every side.
+    margin: f32,
 }
 
 impl Default for Geometry {
@@ -36,15 +38,30 @@ impl Default for Geometry {
             scale: 1.0,
             pan: point(0.0, 0.0),
             fitted: true,
+            margin: 0.0,
         }
     }
 }
 
 impl Geometry {
     fn fit_scale(&self) -> f32 {
-        (self.viewport.width / self.natural.width)
-            .min(self.viewport.height / self.natural.height)
+        let room = |length: f32| (length - 2.0 * self.margin).max(1.0);
+        (room(self.viewport.width) / self.natural.width)
+            .min(room(self.viewport.height) / self.natural.height)
             .min(1.0)
+    }
+    /// The smallest and largest scale. Bounds layout coordinates even for SVGs
+    /// with enormous logical dimensions.
+    fn scale_limits(&self) -> (f32, f32) {
+        let fit = self.fit_scale();
+        let maximum = (131072.0 / self.natural.width.max(self.natural.height))
+            .min(32.0)
+            .max(fit);
+        (fit.min(0.01), maximum)
+    }
+    fn pannable(&self) -> bool {
+        self.natural.width * self.scale > self.viewport.width
+            || self.natural.height * self.scale > self.viewport.height
     }
     fn resize(&mut self, natural: Size<f32>, viewport: Size<f32>) {
         if ![
@@ -83,11 +100,8 @@ impl Geometry {
         if !scale.is_finite() || scale <= 0.0 || !anchor.x.is_finite() || !anchor.y.is_finite() {
             return;
         }
-        // Bound layout coordinates even for SVGs with enormous logical dimensions.
-        let maximum = (131072.0 / self.natural.width.max(self.natural.height))
-            .min(32.0)
-            .max(self.fit_scale());
-        let scale = scale.clamp(self.fit_scale().min(0.01), maximum);
+        let (minimum, maximum) = self.scale_limits();
+        let scale = scale.clamp(minimum, maximum);
         let ratio = scale / self.scale;
         let anchor = anchor - point(self.viewport.width / 2.0, self.viewport.height / 2.0);
         self.pan = point(
@@ -225,11 +239,20 @@ impl Swipe {
 }
 
 #[derive(Clone, Copy)]
-enum Zoom {
+pub(crate) enum Zoom {
     In,
     Out,
     Fit,
     Actual,
+}
+
+/// What custom zoom controls need to draw themselves.
+#[derive(Clone, Copy)]
+pub(crate) struct Zoomed {
+    pub scale: f32,
+    pub can_zoom_in: bool,
+    pub can_zoom_out: bool,
+    pub pannable: bool,
 }
 
 pub(crate) type ImageClick = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -249,7 +272,23 @@ impl ImageView {
         *self.0.borrow_mut() = ViewState::default();
     }
 
-    fn adjust(&self, action: Zoom, cx: &mut App) {
+    /// `None` until the image has been laid out once.
+    pub(crate) fn zoomed(&self) -> Option<Zoomed> {
+        let state = self.0.borrow();
+        if state.bounds.size.width <= px(0.) || state.bounds.size.height <= px(0.) {
+            return None;
+        }
+        let geometry = &state.geometry;
+        let (minimum, maximum) = geometry.scale_limits();
+        Some(Zoomed {
+            scale: geometry.scale,
+            can_zoom_in: geometry.scale < maximum,
+            can_zoom_out: geometry.scale > minimum,
+            pannable: geometry.pannable(),
+        })
+    }
+
+    pub(crate) fn adjust(&self, action: Zoom, cx: &mut App) {
         let mut state = self.0.borrow_mut();
         let g = &mut state.geometry;
         let center = point(g.viewport.width / 2., g.viewport.height / 2.);
@@ -341,6 +380,7 @@ impl ImageView {
             .into_any_element()
     }
 
+    /// The image above its zoom controls.
     pub fn render(
         &self,
         image: Arc<Image>,
@@ -350,10 +390,40 @@ impl ImageView {
         fit_radius: Pixels,
         cx: &mut App,
     ) -> AnyElement {
+        let radius = if self.0.borrow().geometry.fitted {
+            fit_radius
+        } else {
+            px(0.)
+        };
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .child(self.viewport(image, natural, on_image_click, plate, radius, 0.))
+            .child(self.controls(cx))
+            .into_any_element()
+    }
+
+    /// Only the image and its gestures, for callers that float their own
+    /// controls over it. A fitted image stays `margin` clear of the edges.
+    pub(crate) fn viewport(
+        &self,
+        image: Arc<Image>,
+        natural: Size<Pixels>,
+        on_image_click: Option<ImageClick>,
+        plate: Option<gpui::Hsla>,
+        radius: Pixels,
+        margin: f32,
+    ) -> AnyElement {
         let natural = size(f32::from(natural.width), f32::from(natural.height));
         {
             let mut state = self.0.borrow_mut();
             let bounds = state.bounds;
+            state.geometry.margin = margin;
             state.geometry.resize(
                 natural,
                 size(f32::from(bounds.size.width), f32::from(bounds.size.height)),
@@ -365,7 +435,6 @@ impl ImageView {
         };
         let geometry = self.0.borrow().geometry;
         let origin = geometry.image_origin();
-        let radius = if geometry.fitted { fit_radius } else { px(0.) };
         let measure = self.clone();
         let wheel = self.clone();
         let pinch = self.clone();
@@ -374,12 +443,12 @@ impl ImageView {
         let up = self.clone();
         let up_out = self.clone();
         let click = self.clone();
-        let viewport = div()
+        div()
             .id("image-viewport")
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .w_full()
+            .size_full()
             .relative()
             .overflow_hidden()
             .on_scroll_wheel(move |event, window, cx| {
@@ -500,17 +569,7 @@ impl ImageView {
                 )
                 .absolute()
                 .inset_0(),
-            );
-        div()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .child(viewport)
-            .child(self.controls(cx))
+            )
             .into_any_element()
     }
 }
@@ -532,5 +591,22 @@ mod tests {
         g.fit();
         assert_eq!(g.scale, 0.5);
         assert_eq!(g.pan, point(0., 0.));
+    }
+
+    #[test]
+    fn fit_margin_keeps_the_edges_clear() {
+        let mut g = Geometry {
+            margin: 16.,
+            ..Geometry::default()
+        };
+        g.resize(size(1600., 1200.), size(832., 632.));
+        assert_eq!(g.scale, 0.5);
+        assert_eq!(g.image_origin(), point(16., 16.));
+        assert!(!g.pannable());
+        // Small images are never enlarged, and a tiny pane still has a scale.
+        g.resize(size(100., 100.), size(832., 632.));
+        assert_eq!(g.scale, 1.);
+        g.resize(size(100., 100.), size(20., 20.));
+        assert!(g.scale > 0.);
     }
 }

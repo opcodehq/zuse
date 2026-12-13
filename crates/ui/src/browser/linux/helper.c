@@ -333,6 +333,98 @@ static void free_page(gpointer data) {
     g_free(p->context_link);
     g_free(p);
 }
+// GtkOffscreenWindow, minus its type: WebKit treats a page inside one as not
+// being in any window, and holds every video and audio load back until it is.
+typedef struct {
+    GtkWindow parent;
+} PageWindow;
+typedef struct {
+    GtkWindowClass parent_class;
+} PageWindowClass;
+G_DEFINE_TYPE(PageWindow, page_window, GTK_TYPE_WINDOW)
+
+static void page_window_realize(GtkWidget *widget) {
+    GtkAllocation area;
+    gtk_widget_get_allocation(widget, &area);
+    GdkWindowAttr attributes = {
+        .x = area.x,
+        .y = area.y,
+        .width = area.width,
+        .height = area.height,
+        .window_type = GDK_WINDOW_OFFSCREEN,
+        .event_mask = gtk_widget_get_events(widget) | GDK_EXPOSURE_MASK,
+        .visual = gtk_widget_get_visual(widget),
+        .wclass = GDK_INPUT_OUTPUT,
+    };
+    gtk_widget_set_realized(widget, TRUE);
+    GdkWindow *window = gdk_window_new(gtk_widget_get_parent_window(widget), &attributes,
+                                       GDK_WA_X | GDK_WA_Y | GDK_WA_VISUAL);
+    gtk_widget_set_window(widget, window);
+    gtk_widget_register_window(widget, window);
+    GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+    if (child)
+        gtk_widget_set_parent_window(child, window);
+}
+static void page_window_size_allocate(GtkWidget *widget, GtkAllocation *area) {
+    gtk_widget_set_allocation(widget, area);
+    if (gtk_widget_get_realized(widget))
+        gdk_window_move_resize(gtk_widget_get_window(widget), area->x, area->y, area->width,
+                               area->height);
+    GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+    if (child && gtk_widget_get_visible(child)) {
+        GtkAllocation inner = {0, 0, area->width, area->height};
+        gtk_widget_size_allocate(child, &inner);
+    }
+}
+static void page_window_check_resize(GtkContainer *container) {
+    GtkWidget *widget = GTK_WIDGET(container);
+    GtkAllocation area = {0};
+    GtkRequisition minimum;
+    // The default size is the page's viewport; nothing negotiates with it.
+    gtk_widget_get_preferred_size(widget, &minimum, NULL);
+    gtk_window_get_default_size(GTK_WINDOW(widget), &area.width, &area.height);
+    gtk_widget_size_allocate(widget, &area);
+}
+// GtkWindow's own show and hide talk to a window manager; GtkWidget's only
+// track visibility.
+static void page_window_show(GtkWidget *widget) {
+    GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->show(widget);
+    gtk_container_check_resize(GTK_CONTAINER(widget));
+    gtk_widget_map(widget);
+    // WebKit replays a key the page ignored through its window, and drops the
+    // next one if the replay never comes back to the view.
+    gtk_window_set_focus(GTK_WINDOW(widget), gtk_bin_get_child(GTK_BIN(widget)));
+}
+static void page_window_hide(GtkWidget *widget) {
+    GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->hide(widget);
+}
+static void page_window_map(GtkWidget *widget) {
+    gtk_widget_set_mapped(widget, TRUE);
+    GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+    if (child && gtk_widget_get_visible(child))
+        gtk_widget_map(child);
+    gdk_window_show(gtk_widget_get_window(widget));
+}
+static void page_window_unmap(GtkWidget *widget) {
+    gtk_widget_set_mapped(widget, FALSE);
+    gdk_window_hide(gtk_widget_get_window(widget));
+    GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+    if (child)
+        gtk_widget_unmap(child);
+}
+static void page_window_class_init(PageWindowClass *class) {
+    GtkWidgetClass *widget = GTK_WIDGET_CLASS(class);
+    widget->realize = page_window_realize;
+    widget->size_allocate = page_window_size_allocate;
+    widget->show = page_window_show;
+    widget->hide = page_window_hide;
+    widget->map = page_window_map;
+    widget->unmap = page_window_unmap;
+    GTK_CONTAINER_CLASS(class)->check_resize = page_window_check_resize;
+}
+static void page_window_init(PageWindow *window) {
+}
+
 static Page *new_page(guint id) {
     Page *p = g_new0(Page, 1);
     p->id = id;
@@ -341,7 +433,7 @@ static Page *new_page(guint id) {
     p->scale = 1;
     p->zoom = 1;
     p->visible = TRUE;
-    p->window = gtk_offscreen_window_new();
+    p->window = g_object_new(page_window_get_type(), NULL);
     p->web = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(context));
     // Keep the isolated controls world alive between completed async calls.
     // Without a user script WebKit may discard its global object, leaving
@@ -357,12 +449,14 @@ static Page *new_page(guint id) {
     webkit_web_view_set_input_method_context(p->web, WEBKIT_INPUT_METHOD_CONTEXT(im));
     g_object_unref(im);
     webkit_settings_set_enable_developer_extras(webkit_web_view_get_settings(p->web), TRUE);
+    // There is no window here to fill a screen with.
+    webkit_settings_set_enable_fullscreen(webkit_web_view_get_settings(p->web), FALSE);
     WebKitWebInspector *inspector = webkit_web_view_get_inspector(p->web);
     g_signal_connect(inspector, "open-window", G_CALLBACK(open_inspector), p);
     g_signal_connect(inspector, "bring-to-front", G_CALLBACK(open_inspector), p);
     g_signal_connect(inspector, "closed", G_CALLBACK(inspector_closed), p);
-    gtk_container_add(GTK_CONTAINER(p->window), GTK_WIDGET(p->web));
     gtk_window_set_default_size(GTK_WINDOW(p->window), p->width, p->height);
+    gtk_container_add(GTK_CONTAINER(p->window), GTK_WIDGET(p->web));
     g_signal_connect(p->window, "damage-event", G_CALLBACK(damaged), p);
     g_signal_connect(p->web, "notify::uri", G_CALLBACK(changed), p);
     g_signal_connect(p->web, "notify::title", G_CALLBACK(changed), p);
@@ -387,7 +481,14 @@ static gboolean render_frames(gpointer unused) {
         if (!p->visible || !p->dirty)
             continue;
         p->dirty = FALSE;
-        GdkPixbuf *pix = gtk_offscreen_window_get_pixbuf(GTK_OFFSCREEN_WINDOW(p->window));
+        GdkWindow *window = gtk_widget_get_window(p->window);
+        if (!window)
+            continue;
+        cairo_surface_t *surface = gdk_offscreen_window_get_surface(window);
+        if (!surface)
+            continue;
+        GdkPixbuf *pix = gdk_pixbuf_get_from_surface(
+            surface, 0, 0, gdk_window_get_width(window), gdk_window_get_height(window));
         if (!pix)
             continue;
         guint w = gdk_pixbuf_get_width(pix), h = gdk_pixbuf_get_height(pix),

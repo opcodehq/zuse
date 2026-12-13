@@ -116,6 +116,8 @@ impl Render for FileDownload {
                         "Download file to this computer"
                     },
                 )
+                .size(px(super::chrome::BUTTON))
+                .rounded_full()
                 .opacity(if busy { 0.45 } else { 1.0 })
                 .child(
                     icon(icons::ARROW_DOWN)
@@ -126,7 +128,9 @@ impl Render for FileDownload {
                     el.on_click(cx.listener(|view, _, _, cx| view.start(cx)))
                 }),
             )
-            .when_some(self.status.clone(), |el, status| el.child(status))
+            .when_some(self.status.clone(), |el, status| {
+                el.child(div().pr(px(4.0)).child(status))
+            })
     }
 }
 

@@ -88,6 +88,8 @@ impl From<RpcError> for FilesClientError {
 pub struct WorkspaceFilesClient {
     transport: Arc<dyn WorkspaceFilesTransport>,
     context: FilesRequestContext,
+    /// Held while this client already has the computer's transfer turn.
+    turn: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
 }
 
 #[async_trait]
@@ -128,6 +130,7 @@ impl WorkspaceFilesClient {
         Self {
             transport: Arc::new(EngineFilesTransport(engine, context.profile_id.clone())),
             context,
+            turn: None,
         }
     }
 
@@ -136,7 +139,11 @@ impl WorkspaceFilesClient {
         transport: Arc<dyn WorkspaceFilesTransport>,
         context: FilesRequestContext,
     ) -> Self {
-        Self { transport, context }
+        Self {
+            transport,
+            context,
+            turn: None,
+        }
     }
 
     /// The workspace every request of this client addresses.
@@ -300,13 +307,116 @@ impl WorkspaceFilesClient {
         ))
     }
 
+    /// The generic preview route fits small relay frames and can establish
+    /// checkout identity from the first chunk. Absolute paths may resolve
+    /// *inside* the checkout, so let the owner classify those too.
+    pub(super) async fn read_preview_image(
+        &self,
+        path: String,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
+        let absolute = super::path_is_outside(&path);
+        let checkout = self
+            .context
+            .checkout_id
+            .clone()
+            .filter(|id| !absolute && !id.is_empty());
+        if self.context.target_device_id.is_none()
+            && let Some(id) = checkout.clone()
+        {
+            match self.read_image(path.clone(), id).await {
+                Err(FilesClientError::Unsupported(_) | FilesClientError::Transport(_)) => (),
+                result => return result,
+            }
+        }
+        match self
+            .read_preview_bytes(
+                path.clone(),
+                checkout.clone(),
+                zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES,
+            )
+            .await
+        {
+            Ok((mut mime, bytes)) => {
+                // TGA has no reliable magic bytes and older hosts return octet-stream.
+                if path
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"))
+                {
+                    mime = "image/x-tga".into();
+                }
+                Ok((mime, bytes))
+            }
+            // Archived workspaces and older hosts only support the image RPC.
+            Err(FilesClientError::Unsupported(_)) => self.read_legacy_image(path, checkout).await,
+            Err(FilesClientError::Request(message))
+                if message.contains("Unarchive this thread") =>
+            {
+                self.read_legacy_image(path, checkout).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn read_legacy_image(
+        &self,
+        path: String,
+        checkout: Option<String>,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
+        let checkout = match checkout {
+            Some(id) => id,
+            None if super::path_is_outside(&path) => String::new(),
+            None => {
+                self.read_file(ReadWorkspaceFileRequest {
+                    target: self.context.target.clone(),
+                    path: path.clone(),
+                })
+                .await?
+                .checkout_id
+            }
+        };
+        self.read_image(path, checkout).await
+    }
+
+    /// Wait for the computer's transfer turn and keep it until the returned
+    /// client is dropped, so a caller can time its read apart from the queue.
+    pub(super) async fn in_turn(&self) -> Self {
+        let gate = preview_gate(self.context.target_device_id.as_deref());
+        Self {
+            turn: Some(Arc::new(gate.lock_owned().await)),
+            ..self.clone()
+        }
+    }
+
     pub async fn read_preview_file(
         &self,
         path: String,
         checkout_id: Option<String>,
     ) -> Result<(String, Vec<u8>), FilesClientError> {
+        self.read_preview_bytes(
+            path,
+            checkout_id,
+            zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES,
+        )
+        .await
+    }
+
+    async fn read_preview_bytes(
+        &self,
+        path: String,
+        checkout_id: Option<String>,
+        limit: usize,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
         use base64::Engine as _;
-        use zuse_protocol::{MAX_WORKSPACE_FILE_PREVIEW_BYTES, WORKSPACE_FILE_CHUNK_BYTES};
+        use zuse_protocol::WORKSPACE_FILE_CHUNK_BYTES;
+        // The host retains one preview snapshot. Interleaving two transfers
+        // evicts the first snapshot before its continuation can be read.
+        let _transfer = match &self.turn {
+            Some(turn) => turn.clone(),
+            None => {
+                let gate = preview_gate(self.context.target_device_id.as_deref());
+                Arc::new(gate.lock_owned().await)
+            }
+        };
         let mut request = zuse_protocol::ReadWorkspaceFileChunkRequest {
             target: self.context.target.clone(),
             path,
@@ -317,16 +427,21 @@ impl WorkspaceFilesClient {
         let mut bytes = Vec::new();
         let mut mime = None;
         let mut size = None;
-        for _ in 0..=MAX_WORKSPACE_FILE_PREVIEW_BYTES / WORKSPACE_FILE_CHUNK_BYTES {
+        for _ in 0..=limit / WORKSPACE_FILE_CHUNK_BYTES {
             let chunk: zuse_protocol::WorkspaceFileChunk = self
                 .call(methods::READ_WORKSPACE_FILE_CHUNK, &request)
                 .await?;
+            if chunk.size > limit {
+                return Err(FilesClientError::Decode(format!(
+                    "File exceeds the {} MiB preview limit",
+                    limit / (1024 * 1024)
+                )));
+            }
             if request
                 .expected_checkout_id
                 .as_ref()
                 .is_some_and(|id| id != &chunk.checkout_id)
                 || chunk.content_hash.is_empty()
-                || chunk.size > MAX_WORKSPACE_FILE_PREVIEW_BYTES
                 || chunk.data.len() > WORKSPACE_FILE_CHUNK_BYTES.div_ceil(3) * 4
                 || request
                     .expected_content_hash
@@ -408,6 +523,24 @@ impl WorkspaceFilesClient {
         serde_json::from_value(response)
             .map_err(|error| FilesClientError::Decode(error.to_string()))
     }
+}
+
+fn preview_gate(device: Option<&str>) -> Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex, Weak},
+    };
+    type Gates = HashMap<Option<String>, Weak<tokio::sync::Mutex<()>>>;
+    static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Mutex::default);
+    let mut gates = GATES.lock().unwrap();
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let slot = gates.entry(device.map(str::to_owned)).or_default();
+    if let Some(gate) = slot.upgrade() {
+        return gate;
+    }
+    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    *slot = Arc::downgrade(&gate);
+    gate
 }
 
 pub fn request_params<Request: Serialize>(
@@ -557,6 +690,42 @@ mod tests {
         assert_eq!(calls[0].1["lineEnding"], "lf");
         assert!(calls[0].1.get("targetDeviceId").is_none());
     }
+    #[tokio::test]
+    async fn remote_preview_image_pins_the_owners_checkout_without_a_text_probe() {
+        let mut first = image_chunk(b"ab", 2, false);
+        first["name"] = "a.png".into();
+        let mut last = image_chunk(b"cd", 4, true);
+        last["name"] = "a.png".into();
+        let transport = Arc::new(DeterministicTransport {
+            scripted_responses: Mutex::new([Ok(first), Ok(last)].into()),
+            ..Default::default()
+        });
+        let client = WorkspaceFilesClient::with_transport(
+            transport.clone(),
+            FilesRequestContext {
+                profile_id: None,
+                target: target(),
+                target_device_id: Some("host".into()),
+                cwd: "/remote".into(),
+                checkout_id: None,
+            },
+        );
+        let (_, bytes) = client
+            .read_preview_image("/remote/a.png".into())
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"abcd");
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for (method, params) in calls.iter() {
+            assert_eq!(method, methods::READ_WORKSPACE_FILE_CHUNK);
+            assert_eq!(params["targetDeviceId"], "host");
+        }
+        assert!(calls[0].1["expectedCheckoutId"].is_null());
+        assert_eq!(calls[1].1["expectedCheckoutId"], "checkout");
+        assert_eq!(calls[1].1["expectedContentHash"], "hash");
+    }
+
     struct ImageTransport {
         responses: Mutex<std::collections::VecDeque<Result<Value, RpcError>>>,
         calls: Mutex<Vec<Value>>,
@@ -592,6 +761,7 @@ mod tests {
                 cwd: "/remote/checkout".into(),
                 checkout_id: Some("checkout".into()),
             },
+            turn: None,
         };
         (client, transport)
     }

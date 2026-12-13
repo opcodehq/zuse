@@ -931,6 +931,11 @@ impl HoverFades {
         }
     }
 
+    /// Whether `key` is hovered, or on its way there.
+    pub fn target(&self, key: &str) -> bool {
+        self.entries.get(key).is_some_and(|e| e.target > 0.0)
+    }
+
     /// Once-per-frame bookkeeping: advance the frame counter, prune entries
     /// that settled back to rest or went a full frame unread (unmounted), and
     /// report whether any fade is still mid-flight (→ keep frames coming).
@@ -963,6 +968,11 @@ thread_local! {
 /// Hover progress (0..1) for `key` this frame.
 pub fn hover_t(key: &str) -> f32 {
     HOVER_FADES.with(|fades| fades.borrow_mut().value_at(key, Instant::now()))
+}
+
+/// The last hover state recorded for `key`.
+pub fn hover_target(key: &str) -> bool {
+    HOVER_FADES.with(|fades| fades.borrow().target(key))
 }
 
 /// Record a hover flip for `key` (reduced motion snaps).

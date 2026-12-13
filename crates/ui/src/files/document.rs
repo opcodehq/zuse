@@ -46,6 +46,9 @@ pub(super) struct FileDocument {
     pub show_diff: bool,
     pub web: Option<super::web_preview::WebPreview>,
     pub show_web: bool,
+    pub archive: Option<Entity<super::archive_preview::ArchivePreview>>,
+    /// A remote archive, media file or HTML page beyond the editor limit.
+    pub web_bytes: Option<Arc<Vec<u8>>>,
     pub download: Option<Entity<super::download::FileDownload>>,
     pub image: Option<Entity<super::image_preview::ImagePreview>>,
     pub markdown: Option<Entity<super::markdown_preview::MarkdownPreview>>,
@@ -70,7 +73,8 @@ pub(super) struct FileDocument {
     pub save_task: Option<Task<()>>,
     pub reconcile_task: Option<Task<()>>,
     pub pending_save: Option<PendingSave>,
-    pub pending_external_reload: Option<WorkspaceFileText>,
+    /// The file now on disk, with its bytes when `web_bytes` needs them.
+    pub pending_external_reload: Option<(WorkspaceFileText, Option<Arc<Vec<u8>>>)>,
     pub reconcile_after_save: bool,
     pub review_comment_flush_pending: bool,
 }
@@ -83,6 +87,8 @@ impl FileDocument {
             inline_diff: None,
             show_diff: false,
             web: None,
+            archive: None,
+            web_bytes: None,
             show_web: super::web_preview::supported(&key.path),
             image: None,
             markdown: None,
@@ -116,6 +122,9 @@ impl FileDocument {
     pub fn begin_load(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.phase = DocumentPhase::Loading;
+        self.web_bytes = None;
+        self.web = None;
+        self.archive = None;
         self.read_task = None;
         self.highlight_task = None;
         self.autosave_task = None;
@@ -280,12 +289,56 @@ impl FileDocument {
         self.file = Some(file);
     }
 
-    pub fn queue_external_reload(&mut self, file: WorkspaceFileText) {
-        self.pending_external_reload = Some(file);
+    /// Whether `file`, just read from disk, is the revision shown here.
+    pub fn matches_disk(&self, file: &WorkspaceFileText) -> bool {
+        let Some(shown) = &self.file else {
+            // Only bytes were read, so there is nothing but them to compare.
+            return match &self.web_bytes {
+                Some(bytes) => {
+                    bytes.len() as u64 == file.size
+                        && file
+                            .content_hash
+                            .as_ref()
+                            .is_some_and(|hash| *hash == hash_bytes(bytes))
+                }
+                None => file.content_hash == self.saved_hash,
+            };
+        };
+        file.content_hash == self.saved_hash
+            // Files too large to hash are told apart by their metadata.
+            && (file.content_hash.is_some()
+                || (shown.size == file.size && shown.modified_at == file.modified_at))
+    }
+
+    /// Identifies the revision on disk, for views that read it themselves.
+    pub fn disk_version(&self) -> Option<String> {
+        let file = self.file.as_ref()?;
+        Some(match &file.content_hash {
+            Some(hash) => hash.clone(),
+            None => format!("{}:{:?}", file.size, file.modified_at),
+        })
+    }
+
+    pub fn queue_external_reload(
+        &mut self,
+        file: WorkspaceFileText,
+        web_bytes: Option<Arc<Vec<u8>>>,
+    ) {
+        self.pending_external_reload = Some((file, web_bytes));
         self.reconcile_task = None;
     }
 
-    pub fn apply_external_reload(&mut self, file: WorkspaceFileText) {
+    pub fn apply_external_reload(
+        &mut self,
+        file: WorkspaceFileText,
+        web_bytes: Option<Arc<Vec<u8>>>,
+    ) {
+        // The page was built from the old bytes. A text-backed page is
+        // replaced by its content hash instead.
+        if self.web_bytes != web_bytes {
+            self.web_bytes = web_bytes;
+            self.web = None;
+        }
         let hash = file.content_hash.clone();
         self.encoding = writable_encoding(file.encoding);
         self.line_ending = writable_line_ending(file.line_ending);
@@ -326,11 +379,13 @@ impl FileDocument {
             .as_ref()
             .and_then(|file| file.text.as_ref())
             .map_or(0, String::capacity);
-        let pending_reload_bytes = self
-            .pending_external_reload
-            .as_ref()
-            .and_then(|file| file.text.as_ref())
-            .map_or(0, String::capacity);
+        let pending_reload_bytes =
+            self.pending_external_reload
+                .as_ref()
+                .map_or(0, |(file, bytes)| {
+                    file.text.as_ref().map_or(0, String::capacity)
+                        + bytes.as_ref().map_or(0, |bytes| bytes.capacity())
+                });
         let line_bytes = self
             .lines
             .capacity()
@@ -351,12 +406,18 @@ impl FileDocument {
             .unwrap_or(0);
 
         std::mem::size_of::<Self>()
+            .saturating_add(self.web_bytes.as_ref().map_or(0, |bytes| bytes.capacity()))
             .saturating_add(file_text_bytes)
             .saturating_add(pending_reload_bytes)
             .saturating_add(line_bytes)
             .saturating_add(pending_save_bytes)
             .saturating_add(editor_text_bytes)
     }
+}
+
+fn hash_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn read_only_reason(file: &WorkspaceFileText) -> Option<WorkspaceReadOnlyReason> {
@@ -519,7 +580,7 @@ mod tests {
         let mut reloaded = text_file();
         reloaded.text = Some("fn external() {}".into());
         reloaded.content_hash = Some("hash-2".into());
-        document.apply_external_reload(reloaded);
+        document.apply_external_reload(reloaded, None);
         assert_eq!(document.saved_hash.as_deref(), Some("hash-2"));
         assert!(!document.is_dirty());
 
@@ -534,6 +595,48 @@ mod tests {
                 disk_hash: Some(ref hash)
             } if hash == "hash-3"
         ));
+    }
+
+    #[test]
+    fn external_reload_replaces_the_bytes_behind_a_preview() {
+        let mut document = FileDocument::loading(key("site/index.html"));
+        let old = Arc::new(b"old page".to_vec());
+        document.web_bytes = Some(old.clone());
+        // Known only by its bytes until the first reconciliation.
+        let mut disk = text_file();
+        disk.text = None;
+        disk.size = old.len() as u64;
+        disk.content_hash = Some(hash_bytes(&old));
+        assert!(document.matches_disk(&disk));
+        disk.content_hash = Some(hash_bytes(b"new page"));
+        assert!(!document.matches_disk(&disk));
+
+        let new = Arc::new(b"new page".to_vec());
+        document.queue_external_reload(disk, Some(new.clone()));
+        let (file, bytes) = document.pending_external_reload.take().unwrap();
+        document.apply_external_reload(file, bytes);
+        assert_eq!(document.web_bytes, Some(new));
+
+        // Complete text needs no bytes, and must not leave the old ones behind.
+        document.apply_external_reload(text_file(), None);
+        assert_eq!(document.web_bytes, None);
+        assert!(document.matches_disk(&text_file()));
+    }
+
+    #[test]
+    fn files_too_large_to_hash_are_compared_by_metadata() {
+        let mut document = FileDocument::loading(key("large.zip"));
+        let mut file = text_file();
+        file.text = None;
+        file.content_hash = None;
+        file.truncated = true;
+        document.set_loaded(file.clone());
+        let version = document.disk_version();
+        assert!(document.matches_disk(&file));
+        file.size += 1;
+        assert!(!document.matches_disk(&file));
+        document.apply_external_reload(file, None);
+        assert_ne!(document.disk_version(), version);
     }
 
     #[test]

@@ -20,6 +20,8 @@ use crate::{
     state::AppState,
 };
 
+mod archive_preview;
+mod chrome;
 pub mod client;
 pub(crate) mod computer_wake;
 mod context_menu;
@@ -61,7 +63,7 @@ pub(crate) enum FileColumn {
 
 static NEXT_REVIEW_COMMENT_FLUSH_SOURCE: AtomicU64 = AtomicU64::new(1);
 use crate::surface_chrome::{
-    CONTROL_RADIUS as TOOLBAR_BUTTON_RADIUS, CONTROL_SIZE as TOOLBAR_BUTTON_SIZE, toolbar,
+    CONTROL_RADIUS as TOOLBAR_BUTTON_RADIUS, CONTROL_SIZE as TOOLBAR_BUTTON_SIZE,
 };
 
 /// A file document opened by absolute path beyond the workspace root — a
@@ -370,15 +372,22 @@ impl Render for FilesSurface {
         }
         let theme = crate::theme::Theme::of(cx).clone();
         let is_editor = self.presentation.is_editor();
-        // Both presentations carry a secondary header of the same height
-        // directly under the titlebar: the editor's breadcrumb toolbar, or the
-        // explorer's search + visibility toolbar.
-        let header = if is_editor {
-            self.render_editor_header(&theme, cx)
+        // Under the titlebar: the explorer's toolbar, or the open file's name
+        // and actions, which float over previews instead of taking a row.
+        let waking = self.wake_view(cx);
+        let (placement, header) = if is_editor {
+            self.render_editor_header(&theme, cx).unzip()
         } else {
-            Some(self.render_explorer_header(&theme, cx))
+            (None, Some(self.render_explorer_header(&theme, cx)))
         };
-        let body = if let Some(view) = self.wake_view(cx) {
+        let floating = waking.is_none() && placement.is_some_and(|placement| placement.floats());
+        let (header, capsules) = if floating {
+            (None, header)
+        } else {
+            (header, None)
+        };
+        let hover = floating.then(|| chrome::hover_area(self.chrome_hover_key()));
+        let body = if let Some(view) = waking {
             self.render_wake_view(view, &theme, cx)
         } else if is_editor {
             self.render_preview(window, cx)
@@ -399,7 +408,16 @@ impl Render for FilesSurface {
             .bg(crate::theme::ink(0.0))
             .flex_col()
             .children(header)
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .children(hover)
+                    .children(capsules),
+            )
             .children(
                 self.mutation_error
                     .as_ref()
