@@ -1,6 +1,6 @@
 // The virtualized session list: Pinned, custom sections, then project, device or flat rows.
 // Every item has an exact height from the model, so nothing is measured.
-import { anchorShift, isChatItem } from "./anchor";
+import { anchorShift, isChatItem, offsetOf } from "./anchor";
 import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
 import { sidebarVisible, view } from "@/core/view";
@@ -10,7 +10,7 @@ import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
-import { dropHandlers, type DropTarget } from "./drag";
+import { dropHandlers, takeDropPoint, type DropTarget } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
 import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
@@ -230,7 +230,7 @@ function rowTarget(item: Item): DropTarget | null {
 
 function ItemView(props: { item: Item; search: boolean }) {
   return (
-    <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }} {...dropHandlers(() => rowTarget(props.item), "sb-item")}>
+    <div data-item-key={props.item.key} style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }} {...dropHandlers(() => rowTarget(props.item), "sb-item")}>
       <Switch>
         <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
         <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>
@@ -265,7 +265,7 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
   });
   const byKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
   // Drop zones appear and leave with the drag. Scroll by the height they add above the dragged row,
-  // so the row stays under the pointer.
+  // so the row stays under the pointer. A drop scrolls so the chat lands where the pointer let go.
   let shown = untrack(items);
   let anchor: string | null = null;
   createEffect(() => ({ list: items(), id: dragging() }), ({ list, id }) => {
@@ -273,8 +273,16 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
     shown = list;
     const target = id ?? anchor;
     anchor = id;
+    const point = id ? null : takeDropPoint();
     const slab = props.scroller();
     if (!target || !slab || before === list) return;
+    if (point) {
+      // A drop leaves the chat where the line showed, whatever moved above it. Without a line, the item under the pointer stays.
+      const landed = point.lineY === null ? null : offsetOf(list, isChatItem(point.chatId));
+      if (landed !== null) slab.scrollTop = props.margin + PADDING_START + landed - (point.lineY! - slab.getBoundingClientRect().top);
+      else if (point.key) slab.scrollTop += anchorShift(before, list, (item) => item.key === point.key);
+      return;
+    }
     slab.scrollTop += anchorShift(before, list, isChatItem(target));
   });
   const virtualizer = createVirtualizer({

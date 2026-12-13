@@ -48,6 +48,28 @@ export function startDrag(event: DragEvent, chatId: string) {
 
 let pending = 0;
 
+/**
+ * Where the last drop landed, for the list to keep that spot still. `lineY` is the screen position of the
+ * edge the indicator showed, or null when the drop has no place in an order. `key` is the list item under the pointer.
+ */
+export type DropPoint = { chatId: string; lineY: number | null; key: string | null };
+let dropPoint: DropPoint | null = null;
+export function takeDropPoint() {
+  const point = dropPoint;
+  dropPoint = null;
+  return point;
+}
+
+function pointOf(chatId: string, event: DragEvent, where: Position): DropPoint {
+  const element = event.currentTarget as HTMLElement;
+  const item = element.closest<HTMLElement>(".sb-item");
+  const rect = item?.getBoundingClientRect();
+  // A row drop sits on the edge the line showed. A header takes the chat just below it, and a note is replaced by it.
+  const lineY = !rect ? null : where === "before" ? rect.top : where === "after" ? rect.bottom
+    : where === "into" && !element.matches(".sb-item") ? (element.classList.contains("sb-note") ? rect.top : rect.bottom) : null;
+  return { chatId, lineY, key: item?.dataset.itemKey ?? null };
+}
+
 export function endDrag() {
   owner = null;
   if (pending) cancelAnimationFrame(pending);
@@ -118,6 +140,7 @@ export function dropHandlers(target: () => DropTarget | null, base = "") {
       if (!id || !t || !accepts(t)) return;
       event.preventDefault();
       const where = position(event, t);
+      dropPoint = pointOf(id, event, where);
       endDrag();
       drop(id, t, where);
     },

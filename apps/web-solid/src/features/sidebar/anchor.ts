@@ -7,7 +7,7 @@ import type { Item } from "./model";
 type Sized = Pick<Item, "size">;
 
 /** The height of all items before the one that `match` finds, or null when there is none. */
-function offsetOf<T extends Sized>(items: readonly T[], match: (item: T) => boolean): number | null {
+export function offsetOf<T extends Sized>(items: readonly T[], match: (item: T) => boolean): number | null {
   let offset = 0;
   for (const item of items) {
     if (match(item)) return offset;
