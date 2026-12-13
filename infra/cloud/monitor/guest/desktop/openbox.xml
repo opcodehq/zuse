@@ -3,14 +3,14 @@
   <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
   <placement><policy>Smart</policy><center>yes</center></placement>
   <theme>
-    <name>Poof</name><titleLayout>NLIMC</titleLayout><keepBorder>yes</keepBorder>
+    <name>Poof</name><titleLayout>CIML</titleLayout><keepBorder>yes</keepBorder>
     <font place="ActiveWindow"><name>Inter</name><size>10</size><weight>Bold</weight></font>
     <font place="InactiveWindow"><name>Inter</name><size>10</size></font>
     <font place="MenuItem"><name>Inter</name><size>10</size></font>
     <font place="OnScreenDisplay"><name>Inter</name><size>11</size></font>
   </theme>
   <desktops><number>1</number><firstdesk>1</firstdesk><names><name>Workspace</name></names></desktops>
-  <resize><drawContents>yes</drawContents><popupShow>Nonpixel</popupShow></resize>
+  <resize><drawContents>yes</drawContents><popupShow>Never</popupShow></resize>
   <keyboard>
     <keybind key="A-Tab"><action name="NextWindow"/></keybind>
     <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>

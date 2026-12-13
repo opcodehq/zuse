@@ -1,10 +1,30 @@
 # poof
 
-The agent controls one X11 desktop. Its default size is 1920×1080. Set `-e POOF_DISPLAY_SIZE=2560x1600` on the container for a larger monitor. A workspace bar and application dock launch the browser, Files, Editor and Terminal. Viewers can disconnect and return to the same running applications. The Rust streamer sends changed regions as lossless patches and uses indexed images or H.264 when a viewer needs a full frame. The guest user owns the applications and their files. The guest CLI works from the existing agent shell.
+The agent controls one X11 desktop. Its default size is 1920×1080. Set `-e POOF_DISPLAY_SIZE=2560x1600` on the container for a larger monitor. The Poof menu and dock launch Browser, Files and Terminal. Viewers can disconnect and return to the same running applications. The Rust streamer sends changed regions as lossless patches and uses indexed images or H.264 when a viewer needs a full frame. The guest user owns the applications and their files. The guest CLI works from the existing agent shell.
 
 On a two-vCPU Boxd guest at 1080p, Chromium presented 60.1 distinct FPS over a 5 Mbps link with 60 ms RTT. Patched voxl presented 47.5 on the same test. During a two-job build the readings were 58.7 and 46.1 FPS. These are ten-second browser samples. [Full comparison and raw results](bench/native/RESULTS.md)
 
-## Click around from a Mac
+## Try Poof from a Mac over SSH
+
+On the Linux host, run these commands from this directory. The container has its own desktop and no host directories mounted. Docker publishes the interactive controller on Linux loopback only. This demo uses Firefox ESR inside the guest because Docker can block Chromium’s sandbox startup. Use Chrome on the Mac for the Poof viewer.
+
+```sh
+docker compose -f compose.interactive.yaml up -d --build --wait
+```
+
+In Mac Terminal, replace `user@linux-host` with your SSH destination. The remote account needs Docker access. Keep the command running while using Chrome. It forwards the controller, reads a temporary credential over SSH and opens the viewer. Press Control-C to disconnect. Keep the viewer URL private.
+
+```sh
+ssh -T -o ExitOnForwardFailure=yes -L 127.0.0.1:16912:127.0.0.1:16912 user@linux-host \
+  'docker exec -i poof-interactive-desktop-1 zuse-monitor attach-control' |
+  (IFS= read -r key && open -a "Google Chrome" "http://127.0.0.1:16912/#$key" && cat >/dev/null)
+```
+
+Click inside the desktop to focus it. Type in Terminal, scroll a long page in Browser, drag windows and reload the tab to check reconnect. Only one tab can control the desktop at a time. To discard the desktop and its files, run `docker compose -f compose.interactive.yaml down` on Linux.
+
+To check reconnects locally, run `node checks/drag.mjs poof-mac-test` on Linux with Playwright and Chromium configured as below. This starts a disposable container, checks for cursor trails, then measures cursor movement, terminal dragging and dragging with a 130 ms read delay once per second. Each sample runs for eight seconds. The test also checks window clipping after resize, maximize and restore. The Linux cgroup v2 counters measure guest CPU as a percentage of one core. Network throughput includes all traffic sent over the container’s eth0. Draw counts and gaps measure canvas callbacks in Chromium. The host browser and SSH are outside the guest measurements.
+
+## Click around from a Mac with VNC
 
 With Docker Desktop running, execute these commands from the checkout.
 
@@ -48,7 +68,9 @@ Zuse prepares SSH with the computer’s pinned host key and runs `zuse-monitor a
 
 ## Desktop appearance
 
-The desktop uses a coordinated slate theme, Inter UI text, folder and file icons, and a monospace editor with syntax colors, line numbers and current-line highlighting. The dock marks running applications: click to focus an existing window, or Shift-click to open another. Files opens the workspace directory when it exists, with Documents as the fallback. Maximized windows leave room for both bars.
+The desktop uses a sunset mountain wallpaper, a compact top bar and a three-icon dock. Click Poof for application shortcuts or the button next to the clock to show and restore the desktop. The left-side window controls close, minimize and maximize windows. The dock marks running applications: click to focus an existing window, or Shift-click to open another. Files opens the workspace directory when it exists, with Documents as the fallback. Maximized windows leave room for both bars.
+
+The desktop clips rounded corners with X Shape when windows open or resize. Picom uses XRender for translucent title bars and shadows. Blur is limited to the dock and top bar. Set `POOF_COMPOSITOR=0` to run without it. Files opens in icon view with a location field and sidebar shortcuts. Ctrl+M toggles the Files menu bar. Mousepad uses the same graphite theme and opens from Files.
 
 GTK, editor, file-manager and window-manager defaults are installed when the desktop starts. Existing explicit settings and window-manager configuration are preserved. The terminal uses the shared palette through X resources. The dock uses X11 shape clipping and event driven running indicators; the clock updates once a minute.
 
@@ -64,7 +86,15 @@ The poof image builds from this directory. The only use of voxl in this experime
 
 ## Reproduce the checks
 
-Run these in an isolated 1080p guest with the monitor running. Use Node 22+, Playwright, Chromium, a C compiler and X11/Xext headers. The benchmark needs a spare loopback port 7902. Input automation operates the guest desktop.
+From this directory, run the capture tests locally without a display. The second command times the Rust patch encoder alone for narrow and full-width scrolls. Compare medians on the same machine with the same compiler and load.
+
+```sh
+cargo test --locked --manifest-path stream/Cargo.toml --test capture
+rustc --edition=2021 -O --test stream/scroll_delta.rs -o /tmp/poof-tests
+/tmp/poof-tests --ignored --nocapture time_regional_patches
+```
+
+Run the browser checks in an isolated 1080p guest with the monitor running. Use Node 22+, Playwright, Chromium, a C compiler and X11/Xext headers. The benchmark needs a spare loopback port 7902. Input automation operates the guest desktop.
 
 ```sh
 npm install --prefix /tmp/monitor-tools playwright@1.65.1

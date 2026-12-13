@@ -1,0 +1,20 @@
+name: poof-interactive
+services:
+  desktop:
+    image: poof-mac-test
+    build:
+      context: .
+      target: guest
+      args:
+        BROWSER_PACKAGES: firefox-esr
+    init: true
+    shm_size: 256m
+    environment:
+      POOF_DOCKER_DEMO: "1"
+    ports:
+      - "127.0.0.1:16912:6912"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s ~/.local/state/zuse-monitor/control-password && zuse-monitor attach-control </dev/null >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 3

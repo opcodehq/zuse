@@ -89,6 +89,23 @@
       return stream.getReader();
     }
 
+    // A burst after a slow read can fill WebCodecs before its next task runs.
+    // Keep reference frames in order without tearing down the entire stream.
+    function waitForDecoder(decoder, signal) {
+      return new Promise((resolve, reject) => {
+        function check() {
+          if (!signal.aborted && decoder.decodeQueueSize >= 4) return;
+          decoder.removeEventListener("dequeue", check);
+          signal.removeEventListener("abort", check);
+          if (signal.aborted) reject(signal.reason);
+          else resolve();
+        }
+        decoder.addEventListener("dequeue", check);
+        signal.addEventListener("abort", check);
+        check();
+      });
+    }
+
     async function connect() {
       if (!token) {
         statusText.textContent = "Sign in to view";
@@ -153,7 +170,7 @@
               frame.close();
             }
           },
-          error: () => controller.abort(),
+          error: error => controller.abort(error),
         });
         decoder.configure({ codec: "avc1.42c02a", optimizeForLatency: true });
         // Anchor a burst to its first arriving frames. A small playout window
@@ -192,7 +209,6 @@
             const frame = data.subarray(i + 12, i + 12 + n);
             const key = (flags & 0x80000000) !== 0;
             await pace(Number(h.getBigUint64(4, true)) / 1000);
-            if (decoder.decodeQueueSize > 3) throw Error("Decoder fell behind");
             if (flags & 0x40000000) {
               if (pendingVideo) {
                 await decoder.flush();
@@ -206,6 +222,8 @@
                 presented("lz4");
               }
             } else if (key || !needKey) {
+              if (decoder.decodeQueueSize >= 4)
+                await waitForDecoder(decoder, controller.signal);
               pendingVideo = true;
               decoder.decode(
                 new EncodedVideoChunk({
@@ -221,6 +239,7 @@
           buffer = data.slice(i);
         }
       } catch (e) {
+        console.warn("Poof stream interrupted", controller.signal.reason ?? e);
         statusText.textContent = window.VideoDecoder
           ? "Reconnecting…"
           : e.message;
