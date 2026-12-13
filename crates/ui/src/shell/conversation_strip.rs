@@ -251,11 +251,7 @@ fn tab_mark(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(8.))
-                            .text_color(theme.text_muted),
-                    ),
+                    .child(icon(icons::CLOUD).size(px(8.)).text_color(theme.text_muted)),
             )
         })
         .into_any_element()

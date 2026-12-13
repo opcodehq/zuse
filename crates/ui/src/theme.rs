@@ -91,14 +91,13 @@ impl AccentColor {
         // used to gamut-clip OKLCH into sRGB and then mutate HSL lightness,
         // producing different chroma and apparent hues across light/dark.
         let (primary, strong) = match (self, appearance) {
-            (Self::Zuse, Appearance::Dark) => (
-                hsla(83. / 360., 0.72, 0.46, 1.),
-                hsla(83. / 360., 0.72, 0.46, 1.),
-            ),
-            (Self::Zuse, Appearance::Light) => (
-                hsla(83. / 360., 0.74, 0.43, 1.),
-                hsla(83. / 360., 0.74, 0.43, 1.),
-            ),
+            (Self::Zuse, mode) => {
+                let color = model_color(AccentPreset::Zuse.color(match mode {
+                    Appearance::Dark => zuse_theme::Appearance::Dark,
+                    Appearance::Light => zuse_theme::Appearance::Light,
+                }));
+                (color, color)
+            }
             (Self::Orange, Appearance::Dark) => (oklch(0.75, 0.18, 55.0), oklch(0.54, 0.19, 55.0)),
             (Self::Orange, Appearance::Light) => (oklch(0.50, 0.19, 55.0), oklch(0.50, 0.19, 55.0)),
             (Self::Amber, Appearance::Dark) => (oklch(0.80, 0.17, 84.0), oklch(0.52, 0.14, 84.0)),
@@ -1486,11 +1485,7 @@ impl Theme {
             accent: accent.primary,
             accent_strong: accent.strong,
             accent_wash: accent.wash,
-            on_accent: if accent_color == AccentColor::Zuse {
-                hsla(132. / 360., 0.30, 0.07, 1.)
-            } else {
-                neutral(0.985)
-            },
+            on_accent: neutral(0.985),
             danger: oklch(0.577, 0.245, 27.325),        // red-600
             danger_muted: oklch(0.505, 0.213, 27.518),  // red-700
             warning: oklch(0.555, 0.163, 48.998),       // amber-700 — carries 12px text

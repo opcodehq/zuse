@@ -1,7 +1,10 @@
 //! Approval and question controls use the engine's durable respond-input command.
 use super::*;
+use crate::assets::icon;
+use crate::composer_style as composer;
 use crate::localization::message as tr;
-use crate::shell::{column, control, label};
+use crate::palette;
+use crate::shell::{column, label};
 use zuse_i18n::messages as msg;
 use zuse_protocol::UserInputQuestion;
 
@@ -179,85 +182,185 @@ impl WorkspaceView {
         let q = &questions[index];
         let secret = q.id.starts_with("private-secret:");
         let busy = self.input_submitted.contains(request);
-        let mut tray = column()
-            .gap_1()
-            .px_3()
-            .pt_3()
-            .pb_2()
-            .w(gpui::relative(14. / 15.))
-            .self_center()
-            .rounded_t(px(crate::composer_style::RADIUS))
-            .border_1()
-            .border_b_0()
-            .border_color(crate::palette::composer_border())
-            .bg(crate::palette::composer_background())
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("question-composer-prompt")
-                            .flex_1()
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .child(q.question.clone()),
-                    )
-                    .when(questions.len() > 1, |d| {
-                        d.child(label(format!("{}/{}", index + 1, questions.len())))
-                    }),
-            );
-        if q.multi_select {
-            tray = tray.child(label(tr(cx, msg::chat::question_card_multiple_choice_hint)));
-        }
-        for (i, option) in q.options.iter().enumerate() {
-            let request = request.to_owned();
-            let question = q.clone();
-            let option = option.clone();
-            let picked = self
-                .input_answers
-                .get(&request)
-                .is_some_and(|a| a.selected(&q.id).contains(&option));
-            tray = tray.child(
-                control(
-                    SharedString::from(format!("question-pick-{i}")),
-                    SharedString::from(format!(
-                        "{}  {}",
-                        if picked {
-                            "✓".into()
-                        } else {
-                            (i + 1).to_string()
-                        },
-                        option
-                    )),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !busy {
-                        this.input_answers
-                            .entry(request.clone())
-                            .or_default()
-                            .choose(&question, &option);
-                        cx.notify();
-                    }
-                })),
-            );
-        }
-        let mut footer = row().gap_2().child(
-            label(if secret {
-                "Private · used once · kept out of chat"
+        let accent: Hsla = palette::rgb(0x89ca21).into();
+        let text: Hsla = palette::rgb(crate::shell::TEXT).into();
+        let muted: Hsla = palette::rgb(crate::shell::MUTED).into();
+        let wash = |alpha: f32| -> Hsla {
+            if palette::is_light() {
+                gpui::hsla(0., 0., 0., alpha * 0.8)
             } else {
-                "Type an answer or choose an option above"
-            })
-            .flex_1(),
+                gpui::hsla(0., 0., 1., alpha)
+            }
+        };
+        let eyebrow = if secret {
+            "Private value requested".to_string()
+        } else if q.multi_select {
+            tr(cx, msg::chat::question_card_multiple_choice_hint).to_string()
+        } else {
+            "Question".to_string()
+        };
+        // Header: a quiet eyebrow with step dots, then the question itself.
+        let mut card = column().gap_3().child(
+            column()
+                .gap_1()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(muted)
+                                .child(eyebrow),
+                        )
+                        .when(questions.len() > 1, |d| {
+                            d.child(row().gap(px(4.)).children((0..questions.len()).map(|i| {
+                                div()
+                                    .h(px(4.))
+                                    .w(px(if i == index { 14. } else { 4. }))
+                                    .rounded_full()
+                                    .bg(if i <= index { accent } else { wash(0.14) })
+                            })))
+                            .child(
+                                div().text_size(px(11.)).text_color(muted).child(format!(
+                                    "{}/{}",
+                                    index + 1,
+                                    questions.len()
+                                )),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("question-composer-prompt")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .text_size(px(14.))
+                        .line_height(px(21.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(text)
+                        .child(q.question.clone()),
+                ),
+        );
+        // Options: plain rows on the tray; the pick gets an accent tint and check.
+        if !q.options.is_empty() {
+            let mut options = column().gap(px(2.));
+            for (i, option) in q.options.iter().enumerate() {
+                let request = request.to_owned();
+                let question = q.clone();
+                let option = option.clone();
+                let picked = self
+                    .input_answers
+                    .get(&request)
+                    .is_some_and(|a| a.selected(&q.id).contains(&option));
+                let hover = if picked {
+                    accent.opacity(0.2)
+                } else {
+                    wash(0.05)
+                };
+                options = options.child(
+                    row()
+                        .id(SharedString::from(format!("question-pick-{i}")))
+                        .role(if q.multi_select {
+                            Role::CheckBox
+                        } else {
+                            Role::RadioButton
+                        })
+                        .aria_label(SharedString::from(option.clone()))
+                        .aria_selected(picked)
+                        .gap(px(10.))
+                        .min_h(px(38.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .when(picked, |d| d.bg(accent.opacity(0.14)))
+                        .when(!busy, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+                        .when(busy && !picked, |d| d.opacity(0.5))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.))
+                                .rounded(px(6.))
+                                .when(picked, |d| d.bg(accent))
+                                .text_size(px(11.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(palette::rgb(crate::shell::FAINT))
+                                .map(|d| {
+                                    if picked {
+                                        d.child(
+                                            icon("check")
+                                                .size(px(13.))
+                                                .text_color(palette::on_solid(accent)),
+                                        )
+                                    } else {
+                                        d.child((i + 1).to_string())
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .line_height(px(19.))
+                                .text_color(if picked { text } else { text.opacity(0.78) })
+                                .when(picked, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                                .child(option.clone()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !busy {
+                                this.input_answers
+                                    .entry(request.clone())
+                                    .or_default()
+                                    .choose(&question, &option);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            card = card.child(options);
+        }
+        let ghost = |id: &'static str, name: SharedString| {
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .cursor_pointer()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .text_size(px(12.))
+                .text_color(muted)
+                .hover(move |s| s.bg(wash(0.07)).text_color(text))
+                .child(name)
+        };
+        let mut footer = row().gap_1().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .pl(px(4.))
+                .text_color(palette::rgb(crate::shell::FAINT))
+                .child(if secret {
+                    "Used once · kept out of chat"
+                } else if q.options.is_empty() {
+                    "Type your answer"
+                } else {
+                    "Pick an option or type your own"
+                }),
         );
         if secret {
             let request = request.to_owned();
             let id = q.id.strip_prefix("private-secret:").unwrap().to_owned();
             footer = footer.child(
-                control(
+                ghost(
                     "decline-composer-secret",
-                    tr(cx, msg::projects::masters_decline),
+                    tr(cx, msg::projects::masters_decline).into(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.submit_secret_composer(&request, &id, true, cx)
@@ -268,9 +371,9 @@ impl WorkspaceView {
             let request = request.to_owned();
             let id = questions[index - 1].id.clone();
             footer = footer.child(
-                control(
+                ghost(
                     "question-composer-back",
-                    tr(cx, msg::chat::checkpoints_back),
+                    tr(cx, msg::chat::checkpoints_back).into(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some((_, qs)) = this.pending_composer_question() {
@@ -307,42 +410,80 @@ impl WorkspaceView {
                 })),
             );
         }
+        let send_label = if busy {
+            "Sending…".to_string()
+        } else if secret {
+            "Approve and use".to_string()
+        } else if index + 1 == questions.len() {
+            crate::localization::text("chat-question_card_submit_answer", cx)
+        } else {
+            crate::localization::text("chat-question_card_continue", cx)
+        };
+        let send_hover = accent.opacity(0.88);
         footer = footer.child(
-            control(
-                "question-composer-send",
-                if busy {
-                    ("Sending…").to_string()
-                } else if secret {
-                    ("Approve and use").to_string()
-                } else if index + 1 == questions.len() {
-                    crate::localization::text("chat-question_card_submit_answer", cx)
-                } else {
-                    crate::localization::text("chat-question_card_continue", cx)
-                },
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.send_question_answer(cx))),
+            row()
+                .id("question-composer-send")
+                .role(Role::Button)
+                .aria_label(SharedString::from(send_label.clone()))
+                .h(px(28.))
+                .px(px(14.))
+                .rounded(px(8.))
+                .bg(accent)
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(palette::on_solid(accent))
+                .when(busy, |d| d.opacity(0.6))
+                .when(!busy, |d| {
+                    d.cursor_pointer().hover(move |s| s.bg(send_hover))
+                })
+                .child(send_label)
+                .on_click(cx.listener(|this, _, _, cx| this.send_question_answer(cx))),
         );
+        // The question and its options ride in a tray docked on the composer,
+        // and the composer itself takes a typed answer.
         column()
             .w_full()
-            .max_w(px(crate::composer_style::CONVERSATION_WIDTH))
+            .max_w(px(composer::CONVERSATION_WIDTH + 24.))
+            .min_w_0()
             .self_center()
-            .mx_3()
-            .mb_3()
-            .child(tray)
+            .flex_shrink_0()
+            .px(px(12.))
+            .pb(px(12.))
+            .pt_2()
+            .child(
+                card.w(gpui::relative(14. / 15.))
+                    .self_center()
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(10.))
+                    .rounded_t(px(composer::RADIUS))
+                    .bg(palette::composer_toolbar()),
+            )
             .child(
                 column()
-                    .rounded(px(crate::composer_style::RADIUS))
+                    .w_full()
+                    .min_w_0()
+                    .rounded(px(composer::RADIUS))
                     .border_1()
-                    .border_color(crate::palette::composer_border())
-                    .bg(crate::palette::composer_background())
-                    .p_3()
-                    .gap_3()
-                    .child(if secret {
-                        self.secret_text.clone()
-                    } else {
-                        self.input_text.clone()
-                    })
-                    .child(footer),
+                    .border_color(palette::composer_border())
+                    .bg(palette::composer_background())
+                    .shadow_sm()
+                    .child(
+                        div()
+                            .w_full()
+                            .px_3()
+                            .pt(px(composer::EDITOR_PAD_TOP))
+                            .pb(px(composer::EDITOR_PAD_BOTTOM))
+                            .min_h(px(composer::EDITOR_MIN
+                                + composer::EDITOR_PAD_TOP
+                                + composer::EDITOR_PAD_BOTTOM))
+                            .child(if secret {
+                                self.secret_text.clone()
+                            } else {
+                                self.input_text.clone()
+                            }),
+                    )
+                    .child(footer.px(px(10.)).pt(px(4.)).pb_2()),
             )
             .into_any_element()
     }

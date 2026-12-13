@@ -219,19 +219,25 @@ impl Onboarding {
     }
 
     pub fn facts(&self, cx: &App) -> Facts {
-        let has_workspace = match &self.team {
+        let (has_workspace, can_invite) = match &self.team {
             Some(team) => {
                 let team = team.read(cx);
                 // Without workspaces on this server nothing can be named, so
                 // the required step never blocks.
-                team.has_workspace() || !team.workspaces_available()
+                (
+                    team.has_workspace() || !team.workspaces_available(),
+                    team.can_invite(),
+                )
             }
-            None => true,
+            // Without the workspace card yet, nothing is known about the
+            // role: the invite step waits rather than walking past.
+            None => (true, None),
         };
         Facts {
             desktop: self.desktop,
             signed_in: self.account.signed_in,
             has_workspace,
+            can_invite,
         }
     }
     pub fn step(&self) -> Step {
@@ -385,6 +391,11 @@ impl Onboarding {
         team.update(cx, |team, cx| team.create_workspace(&name, cx));
         cx.notify();
     }
+    /// Joins `invitation` as the Join button does. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_join(&mut self, invitation: &str, cx: &mut Context<Self>) {
+        self.join(invitation, cx);
+    }
     fn join(&mut self, invitation: &str, cx: &mut Context<Self>) {
         let Some(team) = self.team.clone() else {
             return;
@@ -453,6 +464,29 @@ impl Onboarding {
                         !busy && !self.name.read(cx).value(cx).trim().is_empty(),
                         None,
                     ),
+                }
+            }
+            Step::Invite => {
+                let Some(team) = self.team.as_ref().map(|t| t.read(cx)) else {
+                    return ("Continue".into(), true, None);
+                };
+                let status = team.invite_status(cx);
+                if team.can_invite().is_none() {
+                    ("Setting up your workspace…".into(), false, None)
+                } else if status.sending {
+                    ("Sending…".into(), false, None)
+                } else if status.finished && status.ready == 0 {
+                    ("Continue".into(), true, None)
+                } else if status.ready > 1 {
+                    (
+                        format!("Send {} invitations", status.ready),
+                        status.can_send(),
+                        None,
+                    )
+                } else if status.ready == 1 {
+                    ("Send invitation".into(), status.can_send(), None)
+                } else {
+                    ("Add an email to invite".into(), false, None)
                 }
             }
             Step::Repositories if self.flow.path() == Path::Local => {
@@ -540,6 +574,17 @@ impl Onboarding {
                     _ => self.advance(cx),
                 }
             }
+            Step::Invite => {
+                let Some(team) = self.team.clone() else {
+                    return self.advance(cx);
+                };
+                let status = team.read(cx).invite_status(cx);
+                if status.finished && status.ready == 0 {
+                    self.advance(cx)
+                } else {
+                    team.update(cx, |team, cx| team.send_invitations(cx));
+                }
+            }
             Step::FirstTask => self.start_first_task(cx),
             _ => self.advance(cx),
         }
@@ -594,6 +639,10 @@ impl Onboarding {
             )
         };
         let invitations = self.invitations(cx);
+        let joining = self
+            .team
+            .as_ref()
+            .and_then(|t| t.read(cx).joining().map(str::to_owned));
         let mut body = column().w_full().gap(px(12.));
         if !loaded {
             return body.child(
@@ -609,7 +658,11 @@ impl Onboarding {
                 let id = invitation.id.clone();
                 let join = row_button(
                     SharedString::from(format!("onboarding-join-{}", invitation.id)),
-                    "Join",
+                    if joining.as_deref() == Some(invitation.id.as_str()) {
+                        "Joining…"
+                    } else {
+                        "Join"
+                    },
                 )
                 .when(!busy, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.join(&id, cx)))
@@ -626,7 +679,14 @@ impl Onboarding {
                             .into_any_element(),
                         ),
                         invitation.workspace.clone(),
-                        format!("Invited by {}", invitation.inviter),
+                        match &invitation.expires {
+                            // A lone invitation has room to say when it lapses.
+                            Some(expires) if invitations.len() == 1 => format!(
+                                "{} invited you as {} · {expires}",
+                                invitation.inviter, invitation.role
+                            ),
+                            _ => format!("Invited by {}", invitation.inviter),
+                        },
                         (invitations.len() > 1).then(|| join.into_any_element()),
                     )
                     .into_any_element(),
@@ -657,6 +717,49 @@ impl Onboarding {
             }
         }
         body.when_some(failure, |v, e| v.child(look::error(e)))
+    }
+
+    /// "Invite your team": addresses as chips, then who was invited.
+    fn invite_body(&self, cx: &mut Context<Self>) -> Div {
+        let Some(team) = self.team.clone() else {
+            return column();
+        };
+        let (ready, status, error) = {
+            let card = team.read(cx);
+            (
+                card.can_invite().is_some(),
+                card.invite_status(cx),
+                card.error().map(str::to_owned),
+            )
+        };
+        let mut body = column().w_full().gap(px(12.));
+        if !ready {
+            return body.child(
+                row()
+                    .gap(px(8.))
+                    .child(look::spinner("onboarding-invite-wait", 14.))
+                    .child(look::note("Setting up your workspace…")),
+            );
+        }
+        if status.finished || status.sending {
+            body = body.children(TeamCard::invite_results(&team, cx));
+            if status.finished {
+                body = body.child(
+                    look::link("onboarding-invite-more", "Invite more people").on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            team.update(cx, |team, cx| team.invite_more(cx))
+                        }),
+                    ),
+                );
+            }
+        } else {
+            let hint = team.read(cx).invite_hint(cx);
+            body = body
+                .children(TeamCard::invite_results(&team, cx))
+                .child(TeamCard::invite_composer(&team, cx))
+                .child(hint);
+        }
+        body.when_some(error, |v, e| v.child(look::error(e)))
     }
 
     fn local_agents_body(&self, cx: &mut Context<Self>) -> Div {
@@ -900,6 +1003,28 @@ impl Onboarding {
                     "Your team, repositories and agents live here. You can rename it any time.",
                 ),
             },
+            Step::Invite => {
+                let status = self
+                    .team
+                    .as_ref()
+                    .map(|t| t.read(cx).invite_status(cx))
+                    .filter(|status| status.finished);
+                if let Some(status) = status {
+                    (
+                        status.outcome_heading().into(),
+                        if status.sent > 0 {
+                            "They'll get an email with a link to join. You can invite more any time from Settings → Workspace."
+                        } else {
+                            "Nobody new was invited. Each address below says why."
+                        },
+                    )
+                } else {
+                    (
+                        "Invite your team".into(),
+                        "Teammates share this workspace's repositories, agents and billing. Their chats stay private until they share them.",
+                    )
+                }
+            }
             Step::LocalAgents => (
                 "Agents on this computer".into(),
                 "Turn on the agents you want to use. Their logins stay on this computer.",
@@ -1007,15 +1132,36 @@ impl Onboarding {
         let body = match step {
             Step::SignIn => self.sign_in_body(cx),
             Step::Workspace => self.workspace_body(cx),
+            Step::Invite => self.invite_body(cx),
             Step::LocalAgents => self.local_agents_body(cx),
             Step::Repositories => self.repositories_body(cx),
             Step::CloudAgents => self.cloud_agents_body(),
             Step::Anywhere => self.anywhere_body(cx),
             Step::FirstTask => column(),
         };
+        // Right after joining or creating, the next steps say where you are.
+        let arrived = self
+            .team
+            .as_ref()
+            .and_then(|t| t.read(cx).welcome())
+            .filter(|(_, joined)| match step {
+                Step::Workspace | Step::SignIn => false,
+                Step::Invite => !joined,
+                _ => *joined && self.flow.path() == Path::Joined,
+            })
+            .map(|(name, joined)| {
+                if joined {
+                    format!("You joined {name}")
+                } else {
+                    format!("{name} is ready")
+                }
+            });
         column()
             .w_full()
             .max_w(px(look::FORM_WIDTH))
+            .when_some(arrived, |v, arrived| {
+                v.child(div().pb(px(14.)).child(look::connected(arrived)))
+            })
             .child(look::title(heading))
             .child(div().pt(px(6.)).child(look::subtitle(summary)))
             .child(div().pt(px(24.)).child(body))
@@ -1334,7 +1480,7 @@ impl Render for Onboarding {
                     .min_w_0()
                     .py(px(12.))
                     .pr(px(12.))
-                    .child(art::panel(16., page.into())),
+                    .child(art::panel()),
             )
         })
     }

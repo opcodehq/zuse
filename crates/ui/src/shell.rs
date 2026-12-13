@@ -2929,7 +2929,7 @@ pub(super) struct ConversationViews {
 
 impl ConversationViews {
     pub(super) fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
-        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         let links = ChatSurface::session_links(None, cx);
@@ -9804,28 +9804,28 @@ impl Shell {
         let access = self.state.read(cx).cloud_access();
         let compact = window.viewport_size().width < px(800.);
         let section_icon = |item: SettingsSection| match item {
-            SettingsSection::Cloud => icons::DITHER_CLOUD_FILLED,
-            SettingsSection::Devices => icons::DITHER_MONITOR,
-            SettingsSection::Harnesses => icons::DITHER_TERMINAL,
-            SettingsSection::Defaults => icons::DITHER_SLIDERS,
-            SettingsSection::Plugins => icons::DITHER_PLUG,
-            SettingsSection::Agents => icons::DITHER_KEY,
-            SettingsSection::Appearance => icons::DITHER_PEN,
-            SettingsSection::Files => icons::DITHER_FOLDER,
-            SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::Cloud => icons::CLOUD,
+            SettingsSection::Devices => icons::MONITOR,
+            SettingsSection::Harnesses => icons::TERMINAL,
+            SettingsSection::Defaults => icons::TUNING,
+            SettingsSection::Plugins => icons::SETTINGS_PLUGINS,
+            SettingsSection::Agents => icons::KEY_MINIMALISTIC,
+            SettingsSection::Appearance => icons::PEN,
+            SettingsSection::Files => icons::FOLDER,
+            SettingsSection::Notifications => icons::BELL,
             SettingsSection::Bedtime => icons::MOON,
-            SettingsSection::PullRequests => icons::DITHER_BRANCH,
-            SettingsSection::Voice => icons::DITHER_MIC,
-            SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
-            SettingsSection::General => icons::DITHER_GEAR,
-            SettingsSection::Workspace => icons::DITHER_GEAR,
-            SettingsSection::Appshots => icons::DITHER_DOCUMENT,
-            SettingsSection::Experimental => icons::DITHER_FLAG,
-            SettingsSection::Archived => icons::DITHER_ARCHIVE,
+            SettingsSection::PullRequests => icons::GIT_BRANCH,
+            SettingsSection::Voice => icons::MICROPHONE,
+            SettingsSection::Shortcuts => icons::KEYBOARD,
+            SettingsSection::General => icons::SETTINGS,
+            SettingsSection::Workspace => icons::SETTINGS,
+            SettingsSection::Appshots => icons::DOCUMENT,
+            SettingsSection::Experimental => icons::FLAG,
+            SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
-            SettingsSection::CloudEnvironments => icons::DITHER_TERMINAL,
-            SettingsSection::CloudMachine => icons::DITHER_MONITOR,
-            SettingsSection::CloudAgents => icons::DITHER_KEY,
+            SettingsSection::CloudEnvironments => icons::TERMINAL,
+            SettingsSection::CloudMachine => icons::MONITOR,
+            SettingsSection::CloudAgents => icons::KEY_MINIMALISTIC,
             SettingsSection::CloudComputers => icons::LAPTOP,
             SettingsSection::Usage => icons::DASHBOARD_SPEED,
             SettingsSection::Billing => icons::TAG,
@@ -10627,28 +10627,24 @@ impl Shell {
             } else {
                 SIDEBAR_CLOUD_MARK_SIZE
             };
-            let cloud_mark = (cloud && !device_row).then(|| {
-                div()
-                    .id(SharedString::from(format!("{row_id}-cloud")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-cloud-mark-{id}")
-                    })
-                    .size(px(cloud_mark_size))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label("Runs on a cloud computer")
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(cloud_mark_size))
-                            .text_color(cloud_conversation::header_status_color(
-                                cloud_online,
-                                theme,
-                            )),
-                    )
-            });
+            let cloud_mark =
+                (cloud && !device_row).then(|| {
+                    div()
+                        .id(SharedString::from(format!("{row_id}-cloud")))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("chat-cloud-mark-{id}")
+                        })
+                        .size(px(cloud_mark_size))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .aria_label("Runs on a cloud computer")
+                        .child(icon(icons::CLOUD).size(px(cloud_mark_size)).text_color(
+                            cloud_conversation::header_status_color(cloud_online, theme),
+                        ))
+                });
             // At rest a one-line row keeps its cloud beside the age; on hover
             // it steps left of the row actions.
             let mut corner_cloud = None;
@@ -10679,7 +10675,7 @@ impl Shell {
                                 icon(if remote {
                                     icons::REMOTE_SERVER
                                 } else {
-                                    icons::DITHER_MONITOR
+                                    icons::MONITOR
                                 })
                                 .size(px(SIDEBAR_CLOUD_MARK_SIZE))
                                 .text_color(faint),
@@ -10949,7 +10945,7 @@ impl Shell {
                         icon(if remote {
                             icons::REMOTE_SERVER
                         } else {
-                            icons::DITHER_MONITOR
+                            icons::MONITOR
                         })
                         .size(px(SIDEBAR_CARD_MARK_SIZE))
                         .text_color(faint),
@@ -10979,7 +10975,7 @@ impl Shell {
                     .justify_center()
                     .aria_label(SETUP_CHAT_TIP)
                     .tip_above(SETUP_CHAT_TIP)
-                    .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
+                    .child(icon(icons::SETTINGS).size(px(size)).text_color(faint))
             });
             // A cloud chat shared inside the workspace wears a small people mark.
             let shared_mark = sharing.map(|sharing| {
@@ -12100,7 +12096,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-chat-row",
-                    icons::DITHER_CHAT,
+                    icons::CHAT_ROUND_LINE,
                     "New thread",
                     false,
                 )
@@ -12120,7 +12116,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-project-row",
-                    icons::DITHER_FOLDER,
+                    icons::FOLDER,
                     "New project",
                     false,
                 )
@@ -12130,7 +12126,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-automations-row",
-                    icons::DITHER_BOLT,
+                    icons::FAST_TIER,
                     "Automations",
                     automations_open,
                 )
@@ -12142,7 +12138,7 @@ impl Shell {
                 view.child(
                     row(
                         "sidebar-plugins-row",
-                        icons::DITHER_PLUG,
+                        icons::SETTINGS_PLUGINS,
                         "Plugins",
                         plugins_open,
                     )
@@ -13055,7 +13051,7 @@ impl Shell {
             .focus_visible(|s| s.border_2().border_color(theme.accent))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
             .child(
-                icon(icons::DITHER_GEAR)
+                icon(icons::SETTINGS)
                     .size(px(14.0))
                     .text_color(if settings_open {
                         theme.text
@@ -14857,7 +14853,7 @@ impl ChatSurface {
             Indicator::Errored
                 if crate::composer::tray::latest_transcript_error(&state.transcript)
                     .is_some_and(|(_, message)| {
-                        crate::composer::tray::interrupted_zapper_ack(&message)
+                        crate::composer::tray::interrupted_zapper_action(&message)
                             || crate::composer::tray::classify_provider_error(&message)
                                 == crate::composer::tray::ProviderErrorKind::UsageLimit
                     }) =>
@@ -16348,7 +16344,7 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
-        self.persist_computers(cx);
+        self.schedule_computer_snapshot(cx);
         self.computers.note_health(cx);
         self.reconcile_zapper_experiment(cx);
         // The chat area lays out against this frame's chrome.
@@ -17285,9 +17281,16 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
+                // Keep update notifications clear of the Zapper navigation
+                // throughout the panel's reveal and while dragging its edge.
+                let update_inset = if on_zapper_panel {
+                    right_override.unwrap_or_default()
+                } else {
+                    0.
+                };
                 let update_card = self.render_harness_update_card(
                     window,
-                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().width) - update_inset,
                     cx,
                 );
                 let page = div()
@@ -17325,7 +17328,7 @@ impl Render for Shell {
                             div()
                                 .absolute()
                                 .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0))
+                                .right(px(16.0 + update_inset))
                                 .child(card),
                         )
                     })

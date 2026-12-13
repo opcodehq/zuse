@@ -9,6 +9,8 @@ pub enum Step {
     SignIn,
     /// Join an invitation, or name a new workspace. The one required step.
     Workspace,
+    /// Invite teammates into the workspace just created.
+    Invite,
     /// Agent CLIs installed on this computer and their logins. Desktop only.
     LocalAgents,
     /// Connect GitHub and choose repositories, or add a folder here.
@@ -22,9 +24,10 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 7] = [
+    pub const ALL: [Step; 8] = [
         Step::SignIn,
         Step::Workspace,
+        Step::Invite,
         Step::LocalAgents,
         Step::Repositories,
         Step::CloudAgents,
@@ -41,6 +44,7 @@ impl Step {
         match self {
             Step::SignIn => "sign-in",
             Step::Workspace => "workspace",
+            Step::Invite => "invite",
             Step::LocalAgents => "local-agents",
             Step::Repositories => "repositories",
             Step::CloudAgents => "agents",
@@ -66,6 +70,9 @@ pub struct Facts {
     pub signed_in: bool,
     /// A workspace is selected for the signed-in account.
     pub has_workspace: bool,
+    /// Whether this person may invite people into it; `None` until its
+    /// role is known.
+    pub can_invite: Option<bool>,
 }
 
 /// Which way through the steps this person is going.
@@ -87,6 +94,12 @@ pub struct Flow {
     path: Path,
     skipped: BTreeSet<Step>,
     finished: bool,
+    /// This person named a new workspace here, so inviting comes next.
+    created: bool,
+    /// Reopened part-way for a workspace that already exists ("Set up
+    /// Cloud", a workspace created from the switcher): this computer's
+    /// agents were set up the first time.
+    resumed: bool,
 }
 
 impl Flow {
@@ -113,7 +126,8 @@ impl Flow {
         match step {
             Step::SignIn => true,
             Step::Workspace | Step::CloudAgents => self.path != Path::Local,
-            Step::LocalAgents => facts.desktop,
+            Step::Invite => self.path == Path::Account && self.created,
+            Step::LocalAgents => facts.desktop && !self.resumed,
             // Without an account only a folder on this computer can be added.
             Step::Repositories => match self.path {
                 Path::Account => true,
@@ -129,6 +143,8 @@ impl Flow {
         match step {
             Step::SignIn => facts.signed_in && self.path != Path::Local,
             Step::Workspace => facts.has_workspace,
+            // Members can't invite; the step waits while the role loads.
+            Step::Invite => facts.can_invite == Some(false),
             _ => false,
         }
     }
@@ -203,13 +219,18 @@ impl Flow {
         if self.path == Path::Joined {
             self.path = Path::Account;
         }
+        self.created = true;
     }
     /// Reopens the flow at `step`, for "Set up Cloud" and new workspaces.
     pub fn open_at(&mut self, step: Step) {
         self.step = step;
         self.finished = false;
-        if self.path == Path::Joined && step == Step::Repositories {
+        self.resumed = true;
+        if self.path == Path::Joined && matches!(step, Step::Repositories | Step::Invite) {
             self.path = Path::Account;
+        }
+        if step == Step::Invite {
+            self.created = true;
         }
     }
     pub fn finish(&mut self) {

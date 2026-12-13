@@ -206,11 +206,7 @@ impl RepositoryPanel {
                                                 .bg(palette::rgb(0x89ca21)),
                                         ),
                                 )
-                                .child(
-                                    icon("cloud-dither")
-                                        .size(px(16.))
-                                        .text_color(palette::rgb(TEXT)),
-                                )
+                                .child(icon("cloud").size(px(16.)).text_color(palette::rgb(TEXT)))
                                 .child(s::title_text("Cloud"))
                                 .child(s::description_text(tr(
                                     cx,

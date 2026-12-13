@@ -467,7 +467,7 @@ impl WorkspaceView {
             .unwrap_or_default();
         let button = icon_button(
             "cloud-workspace-details",
-            "cloud-dither",
+            "cloud",
             crate::localization::text("native-cloud_workspace_details", cx),
         )
         .aria_expanded(self.cloud.sync.open)

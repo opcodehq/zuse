@@ -13522,7 +13522,7 @@ impl Composer {
                     .tip("Set up voice input")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(SetupDictation), cx))
                     .child(
-                        crate::icons::icon(crate::icons::DITHER_MIC)
+                        crate::icons::icon(crate::icons::MICROPHONE)
                             .size(px(14.0))
                             .text_color(theme.text_muted),
                     )
@@ -13630,7 +13630,7 @@ impl Composer {
                 let scale = 1.0 - 0.75 * t;
                 el.child(
                     centered().child(
-                        crate::icons::icon(crate::icons::DITHER_MIC)
+                        crate::icons::icon(crate::icons::MICROPHONE)
                             .size(px(14.0))
                             .text_color(theme.text_muted.opacity(1.0 - t))
                             .with_transformation(gpui::Transformation::scale(gpui::size(
@@ -13963,8 +13963,13 @@ impl Composer {
                 .hover(|s| s.opacity(0.85))
                 .on_click(cx.listener(|this, _, _, cx| this.interrupt_selected(cx)))
                 .tip("Stop")
-                .child(zuse_viewport::dither::fill_color(theme.text_muted, 7.0))
-                .child(div().size(px(10.0)).rounded(px(1.0)).bg(gpui::white()))
+                .bg(theme.text)
+                .child(
+                    div()
+                        .size(px(10.0))
+                        .rounded(px(2.0))
+                        .bg(zuse_viewport::palette::on_solid(theme.text)),
+                )
                 .into_any_element(),
             SendButtonMode::Send | SendButtonMode::Queue => {
                 // Share the submission guard with Enter, including pending
@@ -14026,29 +14031,29 @@ pub(crate) fn send_circle(
         .justify_center()
         .when(blocked, |el| el.bg(theme.muted_fill()))
         .when(!blocked, |el| {
-            // An ordered-dither key in the theme's accent with a white plane.
-            let ink = crate::popover::dither_ink(theme);
-            el.bg(crate::popover::dither_plate(theme, ink))
-                .border_1()
-                .border_color(theme.accent.opacity(0.4))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.88))
-                .child(zuse_viewport::dither::fill_color(ink, SEND_BUTTON_RADIUS))
+            crate::popover::solid_key(
+                el,
+                theme,
+                crate::popover::ActionTone::Primary,
+                SEND_BUTTON_RADIUS,
+            )
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.88))
         })
         .child(
-            crate::icons::icon(crate::icons::DITHER_SEND)
+            crate::icons::icon(crate::icons::ARROW_UP)
                 .size(px(14.0))
                 .text_color(if blocked {
                     theme.text_muted
                 } else {
-                    gpui::white()
+                    crate::popover::action_text(theme)
                 }),
         )
 }
 
 /// A labelled primary key (the question tray's Continue / Submit): the
-/// shared dithered primary button, resting on the muted fill while blocked.
-pub(crate) fn dither_key(
+/// shared solid primary button, resting on the muted fill while blocked.
+pub(crate) fn solid_key(
     id: &'static str,
     label: impl Into<SharedString>,
     blocked: bool,
@@ -14082,7 +14087,7 @@ pub(crate) fn dither_key(
         .debug_selector(move || id.into())
 }
 
-const SEND_BUTTON_RADIUS: f32 = crate::popover::DITHER_KEY_RADIUS;
+const SEND_BUTTON_RADIUS: f32 = crate::popover::ACTION_RADIUS;
 /// The Send / Stop key: a 28px square, matching the attach button.
 const SEND_BUTTON_SIZE: f32 = 28.0;
 
@@ -14678,7 +14683,7 @@ impl Render for Composer {
                         .items_center()
                         .justify_center()
                         .child(
-                            crate::icons::icon(crate::icons::DITHER_PLUS)
+                            crate::icons::icon(crate::icons::PLUS)
                                 .size(px(14.0))
                                 .text_color(theme.text_muted.opacity(1.0 - voice_t))
                                 .with_transformation(gpui::Transformation::scale(gpui::size(
@@ -14852,7 +14857,7 @@ impl Render for Composer {
                 cx.emit(ComposerEvent::WorkspaceCommand(WorkspaceCommand::Plugins));
             }))
             .child(
-                crate::icons::icon(crate::icons::DITHER_PLUG)
+                crate::icons::icon(crate::icons::SETTINGS_PLUGINS)
                     .size(px(14.0))
                     .text_color(motion::hover_blend(
                         &plugins_hover_key,

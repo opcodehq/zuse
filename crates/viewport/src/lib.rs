@@ -792,8 +792,9 @@ impl WorkspaceView {
                     return;
                 }
                 if request.method == workspace_team::OPEN_SETUP {
-                    // A new workspace continues in onboarding, from Connect GitHub.
-                    this.open_onboarding_at("repositories", cx);
+                    // A new workspace continues in onboarding: invite the
+                    // team, then connect GitHub.
+                    this.open_onboarding_at(workspace_team::SETUP_STEP, cx);
                     return;
                 }
                 let remote = this.call(request.method, request.params.clone());

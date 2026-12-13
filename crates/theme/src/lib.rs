@@ -311,7 +311,7 @@ impl AccentPreset {
 
     pub fn color(self, appearance: Appearance) -> Color {
         let (dark, light) = match self {
-            Self::Zuse => ("#89ca21", "#81bf1d"),
+            Self::Zuse => ("#e6f451", "#707609"),
             Self::Orange => ("#fb923c", "#c2410c"),
             Self::Amber => ("#fbbf24", "#a16207"),
             Self::Green => ("#4ade80", "#15803d"),
@@ -894,6 +894,18 @@ impl VisualFixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zuse_accent_matches_preset_and_preserves_label_contrast() {
+        let registry = ThemeRegistry::builtin();
+        for id in ["zuse-dark", "zuse-light"] {
+            let theme = registry.variant(id).unwrap();
+            let accent = theme.accent.primary;
+            assert_eq!(accent, AccentPreset::Zuse.color(theme.appearance));
+            assert!(theme.accent.on.contrast(accent) >= 4.5);
+            assert!(accent.contrast(theme.colors.background) >= 4.5);
+        }
+    }
 
     #[test]
     fn retired_builtin_selections_resolve_to_their_successor() {

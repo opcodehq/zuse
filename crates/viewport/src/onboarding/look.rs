@@ -13,7 +13,7 @@ use gpui::{prelude::*, *};
 pub const FORM_WIDTH: f32 = 420.;
 /// Fields and the primary button.
 pub const CONTROL_HEIGHT: f32 = 44.;
-pub const RADIUS: f32 = 8.;
+pub const RADIUS: f32 = 11.;
 pub const CARD_RADIUS: f32 = 12.;
 
 pub fn text() -> Hsla {
@@ -22,12 +22,11 @@ pub fn text() -> Hsla {
 pub fn muted() -> Hsla {
     palette::rgb(MUTED).into()
 }
-/// The primary button's fill: near-black on light, near-white on dark.
 pub fn ink() -> Hsla {
-    palette::tone(hsla(0., 0., 0.92, 1.), hsla(90. / 360., 0.05, 0.12, 1.))
+    palette::action_fill()
 }
 pub fn on_ink() -> Hsla {
-    palette::tone(hsla(0., 0., 0.08, 1.), hsla(0., 0., 0.98, 1.))
+    palette::on_solid(ink())
 }
 /// Raised surfaces: fields, cards, small buttons.
 pub fn surface() -> Hsla {
@@ -73,7 +72,7 @@ pub fn error(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-/// The step's one dark, full-width action.
+/// The step's one primary, full-width action.
 pub fn primary(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -111,15 +110,15 @@ pub fn primary(
                     .cursor_pointer()
                     .hover(move |v| v.bg(fill.opacity(0.86)))
             } else {
-                v.bg(fill.opacity(0.32)).text_color(on_ink().opacity(0.85))
+                v.bg(surface()).text_color(muted())
             }
         })
         .when_some(glyph, |v, glyph| {
-            v.child(icon(glyph).size(px(16.)).text_color(if enabled {
-                on_ink()
-            } else {
-                on_ink().opacity(0.85)
-            }))
+            v.child(
+                icon(glyph)
+                    .size(px(16.))
+                    .text_color(if enabled { on_ink() } else { muted() }),
+            )
         })
         .child(label)
 }

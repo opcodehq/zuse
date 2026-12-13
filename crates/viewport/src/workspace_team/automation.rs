@@ -77,15 +77,42 @@ impl Form {
 }
 impl TeamCard {
     pub(super) fn automation_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        crate::cloud_settings::kit::section(
+        super::style::section(
             "Automations",
-            "Run project tasks on demand, on a schedule, or from an event.",
-            None,
-            self.automation_body(cx),
+            Some(
+                crate::onboarding::look::note(
+                    "Run project tasks on demand, on a schedule, or from an event.",
+                )
+                .into_any_element(),
+            ),
+            crate::onboarding::look::card(vec![self.automation_body(cx).into_any_element()]),
         )
         .into_any_element()
     }
     fn automation_body(&self, cx: &mut Context<Self>) -> Div {
+        if !self.administration.contains_key(methods::CLOUD_CONTEXT)
+            && !self
+                .administration
+                .contains_key(methods::CLOUD_WORKSPACE_AUTOMATIONS)
+        {
+            let loading = matches!(self.pending, Some((_, Kind::Admin(methods::CLOUD_CONTEXT))));
+            return super::style::list_row(
+                true,
+                Some(crate::onboarding::look::glyph_tile("history").into_any_element()),
+                "Workspace automations",
+                "Load to see, run and edit what runs in this workspace.",
+                Some(
+                    super::style::secondary(
+                        "automation-load",
+                        if loading { "Loading…" } else { "Load" },
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.admin_request(methods::CLOUD_CONTEXT, json!({}), cx)
+                    }))
+                    .into_any_element(),
+                ),
+            );
+        }
         let mut panel = div()
             .flex()
             .flex_col()

@@ -246,7 +246,7 @@ fn zuse_dark() -> ThemeVariant {
         text: "#dfdfdf",
         muted: "#b9b9b9",
         faint: "#8b8b8b",
-        accent: "#89ca21",
+        accent: "#e6f451",
         danger: "#f87171",
         warning: "#facc15",
         success: "#34d399",
@@ -274,8 +274,8 @@ fn zuse_dark() -> ThemeVariant {
     palette.colors.border = c("#282828");
     palette.colors.border_strong = c("#333333");
     palette.colors.input = c("#2e2e2e");
-    palette.accent.primary = c("#89ca21");
-    palette.accent.strong = c("#89ca21");
+    palette.accent.primary = c("#e6f451");
+    palette.accent.strong = c("#e6f451");
     palette.accent.on = c("#0c170f");
     palette
 }
@@ -306,7 +306,7 @@ fn zuse_light() -> ThemeVariant {
         text: "#1b1b1b",
         muted: "#606060",
         faint: "#8e8e8e",
-        accent: "#81bf1d",
+        accent: "#707609",
         danger: "#dc2626",
         warning: "#a16207",
         success: "#15803d",
@@ -341,9 +341,9 @@ fn zuse_light() -> ThemeVariant {
     palette.colors.input = c("#ededed");
     palette.colors.overlay = c("#ffffff");
     palette.colors.dialog = c("#ffffff");
-    palette.accent.primary = c("#81bf1d");
-    palette.accent.strong = c("#81bf1d");
-    palette.accent.on = c("#0c170f");
+    palette.accent.primary = c("#707609");
+    palette.accent.strong = c("#707609");
+    palette.accent.on = c("#ffffff");
     palette
 }
 

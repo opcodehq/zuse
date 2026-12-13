@@ -83,7 +83,7 @@ export function previewDocument(source: string, channel: string, theme: PreviewT
   style.textContent = `
 @font-face { font-family: "Zuse Visual"; src: url("${geistFont}") format("truetype"); font-weight: 400; }
 @font-face { font-family: "Zuse Visual"; src: url("${geistMediumFont}") format("truetype"); font-weight: 500 900; }
-:root { color-scheme: ${theme}; --bg: ${theme === "dark" ? "#151515" : "#ffffff"}; --text: ${theme === "dark" ? "#e8e8e8" : "#2a2a2a"}; --muted: ${theme === "dark" ? "#a3a3a3" : "#737373"}; --accent: #89ca21; --panel: ${theme === "dark" ? "#222222" : "#f4f4f4"}; --border: ${theme === "dark" ? "#323232" : "#dcdcdc"}; }
+:root { color-scheme: ${theme}; --bg: ${theme === "dark" ? "#151515" : "#ffffff"}; --text: ${theme === "dark" ? "#e8e8e8" : "#2a2a2a"}; --muted: ${theme === "dark" ? "#a3a3a3" : "#737373"}; --accent: ${theme === "dark" ? "#e6f451" : "#707609"}; --panel: ${theme === "dark" ? "#222222" : "#f4f4f4"}; --border: ${theme === "dark" ? "#323232" : "#dcdcdc"}; }
 ` + visualizationStyles;
   // This is a literal generated identifier, never source HTML or author-controlled JavaScript.
   const safeChannel = JSON.stringify(channel).replace(/</g, "\\u003c");

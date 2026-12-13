@@ -18,7 +18,8 @@
   --settings-nav-selected: #292929;
   --control-selected: hsl(0 0% 13%);
   --control-shadow: none;
-  --dither-ink: #97b74c;
+  --action-fill: #e6f451;
+  --action-text: #10110c;
   --slider-knob: #fff;
   /* Issue status glyphs: one colour per status, the same values as
      STATUS_COLORS in crates/viewport/src/zapper_issues.rs. */

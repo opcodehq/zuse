@@ -1309,7 +1309,7 @@ impl ArchivedPage {
                             .gap(px(7.))
                             .child(archive_date(date, theme))
                             .child(
-                                icon(icons::DITHER_CLOUD)
+                                icon(icons::CLOUD)
                                     .size(px(13.))
                                     .text_color(theme.text_muted),
                             )
@@ -1550,7 +1550,7 @@ impl Render for ArchivedPage {
             .child(search);
         let source_menu = self.archive_dropdown(
             ArchiveMenu::Source,
-            icons::DITHER_SLIDERS,
+            icons::TUNING,
             self.source.label().into(),
             [SourceFilter::All, SourceFilter::Saved, SourceFilter::Cloud]
                 .into_iter()

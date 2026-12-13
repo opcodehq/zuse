@@ -82,8 +82,11 @@ pub(crate) fn interrupted_tool(message: &str) -> Option<&str> {
         .strip_suffix(" has an unknown outcome. Inspect it before retrying.")
 }
 
-pub(crate) fn interrupted_zapper_ack(message: &str) -> bool {
-    interrupted_tool(message) == Some("zuse_zapper_acknowledge")
+pub(crate) fn interrupted_zapper_action(message: &str) -> bool {
+    matches!(
+        interrupted_tool(message),
+        Some("zuse_zapper_acknowledge" | "zuse_zapper_command")
+    )
 }
 
 /// Harnesses only report failures as text, so classify by the phrases they
@@ -1041,7 +1044,7 @@ impl Composer {
 
     fn cloud_model_notice_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         let (message, retry) = self.pickers.read(cx).cloud_model_notice(cx)?;
-        let row = TrayPill::new("native-cloud-models", message).glyph(crate::icons::DITHER_CLOUD);
+        let row = TrayPill::new("native-cloud-models", message).glyph(crate::icons::CLOUD);
         Some(if retry {
             row.action(
                 tray_text_action("retry-cloud-models", "Retry", None, theme).on_click(cx.listener(
@@ -1084,7 +1087,7 @@ impl Composer {
             .child("Discard")
             .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_refused(cx)));
         let split = tray.split.map(|n| {
-            crate::popover::dither_key(
+            crate::popover::solid_key(
                 div()
                     .id("cloud-refused-split")
                     .debug_selector(|| "cloud-refused-split".into())
@@ -1100,7 +1103,7 @@ impl Composer {
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.opacity(0.9)),
                 theme,
-                crate::popover::DitherKey::Primary,
+                crate::popover::ActionTone::Primary,
                 6.0,
             )
             .child(
@@ -2300,8 +2303,8 @@ impl Composer {
         }
         // The harness already queued the owner's message before recovering
         // the interrupted call. Sending the original prompt again duplicates it.
-        let resume_ack = interrupted_zapper_ack(&message);
-        let retry = if resume_ack {
+        let resume_zapper = interrupted_zapper_action(&message);
+        let retry = if resume_zapper {
             Some("Continue".to_string())
         } else {
             entries_prompt.filter(|_| interrupted_tool(&message).is_none())
@@ -2314,7 +2317,7 @@ impl Composer {
             actions.push(
                 tray_text_action(
                     "tray-error-retry",
-                    if resume_ack { "Continue" } else { "Retry" },
+                    if resume_zapper { "Continue" } else { "Retry" },
                     None,
                     theme,
                 )
@@ -2352,7 +2355,7 @@ impl Composer {
         }
         let dismiss_chat = chat.clone();
         let dismiss_id = error_id.clone();
-        let (title, subtitle) = if resume_ack {
+        let (title, subtitle) = if resume_zapper {
             (
                 "Paused".into(),
                 "Continue to pick up your last request.".to_string(),
@@ -3570,9 +3573,12 @@ mod tests {
         let ack =
             "Tool zuse_zapper_acknowledge has an unknown outcome. Inspect it before retrying.";
         assert_eq!(classify_provider_error(ack), ProviderErrorKind::Generic);
-        assert!(interrupted_zapper_ack(ack));
+        assert!(interrupted_zapper_action(ack));
         let command = ack.replace("acknowledge", "command");
-        assert!(!interrupted_zapper_ack(&command));
+        assert!(interrupted_zapper_action(&command));
+        assert!(!interrupted_zapper_action(
+            &ack.replace("zuse_zapper_acknowledge", "shell")
+        ));
         assert_eq!(interrupted_tool(&command), Some("zuse_zapper_command"));
         assert_eq!(
             classify_provider_error("Retrying connection"),

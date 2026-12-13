@@ -586,12 +586,15 @@ impl Shell {
             .slots
             .clone()
             .unwrap_or_else(|| sidebar_model::jump_slots(&order));
+        let visible: std::collections::HashSet<_> = order.iter().collect();
         let rows = entries
             .into_iter()
             .map(|entry| {
-                let visible = order.contains(&entry.id);
+                if !visible.contains(&entry.id) {
+                    return (entry, false, Empty.into_any_element());
+                }
                 let row = self.render_activity_entry(on, &entry, &slots, theme, cx);
-                (entry, visible, row)
+                (entry, true, row)
             })
             .collect();
         self.render_activity_shelves(rows, theme, cx)

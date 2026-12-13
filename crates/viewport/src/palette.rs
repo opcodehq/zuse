@@ -58,10 +58,15 @@ pub fn usage_menu() -> Option<UsageMenuColors> {
     USAGE_MENU.get()
 }
 
-/// The Zuse brand green every authored accent uses (`0x89ca21`).
-const BRAND_GREEN: u32 = 0x89ca21;
-/// The active theme's accent, which replaces the brand green in every
-/// authored color; `None` keeps Zuse's own green.
+/// Legacy authored accent literals are resolved here for both appearances.
+const BRAND_TOKEN: u32 = 0x89ca21;
+pub const CITRON: u32 = 0xe6f451;
+
+/// Filled controls keep the bright accent even on a light canvas.
+pub fn action_fill() -> gpui::Hsla {
+    accent_or(gpui::rgb(CITRON).into())
+}
+
 pub fn set_accent(accent: Option<gpui::Hsla>) {
     ACCENT.set(accent);
 }
@@ -76,10 +81,8 @@ pub fn is_light() -> bool {
     LIGHT.get()
 }
 pub fn rgb(value: u32) -> gpui::Rgba {
-    if value == BRAND_GREEN
-        && let Some(accent) = ACCENT.get()
-    {
-        return accent.into();
+    if value == BRAND_TOKEN {
+        return accent_or(gpui::rgb(if is_light() { 0x707609 } else { CITRON }).into()).into();
     }
     if let Some(colors) = settings() {
         let mapped = match value {
@@ -110,7 +113,6 @@ pub fn rgb(value: u32) -> gpui::Rgba {
             0xe8e9e7 | 0xebebeb | 0xd0d0d0 | 0xe5e5e5 => 0x1d261e,
             0xa4a8a3 | 0xa3a3a3 | 0x929292 => 0x5a685b,
             0x6b716a | 0x777777 => 0x748175,
-            0x89ca21 => 0x81bf1d,
             0x291719 => 0xfbe8e8,
             0x14291e => 0xe4f2e9,
             0xe5a0a0 => 0xa33f42,

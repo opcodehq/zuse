@@ -26,9 +26,9 @@ impl Pickers {
                 PickerKind::Checkout,
                 "picker-checkout",
                 if self.config.checkout == CheckoutKind::NewWorktree {
-                    crate::icons::DITHER_BRANCH
+                    crate::icons::GIT_BRANCH
                 } else {
-                    crate::icons::DITHER_FOLDER
+                    crate::icons::FOLDER
                 },
                 self.checkout_label().into(),
                 &theme,

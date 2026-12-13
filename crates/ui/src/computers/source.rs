@@ -54,6 +54,9 @@ pub(crate) struct RemoteComputerSource {
     held: BTreeMap<String, HeldMessage>,
     /// Held messages on their way to the engine.
     sending: HashMap<String, Task<()>>,
+    // Only a settled, connected transcript is eligible for coalescing.
+    last_revision: Option<u64>,
+    sidebar_refresh: Option<Task<()>>,
     _client: Subscription,
 }
 
@@ -62,15 +65,42 @@ impl EventEmitter<HeldEvent> for RemoteComputerSource {}
 impl RemoteComputerSource {
     pub(crate) fn new(key: String, client: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let observation = cx.observe(&client, |this: &mut Self, client, cx| {
+            let state = client.read(cx);
+            let revision = (this.open.is_some()
+                && this.open == state.selected_chat
+                && state.transcript_replayed
+                && !state.workspace_content_revoked
+                && state.connection == crate::state::ConnectionStatus::Ready)
+                .then_some(state.transcript_revision);
+            let streaming = matches!((this.last_revision, revision), (Some(a), Some(b)) if a != b);
+            this.last_revision = revision;
             // A chat the client let go (archived, deleted) is no longer open.
-            if this.open.is_some() && client.read(cx).selected_chat.is_none() {
+            if state.selected_chat.is_none() {
                 this.open = None;
             }
             this.release_held(cx);
-            cx.notify();
+            // Transcript and composer observe the client directly. Only coalesce
+            // the secondary fan-out to the window (alerts and merged sidebar).
+            // Never restart a pending timer: the last revision must be seen.
+            if !streaming {
+                this.sidebar_refresh = None;
+                cx.notify();
+            } else if this.sidebar_refresh.is_none() {
+                this.sidebar_refresh = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let _ = this.update(cx, |source, cx| {
+                        source.sidebar_refresh = None;
+                        cx.notify();
+                    });
+                }));
+            }
         });
         Self {
             key,
+            last_revision: None,
+            sidebar_refresh: None,
             client,
             open: None,
             held: BTreeMap::new(),
@@ -127,6 +157,8 @@ impl RemoteComputerSource {
 
     /// [`Self::open`] by chat id on this computer.
     pub(crate) fn open_id(&mut self, chat: Option<String>, cx: &mut Context<Self>) {
+        self.sidebar_refresh = None;
+        self.last_revision = None;
         self.open = chat.clone().filter(|chat| !chat.is_empty());
         self.client.update(cx, |client, cx| {
             if client.selected_chat != chat {
@@ -257,6 +289,56 @@ impl RemoteComputerSource {
             });
             self.sending.insert(chat, task);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, TestAppContext};
+    use std::time::Duration;
+
+    #[gpui::test]
+    fn stream_refresh_has_a_deadline_and_selection_loss_flushes_it(cx: &mut TestAppContext) {
+        let client = cx.new(|_| AppState::new());
+        let source = cx.new(|cx| RemoteComputerSource::new("peer".into(), client.clone(), cx));
+        source.update(cx, |source, _| source.open = Some("chat".into()));
+        let count = cx.new(|cx| {
+            cx.observe(&source, |count: &mut usize, _, _| *count += 1)
+                .detach();
+            0usize
+        });
+        client.update(cx, |state, cx| {
+            state.connection = crate::state::ConnectionStatus::Ready;
+            state.selected_chat = Some("chat".into());
+            state.transcript_replayed = true;
+            cx.notify();
+        });
+        let frame = |cx: &mut TestAppContext| {
+            client.update(cx, |state, cx| {
+                state.transcript_revision += 1;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        frame(cx);
+        cx.background_executor
+            .advance_clock(Duration::from_millis(60));
+        frame(cx);
+        assert_eq!(count.read_with(cx, |n, _| *n), 1);
+        cx.background_executor
+            .advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        assert_eq!(count.read_with(cx, |n, _| *n), 2);
+        frame(cx);
+        client.update(cx, |state, cx| {
+            state.selected_chat = None;
+            cx.notify();
+        });
+        assert_eq!(count.read_with(cx, |n, _| *n), 3);
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(count.read_with(cx, |n, _| *n), 3);
     }
 }
 

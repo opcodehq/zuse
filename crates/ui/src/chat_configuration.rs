@@ -97,7 +97,7 @@ async fn save(
 
 impl AppState {
     fn configuration_target(&self) -> Option<ChatConfigTarget> {
-        if self.side_chat_unsaved() {
+        if self.sidebar_only || self.side_chat_unsaved() {
             return None;
         }
         let chat = self.selected_chat_row()?;

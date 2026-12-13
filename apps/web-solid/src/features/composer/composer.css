@@ -241,19 +241,18 @@ button.cmp-pill-body { cursor: pointer; }
 
 .cmp-send {
   position: relative; width: 28px; height: 28px; flex-shrink: 0; border-radius: 7px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  background-color: transparent; background-size: 100% 100%; color: #fff; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--action-fill); color: var(--action-text); display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer; padding: 0; transition: opacity 120ms;
 }
-[data-theme="light"] .cmp-send { background-color: hsl(80 28% 20%); }
 .cmp-send:hover:not([aria-disabled="true"]) { opacity: 0.88; }
 .cmp-send[aria-disabled="true"] { background: var(--cmp-muted); border-color: transparent; color: var(--text-muted); cursor: default; }
 .cmp-stop {
   position: relative; width: 28px; height: 28px; flex-shrink: 0; border: 0; border-radius: 7px; padding: 0; cursor: pointer;
-  background: transparent 0 0 / 100% 100%; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--text); display: inline-flex; align-items: center; justify-content: center;
 }
 .cmp-stop:hover { opacity: 0.85; }
 .cmp-stop:disabled { opacity: 0.5; cursor: default; }
-.cmp-stop-square { width: 10px; height: 10px; border-radius: 1px; background: #fff; }
+.cmp-stop-square { width: 10px; height: 10px; border-radius: 2px; background: var(--bg); }
 
 /* Context ring. */
 /* Hover only washes the key; the ring keeps its reading colour. */
@@ -556,7 +555,6 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-preview:focus-visible { outline:none; }
 .cmp-preview-label { position:absolute; top:46px; inset-inline:0; text-align:center; color:var(--text-muted); font-size:var(--text-xs); }
 .cmp-fast-switch { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:34px; margin:0; padding:0; background:transparent; border:0; color:var(--text-muted); font-size:var(--text-sm); cursor:pointer; }
-.cmp-fast-switch .toggle[data-on="true"] { background-color:transparent; }
 .cmp-favorite-action { width:100%; height:36px; margin:0; border:0; border-radius:10px; background:var(--frame); color:var(--text-strong); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer; font:inherit; }
 .cmp-favorite-action:hover { background:var(--raised); }
 .cmp-favorite-action[aria-pressed="true"] svg { fill:currentColor; }

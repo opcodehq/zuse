@@ -62,6 +62,7 @@ use zuse_syntax::LanguageId as Lang;
 mod annotation;
 mod find;
 mod image_generation;
+mod inline_images;
 mod row_model;
 pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
 use row_model::{RowModel, RowSource};
@@ -1351,6 +1352,16 @@ pub struct Row {
 }
 
 impl Row {
+    // Only a plain, engine-attributed summary can shed its message chrome.
+    // Preserve rich messages and the disclosure in non-coordinator views.
+    fn is_zapper_update(&self) -> bool {
+        matches!(&self.kind, RowKind::User {
+            zapper: true, sender: Some(_), full_prompt: None,
+            text, mentions, attachments, badges, files, ..
+        } if !text.is_empty() && !text.contains('\n') && mentions.is_empty()
+            && attachments.is_empty() && badges.is_empty() && files.is_empty())
+    }
+
     fn is_reply_text(&self) -> bool {
         matches!(
             self.kind,
@@ -2540,10 +2551,9 @@ fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
 }
 
-fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
+pub(crate) fn zapper_message_excerpt(text: &str) -> String {
     use pulldown_cmark::{Event, Parser, TagEnd};
-    // Keep the full source in the attachment, but show only rendered words
-    // in the composer and the sent message's badge.
+    // The sidebar preview and reply badge share the same rendered words.
     let mut preview = String::new();
     for event in Parser::new(text) {
         match event {
@@ -2559,7 +2569,11 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
             break;
         }
     }
-    let excerpt = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    preview.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
+    let excerpt = zapper_message_excerpt(text);
     let mut label = excerpt.chars().take(42).collect::<String>();
     if label.len() < excerpt.len() {
         label.push('…');
@@ -2576,6 +2590,9 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
 /// live→split handoff cannot shift a pixel. Tool groups get one larger global
 /// step on either boundary so their dense chip stack has room to breathe.
 pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
+    if row.is_zapper_update() || prev.is_some_and(Row::is_zapper_update) {
+        return Theme::SPACE_SM;
+    }
     if row.turn_start {
         return Theme::SPACE_LG;
     }
@@ -2928,6 +2945,66 @@ fn zapper_outcome(tools: &[ToolItem]) -> Option<String> {
         });
     }
     (!labels.is_empty()).then(|| labels.join(" · "))
+}
+
+/// The visible row can still be the owner's message while the coordinator
+/// is working. Use only the current turn and fixed labels, never tool output.
+fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'static str)> {
+    if entry.role != MessageRole::Assistant || entry.status != Some(MessageStatus::Streaming) {
+        return None;
+    }
+    let part = entry.parts.iter().rev().find(|part| match part {
+        MessagePart::Tool { .. } => true,
+        MessagePart::Text { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    })?;
+    let MessagePart::Tool {
+        call,
+        resolved,
+        is_error,
+        ..
+    } = part
+    else {
+        return None;
+    };
+    if *is_error {
+        return Some((ZapperActivity::Thinking, "Checking what went wrong"));
+    }
+    use ZapperActivity as A;
+    if let ToolCall::Mcp {
+        server,
+        tool,
+        input,
+    } = call
+        && server == "zuse"
+    {
+        return Some(match tool.as_str() {
+            "zapper_files" => (A::Read, "Reviewing project notes"),
+            "zapper_issue" => (A::Read, "Checking existing issues"),
+            "zapper_events" => (A::Read, "Reviewing updates"),
+            "get_chat" | "list_chats" => (A::Read, "Checking threads"),
+            "zapper_command" => match input.as_ref().and_then(|v| v["action"]["type"].as_str()) {
+                Some("delegate") if !resolved => (A::Delegate, "Starting a thread"),
+                Some("messageWorker") if !resolved => (A::Delegate, "Sending work to a thread"),
+                Some("delegate" | "messageWorker") => (A::Delegate, "Work sent to a thread"),
+                Some("writeFile") if !resolved => (A::Write, "Updating project notes"),
+                Some("writeFile") => (A::Write, "Project notes updated"),
+                Some("createIssue" | "editIssue" | "commentIssue" | "linkIssueThread")
+                    if !resolved =>
+                {
+                    (A::Edit, "Updating the issue")
+                }
+                _ => return None,
+            },
+            _ => return None,
+        });
+    }
+    match ToolActivity::of(call) {
+        ToolActivity::Read => Some((A::Read, "Reviewing files")),
+        ToolActivity::Search => Some((A::Search, "Checking the project")),
+        ToolActivity::WebSearch | ToolActivity::Fetch => Some((A::WebSearch, "Checking sources")),
+        _ => None,
+    }
 }
 
 fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
@@ -4066,7 +4143,9 @@ pub struct Transcript {
     /// transcript's bottom (measured last frame): the last row pads past it
     /// so pinned content rests above the glass chrome it scrolls under.
     bottom_clearance: f32,
-    /// Primary transcript's shell-sized bottom fade; overlays stay outside it.
+    /// Main conversations scroll under the window titlebar, unlike embedded panes.
+    under_titlebar: bool,
+    /// Only a floating composer overlaps the bottom of the transcript.
     chrome_fade_bottom: Option<f32>,
     /// The rail's outline list (see `crate::rail`).
     outline_menu: crate::rail::OutlineMenu,
@@ -4503,6 +4582,13 @@ impl Transcript {
         Self::build(state, None, true, cx)
     }
 
+    /// Shared by local, remote and cloud chats in the main conversation area.
+    pub(crate) fn primary(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let mut transcript = Self::new(state, cx);
+        transcript.under_titlebar = true;
+        transcript
+    }
+
     pub(crate) fn release_html_visuals(&mut self) {
         self.html_visuals.clear();
     }
@@ -4672,6 +4758,7 @@ impl Transcript {
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
+            under_titlebar: false,
             chrome_fade_bottom: None,
             outline_menu: crate::rail::OutlineMenu::new(cx),
             hovered_entry: None,
@@ -6360,7 +6447,11 @@ impl Transcript {
 
         match change.splice {
             None => {
-                if self.place_history_loader(history.is_some(), history_anchor, old_first) {
+                // Hidden tool changes can update the Zapper's activity line
+                // without inserting or changing a visible message.
+                if self.place_history_loader(history.is_some(), history_anchor, old_first)
+                    || coordinator
+                {
                     cx.notify();
                 }
                 self.refresh_protected_attachments(cx);
@@ -7537,7 +7628,10 @@ impl Transcript {
             .filter(|row| {
                 matches!(
                     row.kind,
-                    RowKind::ToolGroup { .. } | RowKind::ImageGeneration { .. }
+                    RowKind::ToolGroup { .. }
+                        | RowKind::ImageGeneration { .. }
+                        | RowKind::Markdown { .. }
+                        | RowKind::LiveMarkdown { .. }
                 )
             })
             .map(|row| row.id.as_ref())
@@ -7577,7 +7671,7 @@ impl Transcript {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded(px(16.0))
                 .overflow_hidden()
                 .border_1()
                 .border_color(crate::theme::hairline(0.07))
@@ -7619,7 +7713,7 @@ impl Transcript {
                     img(image)
                         .w(px(width - 2.0))
                         .h(px(TOOL_IMAGE_HEIGHT - 2.0))
-                        .rounded(px(7.0))
+                        .rounded(px(15.0))
                         .object_fit(ObjectFit::Contain),
                 ),
                 Thumb::Loading => frame
@@ -9529,7 +9623,7 @@ impl Transcript {
                 .size(px(crate::composer::STRIP_THUMB))
                 .flex_none()
                 .relative()
-                .rounded(px(8.0))
+                .rounded(px(13.0))
                 .overflow_hidden()
                 .bg(crate::theme::ink(0.08))
                 .tip(if waiting {
@@ -9575,6 +9669,7 @@ impl Transcript {
                     .children(self.strip_image(&image.image, cx).map(|source| {
                         img(source)
                             .size(px(crate::composer::STRIP_THUMB))
+                            .rounded(px(13.0))
                             .object_fit(ObjectFit::Cover)
                     }))
                 }
@@ -9607,10 +9702,11 @@ impl Transcript {
                         .get(&att.path)
                         .and_then(|id| self.strip_images.get(id))
                         .and_then(Option::as_ref);
-                    tile.children(
-                        previous
-                            .map(|thumb| img(thumb.clone()).size(px(crate::composer::STRIP_THUMB))),
-                    )
+                    tile.children(previous.map(|thumb| {
+                        img(thumb.clone())
+                            .size(px(crate::composer::STRIP_THUMB))
+                            .rounded(px(13.0))
+                    }))
                 }
                 _ => tile,
             };
@@ -9844,8 +9940,15 @@ impl Transcript {
                     working_word(queued, sending, waiting, notice, elapsed_secs),
                 )
             } else {
-                match last {
-                    Some(RowKind::LiveMarkdown { .. }) => {
+                let progress = self
+                    .state
+                    .read(cx)
+                    .transcript
+                    .last()
+                    .and_then(zapper_progress);
+                match (progress, last) {
+                    (Some((activity, label)), _) => (activity, label.to_owned()),
+                    (_, Some(RowKind::LiveMarkdown { .. })) => {
                         (ZapperActivity::Stream, "Writing a reply".into())
                     }
                     _ => (ZapperActivity::Thinking, "Thinking".into()),
@@ -10234,6 +10337,38 @@ impl Transcript {
                 .children(badge)
         });
         let inner: AnyElement = match &row.kind {
+            RowKind::User {
+                sender: Some(sender),
+                text,
+                ..
+            } if coordinator && row.is_zapper_update() => {
+                let attribution = match row.timestamp {
+                    Some(ms) => {
+                        format!("{} · {}", sender.name, format_timestamp(ms, &chrono::Local))
+                    }
+                    None => sender.name.clone(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(theme.text_muted)
+                    .text_size(crate::typography::text_sm())
+                    .line_height(px(18.))
+                    .child(
+                        crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .id("zapper-update")
+                            .min_w_0()
+                            .tip(attribution)
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
             RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix }
                 if self.doc_override.is_none()
                     && self.chat_id.is_some()
@@ -10438,7 +10573,7 @@ impl Transcript {
                     code,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
-                render::render_block(
+                let el = render::render_block(
                     &top.block,
                     *block_ix,
                     *block_ix,
@@ -10449,7 +10584,8 @@ impl Transcript {
                         .get(block_ix)
                         .and_then(|o| o.as_deref())
                         .map(|document| document.lines.as_slice()),
-                )
+                );
+                self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
             }
             RowKind::LiveMarkdown { tree, block_ix } => {
                 let link = self.link_ui(cx);
@@ -10561,7 +10697,11 @@ impl Transcript {
                 if veil.is_some_and(|v| v.borrow().is_fading()) {
                     motion::pulse_lease(cx.entity_id(), cx);
                 }
-                el
+                if settled {
+                    self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
+                } else {
+                    el
+                }
             }
             RowKind::ZapperOutcome { label } => div()
                 .text_size(crate::typography::text_sm())
@@ -12350,8 +12490,10 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
         ProviderErrorKind::Generic => (crate::icons::ALERT_CIRCLE, theme.danger),
     };
     let copy = message.clone();
-    let message = if crate::composer::tray::interrupted_zapper_ack(&message) {
-        SharedString::from("Zapper paused while marking an earlier message as handled.")
+    let message = if crate::composer::tray::interrupted_zapper_action(&message) {
+        SharedString::from(
+            "Zapper paused while handling your last request. Choose Continue to resume.",
+        )
     } else {
         message
     };
@@ -14271,13 +14413,20 @@ impl Render for Transcript {
             list_el.into_any_element()
         };
         let content = div().size_full().child(content).child(rail);
-        let content = if let Some(bottom_band) = self.chrome_fade_bottom {
+        let content = if self.under_titlebar {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
-            crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
-                .band_bottom(bottom_band)
-                .into_any_element()
+            let mut fade = crate::edge_fade::edge_faded(
+                Theme::TRANSCRIPT_FADE_BAND,
+                true,
+                self.chrome_fade_bottom.is_some(),
+                content,
+            )
+            .inset_top(Theme::SESSION_TITLEBAR_HEIGHT);
+            if let Some(band) = self.chrome_fade_bottom {
+                fade = fade.band_bottom(band);
+            }
+            fade.into_any_element()
         } else {
             content.into_any_element()
         };
@@ -14350,8 +14499,18 @@ impl Render for Transcript {
                         count: self.attachment_gallery.len(),
                         thumbs: (0..self.attachment_gallery.len())
                             .map(|ix| {
-                                let source =
-                                    self.attachment_gallery[ix].preview.as_ref()?.image.clone();
+                                let entry = &self.attachment_gallery[ix];
+                                if let Some((devices, path)) = &entry.source
+                                    && let [device] = devices.as_slice()
+                                    && let Some(crate::tool_images::Thumb::Ready { image, .. }) =
+                                        self.tool_images.cached(&crate::tool_images::ImageKey {
+                                            device: device.clone(),
+                                            path: path.clone(),
+                                        })
+                                {
+                                    return Some(gpui::ImageSource::Render(image));
+                                }
+                                let source = entry.preview.as_ref()?.image.clone();
                                 self.strip_image(&source, cx)
                             })
                             .collect(),
@@ -14657,6 +14816,29 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
         }
+    }
+
+    #[test]
+    fn zapper_progress_stays_in_the_current_turn() {
+        let mut tool = tool_part("handoff", "pwd");
+        if let MessagePart::Tool { call, resolved, .. } = &mut tool {
+            *call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "zapper_command".into(),
+                input: Some(serde_json::json!({"action":{"type":"delegate"}})),
+            };
+            *resolved = false;
+        }
+        let mut entry = assistant("turn", MessageStatus::Streaming, vec![tool]);
+        assert_eq!(
+            zapper_progress(&entry),
+            Some((ZapperActivity::Delegate, "Starting a thread"))
+        );
+        entry.parts.push(text_part("reply", "I’ve handed it off."));
+        assert_eq!(zapper_progress(&entry), None);
+        entry.parts.pop();
+        entry.status = Some(MessageStatus::Complete);
+        assert_eq!(zapper_progress(&entry), None);
     }
 
     #[test]

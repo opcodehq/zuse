@@ -17,6 +17,7 @@ pub(super) fn routes() -> Router<BrowserServer> {
     Router::new()
         .route("/mcp", post(request).get(no_stream))
         .route("/mcp/connect", get(connections).post(manage))
+        .route("/mcp/sign-in.js", get(sign_in_script))
         .route(
             "/.well-known/oauth-protected-resource",
             get(resource_metadata),
@@ -293,10 +294,33 @@ fn page(title: &str, body: String) -> Response {
     ([(header::CACHE_CONTROL,"no-store"),(header::X_FRAME_OPTIONS,"DENY"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")],
         Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>body{{font:16px/1.6 system-ui;max-width:640px;margin:48px auto;padding:24px;color:#172c25}}label{{display:block;padding:8px 0}}button{{padding:10px 20px;margin:12px 0}}code{{overflow-wrap:anywhere}}fieldset{{margin:20px 0;border:1px solid #bacac0}}a{{color:#17583e}}</style><h1>{}</h1>{body}</html>", escape(title), escape(title)))).into_response()
 }
-/// The sign-in page, when the browser is not this computer's owner.
-fn owner(server: &BrowserServer, headers: &HeaderMap) -> Option<Response> {
-    (!server.authorized(headers)).then(|| page("Sign in to this computer", "<p>Open this computer's private Zuse browser link to sign in, then reload this page.</p>".into()))
+/// The owner credential stays in the URL fragment until exchanged for an
+/// HttpOnly cookie. Clear it before any asynchronous work or navigation.
+async fn sign_in_script() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("mcp-sign-in.js"),
+    )
+        .into_response()
 }
+
+/// The sign-in page, when the browser is not this computer's owner.
+fn sign_in_page(title: &str, body: String) -> Response {
+    let mut response = page(
+        title,
+        format!("{body}<script src=\"/mcp/sign-in.js\" defer></script>"),
+    );
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
+    response
+}
+fn owner(server: &BrowserServer, headers: &HeaderMap) -> Option<Response> {
+    (!server.authorized(headers)).then(|| sign_in_page("Sign in to this computer", "<p id=\"sign-in-status\">Open Manage connections in Zuse's device settings, or open this computer's private browser link and reload this page.</p>".into()))
+}
+
 async fn projects(server: &BrowserServer) -> Result<String, StatusCode> {
     let computers = call(server, "ManageMcpConnections", json!({"action":"choices"})).await?;
     let mut html = String::new();
@@ -474,11 +498,17 @@ async fn connections(State(server): State<BrowserServer>, headers: HeaderMap) ->
         "<p>Add this MCP URL in your other app and choose OAuth authentication.</p><p><code>{}/mcp</code></p><p>An app can be granted projects on this computer and on your other computers signed in to the same account.</p><h2>Connected apps</h2>",
         escape(&issuer)
     );
+    if url::Url::parse(&issuer)
+        .ok()
+        .is_some_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    {
+        body.push_str("<p>This local URL works only for apps on this computer. For a hosted assistant, configure browser access with a reachable trusted HTTPS address.</p>");
+    }
     for grant in grants.as_array().into_iter().flatten() {
         let projects = grant["projects"].as_array().map_or(0, Vec::len);
         body.push_str(&format!("<form method=\"post\"><input type=\"hidden\" name=\"id\" value=\"{}\"><p><b>{}</b><br>{} access. {} projects.</p><button>Revoke</button></form>",escape(grant["id"].as_str().unwrap_or("")),escape(grant["name"].as_str().unwrap_or("")),if grant["execute"] == true {"Read and execution"} else {"Read-only"},projects));
     }
-    page("Use Zuse in another app", body)
+    sign_in_page("Use Zuse in another app", body)
 }
 async fn manage(
     State(server): State<BrowserServer>,

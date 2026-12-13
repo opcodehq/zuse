@@ -44,6 +44,16 @@ Values above are illustrative. Each link is a one-time credential that expires a
 
 ## Connect another app
 
+In the desktop app, open the device connection settings and choose **Connect
+external apps → Manage connections**. Zuse starts a loopback browser listener
+if needed and opens the MCP connection page with owner sign-in. This uses the
+full browser server; the LAN pairing listener does not expose MCP or owner sessions.
+
+The page shows the MCP URL and connected apps. A loopback URL works only for
+clients on this computer. To connect a hosted assistant, configure browser
+access with a reachable trusted HTTPS origin first, then open **Manage
+connections** again. Starting local MCP access does not publish a tunnel.
+
 For an app that supports remote MCP, use `https://<computer-address>/mcp` and
 choose OAuth authentication. Open `/mcp/connect` on that computer's browser address
 to see its MCP URL and manage connected apps.

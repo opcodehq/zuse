@@ -30,7 +30,7 @@ function AccountButton() {
           <Icon name="global" size={14} />
         </Show>
         <Show when={label() === "Cloud"}>
-          <Icon name="cloud-dither" size={14} />
+          <Icon name="cloud" size={14} />
         </Show>
         <span>{label()}</span>
       </button>
@@ -153,7 +153,7 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
       </Tooltip>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
         <button type="button" class="sb-fbtn" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>
-          <Icon name="dither-gear" size={14} />
+          <Icon name="settings" size={14} />
         </button>
       </Tooltip>
     </div>

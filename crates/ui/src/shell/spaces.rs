@@ -776,10 +776,10 @@ pub(super) fn sidebar_disclosure_header(
 /// (usually reached over SSH), or a computer.
 fn sidebar_device_glyph(key: &str, state: &AppState) -> &'static str {
     if key == "cloud-computers" {
-        return icons::DITHER_CLOUD;
+        return icons::CLOUD;
     }
     if state.local_device_id.as_deref() == Some(key) {
-        return icons::DITHER_MONITOR;
+        return icons::MONITOR;
     }
     match state
         .devices
@@ -788,7 +788,7 @@ fn sidebar_device_glyph(key: &str, state: &AppState) -> &'static str {
         .map(|device| device.platform.as_str())
     {
         Some("linux") => icons::REMOTE_SERVER,
-        _ => icons::DITHER_MONITOR,
+        _ => icons::MONITOR,
     }
 }
 

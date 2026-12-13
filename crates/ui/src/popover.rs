@@ -1454,23 +1454,18 @@ pub fn btn_ghost(theme: &Theme, label: &str, fade_key: impl Into<SharedString>) 
     btn
 }
 
-/// Ink of the dithered olive key — the composer's send key and every
-/// primary button: `rgb(151 183 76)`.
-pub(crate) const DITHER_KEY_RGB: [u8; 3] = [151, 183, 76];
-pub(crate) const DITHER_KEY_RADIUS: f32 = 7.0;
+pub(crate) const ACTION_RADIUS: f32 = 8.0;
 
-/// Primary button: the send key's dithered olive plate with a white label.
 pub fn btn_primary(theme: &Theme, label: &str) -> gpui::Div {
-    dither_button(theme, DitherKey::Primary, label)
+    solid_button(theme, ActionTone::Primary, label)
 }
 
-/// Destructive button (`btnDestructive`): the send key's texture in red.
 pub fn btn_danger(theme: &Theme, label: &str) -> gpui::Div {
-    dither_button(theme, DitherKey::Danger, label)
+    solid_button(theme, ActionTone::Danger, label)
 }
 
-fn dither_button(theme: &Theme, key: DitherKey, label: &str) -> gpui::Div {
-    dither_key(
+fn solid_button(theme: &Theme, key: ActionTone, label: &str) -> gpui::Div {
+    solid_key(
         div()
             .px(px(12.0))
             .py(px(5.0))
@@ -1483,7 +1478,6 @@ fn dither_button(theme: &Theme, key: DitherKey, label: &str) -> gpui::Div {
         key,
         8.0,
     )
-    // Above the absolutely positioned dither fill.
     .child(
         div()
             .relative()
@@ -1492,75 +1486,39 @@ fn dither_button(theme: &Theme, key: DitherKey, label: &str) -> gpui::Div {
 }
 
 #[derive(Clone, Copy)]
-pub enum DitherKey {
+pub enum ActionTone {
     Primary,
     Danger,
 }
 
-/// Give a button the send key's ordered-dither face. Call before adding the
-/// label so it paints over the texture; `radius` must match the button's.
-pub fn dither_key<E: Styled + ParentElement>(
-    el: E,
-    theme: &Theme,
-    key: DitherKey,
-    radius: f32,
-) -> E {
-    // The texture is tuned for a dark plate; light cards get a deep base so
-    // the white label keeps its contrast.
-    let (ink, edge) = match key {
-        DitherKey::Primary => (dither_ink(theme), theme.accent.opacity(0.4)),
-        DitherKey::Danger => (
-            gpui::Rgba {
-                r: 208.0 / 255.0,
-                g: 85.0 / 255.0,
-                b: 78.0 / 255.0,
-                a: 1.0,
-            }
-            .into(),
-            theme.danger.opacity(0.4),
-        ),
+/// Choose the label colour from the actual fill, including custom themes.
+pub fn solid_key<E: Styled>(el: E, theme: &Theme, key: ActionTone, radius: f32) -> E {
+    let fill = match key {
+        ActionTone::Primary => action_fill(theme),
+        ActionTone::Danger => gpui::rgb(0xb93234).into(),
     };
-    el.relative()
-        .bg(dither_plate(theme, ink))
+    el.rounded(px(radius))
+        .bg(fill)
         .border_1()
-        .border_color(edge)
-        .text_color(gpui::white())
-        .child(zuse_viewport::dither::fill_color(ink, radius))
+        .border_color(gpui::black().opacity(0.10))
+        .text_color(zuse_viewport::palette::on_solid(fill))
 }
 
-/// The primary keys' dither ink: Zuse's olive by default, otherwise the
-/// active theme's accent, held in a lightness band the white label reads on.
-pub(crate) fn dither_ink(theme: &Theme) -> gpui::Hsla {
-    themed_accent(theme).unwrap_or_else(|| {
-        let [r, g, b] = DITHER_KEY_RGB;
-        gpui::Rgba {
-            r: f32::from(r) / 255.0,
-            g: f32::from(g) / 255.0,
-            b: f32::from(b) / 255.0,
-            a: 1.0,
-        }
-        .into()
-    })
+pub(crate) fn action_fill(theme: &Theme) -> gpui::Hsla {
+    themed_accent(theme).unwrap_or_else(|| gpui::rgb(zuse_viewport::palette::CITRON).into())
 }
 
-/// The accent brand-green surfaces (keys, meters, focus rings) take on, held
-/// in a lightness band that reads on both dark plates and white labels.
-/// `None` for the stock Zuse theme, which keeps its own greens.
+pub(crate) fn action_text(theme: &Theme) -> gpui::Hsla {
+    zuse_viewport::palette::on_solid(action_fill(theme))
+}
+
+/// Custom themes and wallpaper accents override stock control colours.
 pub(crate) fn themed_accent(theme: &Theme) -> Option<gpui::Hsla> {
     let stock = theme.family_id.as_ref() == "zuse"
         && theme.accent_selection == zuse_theme::AccentSelection::ThemeDefault
         && theme.wallpaper_color.is_none();
     let accent = theme.accent;
     (!stock).then(|| gpui::hsla(accent.h, accent.s.min(0.78), accent.l.clamp(0.44, 0.6), 1.0))
-}
-
-/// The deep base under a dither key, in the ink's hue.
-pub(crate) fn dither_plate(theme: &Theme, ink: gpui::Hsla) -> gpui::Hsla {
-    if theme.appearance == crate::theme::Appearance::Light {
-        gpui::hsla(ink.h, (ink.s * 0.5).min(0.38), 0.21, 1.0)
-    } else {
-        gpui::hsla(ink.h, (ink.s * 0.4).min(0.2), 0.07, 1.0)
-    }
 }
 
 /// Pulsing skeleton rows shown while a list loads (zuse:

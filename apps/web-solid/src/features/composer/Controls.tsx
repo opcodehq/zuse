@@ -1,13 +1,12 @@
 // Toolbar controls: add menu, agent access, plan chip, plugins, context usage, and the send/stop key.
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
-import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/primitives";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { Popover } from "@kobalte/core/popover";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { ditherBackground, Glyph, SEND_DITHER } from "./assets";
+import { Glyph } from "./assets";
 import { automaticReviewSupported, catalog, changeConfig, planAvailable, resolve, SANDBOXES, selectedChat, type Sandbox } from "./catalog";
 import { focusComposer } from "./drafts";
 
@@ -42,7 +41,7 @@ export function AddMenu(props: { onAttach: () => void; disabled?: boolean }) {
   return (
     <DropdownMenu placement="top-start" gutter={8} modal={false}>
       <DropdownMenu.Trigger class="cmp-key" aria-label="Add to message" title="Add to message" disabled={props.disabled}>
-        <Icon name="dither-plus" size={14} />
+        <Icon name="plus" size={14} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content class="cmp-popover cmp-menu" style={{ width: "260px" }} onCloseAutoFocus={closeFocus}>
@@ -142,7 +141,7 @@ export function AccessPicker() {
 export function PluginsButton() {
   return (
     <button type="button" class="cmp-key" aria-label="Plugins" title="Plugins" onClick={() => navigate({ kind: "plugins" })}>
-      <Icon name="dither-plug" size={14} />
+      <Icon name="settings-plugins" size={14} />
     </button>
   );
 }
@@ -241,7 +240,6 @@ export function SendKey(props: { mode: SendMode; blocked: boolean; empty: boolea
           aria-label="Stop"
           title="Stop"
           disabled={props.stopping}
-          style={{ "background-image": ditherBackground(resolvedTheme() === "light" ? [115, 115, 115] : [163, 163, 163], 28, 28, 7) }}
           onClick={() => props.onStop()}
         >
           <span class="cmp-stop-square" />
@@ -254,10 +252,9 @@ export function SendKey(props: { mode: SendMode; blocked: boolean; empty: boolea
         aria-label={props.label}
         title={props.label}
         aria-disabled={(props.blocked || props.empty) ? "true" : "false"}
-        style={{ "background-image": props.blocked || props.empty ? undefined : ditherBackground(SEND_DITHER, 28, 28, 7) }}
         onClick={() => !props.blocked && props.onSend()}
       >
-        <Icon name="dither-send" size={14} />
+        <Icon name="arrow-up" size={14} />
       </button>
     </Show>
   );

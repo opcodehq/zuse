@@ -402,7 +402,7 @@ impl WorkspaceView {
             if let Some(i) = project {
                 choices.push((
                     "Cloud computer".into(),
-                    "cloud-dither",
+                    "cloud",
                     Pick::Cloud(i),
                     self.cloud.mode,
                     None,
@@ -410,7 +410,7 @@ impl WorkspaceView {
             } else if !self.cloud.projects.is_empty() {
                 choices.push((
                     "Cloud computer…".into(),
-                    "cloud-dither",
+                    "cloud",
                     Pick::ChooseCloudProject,
                     false,
                     None,
@@ -419,7 +419,7 @@ impl WorkspaceView {
             if crate::cloud_gate::enabled() {
                 choices.push((
                     "Cloud setup…".into(),
-                    "cloud-dither",
+                    "cloud",
                     Pick::ConfigureCloud,
                     false,
                     None,
@@ -744,11 +744,7 @@ impl WorkspaceView {
                         zuse_i18n::messages::chat::computer_switcher_this_computer,
                     )
                 },
-                if self.cloud.mode {
-                    "cloud-dither"
-                } else {
-                    "monitor"
-                },
+                if self.cloud.mode { "cloud" } else { "monitor" },
                 cx,
             ))
             .when(

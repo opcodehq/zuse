@@ -3,11 +3,12 @@ use super::client::{FilesRequestContext, WorkspaceFilesClient};
 use crate::{
     icons,
     image_media::{MediaImage, decode_file_preview_image as decode_image, release_media},
+    image_viewer::{ImageView, Zoom},
     theme::Theme,
 };
 use gpui::{
-    Bounds, Context, FocusHandle, MouseButton, Pixels, Point, Render, SharedString, Task, Window,
-    div, prelude::*, px,
+    Bounds, Context, FocusHandle, MouseButton, Pixels, Render, SharedString, Task, Window, div,
+    prelude::*, px,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -101,10 +102,7 @@ pub(super) struct ImagePreview {
     error: Option<String>,
     suspended: bool,
     bounds: Bounds<Pixels>,
-    scale: Option<f32>,
-    pan: Point<Pixels>,
-    drag: Option<Point<Pixels>>,
-    pinch: Option<f32>,
+    viewer: ImageView,
     pdf: Option<Arc<Vec<u8>>>,
     page: usize,
     pages: usize,
@@ -138,10 +136,7 @@ impl ImagePreview {
             error: None,
             suspended: false,
             bounds: Bounds::default(),
-            scale: None,
-            pan: Default::default(),
-            drag: None,
-            pinch: None,
+            viewer: Default::default(),
             pdf: None,
             page: 0,
             pages: 0,
@@ -151,42 +146,11 @@ impl ImagePreview {
     }
 
     fn release(&mut self, cx: &mut gpui::App) {
-        self.fit();
+        self.viewer.reset();
         release_media(
             self.source.take().into_iter().chain(self.display.take()),
             cx,
         );
-    }
-
-    fn fit(&mut self) {
-        self.scale = None;
-        self.pan = Default::default();
-        self.drag = None;
-        self.pinch = None;
-    }
-
-    fn scale_limits(&self, source: &MediaImage) -> (f32, f32, f32) {
-        let room = |length: Pixels| (f32::from(length) - 2. * FIT_MARGIN).max(1.);
-        let fit = (room(self.bounds.size.width) / source.width)
-            .min(room(self.bounds.size.height) / source.height)
-            .min(1.);
-        let max = (131072. / source.width.max(source.height)).clamp(fit, 32.);
-        (fit.min(0.01), fit, max)
-    }
-
-    // Buttons, pinch and Ctrl+scroll use the same scale and anchor math.
-    fn zoom(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(source) = &self.source else { return };
-        if !factor.is_finite() {
-            return;
-        }
-        let (min, fit, max) = self.scale_limits(source);
-        let old = self.scale.unwrap_or(fit);
-        let new = (old * factor).clamp(min, max);
-        let offset = anchor - self.bounds.center();
-        self.pan = offset - (offset - self.pan) * (new / old);
-        self.scale = Some(new);
-        cx.notify();
     }
 
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -209,12 +173,7 @@ impl ImagePreview {
         let icon = |glyph| icons::icon(glyph).size(px(14.)).text_color(theme.text);
         let divider = || div().mx(px(5.)).w(px(1.)).h(px(14.)).bg(theme.border);
         let ready = self.source.is_some();
-        let (min, fit, max) = self
-            .source
-            .as_ref()
-            .map(|source| self.scale_limits(source))
-            .unwrap_or((1., 1., 1.));
-        let scale = self.scale.unwrap_or(fit);
+        let zoomed = self.viewer.zoomed().filter(|_| ready);
         let page_button = |id, label, glyph, delta: isize| {
             let enabled = ready
                 && self
@@ -230,11 +189,11 @@ impl ImagePreview {
                     }))
                 })
         };
-        let zoom_button = |id, label, factor, enabled| {
+        let zoom_button = |id, label, action, enabled| {
             button(id, label, enabled).when(enabled, |el| {
                 el.on_click(cx.listener(move |view, _, window, cx| {
                     view.focus.focus(window, cx);
-                    view.zoom(factor, view.bounds.center(), cx);
+                    view.viewer.adjust(action, cx);
                 }))
             })
         };
@@ -275,32 +234,42 @@ impl ImagePreview {
                     .child(divider())
                 })
                 .child(
-                    zoom_button("image-zoom-out", "Zoom out", 0.8, scale > min)
-                        .child(div().w(px(10.)).h(px(1.5)).rounded_full().bg(theme.text)),
+                    zoom_button(
+                        "image-zoom-out",
+                        "Zoom out",
+                        Zoom::Out,
+                        zoomed.is_some_and(|z| z.can_zoom_out),
+                    )
+                    .child(div().w(px(10.)).h(px(1.5)).rounded_full().bg(theme.text)),
                 )
                 .when(
                     self.bounds.size.width > px(275.) || self.pages <= 1,
                     |bar| {
-                        bar.child(div().w(px(46.)).flex().justify_center().child(if ready {
-                            format!("{:.0}%", scale * 100.)
-                        } else {
-                            "–".to_owned()
-                        }))
+                        bar.child(
+                            div()
+                                .w(px(46.))
+                                .flex()
+                                .justify_center()
+                                .child(match zoomed {
+                                    Some(zoomed) => format!("{:.0}%", zoomed.scale * 100.),
+                                    None => "–".to_owned(),
+                                }),
+                        )
                     },
                 )
                 .child(
-                    zoom_button("image-zoom-in", "Zoom in", 1.25, scale < max)
-                        .child(icon(icons::PLUS)),
+                    zoom_button(
+                        "image-zoom-in",
+                        "Zoom in",
+                        Zoom::In,
+                        zoomed.is_some_and(|z| z.can_zoom_in),
+                    )
+                    .child(icon(icons::PLUS)),
                 )
                 .child(divider())
                 .child(
-                    button("image-fit", "Fit to window", ready)
-                        .child(icon(icons::EXPAND_ARROWS))
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.focus.focus(window, cx);
-                            view.fit();
-                            cx.notify();
-                        })),
+                    zoom_button("image-fit", "Fit to window", Zoom::Fit, ready)
+                        .child(icon(icons::EXPAND_ARROWS)),
                 ),
         )
     }
@@ -467,108 +436,42 @@ impl Render for ImagePreview {
                     release_media([old], cx);
                 }
             }
-            let scale = self.scale.unwrap_or_else(|| self.scale_limits(&source).1);
-            let width = px(source.width * scale);
-            let height = px(source.height * scale);
-            let x = (self.bounds.size.width - width) / 2.;
-            let y = (self.bounds.size.height - height) / 2.;
-            let dx = (-x).max(px(0.));
-            let dy = (-y).max(px(0.));
-            self.pan.x = self.pan.x.clamp(-dx, dx);
-            self.pan.y = self.pan.y.clamp(-dy, dy);
+            let zoomed = self.viewer.zoomed();
+            let scale = zoomed.map_or(1., |zoomed| zoomed.scale);
+            // Pages keep a crisper corner than photos, and an icon a smaller
+            // one than either.
+            let radius = px((source.width.min(source.height) * scale * 0.08)
+                .min(if self.pages > 0 { 4. } else { 12. }));
             root = root
-                .when(dx > px(0.) || dy > px(0.), |el| el.cursor_grab())
+                .when(zoomed.is_some_and(|zoomed| zoomed.pannable), |el| {
+                    el.cursor_grab()
+                })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
-                        view.focus.focus(window, cx);
-                        view.drag = Some(event.position - view.pan);
-                        window.prevent_default();
-                    }),
+                    cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
                 )
-                .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
-                    if event.dragging()
-                        && let Some(start) = view.drag
-                    {
-                        view.pan = event.position - start;
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, _| view.drag = None),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, _| view.drag = None),
-                )
-                .on_scroll_wheel(cx.listener(
-                    move |view, event: &gpui::ScrollWheelEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(px(40.));
-                        if event.modifiers.control {
-                            view.zoom(
-                                (f32::from(delta.y) * 0.0025).clamp(-2., 2.).exp(),
-                                event.position,
-                                cx,
-                            );
-                        } else if dx > px(0.) || dy > px(0.) {
-                            view.pan = view.pan + delta;
-                            cx.notify();
-                        } else {
-                            return;
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    },
-                ))
-                .on_pinch(cx.listener(|view, event: &gpui::PinchEvent, window, cx| {
-                    if event.phase == gpui::TouchPhase::Ended {
-                        view.pinch = None;
-                    } else {
-                        let old = if event.phase == gpui::TouchPhase::Started {
-                            1.
-                        } else {
-                            view.pinch.unwrap_or(1.)
-                        };
-                        let new = (old + event.delta).max(0.001);
-                        view.pinch = Some(new);
-                        view.zoom(new / old, event.position, cx);
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.modifiers != gpui::Modifiers::default() {
+                    let modifiers = event.keystroke.modifiers;
+                    if modifiers.control || modifiers.alt || modifiers.platform {
                         return;
                     }
                     match event.keystroke.key.as_str() {
                         "left" | "pageup" if view.pages > 1 => view.turn_page(-1, cx),
                         "right" | "pagedown" if view.pages > 1 => view.turn_page(1, cx),
-                        "-" => view.zoom(0.8, view.bounds.center(), cx),
-                        "=" | "+" => view.zoom(1.25, view.bounds.center(), cx),
-                        "0" => {
-                            view.fit();
-                            cx.notify();
-                        }
+                        _ if view.viewer.key(event, cx) => {}
                         _ => return,
                     }
                     window.prevent_default();
                     cx.stop_propagation();
                 }))
-                .child(
-                    gpui::img(display.image)
-                        .absolute()
-                        .left(x + self.pan.x)
-                        .top(y + self.pan.y)
-                        .w(width)
-                        .h(height)
-                        // Pages keep a crisper corner than photos, and an icon
-                        // a smaller one than either.
-                        .rounded(
-                            px(if self.pages > 0 { 4. } else { 12. }).min(width.min(height) * 0.08),
-                        )
-                        .object_fit(gpui::ObjectFit::Contain),
-                );
+                .child(self.viewer.viewport(
+                    display.image,
+                    gpui::size(px(source.width), px(source.height)),
+                    None,
+                    None,
+                    radius,
+                    FIT_MARGIN,
+                ));
         } else if let Some(error) = self.error.clone() {
             // A missing image (or one whose computer went away) offers a
             // retry instead of a dead end.
