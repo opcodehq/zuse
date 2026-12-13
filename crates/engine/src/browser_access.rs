@@ -172,6 +172,18 @@ impl BrowserAccess {
                 ..Default::default()
             })
     }
+    /// Return an owner link only for an explicit, authenticated management request.
+    /// Never include this credential in status broadcasts or saved UI state.
+    pub(crate) async fn mcp_management_url(&self) -> anyhow::Result<String> {
+        let status = self.status().await;
+        anyhow::ensure!(status.running, "Browser access is not running");
+        let origin = status
+            .origin
+            .ok_or_else(|| anyhow::anyhow!("Browser address is unavailable"))?;
+        let token = BrowserServer::load_or_create_token(&self.0.profile)?;
+        Ok(format!("{origin}/mcp/connect#token={token}"))
+    }
+
     pub async fn start(
         &self,
         options: Start,
@@ -305,4 +317,127 @@ pub fn discover_assets() -> Option<PathBuf> {
     paths
         .into_iter()
         .find(|path| path.join("index.html").is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use zuse_rpc::{RpcError, RpcReply, RpcService};
+
+    struct Service;
+    #[async_trait::async_trait]
+    impl RpcService for Service {
+        async fn handle(&self, method: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
+            match method {
+                "EngineInfo" => RpcReply::value(&json!({})),
+                "ManageMcpConnections" => RpcReply::value(&json!([])),
+                _ => Err(RpcError::Failed("Unexpected operation".into())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_owner_link_unlocks_management_without_exposing_credentials_in_status() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "fixture").unwrap();
+        let owner = Owner::new(
+            dir.path(),
+            "desktop".into(),
+            zuse_remote::authority::Authority::open(dir.path()).unwrap(),
+        );
+        let access = owner.control();
+        assert!(access.mcp_management_url().await.is_err());
+        let status = access
+            .start(
+                Start {
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    public_origin: None,
+                    tls_cert: None,
+                    tls_key: None,
+                    assets: Some(dir.path().into()),
+                },
+                Arc::new(Service),
+            )
+            .await
+            .unwrap();
+        let base = status.origin.unwrap();
+        let link = url::Url::parse(&access.mcp_management_url().await.unwrap()).unwrap();
+        assert_eq!(link.path(), "/mcp/connect");
+        let token = link.fragment().unwrap().strip_prefix("token=").unwrap();
+        assert!(
+            !serde_json::to_string(&access.status().await)
+                .unwrap()
+                .contains(token)
+        );
+        let http = reqwest::Client::new();
+        let page = http
+            .get(format!("{base}/mcp/connect"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(page.contains("Sign in to this computer"));
+        assert!(page.contains("/mcp/sign-in.js"));
+        let script = http
+            .get(format!("{base}/mcp/sign-in.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(script.headers()["content-type"], "text/javascript");
+        assert_eq!(script.headers()["cache-control"], "no-store");
+        assert!(
+            script
+                .text()
+                .await
+                .unwrap()
+                .contains("history.replaceState")
+        );
+        let refused = http
+            .post(format!("{base}/api/session"))
+            .header("origin", "https://unrelated.example")
+            .json(&json!({"token":token}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 401);
+        let unlocked = http
+            .post(format!("{base}/api/session"))
+            .header("origin", &base)
+            .json(&json!({"token":token}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unlocked.status(), 200);
+        let cookie = unlocked.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let page = http
+            .get(format!("{base}/mcp/connect"))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(page.contains(&format!("{base}/mcp")));
+        assert!(page.contains("Connected apps"));
+        // Owner sign-in is not an external application's OAuth access token.
+        let denied = http
+            .post(format!("{base}/mcp"))
+            .header("cookie", cookie)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 401);
+        access.stop().await;
+        assert!(access.mcp_management_url().await.is_err());
+    }
 }
