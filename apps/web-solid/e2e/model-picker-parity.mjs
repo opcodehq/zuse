@@ -33,7 +33,7 @@ try {
  await page.waitFor("parity.pickerState().draft.reasoning === 'low'");
  const geometry = await page.eval("(() => {const slider=document.querySelector('.cmp-preview');return {images:slider.querySelectorAll('img').length,ticks:slider.querySelectorAll('.cmp-preview-ticks i').length,height:slider.getBoundingClientRect().height};})()");
  assert.equal(geometry.images,0);
- assert.equal(geometry.ticks,9);
+ assert.equal(geometry.ticks,await page.eval("document.querySelector('.cmp-preview').getAttribute('aria-valuemax')*1+1"));
  assert.equal(geometry.height,66);
  await page.key('End','End',35);
  await page.waitFor("parity.pickerState().draft.reasoning === 'high'");

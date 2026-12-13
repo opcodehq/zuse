@@ -112,13 +112,21 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex-shrink: 0; margin: 0 5px; }
 
 /* Staged attachments. */
-.cmp-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.cmp-attachments { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; padding: 8px 12px; }
 .cmp-thumb {
-  position: relative; width: 40px; height: 40px; border-radius: 7px; overflow: hidden; flex-shrink: 0;
-  background: var(--cmp-muted); display: flex; align-items: center; justify-content: center; color: var(--text-muted);
+  box-sizing: border-box; position: relative; width: 192px; max-width: 100%; min-height: 64px; padding: 8px;
+  border: 1px solid var(--border); border-radius: 9px; flex-shrink: 0; overflow: hidden;
+  background: var(--cmp-muted); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 4px; align-items: center;
 }
-.cmp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.cmp-thumb-open { width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; display: block; }
+.cmp-thumb > .attachment-file { width: 100%; height: 100%; }
+.cmp-thumb-open, .cmp-thumb .cmp-file-open {
+  width: 100%; height: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit;
+  display: flex; align-items: center; gap: 8px; text-align: left; font: inherit;
+}
+.cmp-thumb-open { cursor: zoom-in; }
+.cmp-attachment-image, .cmp-attachment-icon { position: relative; display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: 5px; overflow: hidden; color: var(--text-muted); }
+.cmp-attachment-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cmp-filename { font-size: 12px; line-height: normal; }
 .cmp-lightbox-scrim { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.7); }
 .cmp-lightbox {
   position: fixed; inset: 0; z-index: 61; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
@@ -127,17 +135,13 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-lightbox img { max-width: 90vw; max-height: 85vh; object-fit: contain; border-radius: 8px; }
 .cmp-lightbox-name { max-width: 90vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgb(255 255 255 / 0.45); }
 .cmp-thumb[data-state="error"] { outline: 1px solid color-mix(in srgb, var(--danger) 70%, transparent); }
-.cmp-thumb-file { width: auto; max-width: 200px; padding: 0 8px 0 10px; gap: 6px; font-size: var(--text-xs); color: var(--text); }
+.cmp-thumb[data-state="error"] .cmp-attachment-icon, .cmp-thumb[data-state="error"] .attachment-meta { color: var(--danger); }
 .cmp-thumb-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.45); }
 .cmp-thumb-remove {
-  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; border: 0; padding: 0;
-  background: rgb(0 0 0 / 0.65); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-  opacity: 0; transition: opacity 120ms;
+  width: 24px; height: 24px; border-radius: 5px; border: 0; padding: 0;
+  background: transparent; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
 }
-/* Hidden by opacity, not display, so Tab still reaches it. */
-.cmp-thumb:hover .cmp-thumb-remove, .cmp-thumb-remove:focus-visible { opacity: 1; }
-@media (hover: none), (pointer: coarse) { .cmp-thumb-remove { opacity: 1; } }
-.cmp-thumb-file .cmp-thumb-remove { position: static; opacity: 1; background: transparent; color: var(--text-muted); }
+.cmp-thumb-remove:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 
 /* Queue rows: crates/ui/src/queue.rs. */
 .cmp-queue { display: flex; flex-direction: column; }
@@ -577,12 +581,15 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-login-code input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; }
 .cmp-preview { --f: 0; --pull: 0px; position: relative; height: 66px; touch-action: none; cursor: grab; outline: none; }
 .cmp-preview:active { cursor: grabbing; }
-.cmp-preview-filters { position:absolute; width:0; height:0; }
 .cmp-preview-track { position:absolute; left:min(var(--pull), 0px); right:calc(-1 * max(var(--pull), 0px)); top:7px; height:32px; border-radius:6px; background:color-mix(in srgb, var(--raised) 94%, var(--accent)); }
 .cmp-preview-fill { position:absolute; inset:0; right:calc(12px + (1 - var(--f)) * (100% - 24px)); background:linear-gradient(90deg, #586150, #41483b); border-radius:6px 0 0 6px; overflow:hidden; }
+/* The thumb rests inset from the track, so the lowest stop shows an empty bar and the highest a full one. */
+.cmp-preview[data-edge="min"] .cmp-preview-fill { right:100%; }
+.cmp-preview[data-edge="max"] .cmp-preview-fill { right:0; border-radius:6px; }
+.cmp-preview-filters { position:absolute; width:0; height:0; }
 .cmp-preview-fill::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, #4d7c0f, #a3e635); opacity:var(--end,0); }
 [data-theme="light"] .cmp-preview-fill { background:linear-gradient(90deg, #c7d0be, #dde4d6); }
-.cmp-preview-ticks { position:absolute; inset:0 8px; display:flex; align-items:center; justify-content:space-between; }
+.cmp-preview-ticks { position:absolute; inset:0 12px; display:flex; align-items:center; justify-content:space-between; }
 .cmp-preview-ticks i { width:1px; height:12px; background:var(--text-strong); opacity:.22; border-radius:1px; }
 .cmp-preview-thumb-rail { position:absolute; left:12px; right:12px; top:0; pointer-events:none; }
 .cmp-preview-thumb { position:absolute; left:calc(var(--f) * 100%); top:13px; width:12px; height:20px; margin-left:-6px; border-radius:3px; background:#f4f4f4; box-shadow:0 2px 6px #0004, 0 0 0 1px #0002; transform:translateX(var(--pull)); }
@@ -597,6 +604,7 @@ button.cmp-pill-body { cursor: pointer; }
 
 .cmp-preview-label > span { display:inline-block; animation:cmp-effort-roll 220ms ease-out; }
 @keyframes cmp-effort-roll { from { opacity:0; transform:translateY(var(--label-from,8px)); } to { opacity:1; transform:translateY(0); } }
+.cmp-preview[data-dragging] .cmp-preview-label > span { animation:none; }
 @media (prefers-reduced-motion:reduce) { .cmp-preview-label > span { animation:none; } }
 
 .cmp-rail-label-anchor {display:flex;flex:none;}
