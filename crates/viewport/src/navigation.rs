@@ -546,7 +546,7 @@ impl WorkspaceView {
                                                     SharedString::from(format!(
                                                         "new-cloud-project-thread-{key}"
                                                     )),
-                                                    "cloud-dither",
+                                                    "cloud",
                                                     "New cloud chat in this project",
                                                 )
                                                 .size(px(22.))
@@ -825,7 +825,7 @@ impl WorkspaceView {
             .rounded_md()
             .cursor_pointer()
             .hover(|d| d.bg(rgb(RAISED)))
-            .child(icon("cloud-dither").size(px(13.)).text_color(rgb(MUTED)))
+            .child(icon("cloud").size(px(13.)).text_color(rgb(MUTED)))
             .child(
                 div()
                     .min_w_0()

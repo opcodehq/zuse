@@ -154,7 +154,7 @@ impl ChatSurface {
                     }
                     return centered(
                         &theme,
-                        "dither-monitor",
+                        "monitor",
                         "Choose a cloud computer",
                         "Desktop shows the screen of the computer you pick.",
                     )
@@ -276,38 +276,42 @@ impl DesktopState {
     fn copy(&self) -> (&'static str, &'static str, String) {
         match self {
             Self::NoAccess => (
-                "dither-lock",
+                "access-ask",
                 "Sign in to Cloud",
                 "Desktop shows the screen of a cloud computer.".into(),
             ),
             Self::NoComputers => (
-                "dither-cloud",
+                "cloud",
                 "No cloud computers yet",
                 "Start a cloud chat to get a computer with a desktop.".into(),
             ),
             Self::Asleep { .. } => (
-                "dither-cloud",
+                "cloud",
                 "The computer is asleep",
                 "Wake it to see its screen.".into(),
             ),
             Self::Waking => ("", "Waking the computer…", String::new()),
             Self::Connecting => ("", "Connecting to the desktop…", String::new()),
             Self::NeedsAttention => (
-                "dither-cloud",
+                "cloud",
                 "The computer needs attention",
                 "Restart it from the computer menu in the chat.".into(),
             ),
             Self::Deleted => (
-                "dither-cloud",
+                "cloud",
                 "This computer was deleted",
                 "Start a new cloud chat to get a new one.".into(),
             ),
             Self::Unavailable => (
-                "dither-monitor",
+                "monitor",
                 "Desktop isn't on this computer yet",
                 "New cloud chats will have it after the next image update.".into(),
             ),
-            Self::Failed(message) => ("dither-plug", "Couldn't open the desktop", message.clone()),
+            Self::Failed(message) => (
+                "settings-plugins",
+                "Couldn't open the desktop",
+                message.clone(),
+            ),
         }
     }
 }

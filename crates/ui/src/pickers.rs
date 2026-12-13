@@ -4338,7 +4338,7 @@ impl Pickers {
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(kind, window, cx)))
             .child(
                 crate::icons::icon(icon_path)
-                    .size(px(if icon_path == crate::icons::DITHER_CLOUD {
+                    .size(px(if icon_path == crate::icons::CLOUD {
                         16.
                     } else {
                         14.
@@ -4430,7 +4430,7 @@ impl Pickers {
                 PickerKind::Device,
                 "picker-device",
                 if self.state.read(cx).cloud_project.is_some() {
-                    crate::icons::DITHER_CLOUD
+                    crate::icons::CLOUD
                 } else {
                     let state = self.state.read(cx);
                     let platform = state.effective_device_id().and_then(|device| {
@@ -4454,7 +4454,7 @@ impl Pickers {
         let project_chip = self.tray_chip(
             PickerKind::Space,
             "picker-project",
-            crate::icons::DITHER_FOLDER,
+            crate::icons::FOLDER,
             project_label,
             &theme,
             cx,
@@ -6853,7 +6853,10 @@ pub(crate) fn harness_display_name(harness: HarnessId) -> &'static str {
 
 pub(crate) fn harness_brand_icon(harness: HarnessId) -> (&'static str, Option<gpui::Hsla>) {
     match harness {
-        HarnessId::Zuse => (crate::icons::ZUSE_LOGO, Some(gpui::rgb(0x89ca21).into())),
+        HarnessId::Zuse => (
+            crate::icons::ZUSE_LOGO,
+            Some(zuse_viewport::palette::rgb(0x89ca21).into()),
+        ),
         HarnessId::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         HarnessId::Kiro => (crate::icons::KIRO_MARK, Some(gpui::rgb(0x9b6df3).into())),
         HarnessId::CustomAcp(id) if id.as_str() == "acp-gemini" => {

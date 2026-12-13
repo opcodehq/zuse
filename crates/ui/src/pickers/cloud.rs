@@ -1533,7 +1533,7 @@ impl Pickers {
                                     zuse_viewport::creation_style::option(
                                         "cloud-destination",
                                         "Cloud",
-                                        "cloud-dither",
+                                        "cloud",
                                         selected,
                                     )
                                     .debug_selector(|| "cloud-destination".into())
@@ -1581,7 +1581,7 @@ impl Pickers {
                             zuse_viewport::creation_style::option(
                                 "cloud-destination",
                                 "Cloud",
-                                "cloud-dither",
+                                "cloud",
                                 false,
                             )
                             .debug_selector(|| "cloud-connect".into())
@@ -1609,7 +1609,7 @@ impl Pickers {
                         zuse_viewport::creation_style::option(
                             "cloud-destination",
                             "Cloud",
-                            "cloud-dither",
+                            "cloud",
                             false,
                         )
                         .debug_selector(|| "cloud-choose-repository".into())
@@ -1638,7 +1638,7 @@ impl Pickers {
                             zuse_viewport::creation_style::option(
                                 "cloud-destination",
                                 "Cloud",
-                                "cloud-dither",
+                                "cloud",
                                 false,
                             )
                             .debug_selector(|| "cloud-unavailable".into())
@@ -1663,7 +1663,7 @@ impl Pickers {
                         zuse_viewport::creation_style::option(
                             "add-computer",
                             "Cloud setup…",
-                            "cloud-dither",
+                            "cloud",
                             false,
                         )
                         .debug_selector(|| "connect-project-to-cloud".into())

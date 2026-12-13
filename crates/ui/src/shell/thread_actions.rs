@@ -340,10 +340,7 @@ impl Shell {
         let state = self.state.read(cx);
         if let Some(workspace) = RowId::parse(id).workspace() {
             let row = state.cloud_sidebar_workspace(workspace, cx)?;
-            Some((
-                row["title"].as_str().unwrap_or("Cloud chat"),
-                icons::DITHER_CLOUD,
-            ))
+            Some((row["title"].as_str().unwrap_or("Cloud chat"), icons::CLOUD))
         } else {
             let chat = state
                 .chats

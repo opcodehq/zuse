@@ -395,7 +395,7 @@ impl TeamCard {
             menu.child(
                 kit::menu_item(
                     "workspace-menu-invite",
-                    "dither-send",
+                    "add-circle",
                     "Invite people",
                     false,
                 )

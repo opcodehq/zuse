@@ -182,7 +182,7 @@ export function ProjectChip() {
     projectGroups().map((group) => ({
       id: group.path,
       label: group.name,
-      icon: "dither-folder",
+      icon: "folder",
       selected: current()?.path === group.path,
       onSelect: () => {
         const space = group.spaces.find((s) => s.deviceId === catalog.draft.deviceId) ?? group.spaces.find((s) => s.deviceId === state.localDeviceId) ?? group.spaces[0]!;
@@ -201,7 +201,7 @@ export function ProjectChip() {
     <SearchPicker
       label={current() ? spaceName(current()!) : "No project"}
       ariaLabel="Project"
-      icon="dither-folder"
+      icon="folder"
       options={options()}
       pinned={[none()]}
       search="Search projects…"
@@ -226,7 +226,7 @@ export function ComputerChip() {
           .map((s) => ({
             id: s.id,
             label: deviceLabel(s.deviceId),
-            icon: "dither-monitor",
+            icon: "monitor",
             meta: deviceOnline(s.deviceId) ? undefined : "Offline",
             selected: !cloudChosen() && s.id === space.id,
             onSelect: () => pickDevice(s.deviceId),
@@ -234,14 +234,14 @@ export function ComputerChip() {
       : [...new Set([state.localDeviceId, ...Object.keys(state.devices)].filter((id): id is string => !!id))].map((id) => ({
           id,
           label: deviceLabel(id),
-          icon: "dither-monitor",
+          icon: "monitor",
           meta: deviceOnline(id) ? undefined : "Offline",
           selected: !cloudChosen() && id === current(),
           onSelect: () => pickDevice(id),
         }));
     // A new chat can also run in the cloud, on the signed-in account's repositories.
     const cloudOption: PickOption[] = cloudAvailable() && !view.selectedChatId
-      ? [{ id: "cloud", label: "Cloud", icon: "dither-cloud", selected: cloudChosen(), onSelect: () => setCloudChosen(true) }]
+      ? [{ id: "cloud", label: "Cloud", icon: "cloud", selected: cloudChosen(), onSelect: () => setCloudChosen(true) }]
       : [];
     return [...devices, ...cloudOption];
   });
@@ -251,7 +251,7 @@ export function ComputerChip() {
       <SearchPicker
         label={cloudChosen() && !view.selectedChatId ? "Cloud" : deviceLabel(current())}
         ariaLabel="Computer"
-        icon={cloudChosen() && !view.selectedChatId ? "dither-cloud" : "dither-monitor"}
+        icon={cloudChosen() && !view.selectedChatId ? "cloud" : "monitor"}
         tone={cloudChosen() || deviceOnline(current()) ? undefined : "warning"}
         options={options()}
         empty="No computers available."

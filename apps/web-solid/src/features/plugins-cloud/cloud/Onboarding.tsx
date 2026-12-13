@@ -1,4 +1,4 @@
-// Full-page setup for the hosted app: one question per screen, beside the dithered art panel.
+// Full-page setup for the hosted app: one question per screen, beside the marble study.
 // Sign in → plan → GitHub → repositories → agents → configure with an agent, then the workspace opens on that chat.
 import { state } from "@/core/store";
 import { BrandMark } from "@/features/composer/assets";
@@ -14,7 +14,6 @@ import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Sw
 import { accountError, accountLoaded, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
 import { CLOUD_TRIAL_OFFER, count, dollars } from "./money";
 import { finishOnboarding, setupLoaded, STEPS, type StepId } from "./onboarding";
-import { OnboardingArt } from "./OnboardingArt";
 import {
   agentConnected, agentState, cancelAgentLogin, checkout, clearAgentError, cloud, configureAgent, connectGithub, connectRepositories,
   githubAction, launch, loadAgents, loadBilling, loadContext, loadRepositories, loadSubscription, loadWorkspaces, startAgentLogin, type AgentId,
@@ -83,7 +82,7 @@ export function Onboarding() {
           </div>
         </Show>
       </section>
-      <OnboardingArt seed={signedIn() ? (index() ?? 0) + 1 : 0} />
+      <div class="ob-art" aria-hidden="true" />
     </main>
   );
 }
@@ -139,7 +138,7 @@ function Entry() {
         <Step title="How do you want to use Zuse?" sub="You can switch later.">
           <div class="ob-list" role="radiogroup" aria-label="Where agents run">
             <For each={[
-              { id: "cloud" as const, icon: "dither-cloud", title: "Zuse Cloud", sub: "Agents run on cloud computers. Nothing to install." },
+              { id: "cloud" as const, icon: "cloud", title: "Zuse Cloud", sub: "Agents run on cloud computers. Nothing to install." },
               { id: "computer" as const, icon: "monitor", title: "Your computer", sub: "Connect to Zuse on your desktop. Agents use your own files and tools." },
             ]}>
               {option => (

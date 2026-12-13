@@ -26,7 +26,6 @@ assets!(
     "site-github",
     "check-circle",
     "close-circle",
-    "cloud-dither",
     "plus",
     "pen-new-square",
     "archive-minimalistic",
@@ -91,16 +90,7 @@ assets!(
     "restart",
     "return",
     "tool-agent",
-    "dither-branch",
-    "dither-cloud",
-    "dither-key",
-    "dither-lock",
-    "dither-monitor",
-    "dither-plug",
-    "dither-send",
-    "dither-sliders",
-    "dither-term",
-    "logout-2"
+    "logout-2",
 );
 
 pub(super) fn icon(name: &str) -> Svg {

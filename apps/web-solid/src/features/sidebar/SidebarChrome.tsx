@@ -14,9 +14,9 @@ export function SidebarNav(props: { onNewThread?: () => void; onNewProject?: () 
   );
   return (
     <nav class="sb-nav" aria-label="Main">
-      {row("New thread", "dither-chat", () => props.onNewThread ? props.onNewThread() : newChat())}
-      {row("New project", "dither-folder", props.onNewProject ?? newProject, () => view.route.kind === "newProject")}
-      {row("Plugins", "dither-plug", () => props.onNavigate ? props.onNavigate("plugins") : openPlugins(), () => view.route.kind === "plugins")}
+      {row("New thread", "chat-round-line", () => props.onNewThread ? props.onNewThread() : newChat())}
+      {row("New project", "folder", props.onNewProject ?? newProject, () => view.route.kind === "newProject")}
+      {row("Plugins", "settings-plugins", () => props.onNavigate ? props.onNavigate("plugins") : openPlugins(), () => view.route.kind === "plugins")}
       {row("Pull requests", "pull-request", () => props.onNavigate ? props.onNavigate("pullRequests") : navigate({ kind: "pullRequests" }), () => view.route.kind === "pullRequests")}
       <Show when={props.onConnect}>{connect => row("Connect computer", "plus", connect())}</Show>
     </nav>

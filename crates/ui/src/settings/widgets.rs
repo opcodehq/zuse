@@ -996,7 +996,9 @@ impl RenderOnce for SwitchVisual {
         if (position - target).abs() > 0.001 {
             window.request_animation_frame();
         }
-        let thumb = if self.theme.appearance.is_dark() {
+        let thumb = if self.on {
+            crate::popover::action_text(&self.theme)
+        } else if self.theme.appearance.is_dark() {
             self.theme.text
         } else {
             gpui::white()
@@ -1015,7 +1017,7 @@ impl RenderOnce for SwitchVisual {
                 self.theme.border
             })
             .when(self.on, |track| {
-                track.child(zuse_viewport::dither::fill_color(self.theme.accent, 10.0))
+                track.bg(crate::popover::action_fill(&self.theme))
             })
             .child(
                 div()
@@ -1705,13 +1707,13 @@ pub fn action_button(theme: &Theme, tone: ActionTone) -> gpui::Div {
                 .hover(move |s| s.bg(lifted))
         }
         ActionTone::Solid => {
-            crate::popover::dither_key(button, theme, crate::popover::DitherKey::Primary, 7.0)
+            crate::popover::solid_key(button, theme, crate::popover::ActionTone::Primary, 7.0)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .hover(|s| s.opacity(0.9))
         }
         // The dialogs' destructive face (`popover::btn_danger`).
         ActionTone::Danger => {
-            crate::popover::dither_key(button, theme, crate::popover::DitherKey::Danger, 7.0)
+            crate::popover::solid_key(button, theme, crate::popover::ActionTone::Danger, 7.0)
                 .hover(|s| s.opacity(0.9))
         }
     }

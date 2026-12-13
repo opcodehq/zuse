@@ -111,9 +111,9 @@ export function CloudProjectChip() {
     <SearchPicker
       label={loading() ? "Loading…" : cloudProject() ? cloudProjectName(cloudProject()!) : "Add repository"}
       ariaLabel="Project"
-      icon="dither-folder"
+      icon="folder"
       disabled={loading()}
-      options={cloud.context.projects.map(row => ({ id: row.projectId, label: cloudProjectName(row), icon: "dither-folder", meta: prepared(row) ? undefined : "Not prepared", selected: row.projectId === cloudProject()?.projectId, onSelect: () => setPick(draft => { draft.projectId = row.projectId; }) }))}
+      options={cloud.context.projects.map(row => ({ id: row.projectId, label: cloudProjectName(row), icon: "folder", meta: prepared(row) ? undefined : "Not prepared", selected: row.projectId === cloudProject()?.projectId, onSelect: () => setPick(draft => { draft.projectId = row.projectId; }) }))}
       search="Search repositories…"
       empty="No repositories yet."
       noMatch="No repositories match."
@@ -125,7 +125,7 @@ export function CloudProjectChip() {
 export function CloudComputerChip() {
   return (
     <span class="cmp-tray-chip" title="Cloud chats run on a private cloud computer">
-      <Glyph name="dither-cloud" size={14} />
+      <Glyph name="cloud" size={14} />
       <span class="cmp-truncate">Cloud</span>
     </span>
   );

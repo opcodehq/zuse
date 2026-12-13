@@ -671,7 +671,7 @@ pub fn render<T: 'static>(
     }
     if connections.is_empty() && can_add && !asking_key {
         actions = actions.child(
-            crate::styling::dither_action("plugin-detail-connect", "Connect", add_available, true)
+            crate::styling::solid_action("plugin-detail-connect", "Connect", add_available, true)
                 .track_focus(&connect_focus)
                 .tab_index(0)
                 .on_click(cx.listener(move |this, _, window, cx| {

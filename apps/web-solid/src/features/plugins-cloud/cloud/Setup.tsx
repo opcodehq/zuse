@@ -209,7 +209,7 @@ export function RepositoryPicker(props: { iconOnly?: boolean; label?: string }) 
                   <Avatar name={repo.nameWithOwner} url={repo.ownerAvatarUrl} size={24} />
                   <span class="pc-truncate pc-grow">{repo.nameWithOwner}</span>
                   <Show when={repo.isPrivate}>
-                    <Icon name="dither-lock" size={12} label="Private" />
+                    <Icon name="access-ask" size={12} label="Private" />
                   </Show>
                   <Show when={selected().includes(repo.nameWithOwner)}>
                     <Icon name="check" size={14} class="pc-ok-text" />

@@ -21,7 +21,7 @@ export function PluginConnectCard(props: { card: NonNullable<ReturnType<typeof p
   };
   return (
     <section class="t-connect-card" aria-label={`Connect ${plugin()?.name ?? props.card.plugin}`}>
-      <div class="t-connect-heading"><Icon name="dither-plug" size={18} /><strong>{plugin()?.name ?? props.card.plugin}</strong></div>
+      <div class="t-connect-heading"><Icon name="settings-plugins" size={18} /><strong>{plugin()?.name ?? props.card.plugin}</strong></div>
       <Show when={props.card.reason}><p>{props.card.reason}</p></Show>
       <Show when={plugin()?.description}><p>{plugin()?.description}</p></Show>
       <p role="status">{status()}</p>

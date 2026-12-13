@@ -1480,7 +1480,7 @@ impl Render for Onboarding {
                     .min_w_0()
                     .py(px(12.))
                     .pr(px(12.))
-                    .child(art::panel(16., page.into())),
+                    .child(art::panel()),
             )
         })
     }
