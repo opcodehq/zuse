@@ -32,7 +32,7 @@ static CAPTURE_SOUND_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_capture_sound_enabled(enabled: bool) {
     CAPTURE_SOUND_ENABLED.store(enabled, Ordering::Relaxed);
-    if enabled {
+    if enabled && ENABLED.load(Ordering::Relaxed) {
         crate::sound::prepare_appshot();
     }
 }
@@ -559,8 +559,12 @@ impl std::fmt::Display for CaptureError {
 }
 
 pub fn set_enabled(enabled: bool) {
-    if ENABLED.swap(enabled && is_desktop(), Ordering::Relaxed) != (enabled && is_desktop()) {
+    let active = enabled && is_desktop();
+    if ENABLED.swap(active, Ordering::Relaxed) != active {
         shortcut::enabled_changed();
+    }
+    if active && CAPTURE_SOUND_ENABLED.load(Ordering::Relaxed) {
+        crate::sound::prepare_appshot();
     }
 }
 

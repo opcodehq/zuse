@@ -147,7 +147,8 @@ const TOOL_FOLD: motion::MotionSpec = motion::MotionSpec::new(140, motion::EASE_
 /// Row reveals stay quick enough to read as a continuous log.
 const TOOL_GROUP_SHIMMER_DURATION: Duration = Duration::from_millis(2_400);
 const TOOL_GROUP_SHIMMER_HALF_WIDTH: f32 = 0.48;
-const TOOL_GROUP_SHIMMER_STRIP_WIDTH: f32 = 2.0;
+const TOOL_GROUP_SHIMMER_STRIP_WIDTH: f32 = 10.0;
+const TOOL_GROUP_SHIMMER_QUANT_LEVELS: f32 = 8.0;
 const TOOL_ROW_REVEAL: motion::MotionSpec = motion::MotionSpec::new(360, motion::EASE_OUT_EXPO);
 /// The connector draws briskly, then eases into the branch tip so its arrival
 /// remains visible without feeling mechanically linear.
@@ -3041,104 +3042,215 @@ fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
     }
 }
 
-fn tool_group_title(text: SharedString, shimmer_phase: Option<f32>, theme: &Theme) -> AnyElement {
+fn tool_group_title(
+    key: impl Into<SharedString>,
+    text: SharedString,
+    shimmer_started: Option<Instant>,
+    theme: &Theme,
+) -> AnyElement {
     shimmer_title(
+        key,
         text,
-        shimmer_phase,
+        shimmer_started,
         theme.text_muted,
         theme.text_strong,
         theme,
     )
 }
 
-/// [`tool_group_title`] in any pair of tones: the line rests in `base` and
-/// the sweep peaks at `peak`.
-fn shimmer_title(
+fn shimmer_strip_spans(text_width: f32, shimmer_phase: f32) -> Vec<(f32, f32, f32)> {
+    if text_width <= 0.0 {
+        return Vec::new();
+    }
+    let strip_count = (text_width / TOOL_GROUP_SHIMMER_STRIP_WIDTH).ceil() as usize;
+    let mut spans: Vec<(f32, f32, f32)> = Vec::with_capacity(strip_count);
+    for ix in 0..strip_count {
+        let left = ix as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH;
+        let right = ((ix + 1) as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH).min(text_width);
+        let x = (left + right) * 0.5 / text_width.max(1.0);
+        let amount = tool_title_shimmer_amount(x, shimmer_phase);
+        if amount <= 0.001 {
+            continue;
+        }
+        let q = (amount * TOOL_GROUP_SHIMMER_QUANT_LEVELS).round()
+            / TOOL_GROUP_SHIMMER_QUANT_LEVELS;
+        if q <= 0.0 {
+            continue;
+        }
+        if let Some(last) = spans.last_mut()
+            && (last.1 - left).abs() < f32::EPSILON
+            && (last.2 - q).abs() < f32::EPSILON
+        {
+            last.1 = right;
+        } else {
+            spans.push((left, right, q));
+        }
+    }
+    spans
+}
+
+#[derive(IntoElement)]
+struct ShimmerOverlay {
+    key: SharedString,
     text: SharedString,
-    shimmer_phase: Option<f32>,
+    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
-    theme: &Theme,
-) -> AnyElement {
-    let Some(shimmer_phase) = shimmer_phase else {
-        // Keep the ordinary inherited hover color when the group is settled
-        // (and when reduced motion turns the active shimmer off).
-        return text.into_any_element();
-    };
-    // Keep the title as ONE normal text run. Splitting it per character copies
-    // the gradient stops, but also splits shaping/kerning and makes the sweep
-    // visibly hop one glyph at a time. The overlay repaints the intact shaped
-    // line through narrow moving clips, which is the native equivalent of
-    // CSS `background-clip: text` without duplicating accessible text.
-    let overlay_text = text.clone();
-    let overlay_font = gpui::font(theme.font_sans_fixed.clone());
-    let overlay = canvas(
-        move |bounds, window, _| {
-            let probe = window.text_system().shape_line(
-                overlay_text.clone(),
-                px(TOOL_LABEL_SIZE),
-                &[TextRun {
-                    len: overlay_text.len(),
-                    font: overlay_font.clone(),
-                    color: peak,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            );
-            let text_width = f32::from(probe.width()).min(f32::from(bounds.size.width));
-            let strip_count = (text_width / TOOL_GROUP_SHIMMER_STRIP_WIDTH).ceil() as usize;
-            let mut strips = Vec::with_capacity(strip_count);
-            for ix in 0..strip_count {
-                let left = ix as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH;
-                let right = ((ix + 1) as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH).min(text_width);
-                let x = (left + right) * 0.5 / text_width.max(1.0);
-                let amount = tool_title_shimmer_amount(x, shimmer_phase);
-                if amount <= 0.001 {
-                    continue;
-                }
-                let line = window.text_system().shape_line(
+    started_at: Instant,
+}
+
+impl RenderOnce for ShimmerOverlay {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return gpui::Empty.into_any_element();
+        }
+        let view = window.with_global_id(self.key.into(), |id, window| {
+            window.with_element_state(id, |previous: Option<Entity<ShimmerOverlayView>>, _| {
+                let text = self.text.clone();
+                let font_family = self.font_family.clone();
+                let base = self.base;
+                let peak = self.peak;
+                let started_at = self.started_at;
+                let view = previous.unwrap_or_else(|| {
+                    cx.new(|_| ShimmerOverlayView {
+                        text: text.clone(),
+                        font_family: font_family.clone(),
+                        base,
+                        peak,
+                        started_at,
+                    })
+                });
+                view.update(cx, |view, cx| {
+                    if view.text != text
+                        || view.font_family != font_family
+                        || view.base != base
+                        || view.peak != peak
+                        || view.started_at != started_at
+                    {
+                        view.text = text;
+                        view.font_family = font_family;
+                        view.base = base;
+                        view.peak = peak;
+                        view.started_at = started_at;
+                        cx.notify();
+                    }
+                });
+                (view.clone(), view)
+            })
+        });
+        view.cached(gpui::StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+}
+
+struct ShimmerOverlayView {
+    text: SharedString,
+    font_family: SharedString,
+    base: gpui::Hsla,
+    peak: gpui::Hsla,
+    started_at: Instant,
+}
+
+impl Render for ShimmerOverlayView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return gpui::Empty.into_any_element();
+        }
+        motion::pulse_lease_slow(cx.entity_id(), cx);
+        let shimmer_phase = tool_title_shimmer_phase(self.started_at, Instant::now());
+        let overlay_text = self.text.clone();
+        let overlay_font = gpui::font(self.font_family.clone());
+        let (base, peak) = (self.base, self.peak);
+        canvas(
+            move |bounds, window, _| {
+                let probe = window.text_system().shape_line(
                     overlay_text.clone(),
                     px(TOOL_LABEL_SIZE),
                     &[TextRun {
                         len: overlay_text.len(),
                         font: overlay_font.clone(),
-                        color: motion::mix(base, peak, amount),
+                        color: peak,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
                     }],
                     None,
                 );
-                strips.push((left, right, line));
-            }
-            strips
-        },
-        move |bounds, strips, window, cx| {
-            for (left, right, line) in strips {
-                let mask = ContentMask {
-                    bounds: Bounds {
-                        origin: point(bounds.origin.x + px(left), bounds.origin.y),
-                        size: size(px(right - left), bounds.size.height),
-                    },
-                };
-                window.with_content_mask(Some(mask), |window| {
-                    let line_height = px(TOOL_LABEL_LINE_HEIGHT);
-                    let _ = line.paint(
-                        bounds.origin,
-                        line_height,
-                        TextAlign::Left,
+                let text_width = f32::from(probe.width()).min(f32::from(bounds.size.width));
+                let spans = shimmer_strip_spans(text_width, shimmer_phase);
+                let mut strips = Vec::with_capacity(spans.len());
+                for (left, right, amount) in spans {
+                    let line = window.text_system().shape_line(
+                        overlay_text.clone(),
+                        px(TOOL_LABEL_SIZE),
+                        &[TextRun {
+                            len: overlay_text.len(),
+                            font: overlay_font.clone(),
+                            color: motion::mix(base, peak, amount),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
                         None,
-                        window,
-                        cx,
                     );
-                });
-            }
-        },
-    )
-    .absolute()
-    .inset_0();
+                    strips.push((left, right, line));
+                }
+                strips
+            },
+            move |bounds, strips, window, cx| {
+                for (left, right, line) in strips {
+                    let mask = ContentMask {
+                        bounds: Bounds {
+                            origin: point(bounds.origin.x + px(left), bounds.origin.y),
+                            size: size(px(right - left), bounds.size.height),
+                        },
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        let line_height = px(TOOL_LABEL_LINE_HEIGHT);
+                        let _ = line.paint(
+                            bounds.origin,
+                            line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+}
+
+/// [`tool_group_title`] in any pair of tones: the line rests in `base` and
+/// the sweep peaks at `peak`.
+fn shimmer_title(
+    key: impl Into<SharedString>,
+    text: SharedString,
+    shimmer_started: Option<Instant>,
+    base: gpui::Hsla,
+    peak: gpui::Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    let Some(started_at) = shimmer_started else {
+        // Keep the ordinary inherited hover color when the group is settled
+        // (and when reduced motion turns the active shimmer off).
+        return text.into_any_element();
+    };
+    // Keep the title as ONE normal text run. Splitting it per character copies
+    // the gradient stops, but also splits shaping/kerning and makes the sweep
+    // visibly hop one glyph at a time. The cached overlay repaints quantized
+    // spans through moving clips without invalidating the parent transcript.
+    let overlay = div().absolute().inset_0().child(ShimmerOverlay {
+        key: key.into(),
+        text: text.clone(),
+        font_family: theme.font_sans_fixed.clone(),
+        base,
+        peak,
+        started_at,
+    });
     div()
         .relative()
         .h_full()
@@ -8736,11 +8848,10 @@ impl Transcript {
         let working = run == RunStatus::Working;
         let reduce_motion = cx.reduce_motion();
         if working {
-            // Live elapsed timers, turning marks and the summary shimmer.
-            motion::pulse_lease(cx.entity_id(), cx);
+            // Live elapsed timers and turning marks tick on the shared slow clock.
+            motion::pulse_lease_slow(cx.entity_id(), cx);
         }
-        let shimmer_phase = (working && !reduce_motion)
-            .then(|| tool_title_shimmer_phase(shimmer_epoch(), Instant::now()));
+        let shimmer_started = (working && !reduce_motion).then(shimmer_epoch);
         let (base, peak) = (theme.text_muted, theme.text);
         let status_theme = theme.clone();
         let state = self
@@ -8759,6 +8870,7 @@ impl Transcript {
             let row = dispatch_row.clone();
             let _ = view.update(cx, |this, cx| this.workflow_board_action(&row, action, cx));
         });
+        let shimmer_key = format!("shimmer-wf-{row_id}");
         crate::workflow_board::render_board(
             BoardProps {
                 row_id: row_id.clone(),
@@ -8770,7 +8882,14 @@ impl Transcript {
                 now_ms: crate::workflow_board::now_ms(),
                 spin: (!reduce_motion).then(|| crate::workflow_board::spin_epoch().elapsed()),
                 status_shimmer: Some(Box::new(move |text| {
-                    shimmer_title(text, shimmer_phase, base, peak, &status_theme)
+                    shimmer_title(
+                        shimmer_key,
+                        text,
+                        shimmer_started,
+                        base,
+                        peak,
+                        &status_theme,
+                    )
                 })),
             },
             dispatch,
@@ -10717,11 +10836,9 @@ impl Transcript {
             } => self.render_tool_group(&row.id, tools, summary, *live, *compact_shell, &theme, cx),
             RowKind::WorkflowRun { tool } => self.render_workflow_run(&row.id, tool, &theme, cx),
             RowKind::Compaction(state) => {
-                let shimmer = (*state == Compaction::Running && !cx.reduce_motion()).then(|| {
-                    motion::pulse_lease(cx.entity_id(), cx);
-                    tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-                });
-                compaction_divider(*state, shimmer, &theme, cx)
+                let shimmer_started =
+                    (*state == Compaction::Running && !cx.reduce_motion()).then(shimmer_epoch);
+                compaction_divider(&row.id, *state, shimmer_started, &theme, cx)
             }
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
@@ -11420,12 +11537,10 @@ impl Transcript {
                 .sum::<f32>();
         let viewport_height = revealed_height;
         let target = if open { viewport_height } else { 0.0 };
-        let shimmer_phase = if active && !reduce_motion {
-            motion::pulse_lease(cx.entity_id(), cx);
+        let shimmer_started = if active && !reduce_motion {
             self.row_model
                 .arrival(row_id)
                 .and_then(|reveal| reveal.shimmer_started_at)
-                .map(|start| tool_title_shimmer_phase(start, now))
         } else {
             None
         };
@@ -11506,7 +11621,12 @@ impl Transcript {
                     .items_center()
                     .overflow_hidden()
                     .child(rolled_summary.unwrap_or_else(|| {
-                        tool_group_title(summary.clone(), shimmer_phase, theme)
+                        tool_group_title(
+                            format!("shimmer-tg-{row_id}"),
+                            summary.clone(),
+                            shimmer_started,
+                            theme,
+                        )
                     })),
             )
             .children(preview_icons.into_iter().map(|path| {
@@ -12554,8 +12674,9 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
 /// shimmers while it runs, then settles to "Context compacted" with the
 /// before → after size when the harness reports it.
 fn compaction_divider(
+    row_id: &str,
     state: Compaction,
-    shimmer_phase: Option<f32>,
+    shimmer_started: Option<Instant>,
     theme: &Theme,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -12583,8 +12704,9 @@ fn compaction_divider(
             .items_center()
             .gap(px(6.0))
             .child(shimmer_title(
+                format!("shimmer-compaction-{row_id}"),
                 label.into(),
-                shimmer_phase,
+                shimmer_started,
                 theme.text_muted,
                 theme.text_strong,
                 theme,
@@ -13088,10 +13210,7 @@ fn chip_header_row(
     // Text resolves its color during layout, so group-hover text needs stable
     // child IDs under the keyed, expandable header to retain hover state.
     let hover_text = trail.is_some();
-    let shimmer = (live && !tool.resolved && !cx.reduce_motion()).then(|| {
-        motion::pulse_lease(view, cx);
-        tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-    });
+    let shimmer = (live && !tool.resolved && !cx.reduce_motion()).then(shimmer_epoch);
     let code_detail = tool.kind == ToolItemKind::Call
         && matches!(tool.call, ToolCall::Exec { .. } | ToolCall::Mcp { .. })
         && plugin_tool(&tool.call).is_none();
@@ -13215,7 +13334,12 @@ fn chip_header_row(
                 .items_center()
                 .overflow_hidden()
                 .text_color(theme.text_muted)
-                .child(tool_group_title(label, shimmer, theme))
+                .child(tool_group_title(
+                    format!("shimmer-tool-{view}-{}", tool.part_id),
+                    label,
+                    shimmer,
+                    theme,
+                ))
                 .map(|label| {
                     if hover_text {
                         label
@@ -13450,10 +13574,7 @@ fn subagent_header_row(
         _ if running => "Running".into(),
         _ => "Done".into(),
     };
-    let shimmer = (running && !cx.reduce_motion()).then(|| {
-        motion::pulse_lease(view, cx);
-        tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-    });
+    let shimmer = (running && !cx.reduce_motion()).then(shimmer_epoch);
     let glyph = div()
         .size(px(12.0))
         .flex_none()
@@ -13532,7 +13653,12 @@ fn subagent_header_row(
                 } else {
                     theme.text_muted
                 })
-                .child(tool_group_title(detail, shimmer, theme)),
+                .child(tool_group_title(
+                    format!("shimmer-sub-{view}-{}", tool.part_id),
+                    detail,
+                    shimmer,
+                    theme,
+                )),
         )
         .when_some(tool.call.subagent_model(), |row, model| {
             // Which model the child runs on, when the spawn named one: bare
@@ -15002,6 +15128,28 @@ mod tests {
             [Compaction::Failed]
         );
         assert_eq!(compaction_tokens("Context compacted."), None);
+    }
+
+    #[test]
+    fn shimmer_strip_spans_bounds_and_merges_quantized_levels() {
+        assert!(shimmer_strip_spans(0.0, 0.5).is_empty());
+        assert!(shimmer_strip_spans(-10.0, 0.5).is_empty());
+        for step in 0..=20 {
+            let phase = step as f32 / 20.0;
+            let spans = shimmer_strip_spans(200.0, phase);
+            assert!(
+                spans.len() <= 16,
+                "phase={phase} produced {} spans (>16)",
+                spans.len()
+            );
+            for (ix, &(left, right, q)) in spans.iter().enumerate() {
+                assert!(left >= 0.0 && left < right && right <= 200.0);
+                assert!(q > 0.0 && q <= 1.0);
+                if ix > 0 {
+                    assert!(spans[ix - 1].1 <= left + f32::EPSILON);
+                }
+            }
+        }
     }
 
     // Exercise the real Transcript handlers with GPUI's Linux headless

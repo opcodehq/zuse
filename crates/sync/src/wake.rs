@@ -1,7 +1,7 @@
 //! Suspend/resume detection without OS hooks — wake is an EVENT, not a
 //! timeout.
 //!
-//! A 1s ticker compares wall-clock elapsed to monotonic elapsed since the
+//! A 10s ticker compares wall-clock elapsed to monotonic elapsed since the
 //! previous tick. Monotonic clocks (macOS `mach_absolute_time`, Linux
 //! `CLOCK_MONOTONIC`) exclude suspend, so a wall jump far beyond the tick
 //! means the process just woke from system sleep. Subscribers — room actors,
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::broadcast;
 
-const TICK: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_secs(10);
 /// Wall time must outrun monotonic time by this much in one tick to count as
 /// a suspend — far above scheduler jitter, far below any real sleep.
 const JUMP_THRESHOLD: Duration = Duration::from_secs(5);

@@ -720,12 +720,16 @@ impl WorkspaceFiles {
             }
         }
 
-        let root = workspace.root.clone();
-        let over_budget = tokio::task::spawn_blocking(move || exceeds_watch_budget(&root))
-            .await
-            .map_err(|error| {
-                WorkspaceFilesError::Io(format!("watch budget worker failed: {error}"))
-            })?;
+        let over_budget = if crate::fs_watch::WATCH_USES_PER_DIR_LIMIT {
+            let root = workspace.root.clone();
+            tokio::task::spawn_blocking(move || exceeds_watch_budget(&root))
+                .await
+                .map_err(|error| {
+                    WorkspaceFilesError::Io(format!("watch budget worker failed: {error}"))
+                })?
+        } else {
+            false
+        };
         let candidate = CheckoutWatch::start(
             workspace.checkout_id.clone(),
             workspace.root,
@@ -1152,7 +1156,8 @@ fn is_internal_temp_wire_path(path: &str) -> bool {
 }
 
 fn exceeds_watch_budget(root: &Path) -> bool {
-    crate::fs_watch::exceeds_watch_budget(root, MAX_WATCH_DIRS)
+    crate::fs_watch::WATCH_USES_PER_DIR_LIMIT
+        && crate::fs_watch::exceeds_watch_budget(root, MAX_WATCH_DIRS)
 }
 
 struct CancelOnDrop(Option<Arc<AtomicBool>>);

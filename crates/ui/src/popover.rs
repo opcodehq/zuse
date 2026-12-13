@@ -1531,7 +1531,7 @@ pub fn skeleton_rows(
     cx: &mut gpui::App,
 ) -> AnyElement {
     let wash = ink(0.04);
-    let delta = motion::pulse_delta(&ZUSE_PULSE, view, cx);
+    let delta = motion::pulse_delta_slow(&ZUSE_PULSE, view, cx);
     div()
         .flex()
         .flex_col()
@@ -1552,7 +1552,7 @@ pub fn skeleton_rows(
 /// selected model still resolves (a chip collapsing to its bare icon read
 /// as broken; user report).
 pub fn skeleton_bar(width: f32, view: gpui::EntityId, cx: &mut gpui::App) -> AnyElement {
-    let delta = motion::pulse_delta(&ZUSE_PULSE, view, cx);
+    let delta = motion::pulse_delta_slow(&ZUSE_PULSE, view, cx);
     div()
         .w(px(width))
         .h(px(11.0))
@@ -1576,7 +1576,7 @@ pub fn skeleton_menu_rows(
 ) -> AnyElement {
     const WIDTHS: [f32; 4] = [0.42, 0.58, 0.48, 0.66];
     let wash = ink(0.05);
-    let delta = motion::pulse_delta(&ZUSE_PULSE, view, cx);
+    let delta = motion::pulse_delta_slow(&ZUSE_PULSE, view, cx);
     div()
         .flex()
         .flex_col()

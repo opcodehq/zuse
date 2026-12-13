@@ -14620,12 +14620,7 @@ impl ChatSurface {
             })
         };
         let lead = if streaming {
-            let pulse = motion::activity_pulse(cx.entity_id(), cx);
-            div()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(theme.text_muted)
-                .opacity(pulse.opacity(0.0, 0.35))
+            loaders::activity_dot(format!("{anim_key}-dot"), 6.0, theme.text_muted, 0.35)
                 .into_any_element()
         } else {
             crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
