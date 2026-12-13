@@ -262,7 +262,12 @@ impl TeamCard {
                     cx.notify();
                 })),
             );
-        } else if self.can_invite() == Some(true) {
+        } else if self.can_invite() == Some(true)
+            && self.data["members"]
+                .as_array()
+                .is_some_and(|members| members.len() > 1)
+        {
+            // With nobody else here yet, Members already leads with Invite people.
             actions = actions.child(
                 small_primary("workspace-welcome-invite", "Invite people", true)
                     .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),

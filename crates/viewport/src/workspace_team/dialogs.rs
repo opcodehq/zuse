@@ -17,6 +17,21 @@ impl RenderOnce for Dialogs {
                 layer = layer.child(card.create_dialog(window, cx));
             }
             if surface == Surface::Page {
+                // Keys reach a confirmation as soon as it opens: Escape
+                // cancels, Enter confirms, and a typed name goes in its field.
+                match &card.confirmation {
+                    Some(confirmation) if !card.confirm_focused && !card.invite.open => {
+                        card.confirm_focused = true;
+                        if confirmation.type_to_confirm.is_some() {
+                            card.confirm_input.update(cx, |input, cx| input.focus(cx));
+                        } else {
+                            let focus = card.dialog_focus.clone();
+                            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                        }
+                    }
+                    None => card.confirm_focused = false,
+                    _ => {}
+                }
                 if card.invite.open {
                     layer = layer.child(card.invite_dialog(window, cx));
                 } else if card.confirmation.is_some() {
@@ -153,11 +168,14 @@ impl TeamCard {
             .aria_label(SharedString::from(confirmation.title.clone()))
             .p(px(24.))
             .gap(px(16.))
+            .track_focus(&self.dialog_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.cancel_confirmation(cx);
-                    cx.stop_propagation();
+                match event.keystroke.key.as_str() {
+                    "escape" => this.cancel_confirmation(cx),
+                    "enter" if !event.is_held => this.confirm(cx),
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(heading(
                 confirmation.title.clone(),

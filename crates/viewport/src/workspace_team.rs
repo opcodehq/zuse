@@ -129,6 +129,10 @@ pub struct TeamCard {
     member_preview: Option<Confirmation>,
     /// The typed confirmation for deleting the workspace.
     confirm_input: Entity<TextInput>,
+    /// Focus for an open confirmation, so Escape and Enter reach it.
+    dialog_focus: FocusHandle,
+    /// The open confirmation has taken focus once.
+    confirm_focused: bool,
     create_intent: Option<(String, String)>,
     /// The workspace being created comes from onboarding, which continues
     /// on its own instead of asking the host to open setup.
@@ -196,6 +200,8 @@ impl TeamCard {
             confirmation: None,
             member_preview: None,
             confirm_input,
+            dialog_focus: cx.focus_handle(),
+            confirm_focused: false,
             create_intent: None,
             create_quietly: false,
             pending_success: None,
