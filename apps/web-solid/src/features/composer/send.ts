@@ -44,18 +44,34 @@ function toBase64(bytes: Uint8Array) {
 }
 
 /** Stream a file to an engine's uploads folder; returns its committed absolute path there. */
-async function upload(file: File, uploadId: string, targetDeviceId?: string | null) {
+async function upload(file: File, uploadId: string, targetDeviceId?: string | null, staged?: {
+  signal: AbortSignal;
+  progress: (percent: number) => void;
+}) {
   const target = targetDeviceId && !isLocal(targetDeviceId) ? { targetDeviceId } : {};
   const total = Math.max(1, Math.ceil(file.size / CHUNK));
   let next = 0;
+  let acknowledged = 0;
+  let percent = 0;
   const worker = async () => {
     while (next < total) {
+      staged?.signal.throwIfAborted();
       const seq = next++;
       const bytes = new Uint8Array(await file.slice(seq * CHUNK, (seq + 1) * CHUNK).arrayBuffer());
+      staged?.signal.throwIfAborted();
       await rpc.call(M.UPLOAD_CHUNK, { uploadId, seq, data: toBase64(bytes), ...target });
+      if (staged && !staged.signal.aborted) {
+        // Workers finish out of order. Reserve completion for UploadCommit.
+        const value = Math.min(99, Math.floor(++acknowledged * 100 / total));
+        if (value !== percent) {
+          percent = value;
+          staged.progress(percent);
+        }
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(WINDOW, total) }, worker));
+  staged?.signal.throwIfAborted();
   const result = await rpc.call<{ path?: string }>(M.UPLOAD_COMMIT, { uploadId, fileName: file.name, ...target });
   if (!result?.path) throw new Error("Attachment did not finish uploading");
   return result.path;
@@ -76,13 +92,23 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
   if (file.size > MAX_ATTACHMENT) row.error = `Attachments must be ${attachmentSize(MAX_ATTACHMENT)} or smaller.`;
   // The engine still holds the bytes, so the file is ready at once.
   if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
-  addAttachment(key, row);
-  if (row.error || onEngine) return;
+  if (row.error || onEngine) {
+    addAttachment(key, row);
+    return;
+  }
   const uploadId = uuid().replace(/-/g, "");
-  updateAttachment(key, id, { uploadId });
-  upload(new File([file], row.name, { type: file.type }), uploadId).then(
-    (path) => updateAttachment(key, id, { uploadId, path }),
-    (error) => updateAttachment(key, id, { error: errorText(error) || "Couldn't upload the attachment." }),
+  const controller = new AbortController();
+  addAttachment(key, { ...row, uploadId, cancelUpload: () => controller.abort() });
+  upload(file, uploadId, undefined, {
+    signal: controller.signal,
+    progress: (progress) => updateAttachment(key, id, { progress }),
+  }).then(
+    (path) => updateAttachment(key, id, { path, cancelUpload: undefined }),
+    (error) => {
+      if (controller.signal.aborted) return;
+      controller.abort(); // Stop the other workers on failure.
+      updateAttachment(key, id, { cancelUpload: undefined, error: errorText(error) || "Couldn't upload the attachment." });
+    },
   );
 }
 
@@ -131,7 +157,7 @@ function supportsScratch(deviceId: string | null) {
 export function sendBlocked(): string | null {
   if (state.connection.kind !== "connected") return "Engine not connected";
   if (composer.sending) return "Sending…";
-  if (uploading()) return "Uploading image…";
+  if (uploading()) return "Uploading attachment…";
   const chat = selectedChat();
   if (view.selectedChatId && !chat) return "This chat was deleted or is still loading.";
   if (chat?.archived) return "Unarchive this thread before sending another message.";
@@ -164,7 +190,7 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
   if (!hasContent(key)) return;
   const blocked = sendBlocked();
   if (blocked) {
-    if (blocked !== "Sending…" && blocked !== "Uploading image…") fail(key, blocked);
+    if (blocked !== "Sending…" && blocked !== "Uploading attachment…") fail(key, blocked);
     return;
   }
   if (attachmentsFor(key).some((a) => a.error)) return fail(key, "Remove the attachments that failed to upload before sending.");

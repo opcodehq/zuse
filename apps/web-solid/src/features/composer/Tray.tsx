@@ -354,28 +354,41 @@ function AttachmentsRow() {
             const state = () => (item.error ? "error" : item.path ? "ready" : "uploading");
             const size = () => attachmentSize(item.size);
             const status = () => {
-              if (state() === "uploading") return "Uploading…";
               if (item.size > MAX_ATTACHMENT && size() === attachmentSize(MAX_ATTACHMENT)) return `>${size()}`;
             };
             const label = () => `${item.name}, ${size()}${item.error ? `, ${item.error}` : state() === "uploading" ? ", uploading" : ""}`;
             // A rejected or unreadable image falls back to the file chip, which can show the error.
             const [broken, setBroken] = createSignal(false);
             const preview = () => (item.error || broken() ? undefined : item.preview);
+            const progressTitle = () => state() === "uploading" ? `Uploading ${item.progress ?? 0}%` : item.error;
             const details = () => <AttachmentDetails name={item.name} size={item.size} status={status()} />;
             return (
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
-                <Show when={preview()} fallback={<AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}><span class="cmp-attachment-icon" title={item.error}><Show when={state() === "uploading"} fallback={<Icon name={item.error ? "alert-circle" : "document"} size={20} />}><Spinner label="Uploading" /></Show></span>{details()}</AttachmentFile>}>
+                <Show when={preview()} fallback={
+                  <AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}>
+                    <span class="cmp-attachment-icon" title={progressTitle()}><Icon name={item.error ? "alert-circle" : "document"} size={34} /></span>
+                    {details()}
+                  </AttachmentFile>
+                }>
                   {(src) => (
                     <button type="button" class="cmp-thumb-open" aria-label={`Preview ${item.name}`} onClick={() => setLightbox({ src: src(), name: item.name })}>
-                      <span class="cmp-attachment-image"><img src={src()} alt="" onError={() => setBroken(true)} /><Show when={state() === "uploading"}><span class="cmp-thumb-overlay"><Spinner label="Uploading" /></span></Show></span>{details()}
+                      <span class="cmp-attachment-image" title={progressTitle()}><img src={src()} alt="" onError={() => setBroken(true)} /></span>
+                      {details()}
                     </button>
                   )}
                 </Show>
-                <button type="button" class="cmp-thumb-remove" aria-label={`Remove ${item.name}`} onClick={() => {
+                <Show when={state() === "uploading"}>
+                  <svg class="cmp-upload-ring" viewBox="0 0 44 44" role="progressbar" aria-label={`Uploading ${item.name}`} aria-valuenow={item.progress ?? 0}>
+                    <title>{`Uploading ${item.progress ?? 0}%`}</title>
+                    <circle cx="22" cy="22" r="20" stroke="var(--border)" />
+                    <circle cx="22" cy="22" r="20" stroke="var(--accent)" pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - (item.progress ?? 0)} transform="rotate(-90 22 22)" />
+                  </svg>
+                </Show>
+                <button type="button" class="cmp-thumb-remove" aria-label={`${state() === "uploading" ? "Cancel upload of" : "Remove"} ${item.name}`} onClick={() => {
                   removeAttachment(key(), item.id);
                   focusComposer();
                 }}>
-                  <Icon name="close" size={10} />
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             );

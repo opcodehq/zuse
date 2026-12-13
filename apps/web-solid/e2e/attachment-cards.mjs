@@ -51,22 +51,52 @@ try {
   await E(`document.querySelector('.cmp-thumb-remove').click(); true`);
   assert.equal(await E(limitAlert), false);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 0`);
+  const batch = Array.from({ length: 24 }, (_, i) => {
+    const path = join(scratch, `large-${i}.bin`);
+    writeFileSync(path, '');
+    truncateSync(path, 33 * 1024 * 1024);
+    return path;
+  });
+  await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: batch });
+  await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 24`);
+  assert.ok(await E(`(() => {
+    const tray = document.querySelector('.cmp-attachments');
+    tray.scrollTop = tray.scrollHeight;
+    return tray.clientHeight <= 240 && tray.scrollTop > 0 &&
+      tray.lastElementChild.getBoundingClientRect().bottom <= tray.getBoundingClientRect().bottom;
+  })()`), 'a large batch scrolls within three rows');
+  await E(`document.querySelectorAll('.cmp-thumb-remove').forEach(button => button.click()); true`);
+  await page.waitFor(`!document.querySelector('.cmp-thumb')`);
   // Hold actual upload RPCs so status/type layout is checked before completion.
   await E(`(() => {
     window.__attachmentSend = WebSocket.prototype.send;
     window.__heldAttachmentUploads = [];
+    window.__commits = 0;
     WebSocket.prototype.send = function(data) {
       let frame; try { frame = JSON.parse(data); } catch {}
+      if (frame?.method === 'UploadCommit') window.__commits++;
       if (frame?.method === 'UploadChunk') { window.__heldAttachmentUploads.push([this, data]); return; }
       return window.__attachmentSend.call(this, data);
     };
     return true;
   })()`);
+  const cancelFile = join(scratch, 'cancel.bin');
+  writeFileSync(cancelFile, Buffer.alloc(450000));
+  await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: [cancelFile] });
+  await page.waitFor(`window.__heldAttachmentUploads.length === 8`);
+  await E(`(() => { const [socket, data] = window.__heldAttachmentUploads.pop(); window.__attachmentSend.call(socket, data); return true; })()`);
+  await page.waitFor(`document.querySelector('.cmp-upload-ring')?.getAttribute('aria-valuenow') === '10' && window.__heldAttachmentUploads.length === 8`);
+  await E(`document.querySelector('.cmp-thumb-remove').click(); for (const [socket, data] of window.__heldAttachmentUploads.splice(0)) window.__attachmentSend.call(socket, data); true`);
+  await page.waitFor(`!document.querySelector('.cmp-thumb')`);
   await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: paths });
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=uploading]').length === 6`);
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-details')].every(e => e.querySelector('.attachment-meta').title === e.querySelector('.attachment-name').title)`));
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-type')].every(e => e.textContent && e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= e.parentElement.getBoundingClientRect().right + 1)`));
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-type')].some(e => e.textContent === 'JSON') && [...document.querySelectorAll('.cmp-thumb .attachment-type')].some(e => e.textContent === 'SHA256SUM')`));
+  await page.waitFor(`window.__heldAttachmentUploads.length >= 11`);
+  assert.equal(await E(`window.__heldAttachmentUploads.length`), 11, 'only the six new files scheduled chunks');
+  assert.equal(await E(`window.__commits`), 0);
+  assert.equal(await E(`document.querySelectorAll('.cmp-upload-ring').length`), 6);
   if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'attachment-types-uploading.png'));
   await E(`(() => { WebSocket.prototype.send = window.__attachmentSend; for (const [socket, data] of window.__heldAttachmentUploads) socket.send(data); return true; })()`);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=ready]').length === 6`);

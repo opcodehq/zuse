@@ -112,11 +112,16 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex-shrink: 0; margin: 0 5px; }
 
 /* Staged attachments. */
-.cmp-attachments { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; padding: 8px 12px; }
+.cmp-attachments {
+  display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; box-sizing: border-box;
+  /* Three 64px rows plus gaps and padding. Keep the composer reachable on short screens. */
+  max-height: min(240px, 35dvh); overflow-y: auto; overscroll-behavior: contain;
+}
+@media (max-height: 720px) { .cmp-attachments { max-height: min(164px, 35dvh); } }
 .cmp-thumb {
   box-sizing: border-box; position: relative; width: 192px; max-width: 100%; min-height: 64px; padding: 8px;
-  border: 1px solid var(--border); border-radius: 9px; flex-shrink: 0; overflow: hidden;
-  background: var(--cmp-muted); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 4px; align-items: center;
+  border: 1px solid var(--border); border-radius: 9px; flex-shrink: 0;
+  background: var(--cmp-muted); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr); align-items: center;
 }
 .cmp-thumb > .attachment-file { width: 100%; height: 100%; }
 .cmp-thumb-open, .cmp-thumb .cmp-file-open {
@@ -136,12 +141,18 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-lightbox-name { max-width: 90vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgb(255 255 255 / 0.45); }
 .cmp-thumb[data-state="error"] { outline: 1px solid color-mix(in srgb, var(--danger) 70%, transparent); }
 .cmp-thumb[data-state="error"] .cmp-attachment-icon, .cmp-thumb[data-state="error"] .attachment-meta { color: var(--danger); }
-.cmp-thumb-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.45); }
-.cmp-thumb-remove {
-  width: 24px; height: 24px; border-radius: 5px; border: 0; padding: 0;
-  background: transparent; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+.cmp-thumb[data-state="uploading"] .cmp-attachment-image { border-radius: 50%; scale: .85; }
+.cmp-upload-ring {
+  position: absolute; left: 6px; top: 50%; translate: 0 -50%; width: 44px; height: 44px;
+  fill: none; stroke-width: 3; pointer-events: none;
 }
-.cmp-thumb-remove:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.cmp-thumb-remove {
+  position: absolute; top: -12px; right: -12px; width: 28px; height: 28px; padding: 0;
+  border: 4px solid transparent; background: var(--composer) padding-box; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted); cursor: pointer;
+  display: grid; place-items: center;
+}
+.cmp-thumb-remove:is(:hover, :focus-visible) { background-color: var(--danger); color: white; }
 
 /* Queue rows: crates/ui/src/queue.rs. */
 .cmp-queue { display: flex; flex-direction: column; }

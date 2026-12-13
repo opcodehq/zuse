@@ -30,6 +30,8 @@ export interface Attachment {
   size: number;
   file: File;
   preview?: string;
+  progress?: number;
+  cancelUpload?: () => void;
   /** Committed on the connected engine. */
   uploadId?: string;
   path?: string;
@@ -185,6 +187,7 @@ export function updateAttachment(key: string, id: string, patch: Partial<Attachm
 }
 export function removeAttachment(key: string, id: string) {
   const row = attachmentsFor(key).find((a) => a.id === id);
+  row?.cancelUpload?.();
   releaseImageUrl(row?.preview);
   void deleteAttachment(id);
   setComposer(draft => { draft["attachments"]![key] = ((list) => (list ?? []).filter((a) => a.id !== id))(draft["attachments"]![key]); });
