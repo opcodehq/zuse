@@ -141,7 +141,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-lightbox-name { max-width: 90vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgb(255 255 255 / 0.45); }
 .cmp-thumb[data-state="error"] { outline: 1px solid color-mix(in srgb, var(--danger) 70%, transparent); }
 .cmp-thumb[data-state="error"] .cmp-attachment-icon, .cmp-thumb[data-state="error"] .attachment-meta { color: var(--danger); }
-.cmp-thumb[data-state="uploading"] .cmp-attachment-image { border-radius: 50%; scale: .85; }
+.cmp-thumb[data-state="uploading"] :is(.cmp-attachment-image, .cmp-attachment-icon) { border-radius: 50%; scale: .85; }
 .cmp-upload-ring {
   position: absolute; left: 6px; top: 50%; translate: 0 -50%; width: 44px; height: 44px;
   fill: none; stroke-width: 3; pointer-events: none;

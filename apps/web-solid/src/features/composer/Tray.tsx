@@ -366,7 +366,7 @@ function AttachmentsRow() {
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
                 <Show when={preview()} fallback={
                   <AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}>
-                    <span class="cmp-attachment-icon" title={progressTitle()}><Icon name={item.error ? "alert-circle" : "document"} size={34} /></span>
+                    <span class="cmp-attachment-icon" title={progressTitle()}><Icon name={item.error ? "alert-circle" : "document"} style={{ width: "100%", height: "100%" }} /></span>
                     {details()}
                   </AttachmentFile>
                 }>

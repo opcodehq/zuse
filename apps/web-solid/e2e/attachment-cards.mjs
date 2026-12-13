@@ -25,6 +25,11 @@ writeComposerAgent(agentPath(engine.root));
 const minimumFont = Number(process.env.ZUSE_MIN_FONT_SIZE ?? 0);
 const page = await openBrowser(engine.url, { width: 1280, height: 820, args: minimumFont ? [`--blink-settings=minimumFontSize=${minimumFont},minimumLogicalFontSize=${minimumFont}`] : [] });
 const E = expression => page.eval(expression);
+const iconFillsBox = selector => E(`(() => {
+  const box = document.querySelector('${selector} [data-icon="document"]')?.parentElement;
+  const svg = box?.querySelector('svg')?.getBoundingClientRect();
+  return !!svg && svg.width === box.clientWidth && svg.height === box.clientHeight;
+})()`);
 try {
   await page.waitFor(`window.__zuse?.state.connection.kind === 'connected' && window.__zuse.state.workspaceSynced`);
   if (minimumFont) assert.ok(await E(`(() => { const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;font-size:1px;line-height:normal'; probe.textContent = 'Test'; document.body.append(probe); const height = probe.getBoundingClientRect().height; probe.remove(); return height >= ${minimumFont}; })()`), 'Chrome minimum font size is active');
@@ -100,6 +105,7 @@ try {
   if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'attachment-types-uploading.png'));
   await E(`(() => { WebSocket.prototype.send = window.__attachmentSend; for (const [socket, data] of window.__heldAttachmentUploads) socket.send(data); return true; })()`);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=ready]').length === 6`);
+  assert.ok(await iconFillsBox('.cmp-attachment-icon'), 'staged document icon fills the thumbnail');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')`), 'staged file sizes are never truncated');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '251 KB')`));
   await page.press('.cmp-input');
@@ -118,6 +124,7 @@ try {
     assert.ok(await E(`[...document.querySelectorAll('.t-attachment-card .attachment-details')].every(e => e.querySelector('.attachment-meta').title === e.querySelector('.attachment-name').title)`));
     assert.ok(await E(`[...document.querySelectorAll('.t-attachment-card .attachment-type')].every(e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= e.parentElement.getBoundingClientRect().right + 1)`));
     assert.ok(await E(`[...document.querySelectorAll('.t-attachment-card .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis' && e.getBoundingClientRect().right <= e.closest('.t-attachment-card').getBoundingClientRect().right)`), 'sent file sizes are never truncated');
+    assert.ok(await iconFillsBox('.attachment-card-icon'), 'sent document icon fills the thumbnail');
     assert.equal(await E(`document.querySelectorAll('.t-attachment-card [aria-label^="Download "]').length`), 6);
     if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, `sent-attachment-cards-${width}.png`));
   }
