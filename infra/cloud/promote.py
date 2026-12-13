@@ -8,16 +8,45 @@ import subprocess
 import tempfile
 
 
+def transition(database, table, sha, previous, target):
+    import psycopg
+    # The table comes exclusively from the component enum below. A retirement
+    # concurrent with approval/upload must never be overwritten by promotion.
+    with psycopg.connect(database) as db:
+        row = db.execute(
+            'UPDATE ' + table + " SET state=%s,updated_at=(extract(epoch from clock_timestamp())*1000)::bigint "
+            'WHERE sha256=%s AND state=%s RETURNING sha256', (target, sha, previous)).fetchone()
+        if row != (sha,):
+            raise ValueError('release state changed; refusing promotion')
+
+
 def promote():
     import psycopg
     kind, run, sha, state = (os.environ['UPDATE_' + key] for key in
                               ('KIND', 'BUILD_RUN', 'SHA256', 'STATE'))
     if kind not in ('runtime', 'harness') or state not in ('canary', 'stable'):
         raise ValueError('invalid promotion')
-    if not re.fullmatch('[a-f0-9]{64}', sha) or not run.isdigit():
+    if not re.fullmatch('[a-f0-9]{64}', sha) or (state == 'canary' and not run.isdigit()):
         raise ValueError('invalid release identity')
     # Never pass database credentials to gh or downloaded artifact tools.
     database = os.environ.pop('ZUSE_CLOUD_RELEASE_DATABASE_URL')
+    name, field, table = ('runtime-release', 'release', 'zuse_rust_runtime_releases') if kind == 'runtime' else (
+        'harness-bundle', 'bundle', 'zuse_rust_harness_bundles')
+    env = {**os.environ, 'ZUSE_CLOUD_RELEASE_DATABASE_URL': database}
+    api = 'target/release/zuse-cloud-api'
+    with psycopg.connect(database) as db:
+        if db.execute('SELECT current_schema()').fetchone() != ('zuse_production',):
+            raise ValueError('production operator search path required')
+        current = db.execute('SELECT state FROM ' + table + ' WHERE sha256=%s', (sha,)).fetchone()
+    if state == 'stable':
+        if current != ('canary',):
+            raise ValueError('stable requires canary; no skipped promotion')
+        # Canary already verified, uploaded and registered these signed bytes.
+        # Promotion remains possible after the build artifact expires.
+        transition(database, table, sha, 'canary', 'stable')
+        return
+    if current not in (None, ('staging',)):
+        raise ValueError('canary requires staging')
     result = json.loads(subprocess.check_output(
         ['gh', 'run', 'view', run, '--json', 'headBranch,event,conclusion,workflowName']))
     expected = 'Cloud runtime release' if kind == 'runtime' else 'Cloud harness bundle'
@@ -25,27 +54,15 @@ def promote():
         raise ValueError('not a successful main staging build')
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['gh', 'run', 'download', run, '--name', 'signed-staging', '--dir', tmp], check=True)
-        name, field, table = ('runtime-release', 'release', 'zuse_rust_runtime_releases') if kind == 'runtime' else (
-            'harness-bundle', 'bundle', 'zuse_rust_harness_bundles')
         manifest = Path(tmp) / (field + '.json')
         if json.loads(manifest.read_text())[field]['sha256'] != sha:
             raise ValueError('artifact digest does not match requested release')
         subprocess.run(['python3', 'infra/cloud/' + name + '.py', 'upload', '--' + field,
                         str(manifest), '--artifact', tmp], check=True)
-        with psycopg.connect(database) as db:
-            if db.execute('SELECT current_schema()').fetchone() != ('zuse_production',):
-                raise ValueError('production operator search path required')
-            current = db.execute('SELECT state FROM ' + table + ' WHERE sha256=%s', (sha,)).fetchone()
-            if state == 'stable' and current != ('canary',):
-                raise ValueError('stable requires canary; no skipped promotion')
-            if state == 'canary' and current not in (None, ('staging',)):
-                raise ValueError('canary requires staging')
-        env = {**os.environ, 'ZUSE_CLOUD_RELEASE_DATABASE_URL': database}
-        api = 'target/release/zuse-cloud-api'
         if current is None:
             subprocess.run([api, 'register-' + name, '--' + field, str(manifest), '--state', 'staging'],
                            env=env, check=True)
-        subprocess.run([api, 'set-' + name + '-state', '--sha256', sha, '--state', state], env=env, check=True)
+        transition(database, table, sha, 'staging', 'canary')
 
 
 if __name__ == '__main__':

@@ -41,8 +41,9 @@ v1 CLI writers; do not use it for a format transition without updating the tests
   the designated staging computer. It never promotes. It prints the digest and
   build run ID for the separate `cloud-update-promote.yml` workflow.
 * Dispatch promotion on main with `kind=runtime|harness`, `build_run`, `sha256`
-  and `state=canary`. After checking the canary fleet, dispatch the same inputs
-  with `state=stable`. The production GitHub environment must have required
+  and `state=canary`. After checking the canary fleet, dispatch `kind`, `sha256` and
+  `state=stable`. Stable promotion uses the registered canary release and does
+  not depend on a retained build artifact. The production GitHub environment must have required
   reviewers and the `ZUSE_CLOUD_RELEASE_DATABASE_URL` operator secret; protect
   it to main. Every production promotion requires that approval. Stable requires
   an existing canary registry row. The job uploads the identical signed bytes,

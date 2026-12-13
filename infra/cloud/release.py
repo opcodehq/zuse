@@ -34,7 +34,7 @@ def dispatch(workflow, inputs, revision):
             if match['headSha'] != revision:
                 raise SystemExit('main changed; refusing to register another revision')
             run_id = str(match['databaseId'])
-            print('Waiting for signed artifacts and both uploads, run', run_id, flush=True)
+            print('Waiting for signed artifacts and staging upload, run', run_id, flush=True)
         status = json.loads(run('gh', 'run', 'view', run_id, '--json', 'status,conclusion'))
         if status['status'] == 'completed':
             if status['conclusion'] != 'success':
@@ -74,10 +74,9 @@ def release(args):
     certify = os.environ['ZUSE_RELEASE_CERTIFY']
     if not workspace or not os.path.isabs(certify) or not os.access(certify, os.X_OK):
         raise SystemExit('Configure an existing test computer and certification executable')
-    for url, schema in [(staging, 'zuse_staging')]:
-        with psycopg.connect(url) as db:
-            if db.execute('SELECT current_schema()').fetchone() != (schema,):
-                raise SystemExit(f'Operator connection must select {schema}')
+    with psycopg.connect(staging) as db:
+        if db.execute('SELECT current_schema()').fetchone() != ('zuse_staging',):
+            raise SystemExit('Operator connection must select zuse_staging')
     runtime = args.kind == 'runtime'
     name, field = ('runtime-release', 'release') if runtime else ('harness-bundle', 'bundle')
     revision = run('gh', 'api', 'repos/{owner}/{repo}/commits/main', '--jq', '.sha')

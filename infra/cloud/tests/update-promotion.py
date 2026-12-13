@@ -12,14 +12,14 @@ spec.loader.exec_module(promotion)
 
 
 class Promotion(unittest.TestCase):
-    def attempt(self, *, branch='main', target='canary', current=None, digest=None):
+    def attempt(self, *, branch='main', target='canary', current=None, digest=None, transition_ok=True):
         sha = 'a' * 64
         self.commands = []
         env = dict(UPDATE_KIND='harness', UPDATE_BUILD_RUN='123', UPDATE_SHA256=sha,
                    UPDATE_STATE=target, ZUSE_CLOUD_RELEASE_DATABASE_URL='operator')
         db = MagicMock()
         db.connect.return_value.__enter__.return_value.execute.return_value.fetchone.side_effect = [
-            ('zuse_production',), current]
+            ('zuse_production',), current, (sha,) if transition_ok else None]
 
         def command(args, **kwargs):
             self.commands.append(args)
@@ -31,6 +31,7 @@ class Promotion(unittest.TestCase):
                 patch.object(promotion.subprocess, 'check_output', return_value=run), \
                 patch.object(promotion.subprocess, 'run', side_effect=command):
             promotion.promote()
+            self.transitions = [call.args for call in db.connect.return_value.__enter__.return_value.execute.call_args_list if call.args[0].startswith('UPDATE ')]
 
     def test_untrusted_branch_never_downloads(self):
         with self.assertRaises(ValueError):
@@ -49,14 +50,19 @@ class Promotion(unittest.TestCase):
 
     def test_new_release_registers_staging_then_canary(self):
         self.attempt()
-        self.assertEqual(self.commands[-2][1], 'register-harness-bundle')
-        self.assertEqual(self.commands[-2][-1], 'staging')
-        self.assertEqual(self.commands[-1][1], 'set-harness-bundle-state')
-        self.assertEqual(self.commands[-1][-1], 'canary')
+        self.assertEqual(self.commands[-1][1], 'register-harness-bundle')
+        self.assertEqual(self.commands[-1][-1], 'staging')
+        self.assertEqual(self.transitions[0][1], ('canary', 'a' * 64, 'staging'))
+
+    def test_retirement_during_promotion_is_not_overwritten(self):
+        with self.assertRaisesRegex(ValueError, 'state changed'):
+            self.attempt(target='stable', current=('canary',), transition_ok=False)
+        self.assertEqual(self.commands, [])
 
     def test_canary_can_promote_to_stable(self):
         self.attempt(target='stable', current=('canary',))
-        self.assertEqual(self.commands[-1][-1], 'stable')
+        self.assertEqual(self.transitions[0][1], ('stable', 'a' * 64, 'canary'))
+        self.assertEqual(self.commands, [], 'stable must not download an expiring build artifact')
         self.assertFalse(any('register-harness-bundle' in cmd for cmd in self.commands))
 
 

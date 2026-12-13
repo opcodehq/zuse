@@ -147,5 +147,5 @@ jobs:
           path: |
             out/bundle.json
             out/*.tar.zst
-          retention-days: 1
+          retention-days: 90
           compression-level: 0

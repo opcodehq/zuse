@@ -122,5 +122,5 @@ jobs:
           path: |
             out/release.json
             out/*.zst
-          retention-days: 1
+          retention-days: 90
           compression-level: 0
