@@ -1,5 +1,6 @@
 // The virtualized session list: Pinned, custom sections, then project, device or flat rows.
 // Every item has an exact height from the model, so nothing is measured.
+import { anchorShift, isChatItem, offsetOf } from "./anchor";
 import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
 import { sidebarVisible, view } from "@/core/view";
@@ -9,7 +10,7 @@ import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
-import { dropHandlers } from "./drag";
+import { dropHandlers, takeDropPoint, type DropTarget } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
 import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
@@ -40,7 +41,7 @@ function Count(props: { count: number; show: boolean }) {
 
 function PinnedHeader(props: { item: ItemOf<"pinned"> }) {
   return (
-    <div class="sb-head" {...dropHandlers(() => ({ kind: "pinned" }))}>
+    <div {...dropHandlers(() => ({ kind: "pinned" }), "sb-head")}>
       <button
         type="button"
         class="sb-head-toggle sb-focus"
@@ -62,9 +63,8 @@ function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
   const toggle = () => (props.item.shelf === "pinned" ? setOption("pinnedOpen", !props.item.open) : toggleShelf(props.item.shelf));
   return (
     <div
-      class="sb-head"
       data-shelf={props.item.shelf}
-      {...dropHandlers(() => (props.item.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: props.item.shelf }))}
+      {...dropHandlers(() => (props.item.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: props.item.shelf }), "sb-head")}
     >
       <Show
         when={props.item.collapsible}
@@ -95,7 +95,7 @@ function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
 function SectionHeader(props: { item: ItemOf<"section"> }) {
   const section = () => props.item.section;
   return (
-    <div class="sb-head" {...dropHandlers(() => ({ kind: "section", id: section().id }))}>
+    <div {...dropHandlers(() => ({ kind: "section", id: section().id }), "sb-head")}>
       <button
         type="button"
         class="sb-head-toggle sb-focus"
@@ -127,7 +127,7 @@ function GroupHeader(props: { item: ItemOf<"group"> }) {
   const showIcon = () => props.item.project && option("showProjectIcon") && !!space();
   const toggle = () => toggleCollapsed(props.item.groupKey);
   const header = (rest: Record<string, unknown>): JSX.Element => (
-    <div {...rest} class="sb-head" data-project={props.item.project ? "true" : undefined} {...dropHandlers(() => ({ kind: "regular" }))}>
+    <div {...rest} data-project={props.item.project ? "true" : undefined} {...dropHandlers(() => ({ kind: "regular" }), "sb-head")}>
       <button type="button" class="sb-head-toggle sb-focus" aria-expanded={(props.item.open) ? "true" : "false"} onClick={toggle}>
         <Show
           when={props.item.project}
@@ -206,14 +206,13 @@ function Note(props: { item: ItemOf<"note"> }) {
     <Show when={zone()} fallback={<div class="sb-note">{props.item.text}</div>}>
       {(z) => (
         <div
-          class="sb-note"
           data-drop={dragging() ? "true" : undefined}
           {...dropHandlers(() => {
             const current = z();
             return current.kind === "section" ? { kind: "section", id: current.id }
               : current.kind === "pinned" ? { kind: "pinned" }
                 : current.kind === "shelf" ? { kind: "shelf", shelf: current.shelf } : { kind: "regular" };
-          })}
+          }, "sb-note")}
         >
           {props.item.text}
         </div>
@@ -222,9 +221,16 @@ function Note(props: { item: ItemOf<"note"> }) {
   );
 }
 
+/** Rows take drops on the whole list item, so the gap between two rows is part of the drop zone. */
+function rowTarget(item: Item): DropTarget | null {
+  if (item.kind === "row") return { kind: "row", chatId: item.chatId, zone: item.zone };
+  if (item.kind === "cloud") return { kind: "row", chatId: item.entry.id, zone: item.entry.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: item.entry.shelf } };
+  return null;
+}
+
 function ItemView(props: { item: Item; search: boolean }) {
   return (
-    <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px` }}>
+    <div data-item-key={props.item.key} style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }} {...dropHandlers(() => rowTarget(props.item), "sb-item")}>
       <Switch>
         <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
         <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>
@@ -258,6 +264,38 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
     return list.map((item) => (item.kind === "spacer" ? { ...item, size: fill } : item));
   });
   const byKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
+  // Drop zones appear and leave with the drag. Scroll by the height they add above the dragged row,
+  // so the row stays under the pointer. A drop scrolls so the chat lands where the pointer let go.
+  let shown = untrack(items);
+  let anchor: string | null = null;
+  createEffect(() => ({ list: items(), id: dragging() }), ({ list, id }) => {
+    const before = shown;
+    shown = list;
+    const target = id ?? anchor;
+    anchor = id;
+    const point = id ? null : takeDropPoint();
+    const slab = props.scroller();
+    if (!target || !slab || before === list) return;
+    if (point) {
+      // A drop leaves the chat where the line showed, whatever moved above it. Without a line, the item under the pointer stays.
+      const landed = point.lineY === null ? null : offsetOf(list, isChatItem(point.chatId));
+      if (landed !== null) {
+        // A chat dragged down inside its own list leaves a gap that closes, so the rows below the line already stay.
+        // It lands above the line then. A chat that leaves one list for another adds its height there, below the line.
+        const size = list.find(isChatItem(point.chatId))!.size;
+        const from = offsetOf(before, isChatItem(point.chatId));
+        const edge = before.find((item) => item.key === point.key);
+        const line = edge && point.edge ? offsetOf(before, (item) => item === edge)! + (point.edge === "bottom" ? edge.size : 0) : null;
+        const zone = (item: Item | undefined) => (item?.kind === "row" || item?.kind === "note" ? JSON.stringify(item.zone) : null);
+        const same = zone(edge) !== null && zone(edge) === zone(before.find(isChatItem(point.chatId)));
+        const above = same && from !== null && line !== null && from + size <= line;
+        slab.scrollTop = props.margin + PADDING_START + landed + (above ? size : 0) - (point.lineY! - slab.getBoundingClientRect().top);
+      }
+      else if (point.key) slab.scrollTop += anchorShift(before, list, (item) => item.key === point.key);
+      return;
+    }
+    slab.scrollTop += anchorShift(before, list, isChatItem(target));
+  });
   const virtualizer = createVirtualizer({
     get count() {
       return items().length;
@@ -386,9 +424,11 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
         <For each={visibleKeys()}>
           {(key) => {
             const place = () => placement().get(key);
+            // The item leaves byKey a moment before this row goes. Show would throw when its handlers read the item then, so keep the last one.
+            const item = createMemo<Item | undefined>((last) => byKey().get(key) ?? last);
             return (
               <div class="sb-vitem" data-index={place()?.index} style={{ transform: `translateY(${(place()?.start ?? 0) - props.margin}px)` }}>
-                <Show when={byKey().get(key)}>{(item) => <ItemView item={item()} search={model().mode === "search"} />}</Show>
+                <Show when={byKey().has(key)}><ItemView item={item()!} search={model().mode === "search"} /></Show>
               </div>
             );
           }}

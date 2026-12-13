@@ -314,6 +314,8 @@ export function layout(input: LayoutInput): Layout {
     const open = option("pinnedOpen");
     items.push({ kind: "pinned", key: "pinned", top: 0, size: HEADER, open, count: pins.length });
     if (open) pins.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine(false), false, { kind: "pinned" }));
+    // An empty Pinned shows only while a chat is dragged, so it needs a visible place to drop, as an empty section has.
+    if (open && !pins.length) items.push({ kind: "note", key: "pinned:empty", top: BODY_INSET, size: BODY_INSET + (twoLine(false) ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone: { kind: "pinned" } });
   }
 
   for (const section of custom) {
@@ -323,7 +325,7 @@ export function layout(input: LayoutInput): Layout {
     items.push({ kind: "section", key: `s:${section.id}`, top: SECTION_GAP, size: SECTION_GAP + HEADER, section, count: members.length });
     if (section.collapsed) continue;
     const zone: Zone = { kind: "section", id: section.id };
-    if (!members.length) items.push({ kind: "note", key: `s:${section.id}:empty`, top: BODY_INSET, size: BODY_INSET + 40, text: "Drop sessions here", zone });
+    if (!members.length) items.push({ kind: "note", key: `s:${section.id}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine(false) ? ROW_TWO : ROW_ONE), text: "Drop sessions here", zone });
     members.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine(false), false, zone));
   }
 
@@ -545,7 +547,7 @@ export function activityLayout(input: LayoutInput): Omit<Layout, "working"> {
       continue;
     }
     if (!members.length) {
-      items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + 28, text: SHELF_EMPTY[shelf], zone });
+      items.push({ kind: "note", key: `shelf:${shelf}:empty`, top: BODY_INSET, size: BODY_INSET + (twoLine ? ROW_TWO : ROW_ONE), text: SHELF_EMPTY[shelf], zone });
       continue;
     }
     members.filter((member, index) => shelf !== "settled" || index < settledLimit() || member.id === selectedRoot)
