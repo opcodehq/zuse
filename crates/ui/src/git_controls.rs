@@ -22,7 +22,11 @@ pub struct GitPanel {
 }
 impl GitPanel {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let observe = cx.observe(&state, |this: &mut Self, _, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
         Self {
             state,
             engine: None,
@@ -43,8 +47,11 @@ impl GitPanel {
         self.active = active;
         if !active {
             self.watch = None;
-        } else if let Some(panel) = &self.panel {
-            panel.update(cx, |panel, cx| panel.watch_current(cx));
+        } else {
+            if let Some(panel) = &self.panel {
+                panel.update(cx, |panel, cx| panel.watch_current(cx));
+            }
+            cx.notify();
         }
     }
     /// Show a canned status frame without an engine, for visual review.

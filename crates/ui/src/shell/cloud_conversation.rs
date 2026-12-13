@@ -202,12 +202,28 @@ impl gpui::EventEmitter<CloudConversationEvent> for CloudConversation {}
 /// loads. Keyed by account and conversation; display only, never authority.
 #[derive(Default)]
 struct TranscriptCache {
-    entries: std::collections::HashMap<String, Vec<zuse_model::SessionMessageEntry>>,
+    entries: std::collections::HashMap<String, (Vec<zuse_model::SessionMessageEntry>, usize)>,
     order: std::collections::VecDeque<String>,
+    total_bytes: usize,
 }
 impl gpui::Global for TranscriptCache {}
 impl TranscriptCache {
     const CAPACITY: usize = 24;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    fn entries_bytes(entries: &[zuse_model::SessionMessageEntry]) -> usize {
+        entries
+            .iter()
+            .map(|entry| {
+                std::mem::size_of::<zuse_model::SessionMessageEntry>()
+                    + entry.id.len()
+                    + entry
+                        .parts
+                        .iter()
+                        .map(|part| std::mem::size_of::<zuse_model::MessagePart>() + part.byte_len())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
     fn key(target: &CloudTarget) -> String {
         format!(
             "{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -218,15 +234,24 @@ impl TranscriptCache {
         )
     }
     fn get(&self, key: &str) -> Option<Vec<zuse_model::SessionMessageEntry>> {
-        self.entries.get(key).cloned()
+        self.entries.get(key).map(|(entries, _)| entries.clone())
     }
     fn put(&mut self, key: String, entries: Vec<zuse_model::SessionMessageEntry>) {
         self.order.retain(|existing| existing != &key);
+        if let Some((_, old_bytes)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        }
+        let bytes = Self::entries_bytes(&entries);
         self.order.push_back(key.clone());
-        self.entries.insert(key, entries);
-        while self.order.len() > Self::CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+        self.entries.insert(key, (entries, bytes));
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        while self.order.len() > Self::CAPACITY
+            || (self.total_bytes > Self::MAX_BYTES && !self.order.is_empty())
+        {
+            if let Some(oldest) = self.order.pop_front()
+                && let Some((_, old_bytes)) = self.entries.remove(&oldest)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
             }
         }
     }
@@ -397,12 +422,25 @@ impl CloudConversation {
                 // New transcript or admissions reconcile the first message's
                 // stand-in and the status line right away.
                 this.sync_progress(cx);
-                let transcript = state.read(cx).transcript.clone();
-                this.composer.update(cx, |composer, cx| {
-                    composer.apply_cloud_response_activity(&transcript, cx)
-                });
+                if this.composer.read(cx).needs_cloud_response_activity() {
+                    this.composer.update(cx, |composer, cx| {
+                        composer.apply_cloud_response_activity_from_state(&state, cx)
+                    });
+                }
                 cx.notify();
             }),
+            cx.subscribe(
+                &state,
+                |this: &mut Self, state, _event: &crate::state::TranscriptTextChanged, cx| {
+                    this.history.observe_live(state.read(cx));
+                    this.sync_progress(cx);
+                    if this.composer.read(cx).needs_cloud_response_activity() {
+                        this.composer.update(cx, |composer, cx| {
+                            composer.apply_cloud_response_activity_from_state(&state, cx)
+                        });
+                    }
+                },
+            ),
         ];
         let first_message = launch["firstMessage"].as_str().map(str::to_owned);
         // A conversation added beside the computer's first one starts

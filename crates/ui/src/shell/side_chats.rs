@@ -494,12 +494,37 @@ impl ChatSurface {
                     }
                 }
             }),
-            cx.observe(&state, |this, state, cx| {
-                if state.read(cx).selected_chat.is_none() {
-                    this.remove_deleted_side_chats(cx);
+            {
+                #[derive(PartialEq)]
+                struct SideChatHeader {
+                    selected_chat: Option<String>,
+                    title: Option<String>,
+                    config: Option<zuse_protocol::ChatConfig>,
+                    working: bool,
                 }
-                cx.notify();
-            }),
+                let capture = |state: &AppState| {
+                    let chat = state.selected_chat_row();
+                    SideChatHeader {
+                        selected_chat: state.selected_chat.clone(),
+                        title: chat.and_then(|c| c.title.clone()),
+                        config: chat.and_then(|c| c.config.clone()),
+                        working: state.selected_chat.as_deref().is_some_and(|id| {
+                            state.indicator_for(id, Utc::now()) == Indicator::Working
+                        }),
+                    }
+                };
+                let mut last_header = capture(state.read(cx));
+                cx.observe(&state, move |this, state, cx| {
+                    let next = capture(state.read(cx));
+                    if next.selected_chat.is_none() {
+                        this.remove_deleted_side_chats(cx);
+                    }
+                    if next != last_header {
+                        last_header = next;
+                        cx.notify();
+                    }
+                })
+            },
         ];
         self.chat.side_chat_seq += 1;
         let id = self.chat.side_chat_seq;

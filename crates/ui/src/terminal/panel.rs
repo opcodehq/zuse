@@ -331,6 +331,10 @@ pub struct TerminalPanel {
     catalogs: HashMap<String, Task<()>>,
     /// Shell-driven visibility gate: no RPC happens while closed (lazy).
     open: bool,
+    /// Host-surface visibility gate: detaches live PTY streams while hidden
+    /// while preserving `terminal_id` and `last_seq` for `afterSeq` resume.
+    active: bool,
+    notify_task: Option<Task<()>>,
     /// Right-pane surface host mode: the SHELL owns the tab strip (surface
     /// tabs), so the internal bar hides, tabs are only ever created
     /// explicitly (no ensure-on-open/chat-switch), and closing the last tab
@@ -378,6 +382,8 @@ impl TerminalPanel {
             chats: HashMap::new(),
             catalogs: HashMap::new(),
             open: false,
+            active: true,
+            notify_task: None,
             embedded: false,
             local_mirror: false,
             resize_suspended: false,
@@ -434,11 +440,112 @@ impl TerminalPanel {
         self.open = open;
         if !open {
             self.focus_pending = false;
+            self.notify_task = None;
         }
         if open && !self.embedded {
             self.ensure_tab(cx);
         }
+        self.sync_stream_subscriptions(cx);
         cx.notify();
+    }
+
+    /// Host-surface visibility hook: detach active PTY subscriptions when
+    /// hidden (without closing the PTY on the engine) and resume from
+    /// `last_seq` when shown again.
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if !active {
+            self.notify_task = None;
+        }
+        self.sync_stream_subscriptions(cx);
+        if active {
+            cx.notify();
+        }
+    }
+
+    fn is_visible(&self) -> bool {
+        self.active && (self.embedded || self.open)
+    }
+
+    fn displayed_tab(&self, cx: &App) -> Option<(String, usize)> {
+        if !self.is_visible() {
+            return None;
+        }
+        let chat = self.selected_chat(cx);
+        let active = self.chats.get(&chat)?.active;
+        Some((chat, active))
+    }
+
+    fn tab_should_stream(&self, chat: &str, key: u64, cx: &App) -> bool {
+        let Some((active_chat, idx)) = self.displayed_tab(cx) else {
+            return false;
+        };
+        active_chat == chat
+            && self
+                .chats
+                .get(chat)
+                .and_then(|tabs| tabs.tabs.get(idx))
+                .is_some_and(|tab| tab.key == key)
+    }
+
+    fn sync_stream_subscriptions(&mut self, cx: &mut Context<Self>) {
+        let displayed = self.displayed_tab(cx);
+        let engine = self.engine(cx);
+        let mut resume = Vec::new();
+        for (chat_key, chat_tabs) in &mut self.chats {
+            for (idx, tab) in chat_tabs.tabs.iter_mut().enumerate() {
+                let keep_live = displayed
+                    .as_ref()
+                    .is_some_and(|(active_chat, active_idx)| {
+                        active_chat == chat_key && *active_idx == idx
+                    });
+                if !keep_live {
+                    // Never drop an in-flight OPEN_TERMINAL handshake before
+                    // its terminal_id lands; wait until spawn_session records it.
+                    if tab.terminal_id.is_some() {
+                        tab._run = None;
+                    }
+                } else if tab._run.is_none()
+                    && tab.exited.is_none()
+                    && let Some(terminal_id) = tab.terminal_id.clone()
+                {
+                    resume.push((
+                        chat_key.clone(),
+                        tab.key,
+                        tab.target_device_id.clone(),
+                        terminal_id,
+                    ));
+                }
+            }
+        }
+        let Some(engine) = engine else {
+            return;
+        };
+        for (chat, key, target, terminal_id) in resume {
+            let task =
+                Self::spawn_subscribe(chat.clone(), key, engine.clone(), target, terminal_id, cx);
+            if let Some(tab) = self.tab_mut(&chat, key) {
+                tab._run = Some(task);
+            }
+        }
+    }
+
+    fn schedule_output_notify(&mut self, cx: &mut Context<Self>) {
+        if !self.is_visible() || self.notify_task.is_some() {
+            return;
+        }
+        self.notify_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.notify_task = None;
+                cx.notify();
+            });
+        }));
     }
 
     /// Whether the drawer is currently shown (the shell's hide-before-navigate
@@ -511,6 +618,7 @@ impl TerminalPanel {
             _run: None,
         });
         entry.active = entry.tabs.len() - 1;
+        self.sync_stream_subscriptions(cx);
         cx.notify();
         key
     }
@@ -524,28 +632,17 @@ impl TerminalPanel {
         target_device_id: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.tab_mut(chat, key).is_none() {
+        if self.engine(cx).is_none() {
             return false;
         }
-        let Some(engine) = self.engine(cx) else {
+        let Some(tab) = self.tab_mut(chat, key) else {
             return false;
         };
-        let run = Self::spawn_session(
-            chat.to_string(),
-            key,
-            engine,
-            target_device_id,
-            Some(session),
-            None,
-            None,
-            cx,
-        );
-        if let Some(tab) = self.tab_mut(chat, key) {
-            tab._run = Some(run);
-            true
-        } else {
-            false
-        }
+        tab.terminal_id = Some(session.id);
+        tab.target_device_id = target_device_id;
+        self.sync_stream_subscriptions(cx);
+        cx.notify();
+        true
     }
 
     /// Turn a placeholder into a visible failed tab without opening a PTY.
@@ -610,6 +707,7 @@ impl TerminalPanel {
                 self.ensure_tab(cx);
             }
         }
+        self.sync_stream_subscriptions(cx);
         if switched {
             cx.notify();
         }
@@ -699,8 +797,9 @@ impl TerminalPanel {
                             panel.attach_reserved_session(&chat, key, session, target.clone(), cx);
                         }
                         if panel.chats.get(&chat).is_none_or(|tabs| tabs.tabs.is_empty()) {
-                            panel.open_tab(chat, cx);
+                            panel.open_tab(chat.clone(), cx);
                         }
+                        panel.sync_stream_subscriptions(cx);
                     }
                     Err(error) => {
                         let key = panel.reserve_tab_for_chat(chat.clone(), "Terminal unavailable", cx);
@@ -837,101 +936,146 @@ impl TerminalPanel {
                 }
             };
             let terminal_id = session.id.clone();
-            let attached = this
+            enum AttachOutcome {
+                Detached,
+                Hidden,
+                Stream,
+            }
+            let outcome = this
                 .update(cx, |panel, cx| {
+                    let stream = panel.tab_should_stream(&chat, key, cx);
                     if let Some(tab) = panel.tab_mut(&chat, key) {
                         tab.terminal_id = Some(terminal_id.clone());
                         tab.target_device_id = target.clone();
+                        if !stream {
+                            tab._run = None;
+                        }
                         cx.notify();
-                        true
+                        if stream {
+                            AttachOutcome::Stream
+                        } else {
+                            AttachOutcome::Hidden
+                        }
                     } else {
-                        false
+                        AttachOutcome::Detached
                     }
                 })
-                .unwrap_or(false);
-            if !attached {
-                // Only a newly allocated PTY belongs to this pending open.
-                // Detaching a restored view must preserve the existing shell.
-                if created {
-                    let _ = engine
-                        .client()
-                        .call(
-                            methods::CLOSE_TERMINAL,
-                            with_target(
-                                serde_json::json!({ "terminalId": terminal_id }),
-                                &target,
-                            ),
-                        )
-                        .await;
+                .unwrap_or(AttachOutcome::Detached);
+            match outcome {
+                AttachOutcome::Detached => {
+                    // Only a newly allocated PTY belongs to this pending open.
+                    // Detaching a restored view must preserve the existing shell.
+                    if created {
+                        let _ = engine
+                            .client()
+                            .call(
+                                methods::CLOSE_TERMINAL,
+                                with_target(
+                                    serde_json::json!({ "terminalId": terminal_id }),
+                                    &target,
+                                ),
+                            )
+                            .await;
+                    }
+                    return;
                 }
-                return;
+                AttachOutcome::Hidden => return,
+                AttachOutcome::Stream => {}
             }
 
-            let mut attempt: u32 = 0;
-            loop {
-                let Ok(after_seq) = this.update(cx, |panel, _| {
-                    panel.tab_mut(&chat, key).map(|t| t.last_seq)
-                }) else {
-                    return; // entity released
-                };
-                let Some(after_seq) = after_seq else { return }; // tab closed
+            Self::run_subscribe_loop(this, chat, key, engine, target, terminal_id, cx).await;
+        })
+    }
 
-                let subscribed = engine
-                    .client()
-                    .subscribe(
-                        methods::SUBSCRIBE_TERMINAL,
-                        with_target(
-                            serde_json::json!({ "terminalId": terminal_id, "afterSeq": after_seq }),
-                            &target,
-                        ),
-                    )
-                    .await;
-                let mut rx = match subscribed {
-                    Ok(rx) => rx,
+    fn spawn_subscribe(
+        chat: String,
+        key: u64,
+        engine: EngineHandle,
+        target: Option<String>,
+        terminal_id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            Self::run_subscribe_loop(this, chat, key, engine, target, terminal_id, cx).await;
+        })
+    }
+
+    async fn run_subscribe_loop(
+        this: gpui::WeakEntity<Self>,
+        chat: String,
+        key: u64,
+        engine: EngineHandle,
+        target: Option<String>,
+        terminal_id: String,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let mut attempt: u32 = 0;
+        loop {
+            let Ok(after_seq) = this.update(cx, |panel, _| {
+                panel.tab_mut(&chat, key).map(|t| t.last_seq)
+            }) else {
+                return; // entity released
+            };
+            let Some(after_seq) = after_seq else { return }; // tab closed
+
+            let subscribed = engine
+                .client()
+                .subscribe(
+                    methods::SUBSCRIBE_TERMINAL,
+                    with_target(
+                        serde_json::json!({ "terminalId": terminal_id, "afterSeq": after_seq }),
+                        &target,
+                    ),
+                )
+                .await;
+            let mut rx = match subscribed {
+                Ok(rx) => rx,
+                Err(err) => {
+                    tracing::debug!(error = %err, attempt, "SubscribeTerminal failed; backing off");
+                    cx.background_executor()
+                        .timer(Duration::from_millis(backoff_ms(attempt)))
+                        .await;
+                    attempt = attempt.saturating_add(1);
+                    continue;
+                }
+            };
+
+            while let Some(value) = rx.recv().await {
+                let event: TerminalEvent = match serde_json::from_value(value) {
+                    Ok(event) => event,
                     Err(err) => {
-                        tracing::debug!(error = %err, attempt, "SubscribeTerminal failed; backing off");
-                        cx.background_executor()
-                            .timer(Duration::from_millis(backoff_ms(attempt)))
-                            .await;
-                        attempt = attempt.saturating_add(1);
+                        tracing::warn!(error = %err, "terminal: malformed stream frame");
                         continue;
                     }
                 };
-
-                while let Some(value) = rx.recv().await {
-                    let event: TerminalEvent = match serde_json::from_value(value) {
-                        Ok(event) => event,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "terminal: malformed stream frame");
-                            continue;
-                        }
-                    };
-                    attempt = 0;
-                    let outcome = this.update(cx, |panel, cx| {
-                        panel.apply_stream_event(&chat, key, &engine, event, cx)
-                    });
-                    match outcome {
-                        Ok(StreamDisposition::Continue) => {}
-                        Ok(StreamDisposition::Stop) => return,
-                        Err(_) => return,
-                    }
+                attempt = 0;
+                let outcome = this.update(cx, |panel, cx| {
+                    panel.apply_stream_event(&chat, key, &engine, event, cx)
+                });
+                match outcome {
+                    Ok(StreamDisposition::Continue) => {}
+                    Ok(StreamDisposition::Stop) => return,
+                    Err(_) => return,
                 }
-
-                // Stream dropped without an exit — reconnect from afterSeq.
-                let done = this
-                    .update(cx, |panel, _| {
-                        panel.tab_mut(&chat, key).map(|t| t.exited.is_some()).unwrap_or(true)
-                    })
-                    .unwrap_or(true);
-                if done {
-                    return;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(backoff_ms(attempt)))
-                    .await;
-                attempt = attempt.saturating_add(1);
             }
-        })
+
+            // Stream dropped without an exit — reconnect from afterSeq.
+            let done = this
+                .update(cx, |panel, _| {
+                    panel
+                        .tab_mut(&chat, key)
+                        .map(|t| t.exited.is_some())
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true);
+            if done {
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(backoff_ms(attempt)))
+                .await;
+            attempt = attempt.saturating_add(1);
+        }
     }
 
     fn apply_stream_event(
@@ -970,7 +1114,7 @@ impl TerminalPanel {
                     })
                     .detach();
                 }
-                cx.notify();
+                self.schedule_output_notify(cx);
                 StreamDisposition::Continue
             }
             TerminalEvent::Exit { seq, exit_code, .. } => {
@@ -1479,6 +1623,7 @@ impl TerminalPanel {
             && tabs.active != ix
         {
             tabs.active = ix;
+            self.sync_stream_subscriptions(cx);
             cx.notify();
         }
     }
@@ -1496,6 +1641,7 @@ impl TerminalPanel {
         tabs.active = active_after_close(tabs.active, ix, tabs.tabs.len());
         let now_empty = tabs.tabs.is_empty();
         self.drag = None;
+        self.sync_stream_subscriptions(cx);
         // Closing the LAST terminal closes the drawer too — an empty dock is
         // dead space (user request). Same path as the collapse chevron.
         // Embedded, the SHELL owns emptiness (it falls back to the surface
@@ -1974,5 +2120,61 @@ impl Render for TerminalPanel {
                     .children(scrollbar),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn hidden_terminal_panel_detaches_stream_keeping_session_cursor_and_preserves_pending_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, _requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.set_test_engine(engine);
+            s.selected_chat = Some("chat-1".into());
+            s
+        });
+        let panel = cx.new(|cx| TerminalPanel::new(state, cx));
+        panel.update(cx, |p, cx| {
+            let chat = p.selected_chat(cx);
+            p.set_open(true, cx);
+            p.open_tab(chat.clone(), cx);
+            assert!(p.chats[&chat].tabs[0].terminal_id.is_none());
+            assert!(p.chats[&chat].tabs[0]._run.is_some());
+
+            // Hiding before OPEN_TERMINAL completes keeps the handshake alive.
+            p.set_active(false, cx);
+            assert!(p.chats[&chat].tabs[0]._run.is_some());
+
+            // Once attached, hiding detaches _run while retaining terminal_id & last_seq.
+            p.set_active(true, cx);
+            {
+                let tab = &mut p.chats.get_mut(&chat).unwrap().tabs[0];
+                tab.terminal_id = Some("term-1".into());
+                tab.last_seq = 42;
+            }
+            p.set_active(false, cx);
+            let tab = &p.chats[&chat].tabs[0];
+            assert!(tab._run.is_none());
+            assert_eq!(tab.terminal_id.as_deref(), Some("term-1"));
+            assert_eq!(tab.last_seq, 42);
+
+            // Re-showing resumes the stream with the preserved session & cursor.
+            p.set_active(true, cx);
+            let tab = &p.chats[&chat].tabs[0];
+            assert!(tab._run.is_some());
+            assert_eq!(tab.last_seq, 42);
+        });
     }
 }

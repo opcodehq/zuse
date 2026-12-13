@@ -75,6 +75,7 @@ pub struct AccountUsage {
     _poll: Task<()>,
     _cache: Subscription,
     _state: Subscription,
+    _context_usage: Subscription,
 }
 
 impl AccountUsage {
@@ -109,6 +110,14 @@ impl AccountUsage {
                 }
                 cx.notify();
             }),
+            _context_usage: cx.subscribe(
+                &state,
+                |_, state, event: &crate::state::ContextUsageChanged, cx| {
+                    if state.read(cx).selected_chat.as_deref() == Some(event.doc_id.as_str()) {
+                        cx.notify();
+                    }
+                },
+            ),
             state,
             target: None,
             owner,

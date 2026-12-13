@@ -378,6 +378,8 @@ pub(crate) struct Registry {
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) removing: std::collections::HashMap<String, Task<()>>,
     pub(crate) pending_snapshot: Option<Task<()>>,
+    pub(crate) snapshot_dirty: bool,
+    pub(crate) last_front: Option<ChatRef>,
     pub(crate) save: Option<Task<()>>,
     pub(crate) catalog: Option<Task<()>>,
     /// The chat and revision each computer last queued for its cache.
@@ -542,6 +544,7 @@ impl Computers {
             return Ok(());
         }
         self.saved.loaded = true;
+        self.saved.snapshot_dirty = true;
         let (saved, migration) = read_current(root)?;
         self.saved.migrated_aliases = migration.aliases;
         self.saved.saved_at = std::fs::metadata(root.join(FILE))

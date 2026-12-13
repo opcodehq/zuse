@@ -7,7 +7,7 @@ use super::{FilesEvent, FilesSurface, client::WorkspaceFilesClient, model::paren
 
 impl FilesSurface {
     pub(super) fn ensure_watch(&mut self, cx: &mut Context<Self>) {
-        if self.watch_task.is_some() {
+        if !self.active || self.watch_task.is_some() {
             return;
         }
         let Some(context) = self.request_context.clone() else {
@@ -22,8 +22,9 @@ impl FilesSurface {
                 match client.watch().await {
                     Ok(mut receiver) => {
                         let _ = this.update(cx, |surface, cx| {
-                            surface.watch_error = None;
-                            cx.notify();
+                            if surface.watch_error.take().is_some() {
+                                cx.notify();
+                            }
                         });
                         while let Some(value) = receiver.recv().await {
                             let frame = serde_json::from_value::<WorkspaceFileChanges>(value);

@@ -7009,6 +7009,7 @@ pub struct Composer {
     /// SNAP instead of morphing (see [`ROUTE_SNAP_MS`]).
     route_snap_until: Option<Instant>,
     _observe: Subscription,
+    _context_usage: Subscription,
     _pickers_observe: Subscription,
     /// The footer's rings: plan usage of the session harness's live
     /// account, and context occupancy — each opening a popover.
@@ -7661,6 +7662,14 @@ impl Composer {
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
         });
+        let context_usage = cx.subscribe(
+            &state,
+            |_, state, event: &crate::state::ContextUsageChanged, cx| {
+                if state.read(cx).selected_chat.as_deref() == Some(event.doc_id.as_str()) {
+                    cx.notify();
+                }
+            },
+        );
         let input_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             ComposerInputEvent::Submitted => this.on_submit(cx),
             ComposerInputEvent::ModifiedSubmitted => this.on_modified_submit(cx),
@@ -7879,6 +7888,7 @@ impl Composer {
             morph_clock: Instant::now(),
             route_snap_until: None,
             _observe: observe,
+            _context_usage: context_usage,
             _pickers_observe: pickers_observe,
             account_usage,
             side_chat: false,
@@ -10509,10 +10519,12 @@ impl Composer {
                     // assistant entry took over). Never on run death: the
                     // question stays answerable until answered — the engine
                     // delivers a dead run's answer as a resumed turn.
-                    let transcript = self.state.read(cx).transcript.clone();
-                    let released = input_request_resolved(&transcript, &wizard.request_id)
-                        || (!transcript.is_empty()
-                            && !self.answered_requests.contains(&wizard.request_id));
+                    let released = {
+                        let transcript = &self.state.read(cx).transcript;
+                        input_request_resolved(transcript, &wizard.request_id)
+                            || (!transcript.is_empty()
+                                && !self.answered_requests.contains(&wizard.request_id))
+                    };
                     if released {
                         self.wizard = None;
                         self.clear_private_input(cx);

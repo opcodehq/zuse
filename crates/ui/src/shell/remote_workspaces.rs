@@ -496,6 +496,7 @@ impl Shell {
             target.computer.as_str()
         };
         if self.front_computer(key, cx) {
+            self.computers.saved.snapshot_dirty = true;
             self.open_sidebar_row(target.row, cx);
             cx.notify();
         }

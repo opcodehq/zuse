@@ -1689,6 +1689,9 @@ pub struct Changes {
     watch_target: Option<String>,
     watch_archive: Option<String>,
     watch_task: Option<Task<()>>,
+    /// Shell-driven visibility gate: pauses checkout/branch/scoped watches
+    /// while hidden while keeping loaded diffs and folds intact.
+    visible: bool,
     parsed: Option<ParsedDiff>,
     parse_task: Option<Task<()>>,
     folds: HashMap<String, FileFold>,
@@ -1803,6 +1806,7 @@ impl Changes {
             watch_target: None,
             watch_archive: None,
             watch_task: None,
+            visible: true,
             parsed: None,
             parse_task: None,
             folds: HashMap::new(),
@@ -1937,6 +1941,9 @@ impl Changes {
     /// Retries with a flat 2 s delay if the stream fails or ends; the last
     /// content stays visible under an error banner meanwhile.
     pub fn ensure_watch(&mut self, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
         let target = self.desired_target(cx);
         let archive = self
             .chat(self.state.read(cx))
@@ -2370,10 +2377,23 @@ impl Changes {
         cx.notify();
     }
 
-    pub(crate) fn set_git_active(&mut self, active: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_active(&mut self, visible: bool, git_active: bool, cx: &mut Context<Self>) {
         self.git_controls.update(cx, |panel, cx| {
-            panel.set_active(active && self.commit.is_none(), cx)
+            panel.set_active(visible && git_active && self.commit.is_none(), cx)
         });
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if !visible {
+            self.watch_task = None;
+            self.started = false;
+            self.branches_task = None;
+            self.scoped_task = None;
+            self.scoped_inflight = None;
+        } else {
+            self.sync(cx);
+        }
     }
 
     /// Everything the pane needs kicked when (re)shown: the watch plus the
@@ -2386,6 +2406,9 @@ impl Changes {
     /// Reconcile parsed content with the currently-active diff.
     fn sync(&mut self, cx: &mut Context<Self>) {
         self.discard_stale_draft(cx);
+        if !self.visible {
+            return;
+        }
         // The watch follows the selected chat's host device (idempotent when
         // the target is unchanged); a boot-deferred attempt retries here too.
         self.ensure_watch(cx);
@@ -5780,5 +5803,66 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].hunks[0].lines.len(), 2);
         assert_eq!(files[0].additions, 1);
+    }
+
+    #[gpui::test]
+    fn set_active_pauses_watch_preserving_cached_diffs_and_resumes_on_show(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, _requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
+        let mut chat: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
+            "id": "chat-1",
+            "deviceId": "dev-1",
+            "archived": false,
+            "cwd": "/tmp/repo",
+            "createdAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        chat.checkout_id = Some("co-1".into());
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.set_test_engine(engine);
+            s.chats = vec![chat];
+            s.selected_chat = Some("chat-1".into());
+            s
+        });
+        let changes = cx.new(|cx| Changes::new(state, cx));
+        changes.update(cx, |c, cx| {
+            c.ensure_watch(cx);
+            assert!(c.visible);
+            assert!(c.started);
+            assert!(c.watch_task.is_some());
+            c.diffs.push(CheckoutDiff {
+                checkout_id: "co-1".into(),
+                device_id: "dev-1".into(),
+                cwd: "/tmp/repo".into(),
+                patch: String::new(),
+                files: Vec::new(),
+                additions: 0,
+                deletions: 0,
+                truncated: false,
+                checksum: "abc".into(),
+                updated_at: chrono::Utc::now(),
+            });
+
+            c.set_active(false, false, cx);
+            assert!(!c.visible);
+            assert!(!c.started);
+            assert!(c.watch_task.is_none());
+            assert_eq!(c.diffs.len(), 1);
+
+            c.set_active(true, true, cx);
+            assert!(c.visible);
+            assert!(c.started);
+            assert!(c.watch_task.is_some());
+            assert_eq!(c.diffs.len(), 1);
+        });
     }
 }

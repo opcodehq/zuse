@@ -639,6 +639,10 @@ impl Shell {
         if !self.computers.saved.loaded || self.computers.saved.pending_snapshot.is_some() {
             return;
         }
+        let front = self.front_chat(cx);
+        if !self.computers.saved.snapshot_dirty && self.computers.saved.last_front == front {
+            return;
+        }
         self.computers.saved.pending_snapshot = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -658,6 +662,8 @@ impl Shell {
         let front = self
             .front_chat(cx)
             .or_else(|| self.computers.saved.front.clone());
+        self.computers.saved.snapshot_dirty = false;
+        self.computers.saved.last_front = front.clone();
         let Some(bytes) = self.computers.encode(front, cx) else {
             return;
         };
