@@ -36,6 +36,7 @@ pub(super) const RESTART_NOTE: &str = "This restarts the computer; your files an
 pub(super) enum Refusal {
     /// The computer is updating its runtime in place.
     Updating,
+    CodexUpdating,
     /// It can't update in place; Update computer recreates it.
     Unavailable,
 }
@@ -43,6 +44,7 @@ pub(super) enum Refusal {
 pub(super) fn refusal(code: &str) -> Option<Refusal> {
     match code.strip_prefix(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX)? {
         RUNTIME_UPDATING => Some(Refusal::Updating),
+        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => Some(Refusal::CodexUpdating),
         RUNTIME_UPDATE_UNAVAILABLE
         | zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => Some(Refusal::Unavailable),
         _ => None,
@@ -82,6 +84,7 @@ pub(in crate::composer) enum Phase {
 #[derive(Default)]
 pub(in crate::composer) struct State {
     held: Vec<Held>,
+    codex_updating: bool,
     /// Held messages being sent again, one after another.
     ready: std::collections::VecDeque<Held>,
     pub(in crate::composer) phase: Option<Phase>,
@@ -172,7 +175,8 @@ impl Composer {
         runtime.held.extend(runtime.ready.drain(..));
         self.failure = None;
         match refusal {
-            Refusal::Updating => {
+            Refusal::Updating | Refusal::CodexUpdating => {
+                self.cloud.runtime.codex_updating = refusal == Refusal::CodexUpdating;
                 if !matches!(
                     self.cloud.runtime.phase,
                     Some(Phase::Updating { .. } | Phase::Recreating { .. })
@@ -583,13 +587,20 @@ impl Composer {
             .into_any_element()
         };
         Some(match phase {
-            Phase::Updating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
-                .subtitle(if self.cloud.runtime.held.len() == 1 {
-                    "Your message sends as soon as it's done."
+            Phase::Updating { .. } => TrayPill::new(
+                "cloud-runtime-update",
+                if self.cloud.runtime.codex_updating {
+                    "Updating Codex on this computer…"
                 } else {
-                    "Your messages send as soon as it's done."
-                })
-                .icon_element(spinner(cx)),
+                    UPDATING
+                },
+            )
+            .subtitle(if self.cloud.runtime.held.len() == 1 {
+                "Your message sends as soon as it's done."
+            } else {
+                "Your messages send as soon as it's done."
+            })
+            .icon_element(spinner(cx)),
             Phase::Recreating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
                 .subtitle(self.cloud.update_step.unwrap_or(RESTART_NOTE))
                 .icon_element(spinner(cx)),
