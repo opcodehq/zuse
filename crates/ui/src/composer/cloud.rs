@@ -1042,7 +1042,7 @@ impl Composer {
             let admitted = matches!(&result, Ok(value) if value["accountId"]==target.subject
                 && value["organizationId"].as_str()==target.organization.as_deref()
                 && value["data"]["commandId"]==request["commandId"]
-                && value["data"]["durablyAdmitted"]==true);
+                && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request));
             if admitted && let Some((claim, chat)) = primary {
                 let command = request["commandId"].as_str().map(str::to_owned);
                 let executor = cx.background_executor().clone();
@@ -1060,7 +1060,7 @@ impl Composer {
                 }
                 match result {
                     Ok(value) if value["accountId"]==target.subject && value["organizationId"].as_str()==target.organization.as_deref()
-                        && value["data"]["commandId"]==request["commandId"] && value["data"]["durablyAdmitted"]==true => {
+                        && value["data"]["commandId"]==request["commandId"] && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request) => {
                         // Saved in the server's queue until its computer can
                         // take it; the queue shows it from here on.
                         let waiting=value["data"]["waitingFor"].is_string();

@@ -1404,11 +1404,46 @@ impl DocHost {
         lock(&self.inner.seed_waiting).clear();
     }
 
-    /// Durable held queues survive a swap; only an unfinished admission is busy.
+    /// Runnable follow-ups win over updates. Only paused/gated queues and
+    /// sends specifically held for a CLI adoption may survive a swap.
     pub(crate) fn has_queued_work(&self) -> bool {
-        lock(&self.inner.handles)
-            .values()
-            .any(|handle| !lock(&handle.mailbox_pending).is_empty())
+        let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
+        handles.iter().any(|handle| {
+            if !lock(&handle.mailbox_pending).is_empty() {
+                return true;
+            }
+            let commands = match handle.doc.read_commands() {
+                Ok(commands) => commands,
+                Err(_) => return true,
+            };
+            if commands.iter().any(|c| {
+                c.status == SessionCommandStatus::Pending
+                    && matches!(
+                        c.payload,
+                        SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                    )
+                    && !self.inner.store.is_processed(&c.id).unwrap_or(false)
+            }) {
+                return true;
+            }
+            if handle.queue_paused.load(Ordering::Acquire) {
+                return false;
+            }
+            let head = match handle.doc.read_queue() {
+                Ok(rows) => rows.into_iter().next(),
+                Err(_) => return true,
+            };
+            let Some(head) = head else { return false };
+            if head.delivery_gate.is_some() {
+                return false; // FIFO followers are held behind the same gate.
+            }
+            let held_send = lock(&handle.held_sends).contains_key(&head.id)
+                || handle.doc.queued_request_is_held(&head.id).unwrap_or(false);
+            !(held_send
+                && self
+                    .sessions()
+                    .is_some_and(|s| s.live_run_update_pending(&handle.chat_id)))
+        })
     }
 
     /// Freeze every open queue before settling live runs during shutdown.

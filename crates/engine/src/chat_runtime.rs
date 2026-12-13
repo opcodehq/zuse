@@ -239,17 +239,19 @@ impl ChatRuntime {
 
     /// An update never settles or cancels an active turn. This non-waiting
     /// boundary closes execution atomically with pending execution permits.
+    fn update_busy(&self) -> bool {
+        self.runs.any_active() || self.runs.update_has_pending_work() || self.docs.has_queued_work()
+    }
     pub fn try_park_idle(&self) -> Option<ParkedExecution> {
-        let drain = self.runs.execution_admission().try_close_idle()?;
-        if self.runs.any_active()
-            || self.runs.update_has_pending_work()
-            || self.docs.has_queued_work()
-        {
-            let _ = drain.reopen(self.runs.execution_admission());
+        // Do not briefly close admission in front of a runnable follow-up:
+        // its turn-end drainer could otherwise lose admission and its wake.
+        if self.update_busy() {
             return None;
         }
-        if self.docs.flush_all_checked().is_err() {
+        let drain = self.runs.execution_admission().try_close_idle()?;
+        if self.update_busy() || self.docs.flush_all_checked().is_err() {
             let _ = drain.reopen(self.runs.execution_admission());
+            self.docs.kick_drains();
             return None;
         }
         Some(ParkedExecution { drain })
@@ -259,7 +261,7 @@ impl ChatRuntime {
         loop {
             let generation = admission.idle_generation();
             admission.idle_changed(generation).await;
-            if !self.runs.any_active() && !self.runs.update_has_pending_work() {
+            if !self.update_busy() {
                 return;
             }
         }

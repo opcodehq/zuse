@@ -65,7 +65,7 @@ never await update checks or downloads. Staged runtime swaps use the existing
 idle boundary. Copying, signature checks and probes finish before that boundary;
 the commit helper has a two-second bound, followed by at most 750 ms for its
 installed report. A five-second server lease retains messages through commit
-and reconnect; the local execution fence excludes executing turns and in-flight claims/sends.
+and reconnect; the local execution fence excludes executing turns, in-flight claims/sends and runnable local follow-ups.
 Unclaimed server messages stay durable until the fence releases.
 
 A worker sweep every five minutes expires attempts after 30 minutes without progress, including
@@ -98,7 +98,10 @@ Swap acquisition uses exponential backoff capped at sixty seconds. An engine idl
 hint retries promptly. Status successes, errors and timeouts all expire after ten
 minutes even if the computer never sleeps; a wake can invalidate them earlier.
 Codex deferrals use the server queue/CLI status watch and never the runtime Current
-poller, so the desktop never resends a turn that the server holds.
+poller, so the desktop never resends a turn that the server holds. A waiting
+response must confirm durable admission and identify its queued item (`queuedItemId`,
+or `id` from an earlier server). A bare Codex-updating refusal keeps the original
+message and files pending in the desktop until that confirmation arrives.
 
 Apply migration `0102_runtime_canary.sql` before runtime promotion. Both runtime
 and CLI releases move staging → canary → stable. Runtime production canaries are

@@ -105,6 +105,10 @@ enum Command {
     },
 }
 fn main() -> Result<()> {
+    let swap_token = std::env::var("ZUSE_UPDATE_SWAP_TOKEN").ok();
+    // SAFETY: main has not started any threads or runtime workers yet.
+    unsafe { std::env::remove_var("ZUSE_UPDATE_SWAP_TOKEN") };
+    zuse_cloud_runtime::mailbox::initialize_swap_token(swap_token);
     #[cfg(all(unix, feature = "local-acceptance"))]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("local-github-cli-receipt"))

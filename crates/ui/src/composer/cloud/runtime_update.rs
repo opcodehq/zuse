@@ -51,6 +51,19 @@ pub(super) fn refusal(code: &str) -> Option<Refusal> {
     }
 }
 
+/// A CLI deferral must name the saved queue row before the desktop lets go.
+pub(super) fn confirmed_wait(data: &Value, request: &Value) -> bool {
+    if data["waitingFor"] != zuse_protocol::cloud_runtime_updates::CODEX_UPDATING {
+        return true;
+    }
+    let message = message_id(request).filter(|id| !id.is_empty());
+    // Earlier servers called the durable queue identity `id`.
+    let queued = data.get("queuedItemId").or_else(|| data.get("id"));
+    data["durablyAdmitted"] == true
+        && message.is_some()
+        && queued.and_then(Value::as_str) == message
+}
+
 /// A message waiting for its computer. Its echo stays in the chat.
 #[derive(Clone)]
 pub(super) struct Held {
@@ -166,29 +179,10 @@ impl Composer {
     /// The server refused the pending message for the computer's runtime.
     pub(super) fn hold_cloud_refusal(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
         if refusal == Refusal::CodexUpdating {
-            // The authoritative queue owns this turn. Runtime Current is not
-            // evidence that Codex adopted, and must never trigger a resend.
-            self.cloud.pending_native.take();
-            self.cloud.native_take.take();
-            self.failure = None;
-            if let Some(chat) = self
-                .cloud
-                .native
-                .as_ref()
-                .map(|task| task.target.initial_session.clone())
-            {
-                self.state.update(cx, |state, cx| {
-                    state.cloud_initial_turn_error = Some((
-                        chat,
-                        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING.into(),
-                    ));
-                    cx.notify();
-                });
-            }
-            // WATCH_QUEUE is the CLI decision source; its reconnect backoff
-            // and periodic revalidation clear this status after delivery.
-            self.send_next_ready_cloud_message(cx);
-            self.send_next_waiting_cloud_message(cx);
+            // An error code alone is not a durable admission receipt. Keep
+            // the original identity and files until the server confirms them.
+            self.keep_unsent_native_send(cx);
+            self.failure = Some("Message admission was not verified. Retry the original message to check its saved identity.".into());
             cx.notify();
             return;
         }
@@ -1066,8 +1060,23 @@ pub(super) mod tests {
         assert!(next(&mut requests).is_none(), "Discard never sends");
     }
 
+    fn confirm_codex_wait(
+        runtime: &tokio::runtime::Runtime,
+        replies: &tokio::sync::mpsc::Sender<String>,
+        request: &Value,
+        queued_id: Value,
+    ) {
+        reply(
+            runtime,
+            replies,
+            json!({"id":request["id"],"ok":{"accountId":"owner","organizationId":null,
+            "data":{"commandId":request["params"]["request"]["commandId"],"durablyAdmitted":true,
+                "queuedItemId":queued_id,"waitingFor":zuse_protocol::cloud_runtime_updates::CODEX_UPDATING}}}),
+        );
+    }
+
     #[gpui::test]
-    fn codex_refusal_uses_cli_queue_status_without_resending(cx: &mut gpui::TestAppContext) {
+    fn confirmed_codex_wait_releases_pending_without_resending(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (composer, _state, mut requests, replies) = composer_with_requests(cx);
@@ -1076,42 +1085,77 @@ pub(super) mod tests {
             assert!(c.send_cloud_task("Follow that message".into(), false, cx));
         });
         settle(cx, &runtime);
-        assert!(
-            next(&mut requests).is_none(),
-            "follower waits for admission"
-        );
-        refuse(
+        assert!(next(&mut requests).is_none());
+        // A preceding server version names the same durable queue row `id`.
+        reply(
             &runtime,
             &replies,
-            &first,
-            zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+            json!({"id":first["id"],"ok":{"accountId":"owner","organizationId":null,
+            "data":{"commandId":first["params"]["request"]["commandId"],"durablyAdmitted":true,
+                "id":first["params"]["request"]["action"]["messageId"],
+                "waitingFor":zuse_protocol::cloud_runtime_updates::CODEX_UPDATING}}}),
         );
         settle(cx, &runtime);
-        let follower = next(&mut requests).expect("a held turn never strands its follower");
+        let follower = next(&mut requests).expect("confirmed admission releases the follower");
         assert_ne!(
             follower["params"]["request"]["commandId"],
             first["params"]["request"]["commandId"]
         );
-        refuse(
+        confirm_codex_wait(
             &runtime,
             &replies,
             &follower,
-            zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+            follower["params"]["request"]["action"]["messageId"].clone(),
         );
         settle(cx, &runtime);
-        composer.read_with(cx, |c, cx| {
-            assert!(!c.cloud.runtime.holds_messages());
+        composer.read_with(cx, |c, _| {
+            assert!(c.cloud.pending_native.is_none());
+            assert!(c.cloud.native_take.is_none());
             assert!(c.cloud.runtime.work.is_none());
-            assert_eq!(
-                c.cloud_queue_waiting(cx),
-                Some(super::super::waiting::Waiting::Codex)
-            );
+            assert!(c.failure.is_none());
         });
         wait(cx, &runtime, UPDATE_LIMIT * 2);
         assert!(
             next(&mut requests).is_none(),
-            "no runtime-status polling or duplicate send"
+            "no polling or duplicate sends"
         );
+    }
+
+    #[gpui::test]
+    fn unconfirmed_codex_wait_keeps_pending_identity_and_draft(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        for confirmation in [None, Some(Value::Null), Some(json!("another-message"))] {
+            let (composer, _state, mut requests, replies) = composer_with_requests(cx);
+            let first = send(&composer, cx, &runtime, &mut requests, "Keep this message");
+            match confirmation {
+                None => refuse(
+                    &runtime,
+                    &replies,
+                    &first,
+                    zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+                ),
+                Some(id) => confirm_codex_wait(&runtime, &replies, &first, id),
+            }
+            settle(cx, &runtime);
+            composer.read_with(cx, |c, _| {
+                assert_eq!(
+                    c.cloud.pending_native.as_ref().unwrap()["commandId"],
+                    first["params"]["request"]["commandId"]
+                );
+                assert!(
+                    c.cloud.native_take.is_some(),
+                    "draft contents and files remain owned by the app"
+                );
+                assert!(c.cloud.runtime.work.is_none());
+                assert!(c.failure.is_some());
+            });
+            wait(cx, &runtime, UPDATE_LIMIT * 2);
+            assert!(
+                next(&mut requests).is_none(),
+                "an unconfirmed turn is never resent automatically"
+            );
+        }
     }
 
     /// A message held for an update keeps its annotation: it is sent again

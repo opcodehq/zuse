@@ -313,6 +313,14 @@ pub struct Mailbox {
     swap_token: std::sync::Mutex<Option<String>>,
     push: Arc<zuse_rpc::cloud::CommandPush>,
 }
+// Captured by the guest's single-threaded main, before it clears the environment.
+static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+pub fn initialize_swap_token(token: Option<String>) {
+    let _ = STARTUP_SWAP_TOKEN.set(std::sync::Mutex::new(token));
+}
+
 impl Mailbox {
     pub fn new(
         path: &Path,
@@ -321,7 +329,11 @@ impl Mailbox {
         executor: Arc<dyn Executor>,
     ) -> Result<Self> {
         Ok(Self {
-            swap_token: std::sync::Mutex::new(std::env::var("ZUSE_UPDATE_SWAP_TOKEN").ok()),
+            swap_token: std::sync::Mutex::new(
+                STARTUP_SWAP_TOKEN
+                    .get()
+                    .and_then(|slot| slot.lock().unwrap().take()),
+            ),
             canonical: bootstrap.extra.get("commandAdmissionVersion") == Some(&json!(2))
                 && bootstrap.extra.get("commandDeliveryMode")
                     == Some(&json!(zuse_protocol::cloud_task_commands::MODE)),

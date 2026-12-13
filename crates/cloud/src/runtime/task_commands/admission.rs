@@ -640,6 +640,7 @@ impl RuntimeControl {
             .await?
             .ok_or_else(|| error(reason))?;
         acceptance["waitingFor"] = json!(reason);
+        acceptance["queuedItemId"] = json!(message_id);
         Ok(acceptance)
     }
     async fn save_task_action_tx(

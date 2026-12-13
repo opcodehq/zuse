@@ -119,6 +119,8 @@ async fn followers_resume_after_cli_swap(
         .await
         .unwrap();
     assert_eq!(queued["waitingFor"], u::CODEX_UPDATING);
+    assert_eq!(queued["queuedItemId"], "review-queued-follower-message");
+    assert_eq!(queued["durablyAdmitted"], true);
     for code in [
         u::CODEX_UPDATING,
         u::CODEX_UPDATE_REQUIRED,
