@@ -18,6 +18,8 @@ pub(super) struct Prompt {
     dismissed: HashSet<String>,
     editor: Option<Entity<TextInput>>,
     custom: bool,
+    // An unsolicited question must not turn an existing draft into an answer.
+    use_composer: bool,
 }
 
 impl Prompt {
@@ -51,8 +53,8 @@ impl Composer {
             self.zapper_prompt = Prompt::default();
             return pending;
         }
-        let prompt = &mut self.zapper_prompt;
         if let Some((id, questions)) = pending {
+            let prompt = &mut self.zapper_prompt;
             if prompt
                 .wizard
                 .as_ref()
@@ -60,9 +62,18 @@ impl Composer {
             {
                 prompt.reset_editor();
                 prompt.decision = None;
+                prompt.use_composer = self.input.read(cx).text().is_empty()
+                    && !self.input.read(cx).dictation.phase.active()
+                    && questions.iter().all(|q| {
+                        q.approval_prompt.is_none()
+                            && q.approval.is_none()
+                            && q.prefill.as_deref().unwrap_or_default().is_empty()
+                    });
                 prompt.wizard = Some(Wizard::new(id, questions));
             }
-        } else if !state.transcript.is_empty() || prompt.wizard.is_none() {
+        } else if !state.transcript.is_empty() || self.zapper_prompt.wizard.is_none() {
+            let prompt = &mut self.zapper_prompt;
+            prompt.use_composer = false;
             let decision = state
                 .zappers
                 .iter()
@@ -79,6 +90,29 @@ impl Composer {
             }
         }
         None
+    }
+
+    pub(super) fn zapper_answering(&self, cx: &App) -> bool {
+        self.zapper_prompt.use_composer
+            && self.editing_queued.is_none()
+            && self.staged().is_empty()
+            && self.staged_appshots().is_empty()
+            && self.staged_note_count(cx) == 0
+            && self.zapper_prompt.wizard.as_ref().is_some_and(|w| {
+                !self.answered_requests.contains(&w.request_id) && w.current().is_some()
+            })
+    }
+
+    pub(super) fn submit_zapper_reply(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.zapper_answering(cx) {
+            return false;
+        }
+        let value = self.input.read(cx).text().to_owned();
+        if !value.trim().is_empty() {
+            self.zapper_prompt.wizard.as_mut().unwrap().set_typed(value);
+            self.advance_zapper_question(cx);
+        }
+        true
     }
 
     fn decision_event(&self, answer: Option<String>, cx: &mut Context<Self>) {
@@ -123,21 +157,37 @@ impl Composer {
         cx.notify();
     }
 
-    fn advance_zapper_question(&mut self, cx: &mut Context<Self>) {
-        let Some(wizard) = self.zapper_prompt.wizard.as_mut() else {
-            return;
+    // RespondInput targets the existing request and needs no new model
+    // selection. Both the inline choices and the composer check the same ID.
+    pub(super) fn zapper_request_ready(&self, cx: &App) -> bool {
+        let Some(wizard) = &self.zapper_prompt.wizard else {
+            return false;
         };
         let state = self.state.read(cx);
-        if self.answered_requests.contains(&wizard.request_id)
-            || state.selected_chat.as_ref() != Some(&self.current_key)
-            || !state.zappers_enabled(cx)
-            || state.engine().is_none()
-            || pending_input_request(&state.transcript)
-                .is_none_or(|(id, _)| id != wizard.request_id)
-        {
+        !self.answered_requests.contains(&wizard.request_id)
+            && state.selected_chat.as_ref() == Some(&self.current_key)
+            && state.zappers_enabled(cx)
+            && state.engine().is_some()
+            && pending_input_request(&state.transcript)
+                .is_some_and(|(id, _)| id == wizard.request_id)
+    }
+
+    fn advance_zapper_question(&mut self, cx: &mut Context<Self>) {
+        if !self.zapper_request_ready(cx) {
             return;
         }
-        match wizard.advance() {
+        let answering = self.zapper_answering(cx);
+        let wizard = self.zapper_prompt.wizard.as_mut().unwrap();
+        let step = wizard.advance();
+        if answering {
+            let next = if matches!(step, WizardStep::Done(_)) {
+                String::new()
+            } else {
+                wizard.typed[wizard.page].clone()
+            };
+            self.input.update(cx, |input, cx| input.set_text(next, cx));
+        }
+        match step {
             WizardStep::Done(answers) => {
                 let request_id = wizard.request_id.clone();
                 self.queue_input_answers(request_id, answers, cx);
@@ -239,21 +289,23 @@ impl Composer {
             .flex_col()
             .gap(px(9.))
             .w_full()
-            .rounded(px(20.))
+            .rounded(px(12.))
             .border_1()
             .border_color(theme.border)
-            .p(px(16.))
+            .p(px(12.))
             .bg(theme.surface_card)
             .text_color(theme.text)
             .text_size(px(14.))
             .line_height(px(20.));
+        let answering = self.zapper_answering(cx);
         let content = if let Some(wizard) = &self.zapper_prompt.wizard {
             if self.answered_requests.contains(&wizard.request_id) {
                 return None;
             }
             let question = wizard.current()?;
             if question.approval_prompt.is_some() {
-                self.render_permission_prompt(window, cx)
+                // The approval is already a complete card with its own actions.
+                return Some(self.render_permission_prompt(window, cx));
             } else {
                 if wizard.questions.len() > 1 {
                     card = card.child(
@@ -276,12 +328,24 @@ impl Composer {
                                     .tab_index(0)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
+                                            let answering = this.zapper_answering(cx);
                                             let prompt = &mut this.zapper_prompt;
                                             if let Some(wizard) = &mut prompt.wizard {
-                                                if let Some(editor) = &prompt.editor {
+                                                if answering {
+                                                    wizard.set_typed(
+                                                        this.input.read(cx).text().to_owned(),
+                                                    );
+                                                } else if let Some(editor) = &prompt.editor {
                                                     wizard.set_typed(editor.read(cx).value(cx));
                                                 }
                                                 wizard.back();
+                                                if answering {
+                                                    let previous =
+                                                        wizard.typed[wizard.page].clone();
+                                                    this.input.update(cx, |input, cx| {
+                                                        input.set_text(previous, cx)
+                                                    });
+                                                }
                                             }
                                             prompt.reset_editor();
                                             cx.notify();
@@ -309,9 +373,16 @@ impl Composer {
                             })),
                     );
                 }
-                if custom {
+                let show_continue = question.multi_select
+                    && wizard.page_has_pick()
+                    && if answering {
+                        self.input.read(cx).text().is_empty()
+                    } else {
+                        !custom
+                    };
+                if !answering && custom {
                     card = card.child(self.zapper_answer_row(window, cx));
-                } else {
+                } else if !answering {
                     card = card.child(
                         choice(&theme, count, "Something else", false, true)
                             .id("zapper-custom")
@@ -322,19 +393,19 @@ impl Composer {
                                 cx.notify();
                             })),
                     );
-                    if question.multi_select && wizard.page_has_pick() {
-                        card = card.child(
-                            div().flex().justify_end().child(
-                                send_button(&theme, "Continue")
-                                    .id("zapper-question-continue")
-                                    .role(Role::Button)
-                                    .tab_index(0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.advance_zapper_question(cx)
-                                    })),
-                            ),
-                        );
-                    }
+                }
+                if show_continue {
+                    card = card.child(
+                        div().flex().justify_end().child(
+                            send_button(&theme, "Continue")
+                                .id("zapper-question-continue")
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.advance_zapper_question(cx)),
+                                ),
+                        ),
+                    );
                 }
                 card.into_any_element()
             }
@@ -388,9 +459,6 @@ impl Composer {
             div()
                 .id("zapper-inline-prompt")
                 .w_full()
-                .max_w(px(560.))
-                .max_h(window.viewport_size().height * 0.4)
-                .overflow_y_scroll()
                 .child(content)
                 .into_any_element(),
         )
@@ -403,7 +471,7 @@ fn heading(text: &str) -> gpui::Div {
         .child(text.to_owned())
 }
 
-pub(super) fn send_button(theme: &Theme, label: &'static str) -> gpui::Div {
+pub(super) fn send_button(theme: &Theme, label: impl Into<SharedString>) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -415,7 +483,7 @@ pub(super) fn send_button(theme: &Theme, label: &'static str) -> gpui::Div {
         .text_color(theme.surface_card)
         .cursor_pointer()
         .hover(|d| d.opacity(0.88))
-        .child(label)
+        .child(label.into())
 }
 
 fn choice(theme: &Theme, index: usize, label: &str, picked: bool, custom: bool) -> gpui::Div {
@@ -439,7 +507,7 @@ fn choice(theme: &Theme, index: usize, label: &str, picked: bool, custom: bool) 
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded(px(7.))
+                .rounded_full()
                 .bg(if picked {
                     theme.text_strong
                 } else {

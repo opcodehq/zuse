@@ -453,7 +453,10 @@ impl Shell {
                 self.sidebar_edge_bounce = None;
                 self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target(cx)));
             }
-            PaneResizeKind::Right | PaneResizeKind::Terminal | PaneResizeKind::PullRequests => {}
+            PaneResizeKind::Right
+            | PaneResizeKind::Terminal
+            | PaneResizeKind::PullRequests
+            | PaneResizeKind::Zapper => {}
         }
         self.settings.right_pane_width = crate::settings::RIGHT_PANE_DEFAULT;
         self.chat_surface

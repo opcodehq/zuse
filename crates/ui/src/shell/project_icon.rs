@@ -102,7 +102,7 @@ fn initials(name: &str) -> String {
 }
 
 /// A neutral tile with the project's initials — the artwork while nothing
-/// better is known (no owner avatar, no repository icon).
+/// better is available (no owner avatar, no repository icon).
 fn monogram(name: &str, selected: bool, theme: &Theme) -> AnyElement {
     let rest = theme.text.opacity(if selected { 0.14 } else { 0.08 });
     let hover = theme.text.opacity(0.14);
@@ -216,6 +216,20 @@ impl ProjectIcon {
     }
 }
 
+/// GitHub avatars can be transparent. Mount the fallback only if the image
+/// fails, so its initials or repository artwork never show through the avatar.
+fn project_avatar(url: String, fallback: AnyElement) -> AnyElement {
+    // GPUI builds a fresh element tree each frame. The image takes ownership
+    // of this frame's fallback during layout only on a load error.
+    let fallback = std::cell::Cell::new(Some(fallback));
+    gpui::img(SharedString::from(url))
+        .size_full()
+        .rounded(px(4.0))
+        .object_fit(gpui::ObjectFit::Cover)
+        .with_fallback(move || fallback.take().unwrap_or_else(|| Empty.into_any_element()))
+        .into_any_element()
+}
+
 impl Render for ProjectIcon {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fallback = match &self.media {
@@ -226,19 +240,7 @@ impl Render for ProjectIcon {
             None => monogram(&self.name, false, Theme::of(cx)),
         };
         match &self.avatar_url {
-            Some(url) => div()
-                .relative()
-                .size_full()
-                .child(fallback)
-                .child(
-                    gpui::img(SharedString::from(url.clone()))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(4.0))
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-                .into_any_element(),
+            Some(url) => project_avatar(url.clone(), fallback),
             None => fallback,
         }
     }
@@ -401,21 +403,9 @@ impl Shell {
                     None => monogram(&name, selected, Theme::of(cx)),
                 };
                 match owner {
-                    Some(owner) => div()
-                        .relative()
-                        .size_full()
-                        .child(fallback)
-                        .child(
-                            gpui::img(SharedString::from(format!(
-                                "https://github.com/{owner}.png?size=80"
-                            )))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .rounded(px(4.0))
-                            .object_fit(gpui::ObjectFit::Cover),
-                        )
-                        .into_any_element(),
+                    Some(owner) => {
+                        project_avatar(format!("https://github.com/{owner}.png?size=80"), fallback)
+                    }
                     None => fallback,
                 }
             }
@@ -443,8 +433,7 @@ impl Shell {
     }
 
     /// A project's artwork: its GitHub owner's avatar when the repository is
-    /// hosted on github.com, over the repository's own icon (or monogram),
-    /// which shows while the avatar loads and whenever it can't be fetched.
+    /// hosted on github.com, otherwise the repository icon or monogram.
     pub(super) fn project_artwork(
         &self,
         space: Option<&zuse_protocol::Space>,
@@ -462,19 +451,7 @@ impl Shell {
         );
         match avatar {
             None => fallback,
-            Some(url) => div()
-                .relative()
-                .size_full()
-                .child(fallback)
-                .child(
-                    gpui::img(SharedString::from(url))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(4.0))
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-                .into_any_element(),
+            Some(url) => project_avatar(url, fallback),
         }
     }
 }

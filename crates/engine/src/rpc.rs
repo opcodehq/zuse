@@ -3590,6 +3590,16 @@ impl EngineRpc {
                 );
                 Ok(RpcReply::Stream(stream.boxed()))
             }
+            methods::SET_ZAPPER_REACTION => {
+                let reaction = serde_json::from_value(params)
+                    .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                self.zappers
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?
+                    .set_reaction(reaction)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&true)
+            }
             zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS

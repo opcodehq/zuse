@@ -45,6 +45,10 @@ impl Composer {
     }
 
     pub(super) fn toggle_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).selected_chat_is_zapper_coordinator() {
+            self.open_file_picker(cx);
+            return;
+        }
         self.add_menu_open = !self.add_menu_open;
         if self.add_menu_open {
             self.permission_open = false;

@@ -667,6 +667,13 @@ impl PluginsCard {
 /// same entity as Settings, so a connection made from a card shows up
 /// everywhere at once.
 impl PluginsCard {
+    /// A newly published card may refer to a draft created after our last snapshot.
+    pub fn refresh_for_chat(&mut self, cx: &mut Context<Self>) {
+        if self.setup.is_none() && !self.plugins.active_attempt() {
+            self.refresh(cx);
+        }
+    }
+
     /// What chat plugin cards show.
     pub fn directory(&self) -> zuse_viewport::ui_block::PluginDirectory {
         let connecting = self
@@ -2044,7 +2051,7 @@ impl PluginsCard {
                         }
                         None => match connection.state.as_str() {
                             "connected" | "" => connection.description.clone(),
-                            "needs-auth" => "Needs authorization".into(),
+                            "needs-auth" => "Reconnect to grant access".into(),
                             "connecting" => "Connecting…".into(),
                             "error" => "Connection failed. Reconnect from the catalog.".into(),
                             other => other.to_owned(),
@@ -2436,7 +2443,7 @@ impl Render for PluginsPage {
 }
 
 /// Review fixtures: `signedout`, `empty`, or (default) three connections.
-#[cfg(feature = "browser-fixture")]
+#[cfg(any(test, feature = "browser-fixture"))]
 pub fn fixture_seed(state: Entity<AppState>, variant: &str, cx: &mut App) {
     let card = PluginsCard::shared(state, cx);
     let variant = variant.to_owned();
@@ -2476,25 +2483,66 @@ pub(crate) fn connected_mention_plugins(
     cx: &mut App,
 ) -> Vec<crate::composer::MentionPlugin> {
     let card = PluginsCard::shared(state, cx);
-    let snapshot = &card.read(cx).plugins.snapshot;
-    let catalog = snapshot["catalog"].as_array().cloned().unwrap_or_default();
+    mention_plugins(&card.read(cx).plugins.snapshot)
+}
+
+fn mention_plugins(snapshot: &Value) -> Vec<crate::composer::MentionPlugin> {
+    let catalog = zuse_viewport::plugin_catalog::catalog(snapshot, "", false);
     let mut seen = std::collections::HashSet::new();
-    snapshot["connections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["state"] == "connected" && row["enabled"] != false)
-        .filter_map(|row| row["pluginId"].as_str())
-        .filter(|id| seen.insert(id.to_string()))
-        .filter_map(|id| {
-            let entry = catalog.iter().find(|entry| entry["id"] == id)?;
-            Some(crate::composer::MentionPlugin {
-                id: id.to_owned(),
-                name: entry["name"].as_str().unwrap_or(id).to_owned(),
-                domain: entry["domain"].as_str().unwrap_or_default().to_owned(),
-            })
-        })
-        .collect()
+    let mut plugins = Vec::new();
+    for row in snapshot["connections"].as_array().into_iter().flatten() {
+        if row["state"] != "connected" || row["enabled"] == false {
+            continue;
+        }
+        let Some(id) = row["pluginId"].as_str() else {
+            continue;
+        };
+        let entry = catalog.iter().find(|entry| entry.id == id);
+        let name = entry.map(|entry| entry.name.as_str()).unwrap_or(id);
+        let domain = entry.map(|entry| entry.domain.as_str()).unwrap_or_default();
+        let label = row["label"].as_str().unwrap_or(name).trim();
+        for name in std::iter::once(name.to_owned()).chain(
+            (!label.is_empty() && !label.eq_ignore_ascii_case(name))
+                .then(|| format!("{name} · {label}")),
+        ) {
+            if seen.insert((id.to_owned(), name.clone())) {
+                plugins.push(crate::composer::MentionPlugin {
+                    id: id.to_owned(),
+                    name,
+                    domain: domain.to_owned(),
+                });
+            }
+        }
+    }
+    plugins
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn installed_plugins_and_connected_apps_use_names_and_keep_custom_servers() {
+        let rows = mention_plugins(
+            &json!({"catalog":[{"id":"posthog","name":"PostHog","description":"Analytics","domain":"posthog.com","category":"analytics","featured":false}],"connections":[
+                {"pluginId":"posthog","label":"Production","state":"connected"},
+                {"pluginId":"posthog","label":"Production","state":"connected"},
+                {"pluginId":"posthog","label":"Disabled","state":"connected","enabled":false},
+                {"pluginId":"posthog","label":"Expired","state":"needs-auth"},
+                {"pluginId":"custom-server","label":"Reports","state":"connected"}
+            ]}),
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            [
+                "PostHog",
+                "PostHog · Production",
+                "custom-server",
+                "custom-server · Reports"
+            ]
+        );
+        assert_eq!(rows[1].id, "posthog");
+    }
 }
 
 /// The pending attempt's https sign-in page, if it hasn't been opened yet.

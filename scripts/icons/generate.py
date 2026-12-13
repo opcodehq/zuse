@@ -22,7 +22,7 @@ from glyphs import G  # noqa: E402
 
 # Desktop-only glyphs, served from crates/ui/assets/icons.
 DESKTOP = [
-    'agent', 'alert-circle', 'bookmark', 'check-circle', 'dashboard-speed',
+    'flag', 'qr', 'agent', 'alert-circle', 'bookmark', 'check-circle', 'dashboard-speed',
     'device-camera', 'device-home', 'device-recents', 'diff-collapse-all',
     'diff-copy', 'diff-expand-all', 'diff-plus-minus', 'diff-split',
     'diff-stacked', 'diff-turn', 'diff-wrap', 'folder-add', 'fork-split',
@@ -44,8 +44,8 @@ def render(name):
     if name in COPIES:
         return (ROOT / COPIES[name]).read_text()
     drawn = G[name]()
-    solid, dithered = drawn if isinstance(drawn, tuple) else (drawn, None)
-    return kit.svg(solid, textured=dithered) + '\n'
+    solid, secondary = drawn if isinstance(drawn, tuple) else (drawn, None)
+    return kit.svg(solid, secondary) + '\n'
 
 
 def main():

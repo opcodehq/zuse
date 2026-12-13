@@ -726,7 +726,9 @@ impl ChatSurface {
     /// conversation is created, reconciled and opened on that computer even
     /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.chat.thread_conversation_creating {
+        if self.chat.thread_conversation_creating
+            || self.source().read(cx).selected_chat_is_zapper_coordinator()
+        {
             return;
         }
         let Some(origin) = self.front_chat_ref(cx) else {
@@ -1240,6 +1242,8 @@ impl Shell {
             content_width,
         } = self.titlebar_trailing_layout(on_canvas, cx);
 
+        let details_toggle = self.zapper_panel_on_right(cx);
+        let details_open = details_toggle && self.zapper_ui.panel_chat.is_some();
         let trailing: Option<gpui::AnyElement> = if on_canvas {
             None
         } else {
@@ -1328,43 +1332,33 @@ impl Shell {
             // secondary header.
             Some(
                 controls
-                    .child(
-                        div()
-                            .w(px(widths.files_controls))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            // No hairline here: the explorer column below is
-                            // padded down by the titlebar height and its left
-                            // border already runs through this band, so a
-                            // second one on the slot stacked on the same
-                            // pixels and read lighter than the seam beneath
-                            // it (user report).
-                            .child(header_icon_button_with(
-                                "toggle-changes",
-                                icons::sidebar_glyph(
-                                    motion::state_t(
-                                        "toggle-changes",
-                                        self.selected_zapper(cx).map_or(
+                    .when(!details_toggle, |controls| {
+                        controls.child(
+                            div()
+                                .w(px(widths.files_controls))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(header_icon_button_with(
+                                    "toggle-changes",
+                                    icons::sidebar_glyph(
+                                        motion::state_t(
+                                            "toggle-changes",
                                             self.right_pane_open(cx) && fit.right,
-                                            |_| {
-                                                !self.zapper_ui.panel_hidden
-                                                    || self.right_pane_open(cx)
-                                            },
+                                            motion::GLYPH_STATE,
+                                            self.reduced_motion,
                                         ),
-                                        motion::GLYPH_STATE,
-                                        self.reduced_motion,
+                                        true,
+                                        16.,
+                                        theme.text_muted,
                                     ),
-                                    true,
-                                    16.0,
-                                    theme.text_muted,
-                                ),
-                                ShortcutId::ToggleChanges.label(),
-                                cx.listener(|this, _, _, cx| this.toggle_right_pane(cx)),
-                            )),
-                    )
+                                    ShortcutId::ToggleChanges.label(),
+                                    cx.listener(|this, _, _, cx| this.toggle_right_pane(cx)),
+                                )),
+                        )
+                    })
                     .into_any_element(),
             )
         };
@@ -1378,6 +1372,12 @@ impl Shell {
         // A Zapper's coordinator has no repository, branch or environment to show.
         let source = self.front_source(cx).read(cx);
         let zapper_coordinator = source.selected_chat_is_zapper_coordinator();
+        let sidebar = self.sidebar_now(cx);
+        let right = self
+            .chat_frame
+            .right_override
+            .unwrap_or_else(|| self.right_visible_width(cx));
+        let chat_width = self.chat_surface.read(cx).main_target_width(right, cx);
         let zapper_identity = (!takeover && !on_canvas)
             .then(|| {
                 if !self.state.read(cx).zappers_enabled(cx) {
@@ -1393,11 +1393,109 @@ impl Shell {
                 let target = owner.coordinator_chat_id.clone();
                 let available =
                     self.viewport_width - row_left - self.right_visible_width(cx) - right_pad;
-                let role = if zapper_coordinator {
-                    "Coordinator"
-                } else {
-                    "Thread"
-                };
+                let role = "Thread";
+                if zapper_coordinator {
+                    // Center over the actual chat column, independently of the
+                    // titlebar controls, which extend across the inspector.
+                    let hover = motion::state_t(
+                        &format!("zapper-identity-{id}"),
+                        self.zapper_ui.identity_hovered,
+                        motion::HOVER_FADE,
+                        self.reduced_motion,
+                    );
+                    let width = (chat_width - (340. - right * 2.).max(36.))
+                        .clamp(64., 280.)
+                        .min(chat_width);
+                    return Some(
+                        div()
+                            .absolute()
+                            .left(px(sidebar
+                                + self.workspace_gutter()
+                                + (chat_width - width) / 2.))
+                            .w(px(width))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .id("zapper-identity")
+                                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                        this.zapper_ui.identity_hovered = *hovered;
+                                        cx.notify();
+                                    }))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!("{} details", owner.config.name))
+                                    .aria_expanded(details_open)
+                                    .tab_index(0)
+                                    .h(px(32.))
+                                    .pl(px(6.))
+                                    .pr(px(9.))
+                                    .rounded_full()
+                                    .bg(motion::mix(
+                                        if details_open {
+                                            theme.muted_fill()
+                                        } else {
+                                            theme.surface_raised
+                                        },
+                                        theme.element_hover,
+                                        hover,
+                                    ))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.zapper_ui.identity_hovered = false;
+                                        this.toggle_right_pane(cx)
+                                    }))
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(
+                                        zapper_avatar::zapper_mascot(
+                                            &zapper_avatar::zapper_face_in(source, owner),
+                                            22.,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .child(
+                                        div()
+                                            .ml(px(7.))
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(owner.config.name.clone()),
+                                    )
+                                    .when(hover > 0., |pill| {
+                                        pill.child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .justify_end()
+                                                .w(px(19. * hover))
+                                                .overflow_hidden()
+                                                .opacity(hover)
+                                                .child(
+                                                    icons::icon(if details_open {
+                                                        icons::ALT_ARROW_DOWN
+                                                    } else {
+                                                        icons::ALT_ARROW_RIGHT
+                                                    })
+                                                    .size(px(12.))
+                                                    .flex_none()
+                                                    .text_color(theme.text_muted),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .into_any_element(),
+                    );
+                }
                 Some(
                     div()
                         .id("zapper-identity")
@@ -1444,7 +1542,8 @@ impl Shell {
                                     .text_size(px(13.))
                                     .child(format!("· {role}")),
                             )
-                        }),
+                        })
+                        .into_any_element(),
                 )
             })
             .flatten();
@@ -1493,7 +1592,7 @@ impl Shell {
                     .flex_none()
                     .when(open, |button| button.bg(theme.text.opacity(0.10)))
                 });
-        let identity = (!takeover).then(|| {
+        let identity = (!takeover && !zapper_coordinator).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
                 .min_w_0()
@@ -1535,6 +1634,7 @@ impl Shell {
         };
         let inner = div()
             .size_full()
+            .relative()
             .flex()
             .items_center()
             .pt(px(Theme::SESSION_TITLEBAR_TOP_PAD))

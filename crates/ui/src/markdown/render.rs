@@ -35,6 +35,7 @@ pub const MD_BLOCK_GAP: f32 = 12.0;
 pub const MD_TEXT_SIZE: f32 = crate::typography::TEXT_MD;
 pub const MD_LINE_HEIGHT: f32 = 22.0;
 pub(crate) const TRANSCRIPT_BLOCK_GAP: f32 = 13.0;
+pub(crate) const ZAPPER_TEXT_SIZE: f32 = 15.0;
 pub(crate) const TRANSCRIPT_TEXT_SIZE: f32 = 14.0;
 pub(crate) const TRANSCRIPT_LINE_HEIGHT: f32 = 22.0;
 /// Default code block metrics; the rendered size comes from the theme.
@@ -74,6 +75,7 @@ pub fn table_hairline() -> Hsla {
 pub struct RenderOptions {
     /// Use the conversation's prose spacing and text hierarchy.
     pub(crate) transcript: bool,
+    pub(crate) zapper_reply: bool,
     pub tasks: Option<TaskUi>,
     pub media: Option<MediaUi>,
     /// Stable row key — prefixes element ids (scroll state, animations).
@@ -392,6 +394,7 @@ impl RenderOptions {
     pub fn settled(row_key: SharedString) -> Self {
         Self {
             transcript: false,
+            zapper_reply: false,
             row_key,
             media: None,
             tasks: None,
@@ -406,7 +409,9 @@ impl RenderOptions {
     }
 
     fn prose_text_size(&self) -> f32 {
-        if self.transcript {
+        if self.zapper_reply {
+            ZAPPER_TEXT_SIZE
+        } else if self.transcript {
             TRANSCRIPT_TEXT_SIZE
         } else {
             MD_TEXT_SIZE
@@ -414,7 +419,7 @@ impl RenderOptions {
     }
 
     fn prose_line_height(&self) -> f32 {
-        if self.transcript {
+        if self.zapper_reply || self.transcript {
             TRANSCRIPT_LINE_HEIGHT
         } else {
             MD_LINE_HEIGHT

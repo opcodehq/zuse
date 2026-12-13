@@ -219,7 +219,7 @@ pub fn page_tabs(theme: &Theme, skills: bool) -> Option<Stateful<gpui::Div>> {
             "catalog-page-tab",
             "Catalog",
             &[
-                ("Plugins", Some(crate::icons::DITHER_PLUG), None),
+                ("Plugins", Some(crate::icons::SETTINGS_PLUGINS), None),
                 ("Skills", Some(crate::icons::SKILL), None),
             ],
             usize::from(skills),

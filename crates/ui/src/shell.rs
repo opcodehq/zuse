@@ -1482,6 +1482,7 @@ enum PaneResizeKind {
     Right,
     Terminal,
     PullRequests,
+    Zapper,
 }
 
 /// Resolve one pointer sample while keeping the persisted width legal. The
@@ -4535,7 +4536,9 @@ impl Shell {
                 self.set_surfaces_open(false, cx);
                 return;
             }
-            self.zapper_ui.panel_hidden = !self.zapper_ui.panel_hidden;
+            if self.zapper_ui.panel_chat.take().is_none() {
+                self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
+            }
             cx.notify();
             return;
         }
@@ -6720,6 +6723,7 @@ impl Shell {
                 .chat_surface
                 .update(cx, |chat, _| chat.chat.right_resize_edge = None),
             PaneResizeKind::PullRequests => self.pull_request_pane.resize_edge = None,
+            PaneResizeKind::Zapper => {}
         }
     }
 
@@ -8501,7 +8505,8 @@ impl Shell {
     /// is not one: navigating leaves it, and its shortcut recorder intercepts
     /// the keys it records before they can dispatch.
     pub(super) fn overlay_owns_keyboard(&self, cx: &App) -> bool {
-        self.command_palette.is_some()
+        self.creating_zapper()
+            || self.command_palette.is_some()
             || self.shortcuts_panel_open
             || self.voice.read(cx).stage_open
             || self.section_dialog.is_some()
@@ -9799,28 +9804,28 @@ impl Shell {
         let access = self.state.read(cx).cloud_access();
         let compact = window.viewport_size().width < px(800.);
         let section_icon = |item: SettingsSection| match item {
-            SettingsSection::Cloud => icons::DITHER_CLOUD_FILLED,
-            SettingsSection::Devices => icons::DITHER_MONITOR,
-            SettingsSection::Harnesses => icons::DITHER_TERMINAL,
-            SettingsSection::Defaults => icons::DITHER_SLIDERS,
-            SettingsSection::Plugins => icons::DITHER_PLUG,
-            SettingsSection::Agents => icons::DITHER_KEY,
-            SettingsSection::Appearance => icons::DITHER_PEN,
-            SettingsSection::Files => icons::DITHER_FOLDER,
-            SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::Cloud => icons::CLOUD,
+            SettingsSection::Devices => icons::MONITOR,
+            SettingsSection::Harnesses => icons::TERMINAL,
+            SettingsSection::Defaults => icons::TUNING,
+            SettingsSection::Plugins => icons::SETTINGS_PLUGINS,
+            SettingsSection::Agents => icons::KEY_MINIMALISTIC,
+            SettingsSection::Appearance => icons::PEN,
+            SettingsSection::Files => icons::FOLDER,
+            SettingsSection::Notifications => icons::BELL,
             SettingsSection::Bedtime => icons::MOON,
-            SettingsSection::PullRequests => icons::DITHER_BRANCH,
-            SettingsSection::Voice => icons::DITHER_MIC,
-            SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
-            SettingsSection::General => icons::DITHER_GEAR,
-            SettingsSection::Workspace => icons::DITHER_GEAR,
-            SettingsSection::Appshots => icons::DITHER_DOCUMENT,
-            SettingsSection::Experimental => icons::DITHER_FLAG,
-            SettingsSection::Archived => icons::DITHER_ARCHIVE,
+            SettingsSection::PullRequests => icons::GIT_BRANCH,
+            SettingsSection::Voice => icons::MICROPHONE,
+            SettingsSection::Shortcuts => icons::KEYBOARD,
+            SettingsSection::General => icons::SETTINGS,
+            SettingsSection::Workspace => icons::SETTINGS,
+            SettingsSection::Appshots => icons::DOCUMENT,
+            SettingsSection::Experimental => icons::FLAG,
+            SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
-            SettingsSection::CloudEnvironments => icons::DITHER_TERMINAL,
-            SettingsSection::CloudMachine => icons::DITHER_MONITOR,
-            SettingsSection::CloudAgents => icons::DITHER_KEY,
+            SettingsSection::CloudEnvironments => icons::TERMINAL,
+            SettingsSection::CloudMachine => icons::MONITOR,
+            SettingsSection::CloudAgents => icons::KEY_MINIMALISTIC,
             SettingsSection::CloudComputers => icons::LAPTOP,
             SettingsSection::Usage => icons::DASHBOARD_SPEED,
             SettingsSection::Billing => icons::TAG,
@@ -10622,28 +10627,24 @@ impl Shell {
             } else {
                 SIDEBAR_CLOUD_MARK_SIZE
             };
-            let cloud_mark = (cloud && !device_row).then(|| {
-                div()
-                    .id(SharedString::from(format!("{row_id}-cloud")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-cloud-mark-{id}")
-                    })
-                    .size(px(cloud_mark_size))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label("Runs on a cloud computer")
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(cloud_mark_size))
-                            .text_color(cloud_conversation::header_status_color(
-                                cloud_online,
-                                theme,
-                            )),
-                    )
-            });
+            let cloud_mark =
+                (cloud && !device_row).then(|| {
+                    div()
+                        .id(SharedString::from(format!("{row_id}-cloud")))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("chat-cloud-mark-{id}")
+                        })
+                        .size(px(cloud_mark_size))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .aria_label("Runs on a cloud computer")
+                        .child(icon(icons::CLOUD).size(px(cloud_mark_size)).text_color(
+                            cloud_conversation::header_status_color(cloud_online, theme),
+                        ))
+                });
             // At rest a one-line row keeps its cloud beside the age; on hover
             // it steps left of the row actions.
             let mut corner_cloud = None;
@@ -10674,7 +10675,7 @@ impl Shell {
                                 icon(if remote {
                                     icons::REMOTE_SERVER
                                 } else {
-                                    icons::DITHER_MONITOR
+                                    icons::MONITOR
                                 })
                                 .size(px(SIDEBAR_CLOUD_MARK_SIZE))
                                 .text_color(faint),
@@ -10944,7 +10945,7 @@ impl Shell {
                         icon(if remote {
                             icons::REMOTE_SERVER
                         } else {
-                            icons::DITHER_MONITOR
+                            icons::MONITOR
                         })
                         .size(px(SIDEBAR_CARD_MARK_SIZE))
                         .text_color(faint),
@@ -10974,7 +10975,7 @@ impl Shell {
                     .justify_center()
                     .aria_label(SETUP_CHAT_TIP)
                     .tip_above(SETUP_CHAT_TIP)
-                    .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
+                    .child(icon(icons::SETTINGS).size(px(size)).text_color(faint))
             });
             // A cloud chat shared inside the workspace wears a small people mark.
             let shared_mark = sharing.map(|sharing| {
@@ -12095,7 +12096,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-chat-row",
-                    icons::DITHER_CHAT,
+                    icons::CHAT_ROUND_LINE,
                     "New thread",
                     false,
                 )
@@ -12115,7 +12116,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-project-row",
-                    icons::DITHER_FOLDER,
+                    icons::FOLDER,
                     "New project",
                     false,
                 )
@@ -12125,7 +12126,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-automations-row",
-                    icons::DITHER_BOLT,
+                    icons::FAST_TIER,
                     "Automations",
                     automations_open,
                 )
@@ -12137,7 +12138,7 @@ impl Shell {
                 view.child(
                     row(
                         "sidebar-plugins-row",
-                        icons::DITHER_PLUG,
+                        icons::SETTINGS_PLUGINS,
                         "Plugins",
                         plugins_open,
                     )
@@ -13050,7 +13051,7 @@ impl Shell {
             .focus_visible(|s| s.border_2().border_color(theme.accent))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
             .child(
-                icon(icons::DITHER_GEAR)
+                icon(icons::SETTINGS)
                     .size(px(14.0))
                     .text_color(if settings_open {
                         theme.text
@@ -13398,6 +13399,9 @@ impl Shell {
         let mut overlays: Vec<AnyElement> = Vec::new();
         overlays.push(self.desktop_import.clone().into_any_element());
         overlays.extend(self.render_shortcuts_panel(viewport, cx));
+        if self.creating_zapper() && self.add_space.is_none() && self.project_setup.is_none() {
+            overlays.push(self.render_new_zapper_dialog(viewport, window, cx));
+        }
         overlays.extend(self.render_zapper_dialog(viewport, window, cx));
         overlays.extend(self.render_zapper_overlays(viewport, cx));
 
@@ -13835,7 +13839,8 @@ impl Shell {
     /// The window's own page in the main column: everything but a chat.
     fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.route, Route::Zapper) {
-            return self.render_zapper_page(window, cx);
+            // Keep the conversation visible underneath the creation dialog.
+            return self.chat_surface.clone().into_any_element();
         }
 
         if matches!(self.route, Route::PullRequests) {
@@ -14848,8 +14853,9 @@ impl ChatSurface {
             Indicator::Errored
                 if crate::composer::tray::latest_transcript_error(&state.transcript)
                     .is_some_and(|(_, message)| {
-                        crate::composer::tray::classify_provider_error(&message)
-                            == crate::composer::tray::ProviderErrorKind::UsageLimit
+                        crate::composer::tray::interrupted_zapper_action(&message)
+                            || crate::composer::tray::classify_provider_error(&message)
+                                == crate::composer::tray::ProviderErrorKind::UsageLimit
                     }) =>
             {
                 strip.into_any_element()
@@ -16338,7 +16344,7 @@ impl Render for Shell {
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
-        self.persist_computers(cx);
+        self.schedule_computer_snapshot(cx);
         self.computers.note_health(cx);
         self.reconcile_zapper_experiment(cx);
         // The chat area lays out against this frame's chrome.
@@ -16754,6 +16760,7 @@ impl Render for Shell {
             .on_drag_move(cx.listener(Self::on_sidebar_drag))
             .on_drag_move(cx.listener(Self::on_right_pane_drag))
             .on_drag_move(cx.listener(Self::on_pull_request_pane_drag))
+            .on_drag_move(cx.listener(Self::on_zapper_pane_drag))
             .on_drag_move(cx.listener(Self::on_terminal_drag))
             // The panel shortcuts are chat-scoped chrome: in Settings they are
             // no-ops (zuse __root.tsx gates the hotkey on `!isSettings`, and
@@ -17133,15 +17140,31 @@ impl Render for Shell {
                     self.show_pull_request_detail(url, device, window, cx);
                 }
                 // The Zapper panel replaces the right pane but takes the same room.
+                if !on_chat
+                    || self.zapper_ui.panel_chat.as_ref()
+                        != self.front_source(cx).read(cx).selected_chat.as_ref()
+                {
+                    self.zapper_ui.panel_chat = None;
+                }
                 let on_zapper_panel = on_chat && self.zapper_panel_on_right(cx);
                 // The window draws the right column itself unless it is the
                 // chat's own right pane.
+                // Animate the reveal fraction only. A manual resize changes
+                // the full width directly, with no easing behind the pointer.
+                let zapper_reveal = if on_zapper_panel {
+                    let source = self.front_source(cx).read(cx);
+                    let chat = source.selected_chat.as_deref().unwrap_or_default();
+                    motion::state_t(
+                        &format!("zapper-pane-{chat}"),
+                        self.zapper_ui.panel_chat.is_some(),
+                        motion::PANEL_RESIZE,
+                        self.reduced_motion,
+                    )
+                } else {
+                    0.
+                };
                 let right_override = if on_zapper_panel {
-                    Some(if self.zapper_ui.panel_hidden {
-                        0.0
-                    } else {
-                        zappers::ZAPPER_PANEL_WIDTH
-                    })
+                    Some(self.zapper_panel_width(cx) * zapper_reveal)
                 } else if on_chat {
                     None
                 } else if on_pull_requests {
@@ -17202,7 +17225,7 @@ impl Render for Shell {
                     );
                     chat_surface::main_column(card, canvas_gutter).into_any_element()
                 };
-                let right: Option<AnyElement> = if on_zapper_panel && self.zapper_ui.panel_hidden {
+                let right: Option<AnyElement> = if on_zapper_panel && zapper_reveal <= 0. {
                     Some(Empty.into_any_element())
                 } else if on_zapper_panel {
                     Some(self.render_zapper_inspector(window, cx))
@@ -17213,10 +17236,17 @@ impl Render for Shell {
                 } else {
                     Some(Empty.into_any_element())
                 };
-                let right_handle = on_pull_requests
-                    .then(|| self.pull_request_pane_handle(cx))
-                    .flatten()
-                    .map(IntoElement::into_any_element);
+                let right_handle = if on_zapper_panel
+                    && zapper_reveal >= 1.
+                    && self.zapper_ui.panel_chat.is_some()
+                {
+                    self.zapper_pane_handle(cx)
+                } else if on_pull_requests {
+                    self.pull_request_pane_handle(cx)
+                } else {
+                    None
+                }
+                .map(IntoElement::into_any_element);
                 let overlays = self.render_overlays(window.viewport_size(), window, cx);
                 // Full-window voice stage: above the page chrome, below dialogs.
                 let voice_stage = self.render_voice_stage(window, cx);
@@ -17251,9 +17281,16 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
+                // Keep update notifications clear of the Zapper navigation
+                // throughout the panel's reveal and while dragging its edge.
+                let update_inset = if on_zapper_panel {
+                    right_override.unwrap_or_default()
+                } else {
+                    0.
+                };
                 let update_card = self.render_harness_update_card(
                     window,
-                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().width) - update_inset,
                     cx,
                 );
                 let page = div()
@@ -17291,7 +17328,7 @@ impl Render for Shell {
                             div()
                                 .absolute()
                                 .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0))
+                                .right(px(16.0 + update_inset))
                                 .child(card),
                         )
                     })

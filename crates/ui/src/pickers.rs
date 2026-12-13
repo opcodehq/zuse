@@ -803,7 +803,7 @@ pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui:
             crate::icons::CLAUDE_MARK,
             Some(crate::icons::claude_brand()),
         ),
-        ModelMaker::OpenAi => (crate::icons::OPENAI_MARK, None),
+        ModelMaker::OpenAi => (crate::icons::MODEL_CODE_MARK, None),
         ModelMaker::Grok => (crate::icons::GROK_MARK, None),
         ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         ModelMaker::DeepSeek => (
@@ -1609,7 +1609,18 @@ impl Pickers {
     /// `Mutate createChat`: concrete model + reasoning whenever the catalog is
     /// loaded (no "engine picks a default" passthrough).
     pub fn resolved(&self, cx: &App) -> ResolvedRunConfig {
-        self.selection(cx).resolved()
+        let mut config = self.selection(cx).resolved();
+        // A stored chat or a draft from another conversation may still carry
+        // plan mode. Coordinators use the same policy as their engine config.
+        if !self.is_settings_model()
+            && !self.is_automation()
+            && self.cloud.task_binding.is_none()
+            && self.state.read(cx).selected_chat_is_zapper_coordinator()
+        {
+            config.plan = false;
+            config.sandbox = SandboxLevel::Auto;
+        }
+        config
     }
 
     // ---- open/close ----
@@ -4327,7 +4338,7 @@ impl Pickers {
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(kind, window, cx)))
             .child(
                 crate::icons::icon(icon_path)
-                    .size(px(if icon_path == crate::icons::DITHER_CLOUD {
+                    .size(px(if icon_path == crate::icons::CLOUD {
                         16.
                     } else {
                         14.
@@ -4419,7 +4430,7 @@ impl Pickers {
                 PickerKind::Device,
                 "picker-device",
                 if self.state.read(cx).cloud_project.is_some() {
-                    crate::icons::DITHER_CLOUD
+                    crate::icons::CLOUD
                 } else {
                     let state = self.state.read(cx);
                     let platform = state.effective_device_id().and_then(|device| {
@@ -4443,7 +4454,7 @@ impl Pickers {
         let project_chip = self.tray_chip(
             PickerKind::Space,
             "picker-project",
-            crate::icons::DITHER_FOLDER,
+            crate::icons::FOLDER,
             project_label,
             &theme,
             cx,
@@ -4759,6 +4770,10 @@ impl Pickers {
         match kind {
             PickerKind::Branch | PickerKind::Checkout => self.ensure_refs(true, cx),
             PickerKind::HarnessModel => {
+                if self.cloud_models_active(cx) {
+                    self.refresh_cloud_models(cx);
+                    return;
+                }
                 self.harnesses = Loadable::Idle;
                 self.models.clear();
                 self.model_refresh_errors.clear();
@@ -6838,7 +6853,10 @@ pub(crate) fn harness_display_name(harness: HarnessId) -> &'static str {
 
 pub(crate) fn harness_brand_icon(harness: HarnessId) -> (&'static str, Option<gpui::Hsla>) {
     match harness {
-        HarnessId::Zuse => (crate::icons::ZUSE_LOGO, Some(gpui::rgb(0x89ca21).into())),
+        HarnessId::Zuse => (
+            crate::icons::ZUSE_LOGO,
+            Some(zuse_viewport::palette::rgb(0x89ca21).into()),
+        ),
         HarnessId::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         HarnessId::Kiro => (crate::icons::KIRO_MARK, Some(gpui::rgb(0x9b6df3).into())),
         HarnessId::CustomAcp(id) if id.as_str() == "acp-gemini" => {

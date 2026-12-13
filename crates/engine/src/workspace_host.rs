@@ -720,6 +720,10 @@ impl WorkspaceHost {
         let _ = self.inner.zappers.set(zappers);
     }
 
+    pub(crate) fn zapper_store(&self) -> Option<&crate::zappers::Zappers> {
+        self.inner.zappers.get()
+    }
+
     /// Captains hosted here, read before taking the registry lock.
     fn captains(&self) -> Vec<zuse_protocol::zappers::Zapper> {
         self.inner

@@ -1,4 +1,10 @@
 //! Shared native/browser workspace settings. Hosts transport requests; replies are scope fenced.
+//!
+//! One card drives every workspace surface: the sidebar switcher, the
+//! Workspace settings page, its dialogs (create, invite, confirm) and the
+//! workspace steps of onboarding. The pieces live in submodules:
+//! [`incoming`] (invitations to me), [`invite`] (inviting people),
+//! [`view`] (the settings page), [`switcher`] and [`dialogs`].
 use crate::input::TextInput;
 use crate::settings_style as s;
 use gpui::{prelude::*, *};
@@ -7,13 +13,18 @@ use zuse_protocol::methods;
 mod admin;
 mod automation;
 mod defaults;
+mod dialogs;
+mod fixture;
 mod incoming;
+mod invite;
 mod style;
+mod switcher;
 mod view;
 pub use incoming::Invitation;
+pub use invite::InviteStatus;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
-pub use view::AccountMenu;
+pub use switcher::AccountMenu;
 
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     s::button(id, label).self_start()
@@ -24,22 +35,25 @@ pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
 /// Local host navigation to where model connections are added (Cloud → Agents).
 /// `params.scope` is `"personal"` or `"workspace"`; never forwarded.
 pub const OPEN_CONNECTIONS: &str = "ui.workspace.connections";
-/// Local host navigation to the new workspace's setup (onboarding from
-/// Connect GitHub), shown right after creating one from the switcher. Never
-/// forwarded.
+/// Local host navigation to the new workspace's setup: onboarding from
+/// "Invite your team", shown right after creating one from the switcher or
+/// the settings page. Never forwarded.
 pub const OPEN_SETUP: &str = "ui.workspace.setup";
+/// The onboarding step [`OPEN_SETUP`] opens at.
+pub const SETUP_STEP: &str = "invite";
 pub struct Request {
     pub id: u64,
     pub method: &'static str,
     pub params: Value,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     List,
     Team,
     Mutation,
     Preview,
     Create,
+    Invite,
     AcceptInvitation,
     DeclineInvitation,
     Select,
@@ -51,6 +65,47 @@ pub const LEGACY_PERSONAL: &str = zuse_protocol::workspace_account::WorkspaceId:
 pub(crate) fn is_legacy_personal(row: &Value) -> bool {
     row["legacy"] == true || row["id"].as_str() == Some(LEGACY_PERSONAL)
 }
+
+/// A change that waits for the person to confirm it in a dialog: removing
+/// or promoting a member (after the server's billing preview), leaving,
+/// deleting the workspace, or cleaning up a cloud computer.
+#[derive(Clone, Debug)]
+pub(super) struct Confirmation {
+    pub(super) title: String,
+    pub(super) message: String,
+    /// What the change costs, from the server's billing preview.
+    pub(super) details: Vec<String>,
+    /// The confirm button's label ("Remove member").
+    pub(super) action: String,
+    pub(super) destructive: bool,
+    /// Text typed before a destructive action unlocks (the workspace name).
+    pub(super) type_to_confirm: Option<String>,
+    /// Said once the server accepts the change.
+    pub(super) success: String,
+    pub(super) method: &'static str,
+    pub(super) body: Value,
+}
+
+/// Shown on the settings page right after creating or joining a workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Welcome {
+    pub(super) workspace: String,
+    pub(super) name: String,
+    pub(super) joined: bool,
+    pub(super) role: String,
+    pub(super) inviter: Option<String>,
+}
+
+/// Where an open dialog is drawn: the settings page when it was opened
+/// there, otherwise beside the sidebar switcher. Each is mounted alone in
+/// some hosts, so a dialog follows the surface that opened it.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(super) enum Surface {
+    #[default]
+    Switcher,
+    Page,
+}
+
 pub struct TeamCard {
     owner: Option<(String, Option<String>)>,
     /// The signed-in account's name, which labels its legacy personal workspace.
@@ -63,25 +118,44 @@ pub struct TeamCard {
     available: bool,
     data: Value,
     error: Option<String>,
+    /// A short confirmation of the last change ("Invitation cancelled.").
+    flash: Option<(u64, String)>,
     pending: Option<(u64, Kind)>,
     sequence: u64,
     email: Entity<TextInput>,
     name: Entity<TextInput>,
-    _name_submit: Subscription,
-    confirmation: Option<(String, &'static str, Value)>,
-    member_preview: Option<(String, Value)>,
+    _input_events: Vec<Subscription>,
+    confirmation: Option<Confirmation>,
+    member_preview: Option<Confirmation>,
+    /// The typed confirmation for deleting the workspace.
+    confirm_input: Entity<TextInput>,
+    /// Focus for an open confirmation, so Escape and Enter reach it.
+    dialog_focus: FocusHandle,
+    /// The open confirmation has taken focus once.
+    confirm_focused: bool,
     create_intent: Option<(String, String)>,
-    /// The workspace being created comes from onboarding, which continues
-    /// on its own instead of asking the host to open setup.
-    create_quietly: bool,
+    /// The create or join request onboarding sent, which continues on its
+    /// own instead of asking the host to open setup.
+    quiet_request: Option<u64>,
+    /// A workspace just created from the switcher: its setup opens once the
+    /// host has switched to it, so invitations never reach the old one.
+    setup_after_switch: Option<String>,
+    /// What a pending revoke or resend says once it lands.
+    pending_success: Option<String>,
     reset_inputs: bool,
     switcher_open: bool,
+    dialog_surface: Surface,
     menu: Option<String>,
     switcher_index: usize,
     switcher_focus: FocusHandle,
     administration: std::collections::BTreeMap<&'static str, Value>,
     admin_intents: std::collections::BTreeMap<&'static str, (Value, String)>,
     rename: Entity<TextInput>,
+    /// The name the rename field was last filled with, so a refresh never
+    /// overwrites what is being typed.
+    rename_seed: Option<String>,
+    invite: invite::Draft,
+    welcome: Option<Welcome>,
     automation: automation::Form,
 }
 impl EventEmitter<Request> for TeamCard {}
@@ -105,9 +179,12 @@ impl TeamCard {
             }
         })
         .detach();
-        let (name, name_submit) = Self::name_input(window, cx);
+        let (name, email, mut events) = Self::inputs(window, cx);
+        let rename = cx.new(|cx| TextInput::new("Workspace name", window, cx));
+        let confirm_input = cx.new(|cx| TextInput::new("Workspace name", window, cx));
+        events.push(cx.observe(&rename, |_, _, cx| cx.notify()));
+        events.push(cx.observe(&confirm_input, |_, _, cx| cx.notify()));
         Self {
-            automation: automation::Form::new(window, cx),
             owner: None,
             account_name: None,
             workspaces: vec![],
@@ -117,24 +194,46 @@ impl TeamCard {
             available: true,
             data: Value::Null,
             error: None,
+            flash: None,
             pending: None,
             sequence: 0,
-            email: cx.new(|cx| TextInput::new("Invite by email address", window, cx)),
+            email,
             name,
-            _name_submit: name_submit,
+            _input_events: events,
             confirmation: None,
             member_preview: None,
+            confirm_input,
+            dialog_focus: cx.focus_handle(),
+            confirm_focused: false,
             create_intent: None,
-            create_quietly: false,
+            quiet_request: None,
+            setup_after_switch: None,
+            pending_success: None,
             reset_inputs: false,
             switcher_open: false,
+            dialog_surface: Surface::Switcher,
             menu: None,
             switcher_index: 0,
             switcher_focus: cx.focus_handle(),
             administration: Default::default(),
             admin_intents: Default::default(),
-            rename: cx.new(|cx| TextInput::new("Workspace name", window, cx)),
+            rename,
+            rename_seed: None,
+            invite: Default::default(),
+            welcome: None,
+            automation: automation::Form::new(window, cx),
         }
+    }
+    /// The workspace name and invite fields with their Enter and edit handlers.
+    fn inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextInput>, Entity<TextInput>, Vec<Subscription>) {
+        let (name, name_submit) = Self::name_input(window, cx);
+        let (email, mut events) = Self::email_input(window, cx);
+        events.push(name_submit);
+        events.push(cx.observe(&name, |_, _, cx| cx.notify()));
+        (name, email, events)
     }
     /// The signed-in account's display name (or email), shown on its legacy
     /// personal workspace's row.
@@ -149,7 +248,26 @@ impl TeamCard {
         if self.owner == owner {
             return;
         }
+        // A welcome follows the person into the workspace they just made or joined.
+        let welcome = self.welcome.take().filter(|welcome| {
+            owner
+                .as_ref()
+                .and_then(|(_, org)| org.as_deref())
+                .is_some_and(|org| org == welcome.workspace)
+                && self.owner.as_ref().map(|(account, _)| account)
+                    == owner.as_ref().map(|(account, _)| account)
+        });
+        // Setup opens only in the workspace that was just created.
+        let setup = self.setup_after_switch.take().filter(|id| {
+            owner
+                .as_ref()
+                .and_then(|(_, org)| org.as_deref())
+                .is_some_and(|org| org == id)
+                && self.owner.as_ref().map(|(account, _)| account)
+                    == owner.as_ref().map(|(account, _)| account)
+        });
         self.owner = owner;
+        self.quiet_request = None;
         self.switcher_open = false;
         self.menu = None;
         self.administration.clear();
@@ -162,12 +280,26 @@ impl TeamCard {
         self.data = Value::Null;
         self.pending = None;
         self.error = None;
+        self.flash = None;
         self.confirmation = None;
         self.member_preview = None;
         self.create_intent = None;
+        self.pending_success = None;
+        self.rename_seed = None;
+        self.invite = Default::default();
+        self.welcome = welcome;
         // Drafts can include another account's email address. Retire them on identity changes.
         self.reset_inputs = true;
+        self.email
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
         self.refresh_workspace_settings(cx);
+        if setup.is_some() {
+            cx.emit(Request {
+                id: 0,
+                method: OPEN_SETUP,
+                params: Value::Null,
+            });
+        }
         cx.notify();
     }
     /// Reissue only the read admission after the host verifies its foreground.
@@ -183,8 +315,10 @@ impl TeamCard {
             return;
         }
         self.pending = None;
+        self.quiet_request = None;
         self.incoming.request = None;
         self.error = None;
+        self.invite.interrupt();
         self.refresh_workspace_settings(cx);
     }
     pub fn refresh_workspace_settings(&mut self, cx: &mut Context<Self>) {
@@ -310,6 +444,23 @@ impl TeamCard {
     pub fn selected_workspace_role(&self) -> Option<&str> {
         self.data["role"].as_str()
     }
+    /// The person's role in the selected workspace: the server's answer, or
+    /// the workspace list's until it arrives.
+    pub(super) fn role(&self) -> Option<&str> {
+        self.data["role"].as_str().or_else(|| {
+            let selected = self.selected_org()?;
+            self.workspaces.iter().find(|row| row["id"] == selected)?["role"].as_str()
+        })
+    }
+    /// Whether this person may invite people into the selected workspace:
+    /// `None` until its role is known.
+    pub fn can_invite(&self) -> Option<bool> {
+        if !self.available || self.in_legacy_personal() {
+            return Some(false);
+        }
+        self.selected_org()?;
+        self.role().map(|role| matches!(role, "owner" | "admin"))
+    }
     pub fn billing_required(&self) -> bool {
         self.selected_org().is_some() && self.data["billingRequired"] == true
     }
@@ -326,6 +477,12 @@ impl TeamCard {
             .iter()
             .find(|row| row["id"].as_str() == Some(selected))
             .map(|row| self.workspace_name(row))
+            .or_else(|| {
+                self.welcome
+                    .as_ref()
+                    .filter(|welcome| welcome.workspace == selected)
+                    .map(|welcome| welcome.name.clone())
+            })
             .unwrap_or_else(|| {
                 if selected == LEGACY_PERSONAL {
                     self.personal_name()
@@ -381,6 +538,25 @@ impl TeamCard {
         });
         cx.notify();
     }
+    /// Shows `text` as a quiet success line for a few seconds.
+    fn flash(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.sequence = self.sequence.wrapping_add(1);
+        let id = self.sequence;
+        self.flash = Some((id, text.into()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.flash.as_ref().is_some_and(|(shown, _)| *shown == id) {
+                    this.flash = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     pub fn receive(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
         if self.incoming.request == Some(id) {
             self.receive_invitations(result, cx);
@@ -399,41 +575,18 @@ impl TeamCard {
                 self.available = false;
                 self.create_open = false;
                 self.workspaces_loaded = true;
+                if kind == Kind::Invite {
+                    // Keep what already went out; the rest waits as chips.
+                    self.invite.landed(Err(
+                        "Workspaces aren't available right now. Try again later.".into(),
+                    ));
+                    self.invite.interrupt();
+                }
                 cx.notify();
                 return;
             }
             Err(error) => {
-                if kind == Kind::Create {
-                    self.create_quietly = false;
-                }
-                if kind == Kind::Preview {
-                    self.member_preview = None;
-                    self.confirmation = None;
-                }
-                if kind == Kind::Mutation
-                    && error.to_lowercase().contains("billing preview changed")
-                {
-                    if let Some((_, method, mut body)) = self.confirmation.take() {
-                        if method == methods::CLOUD_WORKSPACE_MEMBER_UPDATE {
-                            if let Some(object) = body.as_object_mut() {
-                                object.remove("expectedPreview");
-                            }
-                            let question = body["role"]
-                                .as_str()
-                                .map(|role| format!("Change this member's role to {role}?"))
-                                .unwrap_or_else(|| {
-                                    "Remove this member? Their running work stops and they lose access.".into()
-                                });
-                            self.preview_member(question, body, cx);
-                            self.error = Some(
-                                "Billing changed. Review the refreshed terms before confirming."
-                                    .into(),
-                            );
-                            return;
-                        }
-                    }
-                }
-                self.error = Some(error);
+                self.receive_error(kind, error, cx);
                 cx.notify();
                 return;
             }
@@ -443,7 +596,10 @@ impl TeamCard {
                 return;
             };
             if value["accountId"] != *account || value["organizationId"] != json!(org) {
-                self.error = Some("Workspace changed. Refresh to continue.".into());
+                self.error = Some("Your workspace changed. Refresh to continue.".into());
+                if kind == Kind::Invite {
+                    self.invite.interrupt();
+                }
                 cx.notify();
                 return;
             }
@@ -464,7 +620,7 @@ impl TeamCard {
                             data["available"].as_bool().unwrap_or(true) || !rows.is_empty();
                     }
                     None => {
-                        self.error = Some("Could not read the workspace list.".into());
+                        self.error = Some("Couldn't read your workspaces.".into());
                         cx.notify();
                         return;
                     }
@@ -478,93 +634,120 @@ impl TeamCard {
                 if data["role"].is_string() {
                     self.data = data.clone();
                 } else {
-                    self.error = Some("Could not read workspace settings.".into());
+                    self.error = Some("Couldn't read this workspace's settings.".into());
                 }
             }
             Kind::Preview => {
-                if let Some((mut question, mut body)) = self.member_preview.take() {
+                if let Some(mut confirmation) = self.member_preview.take() {
                     let preview = &data["preview"];
                     if !preview["seatBilling"].is_boolean() {
                         self.error = Some(
-                            "Could not verify the billing effect. Refresh and try again.".into(),
+                            "Couldn't check what this change costs. Refresh and try again.".into(),
                         );
                     } else {
-                        if preview["seatBilling"] == true {
-                            question.push_str(&format!(
-                                " Projected billable members: {}.",
-                                preview["billableMembers"].as_u64().unwrap_or(0)
-                            ));
-                            if let Some(cents) = preview["amountDueCents"].as_i64() {
-                                question.push_str(&format!(
-                                    " Projected invoice amount: ${:.2} {}.",
-                                    cents as f64 / 100.,
-                                    preview["currency"].as_str().unwrap_or("usd").to_uppercase()
-                                ));
-                            }
-                            let agreement = &preview["agreement"];
-                            if let (Some(base), Some(seat), Some(count)) = (
-                                agreement["priceMicros"].as_i64(),
-                                agreement["seatPriceMicros"].as_i64(),
-                                preview["billableMembers"].as_i64(),
-                            ) {
-                                question.push_str(&format!(
-                                    " Recurring total: ${:.2}/{}.",
-                                    (base as f64 + seat as f64 * count as f64) / 1_000_000.,
-                                    agreement["interval"].as_str().unwrap_or("month")
-                                ));
-                            }
-                        } else {
-                            question.push_str(" This agreement has no seat charge.");
-                        }
+                        confirmation.details = billing_details(preview);
                         if let Some(fingerprint) = data["previewFingerprint"].as_str() {
-                            body["expectedPreview"] = json!(fingerprint);
+                            confirmation.body["expectedPreview"] = json!(fingerprint);
                         }
-                        self.confirmation =
-                            Some((question, methods::CLOUD_WORKSPACE_MEMBER_UPDATE, body));
+                        self.confirmation = Some(confirmation);
                     }
                 }
             }
             Kind::Mutation => {
-                // Invitations and revocations confirm without a review step;
-                // retire the sent address so the field is ready for the next one.
                 let left_workspace = self.confirming_departure();
-                if self.confirmation.take().is_none() {
-                    self.email
-                        .update(cx, |input, cx| input.set_value(String::new(), cx));
+                let success = self
+                    .confirmation
+                    .take()
+                    .map(|confirmation| confirmation.success)
+                    .or(self.pending_success.take());
+                if let Some(success) = success {
+                    self.flash(success, cx);
                 }
                 if left_workspace {
                     self.data = Value::Null;
+                    self.welcome = None;
                     self.request_list(cx);
                 } else {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
+            Kind::Invite => {
+                let duplicate = data["duplicate"] == true;
+                self.invite.landed(Ok(duplicate));
+                self.send_next_invitation(cx);
+            }
             Kind::Create | Kind::AcceptInvitation => {
-                if kind == Kind::Create {
-                    self.create_intent = None;
-                } else {
+                let joined = kind == Kind::AcceptInvitation;
+                self.incoming.responding = None;
+                let inviter = if joined {
+                    let inviter = self.inviter_of(&data["invitationId"]);
                     self.forget_invitation(&data["invitationId"]);
-                }
+                    inviter
+                } else {
+                    self.create_intent = None;
+                    None
+                };
                 self.create_open = false;
                 let workspace = &data["workspace"];
                 if let Some(id) = workspace["id"].as_str() {
                     if !self.workspaces.iter().any(|row| row["id"] == id) {
                         self.workspaces.push(workspace.clone());
                     }
+                    self.welcome = Some(Welcome {
+                        workspace: id.to_owned(),
+                        name: workspace["name"].as_str().unwrap_or("Workspace").to_owned(),
+                        joined,
+                        role: workspace["role"]
+                            .as_str()
+                            .unwrap_or(if joined { "member" } else { "owner" })
+                            .to_owned(),
+                        inviter,
+                    });
+                    let quiet = self.quiet_request.take() == Some(expected);
+                    let here = self.selected_id() == Some(id);
                     self.select_workspace(id.to_owned(), cx);
-                    if kind == Kind::Create && !std::mem::take(&mut self.create_quietly) {
-                        // A new workspace starts in its setup, from Connect GitHub.
+                    if quiet {
+                        // Onboarding continues on its own.
+                    } else if joined {
+                        // A joined workspace opens on its welcome.
+                        cx.emit(Request {
+                            id: 0,
+                            method: OPEN_SETTINGS,
+                            params: Value::Null,
+                        });
+                    } else if here {
                         cx.emit(Request {
                             id: 0,
                             method: OPEN_SETUP,
                             params: Value::Null,
                         });
+                    } else {
+                        // A new workspace starts in its setup, at "Invite
+                        // your team", once the switch to it lands.
+                        self.setup_after_switch = Some(id.to_owned());
                     }
                 } else {
-                    self.error = Some("Refresh your workspaces and select the team.".into());
+                    self.quiet_request = None;
+                    self.error = Some("Refresh your workspaces and select the new one.".into());
                 }
             }
-            Kind::DeclineInvitation => self.forget_invitation(&data["invitationId"]),
+            Kind::DeclineInvitation => {
+                let name = self
+                    .incoming
+                    .rows
+                    .iter()
+                    .find(|row| row["id"] == data["invitationId"])
+                    .and_then(|row| row["workspaceName"].as_str())
+                    .map(str::to_owned);
+                self.forget_invitation(&data["invitationId"]);
+                self.flash(
+                    match name {
+                        Some(name) => format!("Declined the invitation to {name}."),
+                        None => "Invitation declined.".into(),
+                    },
+                    cx,
+                );
+            }
             Kind::Admin(method) => {
                 self.admin_intents.remove(method);
                 self.administration.insert(method, data.clone());
@@ -581,12 +764,15 @@ impl TeamCard {
                     self.admin_request(methods::CLOUD_WORKSPACE_AUTOMATIONS, json!({}), cx);
                 }
                 if method == methods::CLOUD_WORKSPACE_NAME_UPDATE {
+                    self.rename_seed = None;
+                    self.flash("Workspace renamed.", cx);
                     self.request_list(cx);
                 }
                 if method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
                     && !data["preview"].is_object()
                 {
                     self.confirmation = None;
+                    self.flash("Deletion started. This can take a few minutes.", cx);
                     self.send(
                         Kind::Admin(methods::CLOUD_WORKSPACE_DELETION),
                         methods::CLOUD_WORKSPACE_DELETION,
@@ -598,14 +784,33 @@ impl TeamCard {
                     && data["preview"].is_object()
                 {
                     if let Some(org) = self.owner.as_ref().and_then(|(_, org)| org.clone()) {
-                        self.confirmation = Some((
-                            format!(
-                                "Delete this workspace? {} retained resources will be cleaned up. Billing history and outstanding liabilities remain.",
-                                data["preview"]["retainedResources"]
-                            ),
-                            methods::CLOUD_WORKSPACE_DELETION_REQUEST,
-                            json!({"idempotencyKey":format!("workspace-delete:{}",uuid::Uuid::new_v4()),"reason":"Requested from workspace settings","confirmWorkspaceId":org}),
-                        ));
+                        let name = self.current_name();
+                        let retained = data["preview"]["retainedResources"].as_u64().unwrap_or(0);
+                        let mut message = "This cancels the subscription, stops its cloud computers and removes workspace data for everyone. Billing history and any outstanding balance remain.".to_owned();
+                        if retained > 0 {
+                            message.push_str(&format!(
+                                " {} kept cloud {} will be cleaned up.",
+                                retained,
+                                if retained == 1 {
+                                    "computer"
+                                } else {
+                                    "computers"
+                                }
+                            ));
+                        }
+                        self.confirm_input
+                            .update(cx, |input, cx| input.set_value(String::new(), cx));
+                        self.confirmation = Some(Confirmation {
+                            title: format!("Delete {name}?"),
+                            message,
+                            details: vec![],
+                            action: "Delete workspace".into(),
+                            destructive: true,
+                            type_to_confirm: Some(name),
+                            success: "Deletion started.".into(),
+                            method: methods::CLOUD_WORKSPACE_DELETION_REQUEST,
+                            body: json!({"idempotencyKey":format!("workspace-delete:{}",uuid::Uuid::new_v4()),"reason":"Requested from workspace settings","confirmWorkspaceId":org}),
+                        });
                     }
                 }
             }
@@ -615,14 +820,56 @@ impl TeamCard {
         }
         cx.notify();
     }
-    fn preview_member(&mut self, question: String, body: Value, cx: &mut Context<Self>) {
+    /// A request failed: say why in words, and keep what was being done.
+    fn receive_error(&mut self, kind: Kind, error: String, cx: &mut Context<Self>) {
+        match kind {
+            Kind::Create => self.quiet_request = None,
+            Kind::Select => self.setup_after_switch = None,
+            Kind::Preview => {
+                self.member_preview = None;
+                self.confirmation = None;
+            }
+            Kind::Invite => {
+                self.invite.landed(Err(friendly(&error)));
+                self.send_next_invitation(cx);
+                return;
+            }
+            Kind::AcceptInvitation | Kind::DeclineInvitation => {
+                self.quiet_request = None;
+                self.error = Some(self.response_error(kind, &error));
+                return;
+            }
+            Kind::Mutation => {
+                self.pending_success = None;
+                if error.to_lowercase().contains("billing preview changed") {
+                    if let Some(mut confirmation) = self.confirmation.take() {
+                        if confirmation.method == methods::CLOUD_WORKSPACE_MEMBER_UPDATE {
+                            if let Some(object) = confirmation.body.as_object_mut() {
+                                object.remove("expectedPreview");
+                            }
+                            confirmation.details.clear();
+                            self.preview_member(confirmation, cx);
+                            self.error = Some(
+                                "The price changed. Review the new terms before confirming.".into(),
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.error = Some(friendly(&error));
+    }
+    /// Asks the server what a member change costs, then confirms it in a dialog.
+    fn preview_member(&mut self, confirmation: Confirmation, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
         self.confirmation = None;
-        self.member_preview = Some((question, body.clone()));
-        let mut request = body;
+        let mut request = confirmation.body.clone();
         request["previewOnly"] = json!(true);
+        self.member_preview = Some(confirmation);
         self.send(
             Kind::Preview,
             methods::CLOUD_WORKSPACE_MEMBER_UPDATE,
@@ -631,11 +878,11 @@ impl TeamCard {
         );
     }
     fn confirming_departure(&self) -> bool {
-        self.confirmation.as_ref().is_some_and(|(_, method, body)| {
-            *method == methods::CLOUD_WORKSPACE_MEMBER_UPDATE
-                && body.get("role").is_some_and(Value::is_null)
-                && body["membershipId"].is_string()
-                && body["membershipId"] == self.data["membershipId"]
+        self.confirmation.as_ref().is_some_and(|confirmation| {
+            confirmation.method == methods::CLOUD_WORKSPACE_MEMBER_UPDATE
+                && confirmation.body.get("role").is_some_and(Value::is_null)
+                && confirmation.body["membershipId"].is_string()
+                && confirmation.body["membershipId"] == self.data["membershipId"]
         })
     }
     fn mutate(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
@@ -645,196 +892,97 @@ impl TeamCard {
         }
         self.send(Kind::Mutation, method, params, cx);
     }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[gpui::test]
-    fn member_confirmation_requires_the_returned_billing_preview(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window.update(cx, |card, _, cx| {
-            card.owner = Some(("alice".into(), Some("team".into())));
-            card.preview_member("Promote this member?".into(), json!({"membershipId":"target","role":"admin"}), cx);
-            assert!(card.confirmation.is_none());
-            let request = card.pending.unwrap().0;
-            card.receive(request, Ok(json!({"accountId":"alice","organizationId":"team","data":{
-                "previewFingerprint":"reviewed-price-and-roster",
-                "preview":{"seatBilling":true,"billableMembers":3,"amountDueCents":1234,"currency":"usd",
-                    "agreement":{"priceMicros":30000000,"seatPriceMicros":5000000,"interval":"month"}}
-            }})), cx);
-            let (question, method, body) = card.confirmation.as_ref().unwrap();
-            assert_eq!(*method, methods::CLOUD_WORKSPACE_MEMBER_UPDATE);
-            assert!(question.contains("$12.34 USD"));
-            assert!(question.contains("$45.00/month"));
-            assert_eq!(body["expectedPreview"], "reviewed-price-and-roster");
-            assert!(body.get("previewOnly").is_none());
-            card.set_owner(Some(("alice".into(), Some("different".into()))), cx);
-            assert!(card.confirmation.is_none());
-            assert!(card.member_preview.is_none());
-        }).unwrap();
+    /// Runs a change without a confirmation, flashing `success` once it
+    /// lands. Nothing is remembered for a change that wasn't sent.
+    pub(super) fn mutate_saying(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        success: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.mutate(method, params, cx);
+        if matches!(self.pending, Some((_, Kind::Mutation))) {
+            self.pending_success = Some(success);
+        }
     }
-    #[gpui::test]
-    fn empty_workspace_list_waits_for_the_person_to_create_or_join(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window
-            .update(cx, |card, _, cx| {
-                card.set_owner(Some(("alice".into(), None)), cx);
-                let request = card.pending.unwrap().0;
-                card.receive(
-                    request,
-                    Ok(json!({"accountId":"alice","organizationId":null,
-                "data":{"workspaces":[]}})),
-                    cx,
-                );
-                assert!(card.workspaces_loaded);
-                assert!(card.pending.is_none());
-                assert!(card.needs_team());
-            })
-            .unwrap();
-    }
-    #[gpui::test]
-    fn one_list_holds_every_workspace_and_personal_is_selected_by_id(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        let key = |name: &str| KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
+    /// Runs the confirmed change.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(confirmation) = self.confirmation.clone() else {
+            return;
         };
-        window
-            .update(cx, |card, _, cx| {
-                card.set_account_name(Some("Ada Lovelace".into()), cx);
-                card.set_owner(Some(("alice".into(), Some("team-1".into()))), cx);
-                let (list, _) = card.pending.unwrap();
-                card.receive(
-                    list,
-                    Ok(json!({"accountId":"alice","organizationId":"team-1",
-                "data":{"workspaces":[
-                    {"id":"personal","legacy":true,"role":"owner","name":null},
-                    {"id":"team-1","name":"One"},{"id":"team-2","name":"Two"}]}})),
-                    cx,
-                );
-                card.pending = None;
-                assert_eq!(card.workspace_name(&card.workspaces[0]), "Ada Lovelace");
-
-                // The selected team is row 1 of one list; personal is row 0.
-                card.toggle_switcher(cx);
-                assert_eq!(card.switcher_index, 1);
-                card.switcher_key(&key("up"), cx);
-                assert_eq!(card.switcher_index, 0);
-                card.switcher_key(&key("up"), cx);
-                assert_eq!(
-                    card.switcher_index, 2,
-                    "up from the first row wraps to the last"
-                );
-                card.switcher_key(&key("home"), cx);
-                card.switcher_key(&key("enter"), cx);
-                let (_, kind) = card.pending.unwrap();
-                assert!(kind == Kind::Select);
-
-                // While that request is in flight, another selection waits.
-                assert!(!card.select_workspace("team-2".into(), cx));
-            })
-            .unwrap();
+        if let Some(expected) = &confirmation.type_to_confirm
+            && self.confirm_input.read(cx).value(cx).trim() != expected.trim()
+        {
+            return;
+        }
+        self.mutate(confirmation.method, confirmation.body, cx);
     }
-    #[gpui::test]
-    fn workspaces_turned_off_on_the_server_hide_creation_instead_of_erroring(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window
-            .update(cx, |card, _, cx| {
-                card.set_owner(Some(("alice".into(), None)), cx);
-                let list = card.pending.unwrap().0;
-                card.receive(
-                    list,
-                    Ok(json!({"accountId":"alice","organizationId":null,
-                "data":{"workspaces":[],"available":false}})),
-                    cx,
-                );
-                assert!(!card.available && card.needs_team() && card.error.is_none());
-
-                card.available = true;
-                card.create_open = true;
-                card.send(Kind::Create, methods::CLOUD_WORKSPACE_CREATE, json!({}), cx);
-                let create = card.pending.unwrap().0;
-                card.receive(
-                    create,
-                    Err(zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE.into()),
-                    cx,
-                );
-                assert!(!card.available && !card.create_open && card.error.is_none());
-            })
-            .unwrap();
-    }
-    #[gpui::test]
-    fn verified_handoff_retries_failed_workspace_list_without_losing_drafts_or_accepting_old_replies(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        let owner = Some(("alice".into(), Some("team".into())));
-        let first = window
-            .update(cx, |card, _, cx| {
-                // Begin with an already-mounted owner, as after the first
-                // verified identity receipt; no owner-change render is under test.
-                card.owner = owner.clone();
-                card.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
-                card.pending.unwrap().0
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |card, _, cx| {
-                card.name.update(cx, |input, cx| {
-                    input.set_value("Unsent workspace name".into(), cx)
-                });
-                card.email.update(cx, |input, cx| {
-                    input.set_value("teammate@example.test".into(), cx)
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window.update(cx,|card,_,cx|{
-            assert_eq!(card.name.read(cx).value(cx),"Unsent workspace name");assert_eq!(card.email.read(cx).value(cx),"teammate@example.test");
-            card.receive(first,Err("transport verification pending".into()),cx);
-            assert!(card.pending.is_none());assert!(card.error.is_some());
-            card.reconnect_owner(owner,cx);let current=card.pending.unwrap().0;assert_ne!(first,current);assert!(card.error.is_none());
-            assert_eq!(card.name.read(cx).value(cx),"Unsent workspace name");assert_eq!(card.email.read(cx).value(cx),"teammate@example.test");
-            card.receive(first,Ok(json!({"accountId":"alice","organizationId":"team","data":{"workspaces":[{"id":"team","name":"Old private name"}]}})),cx);
-            assert_eq!(card.pending.unwrap().0,current);assert!(card.workspaces.is_empty());
-            card.receive(first,Err("late old transport error".into()),cx);assert_eq!(card.pending.unwrap().0,current);assert!(card.error.is_none());
-            card.receive(current,Ok(json!({"accountId":"alice","organizationId":"team","data":{"workspaces":[{"id":"team","name":"Current workspace"}]}})),cx);
-            assert_eq!(card.current_name(),"Current workspace");assert!(card.pending.is_some_and(|(_,kind)|kind==Kind::Team));
-        }).unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn retired_workspace_replies_cannot_populate_or_clear_the_new_request(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-        window.update(cx,|card,_,cx|{
-            card.set_owner(Some(("alice".into(),Some("one".into()))),cx);
-            let first=card.pending.unwrap().0;
-            card.set_owner(Some(("alice".into(),Some("two".into()))),cx);
-            let current=card.pending.unwrap().0;
-            assert_ne!(first,current);
-            card.receive(first,Ok(json!({"accountId":"alice","organizationId":"one","data":{"workspaces":[{"id":"one","name":"Old"}]}})),cx);
-            assert_eq!(card.pending.unwrap().0,current);
-            assert!(card.workspaces.is_empty());
-            card.receive(current,Ok(json!({"accountId":"alice","organizationId":"two","data":{"workspaces":[{"id":"two","name":"Current"}]}})),cx);
-            let team=card.pending.unwrap().0;
-            card.receive(team,Ok(json!({"accountId":"alice","organizationId":"two","data":{"role":"billing","members":[],"invitations":[],"resources":[]}})),cx);
-            assert_eq!(card.data["role"],"billing");
-            assert!(card.pending.is_none());
-            card.set_owner(Some(("bob".into(),Some("two".into()))),cx);
-            assert!(card.data.is_null());
-            assert!(card.workspaces.is_empty());
-        }).unwrap();
+    fn cancel_confirmation(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.pending,
+            Some((
+                _,
+                Kind::Mutation
+                    | Kind::Preview
+                    | Kind::Admin(methods::CLOUD_WORKSPACE_DELETION_REQUEST)
+            ))
+        ) {
+            return;
+        }
+        self.confirmation = None;
+        self.member_preview = None;
+        cx.notify();
     }
 }
+
+/// The billing lines of a member-change preview.
+fn billing_details(preview: &Value) -> Vec<String> {
+    if preview["seatBilling"] != true {
+        return vec![];
+    }
+    let mut details = vec![format!(
+        "Billable members after this change: {}",
+        preview["billableMembers"].as_u64().unwrap_or(0)
+    )];
+    if let Some(cents) = preview["amountDueCents"].as_i64() {
+        details.push(format!(
+            "Due now: ${:.2} {}",
+            cents as f64 / 100.,
+            preview["currency"].as_str().unwrap_or("usd").to_uppercase()
+        ));
+    }
+    let agreement = &preview["agreement"];
+    if let (Some(base), Some(seat), Some(count)) = (
+        agreement["priceMicros"].as_i64(),
+        agreement["seatPriceMicros"].as_i64(),
+        preview["billableMembers"].as_i64(),
+    ) {
+        details.push(format!(
+            "New recurring total: ${:.2}/{}",
+            (base as f64 + seat as f64 * count as f64) / 1_000_000.,
+            agreement["interval"].as_str().unwrap_or("month")
+        ));
+    }
+    details
+}
+
+/// Words for a failure the person can act on, in place of transport text.
+pub(super) fn friendly(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("reconnecting") || lower.contains("not connected") {
+        "Can't reach your workspace right now. Check your connection, then try again.".into()
+    } else if lower.contains("cloud service is unavailable") {
+        "Zuse Cloud didn't answer. Try again in a moment.".into()
+    } else if lower.contains("invalid_invitation_email") {
+        "That doesn't look like an email address.".into()
+    } else {
+        error.trim().to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests;

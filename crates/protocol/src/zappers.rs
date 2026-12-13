@@ -5,6 +5,25 @@ use ts_rs::TS;
 
 pub const CAPABILITY: &str = "zappers.v1";
 
+pub const REACTIONS: &[(&str, &str)] = &[
+    ("👍", "Like"),
+    ("👎", "Dislike"),
+    ("❤️", "Love"),
+    ("😂", "Laugh"),
+    ("🎉", "Celebrate"),
+];
+
+/// Feedback on a single message in the active coordinator conversation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperReaction {
+    pub chat_id: String,
+    pub entry_id: String,
+    pub emoji: Option<String>,
+    pub excerpt: String,
+    pub on_reply: bool,
+}
+
 /// Prefix of a coordinator conversation's id: `zapper-<zapper>-<n>`.
 pub const COORDINATOR_CHAT_PREFIX: &str = "zapper-";
 /// Prefix of a thread a Zapper delegated: `zapper-worker-<commandId>`.
@@ -1251,6 +1270,15 @@ impl ZapperIssue {
     }
 }
 impl Zapper {
+    pub fn hosts_project(&self, device: &str, project: &str) -> bool {
+        self.config.home_device_id == device
+            && self
+                .config
+                .repositories
+                .iter()
+                .any(|repo| repo.device_id == device && repo.space_id == project)
+    }
+
     /// The queued thread that owns `issue`, if any. Such an issue keeps the
     /// `inProgress` status it was delegated with (the work is committed to a
     /// thread and starts on its own), but every surface shows it as Queued

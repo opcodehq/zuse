@@ -232,7 +232,7 @@ export function projectEntries(spaceId: string): Entry[] {
   if (!space) return [];
   return [
     { kind: "item", label: "Rename…", icon: "pen", onSelect: () => setDialog({ kind: "renameProject", spaceId }) },
-    { kind: "item", label: "Archived chats", icon: "dither-archive", onSelect: () => openProjectArchive(projectKey(space)) },
+    { kind: "item", label: "Archived chats", icon: "archive-minimalistic", onSelect: () => openProjectArchive(projectKey(space)) },
     { kind: "item", label: "Usage", icon: "dashboard-speed", onSelect: () => navigate({ kind: "usage" }) },
     { kind: "item", label: "Remove…", icon: "trash-bin-minimalistic", danger: true, onSelect: () => setDialog({ kind: "removeProject", spaceId }) },
   ];

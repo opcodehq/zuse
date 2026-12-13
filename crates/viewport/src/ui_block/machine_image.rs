@@ -468,7 +468,7 @@ impl UiBlockView {
             .items_center()
             .gap(px(8.))
             .min_w_0()
-            .child(icon("dither-monitor", 13., p.muted_foreground))
+            .child(icon("monitor", 13., p.muted_foreground))
             .child(
                 div()
                     .flex_none()

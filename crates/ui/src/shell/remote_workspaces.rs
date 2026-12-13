@@ -361,38 +361,6 @@ impl Shell {
             return Empty.into_any_element();
         }
         let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
-        if self.zapper_ui.choosing_computer {
-            sections.push(
-                div()
-                    .px(px(14.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child("Run the new Zapper on")
-                    .into_any_element(),
-            );
-            for computer in choices {
-                let key = computer.key;
-                let selector = format!("new-zapper-computer-{key}");
-                sections.push(
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector.clone())
-                        .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(computer.label.clone()))
-                        .px(px(14.))
-                        .py(px(6.))
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.element_hover))
-                        .child(computer.label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_zapper_on_computer(&key, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
         // Every computer's Zapper rows, each drawn from its own state.
         for on in self.row_computers(cx) {
             sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
@@ -404,7 +372,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+    pub(super) fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
         if !self.state.read(cx).zappers_enabled(cx) {
             return Vec::new();
         }
@@ -428,24 +396,16 @@ impl Shell {
 
     pub(super) fn pick_new_zapper_computer(&mut self, cx: &mut Context<Self>) {
         let choices = self.zapper_computer_choices(cx);
-        if choices.is_empty() {
+        let Some(choice) = choices
+            .iter()
+            .find(|c| c.online && c.key == self.zapper_ui.computer)
+            .or_else(|| choices.iter().find(|c| c.online))
+            .or_else(|| choices.first())
+        else {
             return;
-        }
-        if choices.len() == 1 {
-            self.start_zapper_on_computer(&choices[0].key, cx);
-        } else {
-            self.zapper_ui.choosing_computer = !self.zapper_ui.choosing_computer;
-            cx.notify();
-        }
-    }
-
-    fn start_zapper_on_computer(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.zapper_ui.choosing_computer = false;
-        if let Some(key) = self.computers.canonical_key(key) {
-            self.zapper_ui.computer = key;
-            self.open_new_zapper(cx);
-        }
-        cx.notify();
+        };
+        self.zapper_ui.computer = choice.key.clone();
+        self.open_new_zapper(cx);
     }
 
     pub(super) fn sidebar_filter_space(&self, id: &str, cx: &App) -> Option<zuse_protocol::Space> {
@@ -820,7 +780,8 @@ impl Shell {
     fn render_shared_projects(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let computers = self.row_computers(cx);
         let hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
-        let navigation = self.computer_navigation(cx);
+        // Navigation builds a second full sidebar model. Only jump chips need it.
+        let navigation = hints.then(|| self.computer_navigation(cx));
         let collapsed_groups = self.sidebar_collapsed_groups.clone();
         let expanded_groups = self.sidebar_threads_expanded.clone();
         let view = SharedProjectView {
@@ -833,7 +794,9 @@ impl Shell {
         let mut moving_rows = Vec::new();
         self.jump_hints = hints;
         for mut on in computers {
-            on.slots = Some(computer_slots(&navigation, &on.key));
+            on.slots = navigation
+                .as_ref()
+                .map(|rows| computer_slots(rows, &on.key));
             let label = self.computer_label(&on, cx);
             let mut rows = self.collect_shared_project_rows(&on, view, theme, cx);
             moving_rows.extend(rows.moving.take());
@@ -1102,6 +1065,7 @@ impl Shell {
         boot.target = Some(crate::state::RemoteTarget::Routes(routes));
         let state = cx.new(|cx| {
             let mut state = AppState::new();
+            state.sidebar_only = true;
             state.computer_label = Some(label.clone());
             state.watch_clock_transitions(cx);
             state
@@ -1323,13 +1287,22 @@ impl Shell {
             entries.extend(listed.into_iter().map(|entry| (on.clone(), entry)));
         }
         let entries = self.merge_activity(entries, cx);
-        let navigation = self.activity_navigation(&entries);
+        let navigation = (self.jump_hints && !self.overlay_owns_keyboard(cx))
+            .then(|| self.activity_navigation(&entries));
+        let mut by_computer = std::collections::HashMap::new();
         let rows = entries
             .into_iter()
-            .map(|(mut on, entry, shown)| {
-                let slots = computer_slots(&navigation, &on.key);
-                on.slots = Some(slots.clone());
-                let row = self.render_activity_entry(&on, &entry, &slots, theme, cx);
+            .map(|(on, entry, shown)| {
+                if !shown {
+                    return (entry, false, Empty.into_any_element());
+                }
+                let slots = by_computer.entry(on.key.clone()).or_insert_with(|| {
+                    navigation
+                        .as_ref()
+                        .map(|rows| computer_slots(rows, &on.key))
+                        .unwrap_or_default()
+                });
+                let row = self.render_activity_entry(&on, &entry, slots, theme, cx);
                 let row = div()
                     .id(SharedString::from(format!(
                         "activity-computer-{}-{}",
@@ -1451,10 +1424,13 @@ impl Shell {
 
     /// One group per computer, each under its heading.
     fn render_computer_groups(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let navigation = self.computer_navigation(cx);
+        let navigation = (self.jump_hints && !self.overlay_owns_keyboard(cx))
+            .then(|| self.computer_navigation(cx));
         let mut groups = Vec::new();
         for mut on in self.row_computers(cx) {
-            on.slots = Some(computer_slots(&navigation, &on.key));
+            on.slots = navigation
+                .as_ref()
+                .map(|rows| computer_slots(rows, &on.key));
             let index = self.computers.position(&on.key);
             let label = if on.is_local() {
                 self.computer_label(&on, cx)
@@ -1463,10 +1439,6 @@ impl Shell {
             };
             let collapsed = self.computer_collapsed(&on.key);
             let status = self.computer_status(&on, cx);
-            let SidebarSessionItems {
-                list: items,
-                moving_row: moving,
-            } = self.render_sidebar_session_items(&on, theme, cx);
             let heading = self.computer_heading(&on, index, label, collapsed, status, theme, cx);
             let group = match index {
                 None => div().id("computer-local-projects"),
@@ -1479,7 +1451,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(heading)
-                    .when(!collapsed, |el| el.child(items).children(moving))
+                    .when(!collapsed, |el| {
+                        let items = self.render_sidebar_session_items(&on, theme, cx);
+                        el.child(items.list).children(items.moving_row)
+                    })
                     .into_any_element(),
             );
         }
@@ -1640,7 +1615,11 @@ mod tests {
             });
             root.update(cx, |root, cx| {
                 for (name, device) in [("macbook", "MacBook"), ("server", "Server")] {
-                    let state = cx.new(|_| AppState::new());
+                    let state = cx.new(|_| {
+                        let mut state = AppState::new();
+                        state.sidebar_only = true;
+                        state
+                    });
                     seed_state(&state, name, device, cx);
                     let remote = RemoteComputer::new(
                         name.into(),
@@ -2047,6 +2026,10 @@ mod tests {
             open_on(&root, computer, chat, cx);
             root.read_with(cx, |root, cx| {
                 let surface = root.chat_surface.read(cx);
+                for key in ["server", "macbook"] {
+                    let remote = root.computers.client_of(key).unwrap();
+                    assert_eq!(remote.read(cx).sidebar_only, key != computer);
+                }
                 assert_eq!(root.state, local, "the window's state never changes");
                 assert_eq!(surface.local_state, local);
                 assert_eq!(surface.chat.own_composer, own_composer);

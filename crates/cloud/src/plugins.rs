@@ -6,6 +6,7 @@
 //! connections stay private; organization-owned connections are shared with the
 //! organization's members and machines. Upstream mutations are never retried
 //! automatically, because a timeout may already have acted.
+mod adapter;
 pub mod catalog;
 mod effective;
 pub mod egress;
@@ -178,6 +179,8 @@ struct CustomServer {
     endpoint: String,
     #[serde(default)]
     header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adapter: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -202,6 +205,8 @@ struct Definition {
     scopes: Option<Vec<String>>,
     auth: Option<Auth>,
     header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adapter: Option<Value>,
 }
 
 struct Attempt {
@@ -437,8 +442,10 @@ fn public_server(id: &str, server: &CustomServer) -> Option<PluginDefinition> {
         command: None,
         id: id.into(),
         name: server.name.clone(),
-        description: url.host_str()?.to_owned()
-            + &url.port().map(|p| format!(":{p}")).unwrap_or_default(),
+        description: match &server.adapter {
+            Some(value) => adapter::Metadata::deserialize(value).ok()?.description(),
+            None => host + &url.port().map(|p| format!(":{p}")).unwrap_or_default(),
+        },
         domain,
         category: None,
         featured: false,
@@ -575,6 +582,23 @@ impl PluginControl {
             rows: Arc::new(rows.iter().map(ConnectionRow::from_row).collect()),
             servers: Arc::new(servers),
         };
+        let mut rows = (*view.rows).clone();
+        for row in &mut rows {
+            let Some(definition) = Self::view_definition(&view, &row.plugin_id) else {
+                continue;
+            };
+            if Self::scope_reconnect_required(row, &definition)? {
+                // Compare the hash so a concurrent reconnect cannot be marked stale.
+                sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2 AND state='connected' AND definition_hash IS NOT DISTINCT FROM $4")
+                    .bind(tenant).bind(&row.id).bind(now()).bind(&row.definition_hash)
+                    .execute(&self.pool).await?;
+                row.state = "needs-auth".into();
+            }
+        }
+        let view = views::View {
+            rows: Arc::new(rows),
+            ..view
+        };
         self.views.store(tenant, generation, view.clone());
         Ok(view)
     }
@@ -646,6 +670,7 @@ impl PluginControl {
             scopes: entry.scopes.clone(),
             auth: entry.auth,
             header: None,
+            adapter: None,
         })
     }
     fn custom_definition(id: &str, server: CustomServer) -> Definition {
@@ -655,8 +680,17 @@ impl PluginControl {
             endpoint: server.endpoint,
             oauth_discovery: None,
             scopes: None,
-            auth: server.header.is_some().then_some(Auth::Header),
+            auth: if server.adapter.is_some() {
+                Some(if server.header.is_some() {
+                    Auth::Header
+                } else {
+                    Auth::None
+                })
+            } else {
+                server.header.is_some().then_some(Auth::Header)
+            },
             header: server.header,
+            adapter: server.adapter,
         }
     }
     /// [`Self::definition`] resolved from a tenant view.
@@ -768,6 +802,8 @@ impl PluginControl {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
         let _guard = self.admit(&identity.tenant).await?;
+        // Persist any legacy scope grants before reconnect checks read their rows.
+        self.view(&identity.tenant).await?;
         let _changes = (!matches!(&input, PluginRequest::List { .. }))
             .then(|| self.views.changes(&identity.tenant));
         match input {
@@ -1641,10 +1677,17 @@ impl PluginControl {
                 let value=api_key.filter(|v|valid_key(v)).ok_or_else(||ApiError::from(PluginFailure::CredentialsRejected))?;
                 let mut headers=HeaderMap::new();
                 headers.insert(HeaderName::from_bytes(header.as_bytes()).map_err(|_|invalid())?,HeaderValue::from_str(value).map_err(|_|invalid())?);
-                let probe=egress::probe(&self.http,self.config.policy,&definition.endpoint,headers).await?;
-                if !probe.status.is_success() {return Err(PluginFailure::CredentialsRejected.into());}
+                if definition.adapter.is_some() {
+                    self.adapter_health(definition, headers).await?;
+                } else {
+                    let probe=egress::probe(&self.http,self.config.policy,&definition.endpoint,headers).await?;
+                    if !probe.status.is_success() {return Err(PluginFailure::CredentialsRejected.into());}
+                }
                 reference=self.engine(json!({"operation":"submit","owner":identity.tenant,"ref":reference,"definition":definition,"label":secret.label,"value":value})).await?;
                 self.save_ref(&identity.tenant,id,definition,auth,&reference).await?;
+            }
+            if auth == Auth::None && definition.adapter.is_some() {
+                self.adapter_health(definition, HeaderMap::new()).await?;
             }
             if auth != Auth::Oauth {
                 // SDK negotiation and catalog validation establish that the server is usable.
@@ -1699,9 +1742,27 @@ impl PluginControl {
     }
 
     fn definition_hash(definition: &Definition, auth: Auth) -> Result<String, ApiError> {
-        Ok(digest(
-            &serde_json::to_string(&(definition, auth.as_str())).map_err(|_| failed())?,
-        ))
+        // Automatic MCP scope selection changed. Saved grants made with no
+        // scope cannot gain permissions through refresh; require new consent.
+        let encoded = if auth == Auth::Oauth && definition.scopes.as_ref().is_none_or(Vec::is_empty)
+        {
+            serde_json::to_string(&(definition, auth.as_str(), "mcp-read-scopes-v1"))
+        } else {
+            serde_json::to_string(&(definition, auth.as_str()))
+        };
+        Ok(digest(&encoded.map_err(|_| failed())?))
+    }
+
+    fn scope_reconnect_required(
+        row: &ConnectionRow,
+        definition: &Definition,
+    ) -> Result<bool, ApiError> {
+        Ok(row.state == "connected"
+            && !row.template()
+            && row.auth.as_deref() == Some("oauth")
+            && definition.scopes.as_ref().is_none_or(Vec::is_empty)
+            && row.definition_hash.as_deref()
+                != Some(Self::definition_hash(definition, Auth::Oauth)?.as_str()))
     }
     async fn save_ref(
         &self,
@@ -1914,6 +1975,7 @@ impl PluginControl {
             name: name.into(),
             endpoint: url.into(),
             header: api_key.as_ref().map(|k| k.header.clone()),
+            adapter: None,
         };
         let sealed = self.seal("server", &identity.tenant, &id, &server)?;
         let mut tx = self.pool.begin().await?;
@@ -2225,9 +2287,13 @@ impl PluginControl {
         identity: &PluginIdentity,
         input: PluginToolRequest,
     ) -> Result<Value, ApiError> {
+        if let PluginToolRequest::CreateAdapter { name, adapter } = &input {
+            return self.create_adapter(identity, name, adapter).await;
+        }
         let _guard = self.admit_local(&identity.tenant).await?;
         let connected = self.effective_plugins(identity).await?.usable();
         match &input {
+            PluginToolRequest::CreateAdapter { .. } => unreachable!("handled before discovery"),
             PluginToolRequest::List => Ok(Value::Array(
                 connected
                     .iter()
@@ -2551,6 +2617,7 @@ mod tests {
                 name: "Tools".into(),
                 endpoint: "https://mcp.tools.example/v1?token=secret".into(),
                 header: None,
+                adapter: None,
             },
         )
         .unwrap();

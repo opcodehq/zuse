@@ -83,6 +83,16 @@ impl WorkspaceView {
                 }
             })
             .detach();
+            if view.read(cx).uses_plugins() {
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |this, _cx| {
+                        if this.plugin_request.is_none() && this.plugin_setup.is_none() && !this.plugin_state.active_attempt() && this.cloud_account["user"].is_object() {
+                            this.plugin_action(this.plugin_state.refresh());
+                        }
+                    });
+                });
+            }
             self.ui_blocks.views.borrow_mut().insert(id, view.clone());
             view
         });

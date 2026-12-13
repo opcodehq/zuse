@@ -62,6 +62,7 @@ use zuse_syntax::LanguageId as Lang;
 mod annotation;
 mod find;
 mod image_generation;
+mod inline_images;
 mod row_model;
 pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
 use row_model::{RowModel, RowSource};
@@ -1175,6 +1176,7 @@ pub enum RowKind {
         spec: Arc<str>,
     },
     User {
+        agent_reaction: Option<&'static str>,
         sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
         /// Visible prompt (attachment-ref trailer already stripped). When the
         /// prompt carries file mentions this is the *projected* display text —
@@ -1214,6 +1216,10 @@ pub enum RowKind {
     LiveMarkdown {
         tree: Arc<BlockTree>,
         block_ix: usize,
+    },
+    /// Public outcome of a coordinator action. No raw command or output.
+    ZapperOutcome {
+        label: SharedString,
     },
     ToolGroup {
         summary: ToolGroupSummary,
@@ -1343,6 +1349,25 @@ pub struct Row {
     pub copy_text: Option<SharedString>,
     /// Hidden while the named compact-work fold is closed.
     pub compact_fold: Option<SharedString>,
+}
+
+impl Row {
+    // Only a plain, engine-attributed summary can shed its message chrome.
+    // Preserve rich messages and the disclosure in non-coordinator views.
+    fn is_zapper_update(&self) -> bool {
+        matches!(&self.kind, RowKind::User {
+            zapper: true, sender: Some(_), full_prompt: None,
+            text, mentions, attachments, badges, files, ..
+        } if !text.is_empty() && !text.contains('\n') && mentions.is_empty()
+            && attachments.is_empty() && badges.is_empty() && files.is_empty())
+    }
+
+    fn is_reply_text(&self) -> bool {
+        matches!(
+            self.kind,
+            RowKind::Markdown { .. } | RowKind::LiveMarkdown { .. }
+        )
+    }
 }
 
 /// Absolute hover-timestamp label, e.g. "Jul 1, 3:45 PM" — the exact
@@ -1687,6 +1712,7 @@ pub fn rows_for_entry(
             },
             turn_start,
             kind: RowKind::User {
+                agent_reaction: None,
                 sender,
                 text: text.into(),
                 mentions: Arc::new(mentions),
@@ -2525,12 +2551,48 @@ fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
 }
 
+pub(crate) fn zapper_message_excerpt(text: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    // The sidebar preview and reply badge share the same rendered words.
+    let mut preview = String::new();
+    for event in Parser::new(text) {
+        match event {
+            Event::Text(value) | Event::Code(value) => preview.push_str(&value),
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_)) => {
+                preview.push(' ')
+            }
+            _ => {}
+        }
+        if preview.len() >= 256 {
+            break;
+        }
+    }
+    preview.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
+    let excerpt = zapper_message_excerpt(text);
+    let mut label = excerpt.chars().take(42).collect::<String>();
+    if label.len() < excerpt.len() {
+        label.push('…');
+    }
+    if label.is_empty() {
+        label.push_str("Message");
+    }
+    crate::context_items::ContextItem::new("zapper-reply", format!("Reply to “{label}”"), text)
+}
+
 /// Vertical gap opening `row` given its predecessor: turn gap at turn starts;
 /// the markdown block gap between sibling block rows split from the same text
 /// part — matching the live row's internal spacing exactly, so the
 /// live→split handoff cannot shift a pixel. Tool groups get one larger global
 /// step on either boundary so their dense chip stack has room to breathe.
 pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
+    if row.is_zapper_update() || prev.is_some_and(Row::is_zapper_update) {
+        return Theme::SPACE_SM;
+    }
     if row.turn_start {
         return Theme::SPACE_LG;
     }
@@ -2833,6 +2895,115 @@ pub fn tool_group_summary(tools: &[ToolItem], live: bool) -> ToolGroupSummary {
     ToolGroupSummary::Activity {
         counts,
         failed: calls().filter(|t| t.is_error).count(),
+    }
+}
+
+fn zapper_outcome(tools: &[ToolItem]) -> Option<String> {
+    let mut issues = 0;
+    let mut threads = 0;
+    let mut issue_title = None;
+    for tool in tools {
+        if !tool.resolved || tool.is_error || !zuse_protocol::view::is_zapper_call(&tool.call) {
+            continue;
+        }
+        let (ToolCall::Mcp {
+            input: Some(input), ..
+        }
+        | ToolCall::Unknown {
+            input: Some(input), ..
+        }) = &tool.call
+        else {
+            continue;
+        };
+        let action = &input["action"];
+        let decoded = action
+            .as_str()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let action = decoded.as_ref().unwrap_or(action);
+        match action["type"].as_str() {
+            Some("createIssue") => {
+                issues += 1;
+                issue_title = action["details"]["title"].as_str().map(single_line);
+            }
+            Some("delegate") => threads += 1,
+            _ => {}
+        }
+    }
+    let mut labels = Vec::new();
+    if issues > 0 {
+        labels.push(match issue_title.filter(|t| !t.is_empty()) {
+            Some(title) if issues == 1 => format!("Created issue · {title}"),
+            _ if issues == 1 => "Created an issue".to_string(),
+            _ => format!("Created {issues} issues"),
+        });
+    }
+    if threads > 0 {
+        labels.push(if threads == 1 {
+            "Delegated to a thread".to_string()
+        } else {
+            format!("Delegated to {threads} threads")
+        });
+    }
+    (!labels.is_empty()).then(|| labels.join(" · "))
+}
+
+/// The visible row can still be the owner's message while the coordinator
+/// is working. Use only the current turn and fixed labels, never tool output.
+fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'static str)> {
+    if entry.role != MessageRole::Assistant || entry.status != Some(MessageStatus::Streaming) {
+        return None;
+    }
+    let part = entry.parts.iter().rev().find(|part| match part {
+        MessagePart::Tool { .. } => true,
+        MessagePart::Text { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    })?;
+    let MessagePart::Tool {
+        call,
+        resolved,
+        is_error,
+        ..
+    } = part
+    else {
+        return None;
+    };
+    if *is_error {
+        return Some((ZapperActivity::Thinking, "Checking what went wrong"));
+    }
+    use ZapperActivity as A;
+    if let ToolCall::Mcp {
+        server,
+        tool,
+        input,
+    } = call
+        && server == "zuse"
+    {
+        return Some(match tool.as_str() {
+            "zapper_files" => (A::Read, "Reviewing project notes"),
+            "zapper_issue" => (A::Read, "Checking existing issues"),
+            "zapper_events" => (A::Read, "Reviewing updates"),
+            "get_chat" | "list_chats" => (A::Read, "Checking threads"),
+            "zapper_command" => match input.as_ref().and_then(|v| v["action"]["type"].as_str()) {
+                Some("delegate") if !resolved => (A::Delegate, "Starting a thread"),
+                Some("messageWorker") if !resolved => (A::Delegate, "Sending work to a thread"),
+                Some("delegate" | "messageWorker") => (A::Delegate, "Work sent to a thread"),
+                Some("writeFile") if !resolved => (A::Write, "Updating project notes"),
+                Some("writeFile") => (A::Write, "Project notes updated"),
+                Some("createIssue" | "editIssue" | "commentIssue" | "linkIssueThread")
+                    if !resolved =>
+                {
+                    (A::Edit, "Updating the issue")
+                }
+                _ => return None,
+            },
+            _ => return None,
+        });
+    }
+    match ToolActivity::of(call) {
+        ToolActivity::Read => Some((A::Read, "Reviewing files")),
+        ToolActivity::Search => Some((A::Search, "Checking the project")),
+        ToolActivity::WebSearch | ToolActivity::Fetch => Some((A::WebSearch, "Checking sources")),
+        _ => None,
     }
 }
 
@@ -3770,7 +3941,7 @@ pub struct Transcript {
     list: ListState,
     /// The rows on screen and the arrival state derived with them.
     row_model: RowModel,
-    last_source: Option<(Option<String>, TranscriptReplayState, u64)>,
+    last_source: Option<(Option<String>, TranscriptReplayState, u64, bool)>,
     chat_id: Option<String>,
     /// The shell may retain this already-laid-out view briefly for its exit.
     /// Cleared as soon as the exit is invisible; never used for another chat.
@@ -4034,11 +4205,18 @@ pub struct Transcript {
     image_menu_focus: gpui::FocusHandle,
     /// A reply's Fork menu, anchored to its footer button.
     fork_menu: crate::popover::Popup<ForkMenu>,
+    reaction_menu: Option<SharedString>,
+    saving_reactions: HashSet<String>,
     fork_menu_focus: gpui::FocusHandle,
     image_copy: Option<Task<()>>,
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
     attachment_loads: HashMap<crate::attachments::AttachmentKey, Task<()>>,
+    // Content IDs survive the staged → uploaded path rewrite. None records
+    // unsupported formats so we fall back to GPUI without retrying every frame.
+    strip_images: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
+    strip_decodes: HashMap<u64, Task<()>>,
+    strip_paths: HashMap<String, u64>,
     /// Whether a computer was attached at the last state change; files wait
     /// for one and load when it attaches.
     engine_attached: bool,
@@ -4466,6 +4644,7 @@ impl Transcript {
             this.close_diagram_zoom(cx);
             crate::image_media::release_media(this.diagrams.borrow_mut().drain(), cx);
             this.tool_images.clear(cx);
+            this.clear_strip_images(cx);
         })
         .detach();
         let text_changes = cx.subscribe(
@@ -4598,9 +4777,14 @@ impl Transcript {
             image_menu: Default::default(),
             image_menu_focus: cx.focus_handle(),
             fork_menu: Default::default(),
+            reaction_menu: None,
+            saving_reactions: HashSet::new(),
             fork_menu_focus: cx.focus_handle(),
             image_copy: None,
             attachment_loads: HashMap::new(),
+            strip_images: HashMap::new(),
+            strip_decodes: HashMap::new(),
+            strip_paths: HashMap::new(),
             engine_attached: false,
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
@@ -4905,7 +5089,7 @@ impl Transcript {
             if self.doc_override.is_some() {
                 Theme::SPACE_LG
             } else {
-                FIRST_ROW_TOP_GAP_PX
+                FIRST_ROW_TOP_GAP_PX + self.zapper_top_clearance()
             }
         } else {
             top_gap_for(
@@ -5112,7 +5296,7 @@ impl Transcript {
                     let at_hold = this.own_turn_anchor_ix().is_some_and(|ix| {
                         this.list.bounds_for_item(ix).is_some_and(|bounds| {
                             f32::from(bounds.top() - this.list.viewport_bounds().top())
-                                >= Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - 2.0
+                                >= this.own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - 2.0
                         })
                     });
                     if !released_own_turn && at_hold && Self::should_restick(distance, previous) {
@@ -5424,15 +5608,25 @@ impl Transcript {
         }
     }
 
+    // Zapper bubbles have a visible top edge. Keep both the first row
+    // and later prompts pinned below the titlebar's entire fade band.
+    fn zapper_top_clearance(&self) -> f32 {
+        if self.last_source.as_ref().is_some_and(|source| source.3) {
+            Theme::TRANSCRIPT_FADE_BAND
+        } else {
+            0.
+        }
+    }
+
     /// The held prompt's top offset from the viewport top. Row 0 already
     /// carries the titlebar chrome inside its own box (the first row's
     /// top gap), so the hold adds nothing — adding the inset on top parked
     /// a new chat's first prompt a double-chrome ~66px low (user report).
-    fn own_send_inset(anchor_ix: usize) -> f32 {
+    fn own_send_inset(&self, anchor_ix: usize) -> f32 {
         if anchor_ix == 0 {
             0.0
         } else {
-            OWN_SEND_TOP_INSET_PX
+            OWN_SEND_TOP_INSET_PX + self.zapper_top_clearance()
         }
     }
 
@@ -5519,7 +5713,7 @@ impl Transcript {
                     });
             self.list.set_tail_reservation(Some((
                 ix,
-                px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
+                px(self.own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
             self.list.set_tail_reservation(self.resting_reservation());
@@ -5540,7 +5734,7 @@ impl Transcript {
             .rows()
             .iter()
             .rposition(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))?;
-        Some((ix, px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX)))
+        Some((ix, px(self.own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX)))
     }
 
     fn scroll_own_turn_by(&self, delta: f32) {
@@ -5583,7 +5777,7 @@ impl Transcript {
             cx.notify();
             return;
         }
-        let inset = Self::own_send_inset(anchor_ix);
+        let inset = self.own_send_inset(anchor_ix);
         // A new chat's first message is held at the top from its first frame
         // (it never glides), so it needs no glide runway.
         if !self.own_turn_follows_first
@@ -6011,10 +6205,14 @@ impl Transcript {
             self.last_notice = notice;
             cx.notify();
         }
+        // The Zapper registry can arrive after the transcript on reconnect.
+        let coordinator = self.doc_override.is_none()
+            && self.state.read(cx).selected_chat_is_zapper_coordinator();
         let source = (
             selected.clone(),
             replay,
             self.state.read(cx).transcript_revision,
+            coordinator,
         );
         if self.last_source.as_ref() == Some(&source) {
             // Paging metadata can change without a transcript revision.
@@ -6054,6 +6252,7 @@ impl Transcript {
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
             self.html_visuals.clear();
+            self.clear_strip_images(cx);
             self.chat_id = selected;
             self.recent_pdf = None;
             self.row_model = RowModel::default();
@@ -6078,6 +6277,7 @@ impl Transcript {
             self.copied_message = None;
             self.copied_message_clear = None;
             self.fork_menu = Default::default();
+            self.reaction_menu = None;
             self.list.reset(0);
             self.history_loader = None;
             self.history_auto_from = None;
@@ -6168,6 +6368,7 @@ impl Transcript {
                     .chat_id
                     .as_deref()
                     .and_then(|id| state.transcript_baseline(id)),
+                coordinator,
                 compact: self.compact_mode,
                 authoritative_empty: replay.authoritative_empty(),
                 last_elapsed: &self.compact_last_elapsed,
@@ -6236,7 +6437,11 @@ impl Transcript {
 
         match change.splice {
             None => {
-                if self.place_history_loader(history.is_some(), history_anchor, old_first) {
+                // Hidden tool changes can update the Zapper's activity line
+                // without inserting or changing a visible message.
+                if self.place_history_loader(history.is_some(), history_anchor, old_first)
+                    || coordinator
+                {
                     cx.notify();
                 }
                 self.refresh_protected_attachments(cx);
@@ -7413,7 +7618,10 @@ impl Transcript {
             .filter(|row| {
                 matches!(
                     row.kind,
-                    RowKind::ToolGroup { .. } | RowKind::ImageGeneration { .. }
+                    RowKind::ToolGroup { .. }
+                        | RowKind::ImageGeneration { .. }
+                        | RowKind::Markdown { .. }
+                        | RowKind::LiveMarkdown { .. }
                 )
             })
             .map(|row| row.id.as_ref())
@@ -7453,7 +7661,7 @@ impl Transcript {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded(px(16.0))
                 .overflow_hidden()
                 .border_1()
                 .border_color(crate::theme::hairline(0.07))
@@ -7495,7 +7703,7 @@ impl Transcript {
                     img(image)
                         .w(px(width - 2.0))
                         .h(px(TOOL_IMAGE_HEIGHT - 2.0))
-                        .rounded(px(7.0))
+                        .rounded(px(15.0))
                         .object_fit(ObjectFit::Contain),
                 ),
                 Thumb::Loading => frame
@@ -7644,6 +7852,210 @@ impl Transcript {
                 }
             }
         }));
+    }
+
+    fn toggle_reaction(
+        &mut self,
+        entry: &str,
+        text: &str,
+        on_reply: bool,
+        emoji: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.reaction_menu = None;
+        cx.notify();
+        let Some(chat_id) = self.chat_id.clone() else {
+            return;
+        };
+        let key = format!("{chat_id}:{entry}");
+        let state = self.state.read(cx);
+        let Some(zapper) = state.coordinator_for_chat(&chat_id) else {
+            return;
+        };
+        let Some(engine) = state.engine().cloned() else {
+            crate::toast::show(
+                cx,
+                crate::toast::ToastKind::Error,
+                "Connect to your Zapper to react.",
+            );
+            return;
+        };
+        if !self.saving_reactions.insert(key.clone()) {
+            return;
+        }
+        let old = crate::settings::zapper_reaction(&key, cx).map(str::to_owned);
+        let next = (old.as_deref() != Some(emoji)).then(|| emoji.to_string());
+        let mut params = serde_json::json!(zuse_protocol::zappers::ZapperReaction {
+            chat_id,
+            entry_id: entry.to_owned(),
+            emoji: next.clone(),
+            excerpt: text.chars().take(160).collect(),
+            on_reply,
+        });
+        params["targetDeviceId"] = serde_json::json!(zapper.config.home_device_id);
+        Self::save_reaction(&key, next, cx);
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(zuse_protocol::methods::SET_ZAPPER_REACTION, params)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving_reactions.remove(&key);
+                if result.is_err() {
+                    Self::save_reaction(&key, old, cx);
+                    crate::toast::show(
+                        cx,
+                        crate::toast::ToastKind::Error,
+                        "Couldn't sync your reaction with the Zapper.",
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_reaction(key: &str, emoji: Option<String>, cx: &mut Context<Self>) {
+        crate::settings::update(crate::settings::SavePolicy::Debounced, cx, |s| {
+            if let Some(emoji) = emoji {
+                s.zapper_reactions.insert(key.to_owned(), emoji);
+            } else {
+                s.zapper_reactions.remove(key);
+            }
+        });
+    }
+
+    fn zapper_message_actions(
+        &self,
+        entry: SharedString,
+        text: SharedString,
+        on_reply: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, Option<AnyElement>) {
+        let key = format!("{}:{entry}", self.chat_id.as_deref().unwrap_or_default());
+        let current = crate::settings::zapper_reaction(&key, cx).map(str::to_owned);
+        let open = self.reaction_menu.as_ref() == Some(&entry);
+        let action = |label: &'static str, glyph| {
+            let fade = format!("zapper-action-{label}-{entry}");
+            div()
+                .id(SharedString::from(format!("zapper-{label}-{entry}")))
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .bg(motion::hover_blend(
+                    &fade,
+                    gpui::transparent_black(),
+                    theme.element_hover,
+                ))
+                .on_hover(motion::hover_listener(fade))
+                .child(
+                    crate::icons::icon(glyph)
+                        .size(px(16.))
+                        .text_color(theme.text_muted),
+                )
+        };
+        let excerpt = text.clone();
+        let reply = action("Reply", crate::icons::REPLY)
+            .tip("Reply")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(TranscriptEvent::StageContext(zapper_reply_context(&text)));
+            }));
+        let target = entry.clone();
+        let react = action("React", crate::icons::REACT)
+            .aria_expanded(open)
+            .when(!open, |d| d.tip("React"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.reaction_menu = (!open).then(|| target.clone());
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let mut card = crate::popover::popover_card(&theme.for_popup())
+                .id("zapper-reactions")
+                .role(gpui::Role::Menu)
+                .aria_label("React")
+                .flex()
+                .flex_row()
+                .items_center()
+                .rounded(px(10.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.reaction_menu = None;
+                    cx.notify();
+                }));
+            for &(emoji, label) in zuse_protocol::zappers::REACTIONS {
+                let id = entry.clone();
+                let text = excerpt.clone();
+                let fade = format!("zapper-reaction-{label}-{entry}");
+                let rest = if current.as_deref() == Some(emoji) {
+                    theme.muted_fill()
+                } else {
+                    gpui::transparent_black()
+                };
+                card = card.child(
+                    div()
+                        .id(label)
+                        .role(gpui::Role::MenuItem)
+                        .aria_label(label)
+                        .tab_index(0)
+                        .size(px(32.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(motion::hover_blend(&fade, rest, theme.element_hover))
+                        .on_hover(motion::hover_listener(fade))
+                        .child(crate::icons::reaction(emoji, 21.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_reaction(&id, &text, on_reply, emoji, cx);
+                        })),
+                );
+            }
+            crate::popover::anchored_menu_above_at(
+                "zapper-reaction-menu",
+                gpui::point(px(-78.), px(0.)),
+                card.into_any_element(),
+                None,
+            )
+        });
+        let badge = current.map(|emoji| {
+            div()
+                .id(SharedString::from(format!("reaction-{entry}")))
+                .role(gpui::Role::Button)
+                .aria_label("Remove reaction")
+                .tip("Remove reaction")
+                .cursor_pointer()
+                .rounded_full()
+                .bg(theme.muted_fill())
+                .px(px(6.))
+                .mr(px(6.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .child(crate::icons::reaction(&emoji, 16.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_reaction(&entry, &excerpt, on_reply, &emoji, cx)
+                }))
+                .into_any_element()
+        });
+        (
+            div()
+                .flex()
+                .items_center()
+                .child(reply)
+                .child(div().relative().child(react).children(menu)),
+            badge,
+        )
     }
 
     /// Open the Fork menu under a reply's button, or close it when that
@@ -7832,6 +8244,7 @@ impl Transcript {
         }
         let opts = RenderOptions {
             transcript: true,
+            zapper_reply: self.coordinator_face(cx).is_some(),
             tasks: None,
             media: None,
             row_key: row_id.clone(),
@@ -8707,6 +9120,11 @@ impl Transcript {
                     },
                 )
                 .detach();
+                if view.read(cx).uses_plugins() && self.state.read(cx).engine().is_some() {
+                    let plugins =
+                        crate::settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                    plugins.update(cx, |plugins, cx| plugins.refresh_for_chat(cx));
+                }
                 self.ui_blocks.insert(row_id.clone(), view.clone());
                 view
             }
@@ -8850,6 +9268,47 @@ impl Transcript {
                 "Couldn't send your response. Open this chat to send it.",
             );
         }
+    }
+
+    fn clear_strip_images(&mut self, cx: &mut gpui::App) {
+        self.strip_decodes.clear();
+        self.strip_paths.clear();
+        for image in self.strip_images.drain().filter_map(|(_, image)| image) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    fn strip_image(
+        &mut self,
+        source: &Arc<gpui::Image>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::ImageSource> {
+        let id = source.id;
+        if let Some(image) = self.strip_images.get(&id) {
+            return Some(match image {
+                Some(thumb) => gpui::ImageSource::Render(thumb.clone()),
+                None => gpui::ImageSource::Image(source.clone()),
+            });
+        }
+        // Only visible rows request work. Each completion wakes the list to
+        // fill the next slot rather than decoding a large batch all at once.
+        if self.strip_decodes.len() < 2 && !self.strip_decodes.contains_key(&id) {
+            let source = source.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let thumb = cx
+                    .background_executor()
+                    .spawn(async move { crate::attachments::transcript_thumbnail(&source) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.strip_decodes.remove(&id);
+                    this.strip_images.insert(id, thumb);
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.strip_decodes.insert(id, task);
+        }
+        None
     }
 
     /// The right-aligned thumbnail strip above a user bubble.
@@ -9154,7 +9613,7 @@ impl Transcript {
                 .size(px(crate::composer::STRIP_THUMB))
                 .flex_none()
                 .relative()
-                .rounded(px(8.0))
+                .rounded(px(13.0))
                 .overflow_hidden()
                 .bg(crate::theme::ink(0.08))
                 .tip(if waiting {
@@ -9172,6 +9631,9 @@ impl Transcript {
                         .iter()
                         .position(|item| Arc::ptr_eq(&item.image, &image.image))
                         .unwrap_or(0);
+                    if self.strip_paths.get(&att.path) != Some(&image.image.id) {
+                        self.strip_paths.insert(att.path.clone(), image.image.id);
+                    }
                     let (menu_path, menu_devices) = (att.path.clone(), device_ids.clone());
                     tile.on_mouse_down(
                         gpui::MouseButton::Right,
@@ -9194,11 +9656,12 @@ impl Transcript {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_gallery(items.clone(), index, window, cx);
                     }))
-                    .child(
-                        img(image.image)
+                    .children(self.strip_image(&image.image, cx).map(|source| {
+                        img(source)
                             .size(px(crate::composer::STRIP_THUMB))
-                            .object_fit(ObjectFit::Cover),
-                    )
+                            .rounded(px(13.0))
+                            .object_fit(ObjectFit::Cover)
+                    }))
                 }
                 AttachmentSnapshot::Error { .. } if waiting => tile
                     .flex()
@@ -9222,14 +9685,19 @@ impl Transcript {
                             .size(px(20.0))
                             .text_color(theme.text_muted),
                     ),
-                AttachmentSnapshot::Loading if !sending => tile.opacity(
-                    0.35 + 0.4
-                        * motion::pulse_wave(motion::pulse_delta(
-                            &motion::ZUSE_PULSE,
-                            cx.entity_id(),
-                            cx,
-                        )),
-                ),
+                // A reread of the original must not blank an already painted tile.
+                AttachmentSnapshot::Loading => {
+                    let previous = self
+                        .strip_paths
+                        .get(&att.path)
+                        .and_then(|id| self.strip_images.get(id))
+                        .and_then(Option::as_ref);
+                    tile.children(previous.map(|thumb| {
+                        img(thumb.clone())
+                            .size(px(crate::composer::STRIP_THUMB))
+                            .rounded(px(13.0))
+                    }))
+                }
                 _ => tile,
             };
             if sending {
@@ -9462,11 +9930,15 @@ impl Transcript {
                     working_word(queued, sending, waiting, notice, elapsed_secs),
                 )
             } else {
-                match last {
-                    Some(RowKind::ToolGroup {
-                        tools, live: true, ..
-                    }) if tools.iter().any(|t| !t.resolved) => return None,
-                    Some(RowKind::LiveMarkdown { .. }) => {
+                let progress = self
+                    .state
+                    .read(cx)
+                    .transcript
+                    .last()
+                    .and_then(zapper_progress);
+                match (progress, last) {
+                    (Some((activity, label)), _) => (activity, label.to_owned()),
+                    (_, Some(RowKind::LiveMarkdown { .. })) => {
                         (ZapperActivity::Stream, "Writing a reply".into())
                     }
                     _ => (ZapperActivity::Thinking, "Thinking".into()),
@@ -9552,6 +10024,210 @@ impl Transcript {
             .into_any_element()
     }
 
+    fn message_controls(
+        &self,
+        row: &Row,
+        coordinator: bool,
+        beside: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let is_user_row = matches!(row.kind, RowKind::User { .. });
+        // Zapper-attributed messages and activity notices draw their own
+        // copy + time footer; a second hover strip would duplicate it.
+        let own_footer = matches!(
+            row.kind,
+            RowKind::User {
+                sender: Some(_),
+                ..
+            }
+        );
+        let hovered = self
+            .hovered_entry
+            .as_ref()
+            .is_some_and(|(_, entry)| entry == &row.entry_id);
+        let copied_message = self.copied_message.as_ref() == Some(&row.entry_id);
+        let copy_text = row.copy_text.clone();
+        let copy_entry_id = row.entry_id.clone();
+        // Only a conversation's own transcript forks; a subagent tab's doc
+        // is not a chat the engine can branch.
+        let fork_chat_id = self
+            .chat_id
+            .clone()
+            .filter(|_| !coordinator && self.doc_override.is_none() && row.copy_text.is_some());
+        // An open Fork menu keeps its reply's footer up while the pointer
+        // moves into the menu.
+        let fork_menu_here = self
+            .fork_menu
+            .get()
+            .is_some_and(|menu| menu.entry_id == row.entry_id);
+        let worked_secs = self
+            .row_model
+            .worked_secs(&row.entry_id)
+            .filter(|_| self.coordinator_face(cx).is_none());
+        // A subagent tab's opening prompt was not sent from here: it keeps
+        // no hover lane, so the reply sits at the ordinary turn gap below it.
+        row.timestamp
+            .filter(|_| !(is_user_row && self.doc_override.is_some()) && !own_footer)
+            .map(|ms| {
+                let timestamp = div()
+                    .flex()
+                    .gap(px(Theme::SPACE_MD))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted.opacity(0.55))
+                    .child(SharedString::from(format_timestamp(ms, &chrono::Local)))
+                    .children(worked_secs.map(|secs| SharedString::from(format_elapsed(secs))));
+                let reaction_open = self.reaction_menu.as_ref() == Some(&row.entry_id);
+                let actions = copy_text.as_ref().filter(|_| coordinator).map(|text| {
+                    self.zapper_message_actions(
+                        row.entry_id.clone(),
+                        text.clone(),
+                        !is_user_row,
+                        theme,
+                        cx,
+                    )
+                });
+                let copy = copy_text.map(|text| {
+                    let entry_id = copy_entry_id.clone();
+                    let fade_key = format!("copy-message-hover-{entry_id}");
+                    div()
+                        .id(SharedString::from(format!("copy-message-{entry_id}")))
+                        .size(px(Theme::SPACE_MD * 2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .cursor_pointer()
+                        // Same quiet icon-button treatment as the copy action
+                        // over transcript code blocks.
+                        .bg(motion::hover_blend(
+                            &fade_key,
+                            gpui::transparent_black(),
+                            crate::theme::ink(0.08),
+                        ))
+                        .on_hover(motion::hover_listener(fade_key))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_message(entry_id.clone(), text.clone(), cx)
+                        }))
+                        .tip(if beside {
+                            format!("Copy message · {}", format_timestamp(ms, &chrono::Local))
+                        } else {
+                            "Copy message".to_owned()
+                        })
+                        .child(
+                            crate::icons::icon(if copied_message {
+                                crate::icons::CHECK
+                            } else {
+                                crate::icons::COPY
+                            })
+                            .size(px(14.0))
+                            .text_color(theme.text_muted),
+                        )
+                });
+                // Assistant replies can branch the conversation from here, with
+                // the same split glyph as every other fork action: a small menu
+                // picks a new tab in this thread or a new thread.
+                let fork = fork_chat_id.filter(|_| !is_user_row).map(|chat_id| {
+                    let fade_key = format!("fork-message-hover-{copy_entry_id}");
+                    let entry_id = copy_entry_id.clone();
+                    let button = div()
+                        .id(SharedString::from(format!("fork-message-{copy_entry_id}")))
+                        .debug_selector(|| "fork-message".into())
+                        .size(px(Theme::SPACE_MD * 2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(Theme::CONTROL_RADIUS))
+                        .cursor_pointer()
+                        .role(gpui::Role::Button)
+                        .aria_label(tr(cx, msg::native::fork_chat))
+                        .bg(if fork_menu_here {
+                            crate::theme::ink(0.08)
+                        } else {
+                            motion::hover_blend(
+                                &fade_key,
+                                gpui::transparent_black(),
+                                crate::theme::ink(0.08),
+                            )
+                        })
+                        .on_hover(motion::hover_listener(fade_key))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.fork_menu.note_trigger_press()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_fork_menu(entry_id.clone(), chat_id.clone(), window, cx);
+                        }))
+                        .when(!fork_menu_here, |button| button.tip("Fork chat"))
+                        .child(
+                            crate::icons::icon(crate::icons::FORK)
+                                .size(px(14.0))
+                                .text_color(if fork_menu_here {
+                                    theme.text
+                                } else {
+                                    theme.text_muted
+                                }),
+                        );
+                    div()
+                        .relative()
+                        .child(button)
+                        .children(fork_menu_here.then(|| self.render_fork_menu(cx)).flatten())
+                });
+                let metadata = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(Theme::SPACE_SM));
+                let visible = hovered || fork_menu_here || reaction_open;
+                let (actions, reaction) = actions.unzip();
+                if beside {
+                    // Keep actions and the selected reaction inside the reserved
+                    // side space. Hover never changes the text wrapping.
+                    let buttons = div().flex().items_center().children(actions).children(copy);
+                    return div()
+                        .flex()
+                        .items_center()
+                        .h(px(24.))
+                        .when(is_user_row, |d| d.justify_end())
+                        .children(reaction.flatten())
+                        .when(visible, |d| {
+                            d.child(motion::fade_quick(
+                                SharedString::from(format!("meta-{}", row.id)),
+                                buttons,
+                            ))
+                        });
+                }
+                let metadata = metadata
+                    .child(timestamp)
+                    .children(actions)
+                    .children(copy)
+                    .children(fork);
+                div()
+                    .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
+                    .pt(px(Theme::SPACE_SM))
+                    .when(coordinator, |d| d.h(px(Theme::SPACE_MD * 2.)).pt_0())
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    // No horizontal inset: the original's `px-1` netted out flush
+                    // because its message text was inset by the same amount (group
+                    // padding 4 + inner VStack 4 = 8 = group 4 + px-1 4). Here the
+                    // markdown text / user bubble sit AT the content column edges,
+                    // so the label must too — assistant label's left edge on the
+                    // text's first-character x, user label's right edge on the
+                    // bubble's right edge (user-reported 4px drift).
+                    .when(is_user_row, |el| el.justify_end())
+                    .children(reaction.flatten())
+                    .when(visible, |el| {
+                        el.child(motion::fade_quick(
+                            SharedString::from(format!("meta-{}", row.id)),
+                            metadata,
+                        ))
+                    })
+            })
+    }
+
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.row_model.rows().get(ix).cloned() else {
             return gpui::Empty.into_any_element();
@@ -9567,7 +10243,26 @@ impl Transcript {
                 .and_then(|chat| chat.cwd.as_deref())
                 .map(SharedString::from)
         };
-        let top_gap = self.row_top_gap(ix, &row);
+        let coordinator = self.doc_override.is_none()
+            && self
+                .chat_id
+                .as_deref()
+                .is_some_and(|id| self.state.read(cx).coordinator_for_chat(id).is_some());
+        let zapper_reply = coordinator && row.is_reply_text();
+        // Markdown is virtualized by block. Join neighboring blocks from
+        // one message so a paragraph break stays inside the same bubble.
+        let connected = |i: usize| {
+            self.row_model.rows().get(i).is_some_and(|neighbor| {
+                neighbor.entry_id == row.entry_id && neighbor.is_reply_text()
+            })
+        };
+        let joins_above = zapper_reply && ix.checked_sub(1).is_some_and(connected);
+        let joins_below = zapper_reply && connected(ix + 1);
+        let top_gap = if joins_above {
+            0.
+        } else {
+            self.row_top_gap(ix, &row)
+        };
         // The last row must clear the composer/status stack the transcript
         // scrolls under PLUS the fade band above it, or the timestamp strip
         // (the row's lowest content) renders half-faded (or hidden) when the
@@ -9586,7 +10281,84 @@ impl Transcript {
         let history_loader = (self.history_loader.as_ref() == Some(&row.id))
             .then(|| self.render_history_loader(&row.id, &theme, cx));
 
+        let own_bubble = coordinator
+            && matches!(&row.kind, RowKind::User { sender: None, text, .. } if !text.is_empty());
+        let beside = zapper_reply || own_bubble;
+        let mut strip = self.message_controls(&row, coordinator, beside, &theme, cx);
+        // Reserve the same width on every paragraph of a joined reply,
+        // even though only its final paragraph owns the buttons.
+        let mut side_actions = beside.then(|| {
+            let badge = match &row.kind {
+                RowKind::User {
+                    agent_reaction: Some(emoji),
+                    ..
+                } => self
+                    .chat_id
+                    .as_deref()
+                    .and_then(|id| self.state.read(cx).coordinator_for_chat(id))
+                    .map(|zapper| {
+                        let name = &zapper.config.name;
+                        div()
+                            .id(SharedString::from(format!("agent-reaction-{}", row.id)))
+                            .aria_label(format!("{name} reacted {emoji}"))
+                            .tip(format!("{name}’s reaction"))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(28.))
+                            .h(px(22.))
+                            .ml(px(4.))
+                            .rounded_full()
+                            .bg(theme.muted_fill())
+                            .child(crate::icons::reaction(emoji, 16.))
+                    }),
+                _ => None,
+            };
+            div()
+                .w(px(if badge.is_some() { 142. } else { 110. }))
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .when(own_bubble, |d| d.justify_end().pr(px(5.)))
+                .when(!own_bubble, |d| d.pl(px(5.)))
+                .children(strip.take())
+                .children(badge)
+        });
         let inner: AnyElement = match &row.kind {
+            RowKind::User {
+                sender: Some(sender),
+                text,
+                ..
+            } if coordinator && row.is_zapper_update() => {
+                let attribution = match row.timestamp {
+                    Some(ms) => {
+                        format!("{} · {}", sender.name, format_timestamp(ms, &chrono::Local))
+                    }
+                    None => sender.name.clone(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(theme.text_muted)
+                    .text_size(crate::typography::text_sm())
+                    .line_height(px(18.))
+                    .child(
+                        crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .id("zapper-update")
+                            .min_w_0()
+                            .tip(attribution)
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
             RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix }
                 if self.doc_override.is_none()
                     && self.chat_id.is_some()
@@ -9633,6 +10405,7 @@ impl Transcript {
                 pending,
                 full_prompt,
                 zapper,
+                ..
             } => {
                 let full_prompt = full_prompt.clone();
                 let zapper = *zapper;
@@ -9705,6 +10478,7 @@ impl Transcript {
                                 .w_full()
                                 .flex()
                                 .when(sender.is_none(), |d| d.justify_end())
+                                .when(own_bubble, |d| d.items_end().children(side_actions.take()))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -9719,7 +10493,10 @@ impl Transcript {
                                         .py(px(8.0))
                                         .text_size(crate::typography::text_md())
                                         .line_height(crate::typography::ui_rems(USER_LINE_HEIGHT))
-                                        .when(sender.is_some(), |d| {
+                                        .when(coordinator, |d| {
+                                            d.text_size(crate::typography::ui_rems(crate::markdown::render::ZAPPER_TEXT_SIZE))
+                                        })
+                                        .when(!coordinator && sender.is_some(), |d| {
                                             d.text_size(crate::typography::ui_rems(13.))
                                                 .line_height(crate::typography::ui_rems(19.))
                                         })
@@ -9773,6 +10550,7 @@ impl Transcript {
                 let code = self.code_uis_for(&row.id, &top.block, *block_ix, cx);
                 let opts = RenderOptions {
                     transcript: true,
+                    zapper_reply,
                     tasks: None,
                     media: Some(self.diagram_media(cx)),
                     row_key: row.id.clone(),
@@ -9785,7 +10563,7 @@ impl Transcript {
                     code,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
-                render::render_block(
+                let el = render::render_block(
                     &top.block,
                     *block_ix,
                     *block_ix,
@@ -9796,7 +10574,8 @@ impl Transcript {
                         .get(block_ix)
                         .and_then(|o| o.as_deref())
                         .map(|document| document.lines.as_slice()),
-                )
+                );
+                self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
             }
             RowKind::LiveMarkdown { tree, block_ix } => {
                 let link = self.link_ui(cx);
@@ -9845,6 +10624,7 @@ impl Transcript {
                     .is_some_and(|next| next.entry_id == row.entry_id);
                 let opts = RenderOptions {
                     transcript: true,
+                    zapper_reply,
                     tasks: None,
                     media: settled.then(|| self.diagram_media(cx)),
                     row_key: row.id.clone(),
@@ -9907,8 +10687,17 @@ impl Transcript {
                 if veil.is_some_and(|v| v.borrow().is_fading()) {
                     motion::pulse_lease(cx.entity_id(), cx);
                 }
-                el
+                if settled {
+                    self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
+                } else {
+                    el
+                }
             }
+            RowKind::ZapperOutcome { label } => div()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_muted)
+                .child(label.clone())
+                .into_any_element(),
             RowKind::ToolGroup {
                 tools,
                 live,
@@ -9924,9 +10713,6 @@ impl Transcript {
                 });
                 compaction_divider(*state, shimmer, &theme, cx)
             }
-            RowKind::InputChip {
-                resolved: false, ..
-            } if self.coordinator_face(cx).is_some() => gpui::Empty.into_any_element(),
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
             }
@@ -9956,170 +10742,32 @@ impl Transcript {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
         };
+        let inner = if zapper_reply {
+            let width = gpui::relative(0.88);
+            div()
+                .w_full()
+                .flex()
+                .items_end()
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(width)
+                        .when(joins_above || joins_below, |d| d.w(width))
+                        .bg(theme.user_bubble_fill())
+                        .px(px(12.))
+                        .pt(px(if joins_above { 6. } else { 8. }))
+                        .when(!joins_above, |d| d.rounded_t(px(12.)))
+                        .when(!joins_below, |d| d.rounded_b(px(12.)).pb(px(8.)))
+                        .child(inner),
+                )
+                .children(side_actions)
+                .into_any_element()
+        } else {
+            inner
+        };
         // Diagram fences this row just requested start rendering after layout.
         self.ensure_diagram_worker(cx);
 
-        // Hover-revealed metadata strip: a RESERVED 32px lane under the
-        // entry's last row. Timestamp, copy action, and copied feedback only
-        // flip visibility/content, so none of them shifts the virtualizer.
-        // User entries align end (under the bubble), assistant entries start.
-        // Both read timestamp first, then the copy action.
-        let is_user_row = matches!(row.kind, RowKind::User { .. });
-        // Zapper-attributed messages and activity notices draw their own
-        // copy + time footer; a second hover strip would duplicate it.
-        let own_footer = matches!(
-            row.kind,
-            RowKind::User {
-                sender: Some(_),
-                ..
-            }
-        );
-        let hovered = self
-            .hovered_entry
-            .as_ref()
-            .is_some_and(|(_, entry)| entry == &row.entry_id);
-        let copied_message = self.copied_message.as_ref() == Some(&row.entry_id);
-        let copy_text = row.copy_text.clone();
-        let copy_entry_id = row.entry_id.clone();
-        // Only a conversation's own transcript forks; a subagent tab's doc
-        // is not a chat the engine can branch.
-        let fork_chat_id = self
-            .chat_id
-            .clone()
-            .filter(|_| self.doc_override.is_none() && row.copy_text.is_some());
-        // An open Fork menu keeps its reply's footer up while the pointer
-        // moves into the menu.
-        let fork_menu_here = self
-            .fork_menu
-            .get()
-            .is_some_and(|menu| menu.entry_id == row.entry_id);
-        let worked_secs = self
-            .row_model
-            .worked_secs(&row.entry_id)
-            .filter(|_| self.coordinator_face(cx).is_none());
-        // A subagent tab's opening prompt was not sent from here: it keeps
-        // no hover lane, so the reply sits at the ordinary turn gap below it.
-        let strip = row
-            .timestamp
-            .filter(|_| !(is_user_row && self.doc_override.is_some()) && !own_footer)
-            .map(|ms| {
-                let timestamp = div()
-                    .flex()
-                    .gap(px(Theme::SPACE_MD))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted.opacity(0.55))
-                    .child(SharedString::from(format_timestamp(ms, &chrono::Local)))
-                    .children(worked_secs.map(|secs| SharedString::from(format_elapsed(secs))));
-                let copy = copy_text.map(|text| {
-                    let entry_id = copy_entry_id.clone();
-                    let fade_key = format!("copy-message-hover-{entry_id}");
-                    div()
-                        .id(SharedString::from(format!("copy-message-{entry_id}")))
-                        .size(px(Theme::SPACE_MD * 2.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(Theme::CONTROL_RADIUS))
-                        .cursor_pointer()
-                        // Same quiet icon-button treatment as the copy action
-                        // over transcript code blocks.
-                        .bg(motion::hover_blend(
-                            &fade_key,
-                            gpui::transparent_black(),
-                            crate::theme::ink(0.08),
-                        ))
-                        .on_hover(motion::hover_listener(fade_key))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_message(entry_id.clone(), text.clone(), cx)
-                        }))
-                        .tip("Copy message")
-                        .child(
-                            crate::icons::icon(if copied_message {
-                                crate::icons::CHECK
-                            } else {
-                                crate::icons::COPY
-                            })
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                        )
-                });
-                // Assistant replies can branch the conversation from here, with
-                // the same split glyph as every other fork action: a small menu
-                // picks a new tab in this thread or a new thread.
-                let fork = fork_chat_id.filter(|_| !is_user_row).map(|chat_id| {
-                    let fade_key = format!("fork-message-hover-{copy_entry_id}");
-                    let entry_id = copy_entry_id.clone();
-                    let button = div()
-                        .id(SharedString::from(format!("fork-message-{copy_entry_id}")))
-                        .debug_selector(|| "fork-message".into())
-                        .size(px(Theme::SPACE_MD * 2.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(Theme::CONTROL_RADIUS))
-                        .cursor_pointer()
-                        .role(gpui::Role::Button)
-                        .aria_label(tr(cx, msg::native::fork_chat))
-                        .bg(if fork_menu_here {
-                            crate::theme::ink(0.08)
-                        } else {
-                            motion::hover_blend(
-                                &fade_key,
-                                gpui::transparent_black(),
-                                crate::theme::ink(0.08),
-                            )
-                        })
-                        .on_hover(motion::hover_listener(fade_key))
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, _| this.fork_menu.note_trigger_press()),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_fork_menu(entry_id.clone(), chat_id.clone(), window, cx);
-                        }))
-                        .when(!fork_menu_here, |button| button.tip("Fork chat"))
-                        .child(
-                            crate::icons::icon(crate::icons::FORK)
-                                .size(px(14.0))
-                                .text_color(if fork_menu_here {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                }),
-                        );
-                    div()
-                        .relative()
-                        .child(button)
-                        .children(fork_menu_here.then(|| self.render_fork_menu(cx)).flatten())
-                });
-                let metadata = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(Theme::SPACE_SM));
-                let metadata = metadata.child(timestamp).children(copy).children(fork);
-                div()
-                    .h(px(Theme::SPACE_SM + Theme::SPACE_MD * 2.0))
-                    .pt(px(Theme::SPACE_SM))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    // No horizontal inset: the original's `px-1` netted out flush
-                    // because its message text was inset by the same amount (group
-                    // padding 4 + inner VStack 4 = 8 = group 4 + px-1 4). Here the
-                    // markdown text / user bubble sit AT the content column edges,
-                    // so the label must too — assistant label's left edge on the
-                    // text's first-character x, user label's right edge on the
-                    // bubble's right edge (user-reported 4px drift).
-                    .when(is_user_row, |el| el.justify_end())
-                    .when(hovered || fork_menu_here, |el| {
-                        el.child(motion::fade_quick(
-                            SharedString::from(format!("meta-{}", row.id)),
-                            metadata,
-                        ))
-                    })
-            });
         let entry_id = row.entry_id.clone();
         let row_id = row.id.clone();
         let outer = div()
@@ -11832,6 +12480,13 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
         ProviderErrorKind::Generic => (crate::icons::ALERT_CIRCLE, theme.danger),
     };
     let copy = message.clone();
+    let message = if crate::composer::tray::interrupted_zapper_action(&message) {
+        SharedString::from(
+            "Zapper paused while handling your last request. Choose Continue to resume.",
+        )
+    } else {
+        message
+    };
     div()
         .py(px(4.0))
         .w_full()
@@ -13825,10 +14480,22 @@ impl Render for Transcript {
                     crate::attachments::LightboxNav {
                         index: self.attachment_gallery_index,
                         count: self.attachment_gallery.len(),
-                        thumbs: self
-                            .attachment_gallery
-                            .iter()
-                            .map(|entry| entry.preview.as_ref().map(|item| item.image.clone()))
+                        thumbs: (0..self.attachment_gallery.len())
+                            .map(|ix| {
+                                let entry = &self.attachment_gallery[ix];
+                                if let Some((devices, path)) = &entry.source
+                                    && let [device] = devices.as_slice()
+                                    && let Some(crate::tool_images::Thumb::Ready { image, .. }) =
+                                        self.tool_images.cached(&crate::tool_images::ImageKey {
+                                            device: device.clone(),
+                                            path: path.clone(),
+                                        })
+                                {
+                                    return Some(gpui::ImageSource::Render(image));
+                                }
+                                let source = entry.preview.as_ref()?.image.clone();
+                                self.strip_image(&source, cx)
+                            })
                             .collect(),
                         swipe: self.gallery_swipe.clone(),
                         on_step: Rc::new(move |delta, window, cx| {
@@ -13870,6 +14537,22 @@ mod tests {
     use super::*;
 
     use zuse_doc::MessagePart;
+
+    #[test]
+    fn zapper_reply_keeps_one_quote_and_the_user_message() {
+        use crate::context_items::{extract_badges, upsert, with_contexts};
+        let mut draft = vec![zapper_reply_context("old quote")];
+        let text = "A long answer with **markdown** and line breaks.\nKeep this part too. 🎉";
+        upsert(&mut draft, zapper_reply_context(text));
+        assert_eq!(draft.len(), 1);
+        assert!(draft[0].label.ends_with("…”"));
+        assert!(draft[0].label.contains("with markdown and"));
+        assert!(!draft[0].label.contains("**"));
+        let prompt = with_contexts("Which part?", &draft);
+        let (message, badges) = extract_badges(&prompt).unwrap();
+        assert_eq!(message, "Which part?");
+        assert_eq!(badges[0].markdown.as_deref(), Some(text));
+    }
 
     // ---- streaming parse wiring (the transcript side, not the parser) ----
 
@@ -14116,6 +14799,29 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
         }
+    }
+
+    #[test]
+    fn zapper_progress_stays_in_the_current_turn() {
+        let mut tool = tool_part("handoff", "pwd");
+        if let MessagePart::Tool { call, resolved, .. } = &mut tool {
+            *call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "zapper_command".into(),
+                input: Some(serde_json::json!({"action":{"type":"delegate"}})),
+            };
+            *resolved = false;
+        }
+        let mut entry = assistant("turn", MessageStatus::Streaming, vec![tool]);
+        assert_eq!(
+            zapper_progress(&entry),
+            Some((ZapperActivity::Delegate, "Starting a thread"))
+        );
+        entry.parts.push(text_part("reply", "I’ve handed it off."));
+        assert_eq!(zapper_progress(&entry), None);
+        entry.parts.pop();
+        entry.status = Some(MessageStatus::Complete);
+        assert_eq!(zapper_progress(&entry), None);
     }
 
     #[test]

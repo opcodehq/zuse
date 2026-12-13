@@ -3,23 +3,30 @@ use super::*;
 use serde_json::Value;
 use zuse_protocol::cloud_catalog::CloudAgentCatalog;
 
-pub(super) fn preparation_catalog_error(error: &zuse_rpc::RpcError) -> bool {
-    matches!(
-        error,
-        zuse_rpc::RpcError::Closed | zuse_rpc::RpcError::Transport(_)
-    ) || matches!(error, zuse_rpc::RpcError::Failed(message)
-            if message == "The workspace is busy. Wait for its current operation to finish."
-                // A conflict the engine names by the server's code.
-                || message.starts_with("Cloud couldn't do this right now ("))
-}
-
 impl Pickers {
     pub(super) fn receive_cloud_model_error(
         &mut self,
         error: zuse_rpc::RpcError,
         cx: &mut Context<Self>,
     ) {
-        self.cloud.model_waiting = preparation_catalog_error(&error);
+        // A completed read must leave loading, even for transient failures.
+        self.cloud.model_waiting = false;
+        if self.cloud.catalog.is_none() {
+            let provider = self
+                .cloud
+                .task_binding
+                .as_ref()
+                .map(|binding| binding.provider.as_str())
+                .unwrap_or_default();
+            let catalog = self.cloud_context_catalog(&self.cloud.context, provider, cx);
+            if super::cloud::usable_catalog(&catalog) {
+                self.receive_cloud_models(catalog, cx);
+            }
+        }
+        if self.cloud.catalog.is_some() {
+            cx.notify();
+            return;
+        }
         let error = error.to_string();
         let error = if error.contains("Sign in to access cloud workspaces") {
             "Cloud could not connect to your signed-in account. Restart GPUI or reconnect in Settings → General.".to_owned()
@@ -27,10 +34,9 @@ impl Pickers {
             error
         };
         self.cloud.set_context_error(error.clone());
-        self.cloud.model_error = Some(error.clone());
-        if self.cloud.catalog.is_none() {
-            self.cloud.harnesses = Loadable::Error(error);
-        }
+        let message = "Cloud models are unavailable. Retry.".to_owned();
+        self.cloud.model_error = Some(message.clone());
+        self.cloud.harnesses = Loadable::Error(message);
         cx.notify();
     }
 
@@ -64,7 +70,12 @@ impl Pickers {
     pub(super) fn receive_cloud_models(&mut self, value: Value, cx: &mut Context<Self>) {
         let previous = self.highlighted_model(cx);
         match serde_json::from_value::<CloudAgentCatalog>(value) {
-            Ok(mut catalog) => {
+            Ok(mut catalog)
+                if catalog
+                    .providers
+                    .iter()
+                    .any(|agent| !agent.models.is_empty()) =>
+            {
                 if let Some(binding) = &self.cloud.task_binding {
                     for agent in &mut catalog.providers {
                         agent.models.retain(|model| {
@@ -114,9 +125,9 @@ impl Pickers {
                 );
                 self.cloud.catalog = Some(catalog);
             }
-            Err(_) => {
+            Ok(_) | Err(_) => {
                 self.cloud.model_waiting = false;
-                let message = "Cloud models are unavailable. Refresh to retry.".to_owned();
+                let message = "Cloud models are unavailable. Retry.".to_owned();
                 self.cloud.model_error = Some(message.clone());
                 if self.cloud.catalog.is_none() {
                     self.cloud.harnesses = Loadable::Error(message);

@@ -1,6 +1,6 @@
 /* Generated from crates/theme. Run node scripts/native-assets.mjs to update. */
 :root, [data-theme="dark"] {
-  --active: #89ca212e;
+  --active: #e6f4512e;
   --bg: #101010;
   --border: #282828;
   --border-strong: #333333;
@@ -11,7 +11,7 @@
   --dialog: #1e1e1e;
   --diff-add: #34d399;
   --diff-delete: #f87171;
-  --diff-hunk: #89ca2114;
+  --diff-hunk: #e6f45114;
   --hover: #ffffff1c;
   --input: #2e2e2e;
   --on-solid: #000000;
@@ -28,16 +28,16 @@
   --text-strong: #efefef;
   --warning: #facc15;
   --warning-muted: #f3d148;
-  --accent: #89ca21;
-  --accent-strong: #89ca21;
-  --accent-wash: #89ca2138;
+  --accent: #e6f451;
+  --accent-strong: #e6f451;
+  --accent-wash: #e6f45138;
   --on-accent: #0c170f;
-  --selection: #89ca2159;
-  --caret: #89ca21;
-  --busy: #89ca21;
-  --glyph-light: #aad95f;
-  --glyph-mid: #89ca21;
-  --glyph-deep: #70a61b;
+  --selection: #e6f45159;
+  --caret: #e6f451;
+  --busy: #e6f451;
+  --glyph-light: #edf782;
+  --glyph-mid: #e6f451;
+  --glyph-deep: #bdc842;
   --terminal: #121212;
   --terminal-foreground: #dfdfdf;
   --terminal-selection: #ffffff38;
@@ -69,7 +69,7 @@
 }
 
 [data-theme="light"] {
-  --active: #6ea2191a;
+  --active: #7076091a;
   --bg: #ffffff;
   --border: #ebebeb;
   --border-strong: #dcdcdc;
@@ -80,7 +80,7 @@
   --dialog: #ffffff;
   --diff-add: #15803d;
   --diff-delete: #dc2626;
-  --diff-hunk: #6ea21912;
+  --diff-hunk: #70760912;
   --hover: #f3f3f3;
   --input: #ededed;
   --on-solid: #ffffff;
@@ -97,16 +97,16 @@
   --text-strong: #0f0f0f;
   --warning: #a16207;
   --warning-muted: #80500c;
-  --accent: #81bf1d;
-  --accent-strong: #81bf1d;
-  --accent-wash: #6ea2191f;
-  --on-accent: #0c170f;
-  --selection: #6ea2193d;
-  --caret: #6ea219;
-  --busy: #6ea219;
-  --glyph-light: #88b342;
-  --glyph-mid: #6ea219;
-  --glyph-deep: #517813;
+  --accent: #707609;
+  --accent-strong: #707609;
+  --accent-wash: #7076091f;
+  --on-accent: #ffffff;
+  --selection: #7076093d;
+  --caret: #707609;
+  --busy: #707609;
+  --glyph-light: #8a8f35;
+  --glyph-mid: #707609;
+  --glyph-deep: #535707;
   --terminal: #fafafa;
   --terminal-foreground: #1b1b1b;
   --terminal-selection: #00000029;

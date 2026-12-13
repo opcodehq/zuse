@@ -55,6 +55,8 @@ pub enum AutomationTrigger {
 pub enum AutomationAction {
     NewSession,
     ExistingSession,
+    /// Deliver one durable event to a project Zapper on this host.
+    Zapper,
     CodeScan,
     AutoTriage,
 }
@@ -70,6 +72,9 @@ pub struct AutomationConfig {
     pub action: AutomationAction,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Stable across coordinator conversation changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zapper_id: Option<String>,
     /// A new-session run starts in its own git worktree instead of the
     /// project folder. Omitted when false so older hosts still accept it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

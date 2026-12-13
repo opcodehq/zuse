@@ -11,6 +11,32 @@ pub use zuse_protocol::presentation::zapper_threads::{ThreadGlyph, ThreadMark};
 use zuse_protocol::presentation::zapper_threads::{thread_label, thread_mark};
 use zuse_protocol::zappers::*;
 
+/// When multiple workers share an issue, identify the assignment instead
+/// of repeating the same issue title on every row and reply.
+pub fn desktop_thread_label(zapper: &Zapper, id: &str, title: Option<&str>) -> String {
+    if let Some(issue) = zuse_protocol::presentation::zapper_threads::thread_issue(zapper, id)
+        && issue.threads.len() > 1
+        && let Some(index) = issue.threads.iter().position(|chat| chat == id)
+    {
+        let objective = zapper
+            .workers
+            .iter()
+            .find(|w| w.chat_id == id)
+            .map(|w| w.objective.trim())
+            .filter(|s| !s.is_empty())
+            .or(title)
+            .unwrap_or(&issue.details.title);
+        let name = objective.split_whitespace().collect::<Vec<_>>().join(" ");
+        return format!(
+            "{} · #{} · {}",
+            issue.code(),
+            index + 1,
+            name.chars().take(80).collect::<String>()
+        );
+    }
+    thread_label(zapper, id, title)
+}
+
 const TEXT: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x777777;
 const BORDER: u32 = 0x343434;
@@ -44,6 +70,7 @@ pub enum ThreadState {
     Archived,
 }
 pub struct IssuePanel {
+    desktop: bool,
     zapper: Zapper,
     thread_titles: HashMap<String, String>,
     overview: bool,
@@ -65,7 +92,7 @@ pub struct IssuePanel {
     repository: Option<ZapperRepository>,
     files: Vec<ZapperFile>,
     activity_filter: u8,
-    /// Activity cards opened past their preview length.
+    /// Expanded issue details, groups and long activity cards.
     expanded: HashSet<String>,
 }
 struct Editor {
@@ -102,8 +129,16 @@ impl EditorKind {
 }
 impl EventEmitter<IssueEvent> for IssuePanel {}
 impl IssuePanel {
+    pub fn desktop(zapper: Zapper, overview: bool) -> Self {
+        Self {
+            desktop: true,
+            ..Self::new(zapper, overview)
+        }
+    }
+
     pub fn new(zapper: Zapper, overview: bool) -> Self {
         Self {
+            desktop: false,
             zapper,
             thread_titles: HashMap::new(),
             overview,
@@ -233,7 +268,12 @@ impl IssuePanel {
     /// A thread's name, the same everywhere: `CODE · issue title`, else its
     /// conversation's title, else its objective.
     fn thread_title(&self, id: &str) -> String {
-        thread_label(
+        let label = if self.desktop {
+            desktop_thread_label
+        } else {
+            thread_label
+        };
+        label(
             &self.zapper,
             id,
             self.thread_titles.get(id).map(String::as_str),
@@ -724,6 +764,32 @@ impl IssuePanel {
         with_thread: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        if self.desktop && with_thread {
+            let action = |id: &'static str, glyph: &'static str, label: &'static str| {
+                button(id, "")
+                    .aria_label(label)
+                    .flex_1()
+                    .justify_center()
+                    .h(px(32.))
+                    .gap(px(6.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(12.5))
+                    .child(icon(glyph).size(px(13.)))
+                    .child(label)
+            };
+            return row()
+                .gap(px(8.))
+                .child(
+                    action("empty-new-issue", "plus", "New issue").on_click(
+                        cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx)),
+                    ),
+                )
+                .child(
+                    action("empty-new-thread", "chat-round-line", "New thread")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(IssueEvent::NewThread))),
+                );
+        }
         column()
             .items_center()
             .gap(px(6.))
@@ -826,7 +892,7 @@ impl IssuePanel {
             .h(px(32.))
             .pr(px(6.))
             .rounded(px(7.))
-            .bg(rgb(0x1c1c1c))
+            .when(!self.desktop, |d| d.bg(rgb(0x1c1c1c)))
             .child(
                 row()
                     .id(SharedString::from(format!("overview-section-{slug}")))
@@ -839,7 +905,7 @@ impl IssuePanel {
                     .aria_expanded(!closed)
                     .flex_1()
                     .h_full()
-                    .pl(px(10.))
+                    .pl(px(if self.desktop { 2. } else { 10. }))
                     .gap(px(7.))
                     .cursor_pointer()
                     .text_size(px(12.5))
@@ -1125,7 +1191,8 @@ impl IssuePanel {
                 }),
             );
         }
-        if !files.is_empty() {
+        // Desktop has a dedicated Drive tab adjacent to the overview.
+        if !self.desktop && !files.is_empty() {
             let count = files.len();
             body = body.child(self.block("Drive", count, None, cx, |_, mut list, cx| {
                 for file in files {
@@ -1176,11 +1243,15 @@ impl IssuePanel {
     fn overview_thread_row(&self, id: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = id.to_owned();
         let state = self.thread_state(&id);
+        let primary = self
+            .desktop
+            .then(|| zuse_protocol::presentation::zapper_threads::thread_issue(&self.zapper, &id))
+            .flatten();
         let codes = self
             .zapper
             .issues
             .iter()
-            .filter(|i| i.threads.contains(&id))
+            .filter(|i| i.threads.contains(&id) && primary.is_none_or(|p| p.id != i.id))
             .map(ZapperIssue::code)
             .collect::<Vec<_>>()
             .join(", ");
@@ -1265,7 +1336,11 @@ impl IssuePanel {
                     )),
             ),
         );
-        let mut properties = column().gap(px(0.)).mt(px(18.));
+        let details_key = format!("details:{}", issue.id);
+        let expanded = !self.desktop || self.expanded.contains(&details_key);
+        let mut properties = column()
+            .gap(px(0.))
+            .mt(px(if self.desktop { 4. } else { 18. }));
         for (glyph, label, value, menu) in [
             (
                 "clock-circle",
@@ -1307,6 +1382,9 @@ impl IssuePanel {
             ),
         ] {
             let id = issue.id.clone();
+            if !expanded && menu != "status" {
+                continue;
+            }
             let field = match menu {
                 "due" => Some(Field::DueDate),
                 "labels" => Some(Field::Labels),
@@ -1477,6 +1555,15 @@ impl IssuePanel {
             ("Thread", "chat-round-line", 1),
             ("Relations", "link", 2),
         ] {
+            if !expanded
+                && match kind {
+                    0 => issue.pull_requests.is_empty(),
+                    1 => issue.threads.is_empty(),
+                    _ => issue.details.relations.is_empty(),
+                }
+            {
+                continue;
+            }
             let mut values = column().flex_1().min_w_0().gap(px(0.));
             if kind == 0 {
                 for pr in &issue.pull_requests {
@@ -1524,19 +1611,25 @@ impl IssuePanel {
                                         cx.emit(IssueEvent::OpenPullRequest(url.clone()))
                                     })),
                             )
-                            .child(remove_link(
-                                format!("unlink-pr-{}", pr.url),
-                                "Unlink pull request",
-                                remove,
-                                cx,
-                            )),
+                            .when(expanded, |r| {
+                                r.child(remove_link(
+                                    format!("unlink-pr-{}", pr.url),
+                                    "Unlink pull request",
+                                    remove,
+                                    cx,
+                                ))
+                            }),
                     );
                 }
             }
             if kind == 1 {
                 for chat in &issue.threads {
                     let id = chat.clone();
-                    let name = self.thread_title(&id);
+                    let name = if self.desktop && issue.threads.len() == 1 {
+                        "Open thread".to_owned()
+                    } else {
+                        self.thread_title(&id)
+                    };
                     values = values.child(
                         row()
                             .gap(px(2.))
@@ -1564,15 +1657,17 @@ impl IssuePanel {
                                         cx.emit(IssueEvent::OpenThread(id.clone()))
                                     })),
                             )
-                            .child(remove_link(
-                                format!("unlink-thread-{chat}"),
-                                "Unlink thread",
-                                ZapperAction::UnlinkIssueThread {
-                                    issue_id: issue.id.clone(),
-                                    chat_id: chat.clone(),
-                                },
-                                cx,
-                            )),
+                            .when(expanded, |r| {
+                                r.child(remove_link(
+                                    format!("unlink-thread-{chat}"),
+                                    "Unlink thread",
+                                    ZapperAction::UnlinkIssueThread {
+                                        issue_id: issue.id.clone(),
+                                        chat_id: chat.clone(),
+                                    },
+                                    cx,
+                                ))
+                            }),
                     );
                 }
             }
@@ -1602,48 +1697,53 @@ impl IssuePanel {
                                         },
                                     )),
                                 )
-                                .child(remove_link(
-                                    format!("unlink-relation-{id}"),
-                                    "Remove relation",
-                                    ZapperAction::EditIssue {
-                                        issue_id: issue.id.clone(),
-                                        details,
-                                    },
-                                    cx,
-                                )),
+                                .when(expanded, |r| {
+                                    r.child(remove_link(
+                                        format!("unlink-relation-{id}"),
+                                        "Remove relation",
+                                        ZapperAction::EditIssue {
+                                            issue_id: issue.id.clone(),
+                                            details,
+                                        },
+                                        cx,
+                                    ))
+                                }),
                         );
                     }
                 }
             }
             let id = issue.id.clone();
-            values = values.child(
-                button(
-                    format!("issue-link-{kind}"),
-                    format!(
-                        "+ {}",
-                        match kind {
-                            0 => "Link pull request",
-                            1 => "Link thread",
-                            _ => "Add relation",
-                        }
-                    ),
-                )
-                .py(px(4.))
-                .text_color(rgb(MUTED))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if kind == 0 {
-                        this.open(EditorKind::PullRequest(id.clone()), w, cx);
-                    } else {
-                        this.menu =
-                            if this.menu == Some(if kind == 1 { "threads" } else { "relations" }) {
+            if expanded {
+                values = values.child(
+                    button(
+                        format!("issue-link-{kind}"),
+                        format!(
+                            "+ {}",
+                            match kind {
+                                0 => "Link pull request",
+                                1 => "Link thread",
+                                _ => "Add relation",
+                            }
+                        ),
+                    )
+                    .py(px(4.))
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if kind == 0 {
+                            this.open(EditorKind::PullRequest(id.clone()), w, cx);
+                        } else {
+                            this.menu = if this.menu
+                                == Some(if kind == 1 { "threads" } else { "relations" })
+                            {
                                 None
                             } else {
                                 Some(if kind == 1 { "threads" } else { "relations" })
                             };
-                        cx.notify();
-                    }
-                })),
-            );
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
             let mut line = row()
                 .relative()
                 .items_start()
@@ -1779,39 +1879,77 @@ impl IssuePanel {
                 }))
                 .into_any_element(),
         };
-        body = body
-            .child(links)
-            .child(
-                column()
-                    .pt(px(14.))
-                    .gap(px(8.))
-                    .child(div().text_color(rgb(MUTED)).child("Description"))
-                    .child(description),
+        body = body.child(links);
+        if self.desktop
+            && !matches!(
+                self.editor.as_ref().map(|editor| &editor.kind),
+                Some(EditorKind::Field(..))
             )
-            .child(self.text_section(
-                issue,
-                Field::DoneCriteria,
-                "Done when",
-                "Add what must be true for this to be done…",
-                &issue.details.done_criteria,
-                cx,
-            ))
-            .child(self.text_section(
-                issue,
-                Field::OutOfScope,
-                "Out of scope",
-                "Add what this issue leaves alone…",
-                &issue.details.out_of_scope,
-                cx,
-            ));
+        {
+            body = body.child(
+                row().child(
+                    button(
+                        "issue-details",
+                        if expanded { "Hide details" } else { "Details" },
+                    )
+                    .gap(px(6.))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        icon(if expanded {
+                            "alt-arrow-up"
+                        } else {
+                            "alt-arrow-down"
+                        })
+                        .size(px(11.)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&details_key) {
+                            this.expanded.insert(details_key.clone());
+                        }
+                        this.menu = None;
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
+        if expanded {
+            body = body
+                .child(
+                    column()
+                        .pt(px(14.))
+                        .gap(px(8.))
+                        .child(div().text_color(rgb(MUTED)).child("Description"))
+                        .child(description),
+                )
+                .child(self.text_section(
+                    issue,
+                    Field::DoneCriteria,
+                    "Done when",
+                    "Add what must be true for this to be done…",
+                    &issue.details.done_criteria,
+                    cx,
+                ))
+                .child(self.text_section(
+                    issue,
+                    Field::OutOfScope,
+                    "Out of scope",
+                    "Add what this issue leaves alone…",
+                    &issue.details.out_of_scope,
+                    cx,
+                ));
+        } else if !issue.details.description.trim().is_empty()
+            || self.editing(&issue.id, Field::Description).is_some()
+        {
+            body = body.child(description);
+        }
         let mut filters = row().gap(px(6.));
         for (filter, name) in [(0, "All"), (1, "Comments"), (2, "Agents & bots")] {
             filters = filters.child(
                 button(format!("issue-activity-filter-{filter}"), name)
                     .h(px(26.))
-                    .min_w(px(48.))
+                    .min_w(px(if self.desktop { 36. } else { 48. }))
                     .justify_center()
-                    .px(px(12.))
+                    .px(px(if self.desktop { 8. } else { 12. }))
                     .py(px(3.))
                     .text_size(px(11.))
                     .when(self.activity_filter == filter, |d| d.bg(rgb(0x232323)))
@@ -1889,14 +2027,23 @@ impl IssuePanel {
                                         "{summary}. {}",
                                         if open { "Collapse" } else { "Expand" }
                                     )))
-                                    .flex_none()
+                                    .when(!self.desktop, |d| d.flex_none())
+                                    .when(self.desktop, |d| d.min_w_0())
                                     .gap(px(6.))
                                     .px(px(8.))
                                     .py(px(3.))
                                     .text_size(px(12.))
                                     .text_color(rgb(0xa3a3a3))
                                     .child(pixel_glyph(GLYPH_PENCIL, 0x8a8a8a))
-                                    .child(summary)
+                                    .map(|d| {
+                                        if self.desktop {
+                                            d.child(
+                                                div().min_w_0().line_height(px(17.)).child(summary),
+                                            )
+                                        } else {
+                                            d.child(summary)
+                                        }
+                                    })
                                     .child(
                                         icon(if open {
                                             "alt-arrow-up"
@@ -1904,6 +2051,7 @@ impl IssuePanel {
                                             "alt-arrow-down"
                                         })
                                         .size(px(10.))
+                                        .when(self.desktop, |d| d.flex_none())
                                         .text_color(rgb(MUTED)),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1937,6 +2085,7 @@ impl IssuePanel {
                 row().w_full().justify_center().pt(px(14.)).child(
                     row()
                         .id("issue-run-state")
+                        .when(self.desktop, |d| d.min_w_0().max_w_full())
                         .role(Role::Status)
                         .aria_label(SharedString::from(status.text()))
                         .gap(px(8.))
@@ -1958,15 +2107,29 @@ impl IssuePanel {
                                 _ => 0x777777,
                             },
                         ))
-                        .child(status.text()),
+                        .map(|d| {
+                            if self.desktop {
+                                d.child(div().min_w_0().line_height(px(18.)).child(status.text()))
+                            } else {
+                                d.child(status.text())
+                            }
+                        }),
                 ),
             )
         })
         .child(
             match self.inline_input(|k| matches!(k, EditorKind::Comment(i) if *i == issue.id)) {
-                Some(input) => inline_composer(input, "Comment", cx)
+                Some(input) => inline_composer(input, "Comment", None, cx)
                     .mt(px(6.))
                     .into_any_element(),
+                None if self.desktop
+                    && matches!(
+                        self.editor.as_ref().map(|e| &e.kind),
+                        Some(EditorKind::Reply(..))
+                    ) =>
+                {
+                    div().into_any_element()
+                }
                 None => button("issue-comment", "Leave a comment…")
                     .w_full()
                     .mt(px(6.))
@@ -2024,7 +2187,9 @@ impl IssuePanel {
         );
         let (glyph, color) = activity_glyph(event);
         let lead = match phrase.as_ref().and_then(|p| p.status) {
-            Some(status) => status_icon(status).into_any_element(),
+            Some(status) => status_icon(status)
+                .when(self.desktop, |icon| icon.flex_none())
+                .into_any_element(),
             None => pixel_glyph(glyph, color).into_any_element(),
         };
         let action = phrase
@@ -2052,7 +2217,13 @@ impl IssuePanel {
             .text_size(px(12.))
             .child(lead)
             .when_some(self.actor_avatar(event, 14.), |d, avatar| d.child(avatar))
-            .child(div().flex_none().text_color(rgb(0xa3a3a3)).child(actor))
+            .child(
+                div()
+                    .flex_none()
+                    .when(self.desktop, |d| d.max_w(relative(0.25)).truncate())
+                    .text_color(rgb(0xa3a3a3))
+                    .child(actor),
+            )
             .child(
                 div()
                     .text_color(rgb(MUTED))
@@ -2150,6 +2321,14 @@ impl IssuePanel {
                     || *id == self.zapper.config.name
                 {
                     self.zapper.config.name.clone()
+                } else if self.desktop
+                    && let Some(index) = issue.threads.iter().position(|c| c == id)
+                {
+                    if issue.threads.len() == 1 {
+                        "Worker".into()
+                    } else {
+                        format!("Worker #{}", index + 1)
+                    }
                 } else if self.zapper.workers.iter().any(|w| w.chat_id == *id)
                     || self.thread_titles.contains_key(id)
                 {
@@ -2241,21 +2420,34 @@ impl IssuePanel {
             text.clone()
         };
         let key = event.id.clone();
-        // Replying in a card continues with the thread that spoke last in it.
-        let parent = thread
-            .iter()
-            .rev()
-            .find(|r| {
-                r.kind == "workerReport"
-                    || r.actor
-                        .as_ref()
-                        .is_some_and(|a| self.zapper.workers.iter().any(|w| w.chat_id == *a))
-            })
-            .map_or_else(|| event.id.clone(), |r| r.id.clone());
+        // Desktop has an action on each message. The single-action card
+        // in other hosts continues with the most recent worker.
+        let parent = if self.desktop {
+            event.id.clone()
+        } else {
+            thread
+                .iter()
+                .rev()
+                .find(|r| {
+                    r.kind == "workerReport"
+                        || r.actor
+                            .as_ref()
+                            .is_some_and(|a| self.zapper.workers.iter().any(|w| w.chat_id == *a))
+                })
+                .map_or_else(|| event.id.clone(), |r| r.id.clone())
+        };
         let issue_id = issue.id.clone();
-        let replying = self.inline_input(|k| {
-            matches!(k, EditorKind::Reply(i, p) if *i == issue.id
-                && (*p == event.id || thread.iter().any(|r| r.id == *p)))
+        let replying = self.editor.as_ref().and_then(|editor| {
+            let EditorKind::Reply(i, p) = &editor.kind else {
+                return None;
+            };
+            if i != &issue.id {
+                return None;
+            }
+            let target = std::iter::once(event)
+                .chain(thread.iter().copied())
+                .find(|r| r.id == *p)?;
+            Some((editor.fields.first()?.clone(), target))
         });
         let lead = match self.actor_avatar(event, 18.) {
             Some(avatar) => avatar.into_any_element(),
@@ -2395,7 +2587,25 @@ impl IssuePanel {
                                     .flex_none()
                                     .text_color(rgb(0x6a6a6a))
                                     .child(relative_time(reply.created_at)),
-                            ),
+                            )
+                            .when(self.desktop, |header| {
+                                let parent = reply.id.clone();
+                                let issue_id = issue.id.clone();
+                                header.child(div().flex_1()).child(
+                                    button(format!("issue-reply-{parent}"), "")
+                                        .aria_label("Reply")
+                                        .p(px(4.))
+                                        .text_color(rgb(MUTED))
+                                        .child(icon("return").size(px(12.)))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.open(
+                                                EditorKind::Reply(issue_id.clone(), parent.clone()),
+                                                w,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2410,13 +2620,33 @@ impl IssuePanel {
                     }),
             );
         }
-        if let Some(input) = replying {
-            card = card.child(
+        if let Some((input, target)) = replying {
+            let quote = self.desktop.then(|| {
+                let (name, text) = self.activity_text(issue, target);
+                let text = text.strip_prefix("Worker update\n").unwrap_or(&text);
+                let preview = text
+                    .split_whitespace()
+                    .take(24)
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 div()
+                    .w_full()
+                    .truncate()
+                    .mt(px(4.))
+                    .pl(px(7.))
+                    .border_l_2()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(rgb(0xababab))
+                    .child(format!("{name} · {preview}"))
+            });
+            card = card.child(
+                column()
                     .px(px(10.))
                     .pt(px(2.))
                     .pb(px(10.))
-                    .child(inline_composer(input, "Reply", cx)),
+                    .child(inline_composer(input, "Reply", quote, cx)),
             );
         }
         card.into_any_element()
@@ -3089,7 +3319,12 @@ fn inline_field(
         .child(inline_actions("Save", multiline, cx))
 }
 /// A comment or reply box with its send action inside the frame.
-fn inline_composer(input: Entity<TextInput>, verb: &'static str, cx: &Context<IssuePanel>) -> Div {
+fn inline_composer(
+    input: Entity<TextInput>,
+    verb: &'static str,
+    quote: Option<Div>,
+    cx: &Context<IssuePanel>,
+) -> Div {
     column()
         .w_full()
         .gap(px(4.))
@@ -3100,6 +3335,7 @@ fn inline_composer(input: Entity<TextInput>, verb: &'static str, cx: &Context<Is
         .border_1()
         .border_color(rgb(0x2e2e2e))
         .bg(rgb(0x121212))
+        .children(quote)
         .child(input)
         .child(inline_actions(verb, true, cx))
 }

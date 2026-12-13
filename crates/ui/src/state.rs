@@ -1342,6 +1342,10 @@ pub struct AppState {
     desktop_delivery: Option<Task<()>>,
     connection_tasks: Vec<Task<()>>,
     watch_tasks: Vec<Task<()>>,
+    /// Only listed remote computers enter this mode, never local or cloud tabs.
+    pub(crate) sidebar_only: bool,
+    detail_tasks: Vec<Task<()>>,
+    deferred_git: Option<Task<()>>,
     transcript_task: Option<Task<()>>,
     change_requests: ChangeRequestClientState,
     /// Line totals of the checkout diffs the Changes pane has watched, kept
@@ -1517,6 +1521,9 @@ impl AppState {
             desktop_delivery: None,
             connection_tasks: Vec::new(),
             watch_tasks: Vec::new(),
+            sidebar_only: false,
+            detail_tasks: Vec::new(),
+            deferred_git: None,
             transcript_task: None,
             change_requests: ChangeRequestClientState::default(),
             checkout_diff_stats: Vec::new(),
@@ -1606,7 +1613,7 @@ impl AppState {
         if self.project_creation_watches.contains_key(&device) {
             return;
         }
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.engine.clone().filter(|_| !self.sidebar_only) else {
             self.project_creation_watches.insert(device, None);
             return;
         };
@@ -2119,10 +2126,14 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
-            self.vanished_chats
-                .extend(self.chats.iter().map(|chat| chat.id.clone()));
-            self.vanished_chats
-                .retain(|id| !chats.iter().any(|chat| &chat.id == id));
+            let live: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
+            self.vanished_chats.retain(|id| !live.contains(id.as_str()));
+            self.vanished_chats.extend(
+                self.chats
+                    .iter()
+                    .filter(|chat| !live.contains(chat.id.as_str()))
+                    .map(|chat| chat.id.clone()),
+            );
             self.pending_sends
                 .retain(|id, _| !self.vanished_chats.contains(id));
             self.pending_send_tasks
@@ -3018,7 +3029,7 @@ impl AppState {
             return;
         }
         self.sub_transcripts.entry(doc_id.clone()).or_default();
-        let Some(handle) = self.engine.clone() else {
+        let Some(handle) = self.engine.clone().filter(|_| !self.sidebar_only) else {
             self.sub_watch_tasks.insert(doc_id, None);
             return;
         };
@@ -4563,6 +4574,8 @@ impl AppState {
         self.chat_configuration = Default::default();
         self.connection_tasks.clear();
         self.watch_tasks.clear();
+        self.detail_tasks.clear();
+        self.deferred_git = None;
         self.project_creation_watches.clear();
         self.project_creations.clear();
         self.transcript_task = None;
@@ -4707,6 +4720,9 @@ impl AppState {
     }
 
     fn start_chat_watches(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        if self.sidebar_only {
+            return;
+        }
         // An offline computer shows a chat as cached rather than waiting on
         // it; a frame that arrives after it reconnects replaces it.
         if self.computer_offline() {
@@ -5030,6 +5046,8 @@ impl AppState {
         self.remote_reconnecting = false;
         self.connection_tasks.clear();
         self.watch_tasks.clear();
+        self.detail_tasks.clear();
+        self.deferred_git = None;
         self.cloud_watches = None;
         self.transcript_task = None;
         self.queue_task = None;
@@ -5099,16 +5117,18 @@ impl AppState {
         let Some(engine) = engine else {
             return;
         };
-        let tasks = vec![
-            spawn_watch(
-                cx,
-                engine.clone(),
-                methods::CLOUD_ACCOUNT_STATUS,
-                AppState::apply_cloud_account,
-            ),
-            cloud_sidebar::spawn(cx, engine.clone()),
-            cloud_plan::spawn(cx, engine.clone()),
-        ];
+        // Account identity resolves saved routes even in the background. The
+        // window's local state already tracks the cloud catalog and plan.
+        let mut tasks = vec![spawn_watch(
+            cx,
+            engine.clone(),
+            methods::CLOUD_ACCOUNT_STATUS,
+            AppState::apply_cloud_account,
+        )];
+        if !self.sidebar_only {
+            tasks.push(cloud_sidebar::spawn(cx, engine.clone()));
+            tasks.push(cloud_plan::spawn(cx, engine.clone()));
+        }
         self.cloud_watches = Some((engine, tasks));
     }
 
@@ -5202,23 +5222,27 @@ impl AppState {
     /// Replace lease-bound subscriptions together so their opening frames
     /// use the new connection and retired subscriptions can't apply updates.
     fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
-        let supports_harness_updates = handle
-            .engine_info()
-            .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1);
-        let mut watch_tasks = Vec::from([
+        self.watch_tasks = vec![
             spawn_watch(
                 cx,
                 handle.clone(),
                 methods::WATCH_WORKSPACE_CONTENT_ACCESS,
                 AppState::apply_workspace_content_access,
             ),
-            spawn_watch(
+            spawn_list_watch(
                 cx,
                 handle.clone(),
                 methods::WATCH_SESSIONS,
+                |row: &Session| &row.chat_id,
                 AppState::apply_sessions,
             ),
-            spawn_chats_watch(cx, handle.clone()),
+            spawn_list_watch(
+                cx,
+                handle.clone(),
+                methods::WATCH_CHATS,
+                |row: &Chat| &row.id,
+                AppState::apply_chats,
+            ),
             spawn_watch(
                 cx,
                 handle.clone(),
@@ -5234,18 +5258,6 @@ impl AppState {
             spawn_watch(
                 cx,
                 handle.clone(),
-                methods::WATCH_CONNECTIVITY,
-                AppState::apply_connectivity,
-            ),
-            spawn_watch(
-                cx,
-                handle.clone(),
-                methods::WATCH_TRANSFERS,
-                AppState::apply_transfers,
-            ),
-            spawn_watch(
-                cx,
-                handle.clone(),
                 methods::WATCH_SPACES,
                 AppState::apply_spaces,
             ),
@@ -5257,24 +5269,87 @@ impl AppState {
                 AppState::apply_auth_value,
             ),
             spawn_local_device_probe(cx, handle.clone()),
-        ]);
-        if supports_harness_updates {
-            watch_tasks.push(spawn_watch(
+        ];
+        self.rebuild_detail_watches(handle, cx);
+    }
+
+    /// Follow the front conversation, not selected_chat: the new-chat canvas
+    /// also needs a working composer. Keep list delta cursors across switches.
+    pub(crate) fn set_sidebar_only(&mut self, sidebar_only: bool, cx: &mut Context<Self>) {
+        if self.sidebar_only == sidebar_only {
+            return;
+        }
+        self.sidebar_only = sidebar_only;
+        if let Some(handle) = self.engine.clone() {
+            self.cloud_watches = None;
+            self.clear_cloud_sidebar();
+            self.start_cloud_watches(cx);
+            self.rebuild_detail_watches(handle, cx);
+            self.reconcile_configuration_watch(cx);
+        }
+        cx.notify();
+    }
+
+    fn rebuild_detail_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        self.detail_tasks.clear();
+        self.deferred_git = None;
+        self.change_request_tasks.clear();
+        self.diff_stat_tasks.clear();
+        if self.sidebar_only {
+            self.transcript_task = None;
+            self.queue_task = None;
+            // Preserve targets for tabs and projects when the user returns.
+            for task in self.project_creation_watches.values_mut() {
+                *task = None;
+            }
+            for task in self.sub_watch_tasks.values_mut() {
+                *task = None;
+            }
+            return;
+        }
+        self.detail_tasks.push(spawn_watch(
+            cx,
+            handle.clone(),
+            methods::WATCH_CONNECTIVITY,
+            AppState::apply_connectivity,
+        ));
+        self.detail_tasks.push(spawn_watch(
+            cx,
+            handle.clone(),
+            methods::WATCH_TRANSFERS,
+            AppState::apply_transfers,
+        ));
+        if handle
+            .engine_info()
+            .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1)
+        {
+            self.detail_tasks.push(spawn_watch(
                 cx,
                 handle.clone(),
                 methods::WATCH_HARNESS_UPDATES,
                 AppState::apply_harness_updates,
             ));
         }
-        self.watch_tasks = watch_tasks;
         let previous = std::mem::take(&mut self.project_creation_watches);
         self.watch_project_creations(handle.engine_info().device_id.clone(), cx);
         for device in previous.into_keys() {
             self.watch_project_creations(device, cx);
         }
-        self.change_request_tasks.clear();
-        self.diff_stat_tasks.clear();
-        self.reconcile_change_request_watches(cx);
+        // Give the remote transcript a head start over per-checkout probes.
+        // Leaving or reconnecting cancels this timer along with detail tasks.
+        if self.computer_label.is_some() {
+            self.deferred_git = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(350))
+                    .await;
+                let _ = this.update(cx, |state, cx| {
+                    state.deferred_git = None;
+                    state.reconcile_change_request_watches(cx);
+                });
+            }));
+        } else {
+            self.reconcile_change_request_watches(cx);
+        }
         if let Some(chat_id) = self.selected_chat.clone()
             && !self.is_unsaved_side_chat(&chat_id)
         {
@@ -5312,6 +5387,10 @@ impl AppState {
     }
 
     fn reconcile_change_request_watches(&mut self, cx: &mut Context<Self>) {
+        // Chat, device and space deltas must not re-arm background Git probes.
+        if self.sidebar_only || self.deferred_git.is_some() {
+            return;
+        }
         self.reconcile_diff_stat_watches(cx);
         let Some(handle) = self.engine.clone() else {
             self.change_request_tasks.clear();
@@ -5613,6 +5692,9 @@ impl AppState {
     /// document itself did not change and therefore emitted no new frame.
     pub(crate) fn refresh_selected_queue(&mut self, cx: &mut Context<Self>) {
         self.queue_task = None;
+        if self.sidebar_only {
+            return;
+        }
         let (Some(chat_id), Some(handle)) = (self.selected_chat.clone(), self.engine.clone())
         else {
             return;
@@ -5769,10 +5851,16 @@ fn spawn_deferred_engine_watch(
     }))
 }
 
-/// Chats watch. Boot selection is the shell's job (it lands on the first
-/// restored open tab, device-local state this entity can't see); this task
-/// only pumps frames.
-fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()> {
+/// Keep wire order separate from the sorted/optimistic UI projection. Decode
+/// only changed rows and clone the typed snapshot off the UI thread. Await
+/// each frame to preserve ordering and bound work per stream.
+fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
+    cx: &mut Context<AppState>,
+    handle: EngineHandle,
+    method: &'static str,
+    key: fn(&T) -> &str,
+    apply: fn(&mut AppState, Vec<T>) -> bool,
+) -> Task<()> {
     cx.spawn(async move |this, cx| {
         // Resubscribe loop (same contract as the transcript watch): a daemon
         // restart or RPC drop ends the stream, and a bare return here froze
@@ -5785,12 +5873,12 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             }
             let mut rx = match handle
                 .client()
-                .subscribe_scoped(methods::WATCH_CHATS, serde_json::json!({"delta":true}))
+                .subscribe_scoped(method, serde_json::json!({"delta":true}))
                 .await
             {
                 Ok(rx) => rx,
                 Err(err) => {
-                    tracing::debug!(error = %err, "chats watch unavailable; retrying");
+                    tracing::debug!(method, error = %err, "list watch unavailable; retrying");
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
@@ -5802,18 +5890,21 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             };
             let mut retained = Vec::new();
             while let Some(value) = rx.recv().await {
-                if let Err(error) = zuse_protocol::list_delta::apply(&mut retained, &value, "id") {
-                    tracing::warn!(error, "chat list delta desync; resubscribing");
-                    break;
-                }
-                let parsed: Vec<Chat> =
-                    match serde_json::from_value(serde_json::Value::Array(retained.clone())) {
-                        Ok(parsed) => parsed,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "dropping malformed chats frame");
-                            continue;
-                        }
-                    };
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        zuse_protocol::list_delta::apply_typed(&mut retained, &value, key)?;
+                        Ok::<_, &'static str>((retained.clone(), retained))
+                    })
+                    .await;
+                let (parsed, next) = match decoded {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        tracing::warn!(method, error, "list delta desync; resubscribing");
+                        break;
+                    }
+                };
+                retained = next;
                 backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     if state.workspace_content_revoked
@@ -5825,16 +5916,18 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     }
                     // Identical re-published lists skip the re-sort fan-out:
                     // watch reconciliation and a whole-shell re-render.
-                    let changed = state.apply_chats(parsed);
-                    if let Some(id) = state.initial_cloud_chat.clone() {
-                        if state.chats.iter().any(|chat| chat.id == id) {
+                    let changed = apply(state, parsed);
+                    if method == methods::WATCH_CHATS {
+                        if let Some(id) = state.initial_cloud_chat.clone()
+                            && state.chats.iter().any(|chat| chat.id == id)
+                        {
                             state.initial_cloud_chat = None;
                             state.select_chat(Some(id), cx);
                         }
+                        state.reconcile_configuration_watch(cx);
                     }
-                    state.reconcile_configuration_watch(cx);
                     let linked = state.apply_pending_deep_link(cx);
-                    if changed {
+                    if changed && method == methods::WATCH_CHATS {
                         state.reconcile_change_request_watches(cx);
                     }
                     if changed || linked {
@@ -5845,7 +5938,7 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     return;
                 }
             }
-            tracing::debug!("chats stream ended; resubscribing");
+            tracing::debug!(method, "list stream ended; resubscribing");
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
@@ -6026,11 +6119,8 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
     apply: fn(&mut AppState, T) -> bool,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        // Resubscribe loop: these are the standing Sessions/Devices/Spaces
-        // watches — a daemon restart ended the stream and a bare return froze
-        // them for the rest of the app's life (remote Working dots staled out
-        // to nothing after 45s, and Idle/Completed transitions from other
-        // devices never arrived again — "the session never completes").
+        // Keep standing snapshot watches alive across daemon restarts.
+        // Sessions and chats use spawn_list_watch for keyed updates.
         let mut backoff = WatchBackoff::default();
         loop {
             if method != methods::CLOUD_ACCOUNT_STATUS
@@ -6038,17 +6128,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             {
                 return;
             }
-            let delta = method == methods::WATCH_SESSIONS;
             let mut rx = match handle
                 .client()
-                .subscribe_scoped(
-                    method,
-                    if delta {
-                        serde_json::json!({"delta":true})
-                    } else {
-                        serde_json::json!({})
-                    },
-                )
+                .subscribe_scoped(method, serde_json::json!({}))
                 .await
             {
                 Ok(rx) => rx,
@@ -6063,19 +6145,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     continue;
                 }
             };
-            let mut retained = Vec::new();
             while let Some(value) = rx.recv().await {
-                let value = if delta {
-                    if let Err(error) =
-                        zuse_protocol::list_delta::apply(&mut retained, &value, "chatId")
-                    {
-                        tracing::warn!(error, "session list delta desync; resubscribing");
-                        break;
-                    }
-                    serde_json::Value::Array(retained.clone())
-                } else {
-                    value
-                };
                 let parsed: T = match serde_json::from_value(value) {
                     Ok(parsed) => parsed,
                     Err(err) => {
@@ -6094,8 +6164,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     if state.workspace_content_revoked
                         && matches!(
                             method,
-                            methods::WATCH_SESSIONS
-                                | methods::WATCH_SPACES
+                            methods::WATCH_SPACES
                                 | methods::WATCH_DEVICES
                                 | methods::WATCH_SIDEBAR_PREFERENCES
                         )
@@ -7001,6 +7070,50 @@ mod tests {
             continuation_of: None,
             duration_ms: None,
         }
+    }
+
+    #[gpui::test]
+    fn sidebar_computer_only_runs_detail_watches_in_front(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, _requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let engine = EngineHandle::from_test_client(RpcClient::new(out, inbound));
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, cx| {
+            state.sidebar_only = true;
+            state.engine = Some(engine.clone());
+            state.rebuild_connection_watches(engine.clone(), cx);
+            assert!(!state.watch_tasks.is_empty());
+            assert!(state.detail_tasks.is_empty());
+            assert!(state.diff_stat_tasks.is_empty());
+            state.set_sidebar_only(false, cx);
+            assert!(!state.detail_tasks.is_empty());
+            assert!(!state.diff_stat_tasks.is_empty());
+            state.computer_label = Some("Server".into());
+            state.watch_subagent_doc("sub".into(), cx);
+            assert!(state.sub_watch_tasks["sub"].is_some());
+            state.set_sidebar_only(true, cx);
+            assert!(state.detail_tasks.is_empty());
+            assert!(state.sub_watch_tasks["sub"].is_none());
+            assert!(state.project_creation_watches.values().all(Option::is_none));
+            // Neither a late list delta nor a new lease should promote it.
+            state.reconcile_change_request_watches(cx);
+            assert!(state.diff_stat_tasks.is_empty());
+            state.rebuild_connection_watches(engine, cx);
+            assert!(state.detail_tasks.is_empty());
+            assert!(state.diff_stat_tasks.is_empty());
+            state.set_sidebar_only(false, cx);
+            assert!(state.sub_watch_tasks["sub"].is_some());
+            assert!(state.deferred_git.is_some());
+            state.reconcile_change_request_watches(cx);
+            assert!(state.diff_stat_tasks.is_empty());
+            state.set_sidebar_only(true, cx);
+            assert!(state.deferred_git.is_none());
+        });
     }
 
     #[gpui::test]

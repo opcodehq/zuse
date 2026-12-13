@@ -251,11 +251,7 @@ fn tab_mark(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(8.))
-                            .text_color(theme.text_muted),
-                    ),
+                    .child(icon(icons::CLOUD).size(px(8.)).text_color(theme.text_muted)),
             )
         })
         .into_any_element()
@@ -265,6 +261,9 @@ impl ChatSurface {
     /// The strip of the conversation in front: its cloud computer's, else
     /// the selected local thread's. `None` on the new-chat canvas.
     pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
+        if self.source().read(cx).selected_chat_is_zapper_coordinator() {
+            return None;
+        }
         match self.chat.front.cloud() {
             Some(view) => self.computer_strip(view, cx),
             None => self.thread_strip(cx),

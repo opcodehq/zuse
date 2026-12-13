@@ -411,6 +411,9 @@ impl LocalServers {
     pub async fn tools(&self, request: &PluginToolRequest) -> Result<Value, PluginError> {
         let rows = self.enabled().await?;
         match request {
+            PluginToolRequest::CreateAdapter { .. } => Err(PluginError::Local(
+                "Generated integrations are managed by the hosted plugin service.",
+            )),
             PluginToolRequest::List => Ok(Value::Array(
                 rows.iter()
                     .map(|row| json!({"connectionId":row.id,"pluginId":row.id,"label":row.name}))

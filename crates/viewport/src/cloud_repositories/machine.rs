@@ -275,7 +275,7 @@ impl RepositoryPanel {
         self.machine.setup_repository = None;
         self.open_palette(window, cx);
     }
-    /// The button: dithered, like every primary action here.
+    /// The button: solid, like every primary action here.
     fn configure_button(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::cloud_settings::kit;
         let enabled = self.can_manage() && !busy;
@@ -647,7 +647,7 @@ impl RepositoryPanel {
         };
         let mut body = column().child(kit::row_item(
             true,
-            Some(kit::icon_tile("dither-monitor", 28.).into_any_element()),
+            Some(kit::icon_tile("monitor", 28.).into_any_element()),
             "Machine image",
             detail,
             Some(

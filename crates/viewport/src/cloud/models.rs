@@ -143,7 +143,7 @@ impl WorkspaceView {
             .px_3()
             .py_1()
             .gap_2()
-            .child(icon("cloud-dither").size(px(14.)))
+            .child(icon("cloud").size(px(14.)))
             .child(label(title).flex_1().min_w_0().text_size(px(12.)))
             .when_some(
                 issue.and_then(|issue| issue.recovery.label()),

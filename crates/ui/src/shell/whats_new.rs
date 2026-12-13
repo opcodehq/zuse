@@ -199,7 +199,7 @@ struct Tint {
 const TINTS: [Tint; 4] = [
     Tint {
         name: "olive",
-        rgb: popover::DITHER_KEY_RGB,
+        rgb: [230, 244, 81],
     },
     Tint {
         name: "teal",
@@ -235,7 +235,7 @@ pub(super) fn tint_index(release: &Release) -> usize {
 fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
     let tint = &TINTS[tint_index(release)];
     if tint.name == "olive" {
-        return popover::dither_ink(theme);
+        return popover::action_fill(theme);
     }
     let [r, g, b] = tint.rgb;
     gpui::Rgba {
@@ -352,15 +352,15 @@ fn update_channel_scene(theme: &Theme, k: Scale, cx: &App) -> AnyElement {
                 .text_color(theme.text_muted)
                 .child("App"),
         )
-        .child(nav_item(icons::DITHER_GEAR, general.clone().into(), true))
+        .child(nav_item(icons::SETTINGS, general.clone().into(), true))
         .children(
             [
-                (icons::DITHER_PEN, "Appearance"),
-                (icons::DITHER_BELL, "Notifications"),
-                (icons::DITHER_MIC, "Voice"),
-                (icons::DITHER_KEYBOARD, "Keyboard shortcuts"),
-                (icons::DITHER_FOLDER, "Files"),
-                (icons::DITHER_MONITOR, "Remote access"),
+                (icons::PEN, "Appearance"),
+                (icons::BELL, "Notifications"),
+                (icons::MICROPHONE, "Voice"),
+                (icons::KEYBOARD, "Keyboard shortcuts"),
+                (icons::FOLDER, "Files"),
+                (icons::MONITOR, "Remote access"),
             ]
             .into_iter()
             .map(|(glyph, label)| nav_item(glyph, label.into(), false)),
@@ -477,7 +477,7 @@ fn update_channel_scene(theme: &Theme, k: Scale, cx: &App) -> AnyElement {
 }
 
 /// The composer with the model picker open on its Favorites, the send key
-/// in the primary dither.
+/// in the primary accent.
 fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
     let star = || {
         icon(icons::STAR_BOLD)
@@ -554,7 +554,7 @@ fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
                     .text_color(theme.text_muted),
             )
     };
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .ml_auto()
             .size(k.px(30.0))
@@ -563,14 +563,14 @@ fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(14.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, 436.0, 14.0)
         .px(k.px(12.0))
@@ -654,7 +654,7 @@ fn computer_approval_scene(theme: &Theme, k: Scale) -> AnyElement {
             .text_color(theme.text_muted)
             .child(label)
     };
-    let allow_once = popover::dither_key(
+    let allow_once = popover::solid_key(
         div()
             .flex_none()
             .ml(k.px(4.0))
@@ -665,12 +665,11 @@ fn computer_approval_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(8.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Allow once"));
     let header = div()
         .h(k.px(24.0))
@@ -859,7 +858,7 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child(div().text_color(theme.diff_add).child("+"))
                 .child(div().text_color(theme.text).child("acme/api")),
         );
-    let apply = popover::dither_key(
+    let apply = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(28.0))
@@ -869,12 +868,11 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(8.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Apply & rebuild"));
     let actions = div()
         .mt(k.px(10.0))
@@ -900,7 +898,7 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
         .items_center()
         .gap(k.px(8.0))
         .child(
-            icon(icons::DITHER_MONITOR)
+            icon(icons::MONITOR)
                 .flex_none()
                 .size(k.px(15.0))
                 .text_color(theme.text),
@@ -1103,7 +1101,7 @@ fn image_build_scene(theme: &Theme, k: Scale) -> AnyElement {
         .overflow_hidden()
         .child(header)
         .child(steps);
-    let rebuild = popover::dither_key(
+    let rebuild = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(26.0))
@@ -1113,12 +1111,11 @@ fn image_build_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(7.0))
             .text_size(k.px(11.5))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         7.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Rebuild"));
     let bar = scene_panel(theme, k, 436.0, 12.0)
         .flex_none()
@@ -1664,7 +1661,7 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .text_color(theme.text_muted)
             .child(label)
     };
-    let retry = popover::dither_key(
+    let retry = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(26.0))
@@ -1674,12 +1671,11 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(7.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         7.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Retry"));
     let failed = scene_panel(theme, k, STEADY_WIDTH, 10.0)
         .flex_none()
@@ -1752,7 +1748,7 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .text_color(theme.text_muted)
                 .child("Sends when the computer wakes"),
         );
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .flex_none()
             .size(k.px(28.0))
@@ -1761,14 +1757,14 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(13.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, STEADY_WIDTH, 14.0)
         .flex_none()
@@ -2030,7 +2026,7 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .enumerate()
                 .map(|(ix, progress)| thumb(ix, *progress)),
         );
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .flex_none()
             .size(k.px(28.0))
@@ -2039,14 +2035,14 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(13.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, FAST_WIDTH, 14.0)
         .flex_none()

@@ -8,8 +8,10 @@ impl EngineRpc {
     ) -> Result<RpcReply, RpcError> {
         let actor = params["_zapperActor"].as_str().map(str::to_owned);
         let worker = params["_zapperWorkerChatId"].as_str().map(str::to_owned);
+        let introduce = actor.is_none() && worker.is_none() && params["introduce"] == true;
         let mut command =
             zuse_protocol::zappers::parse_command(params).map_err(RpcError::BadParams)?;
+        let introduce = introduce && matches!(command.action, ZapperAction::Create { .. });
         let zappers = self
             .zappers
             .as_ref()
@@ -34,7 +36,7 @@ impl EngineRpc {
         }
 
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
-            self.repair_zapper_conversation(&command.command_id)?;
+            self.repair_zapper_conversation(&command.command_id, introduce)?;
             return RpcReply::value(&result);
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
@@ -163,10 +165,10 @@ impl EngineRpc {
             }
             _ => {}
         }
-        self.repair_zapper_conversation(&command.command_id)?;
+        self.repair_zapper_conversation(&command.command_id, introduce)?;
         RpcReply::value(&result)
     }
-    fn repair_zapper_conversation(&self, id: &str) -> Result<(), RpcError> {
+    fn repair_zapper_conversation(&self, id: &str, introduce: bool) -> Result<(), RpcError> {
         let zappers = self
             .zappers
             .as_ref()
@@ -213,6 +215,13 @@ impl EngineRpc {
                         "Coordinator chat configuration changed; retry the command"
                     );
                 }
+                if introduce && zapper.previous_coordinator_chats.is_empty() {
+                    let question = crate::zappers::opening_question(zapper);
+                    let handle = self.doc_host.open(chat)?;
+                    if handle.introduce_zapper(&question)? {
+                        zappers.record_introduction(zapper, &question)?;
+                    }
+                }
                 Ok(())
             })
             .map_err(|error| RpcError::Failed(error.to_string()))
@@ -248,6 +257,83 @@ mod tests {
     use super::*;
     use crate::{EngineCore, EngineProfile};
     use zuse_protocol::zappers::*;
+
+    #[tokio::test]
+    async fn desktop_introduction_is_once_per_creation_and_guides_the_first_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        for (id, purpose, question) in [
+            ("blank", "", "take care of?"),
+            ("seeded", "Coordinate the release", "good first result"),
+            ("legacy", "", ""),
+        ] {
+            let mut config = crate::zappers::tests::config();
+            config.home_device_id = core.device_id.clone();
+            config.worker_device_id = core.device_id.clone();
+            config.repositories.clear();
+            config.purpose = purpose.into();
+            let create = crate::zappers::tests::command(id, id, ZapperAction::Create { config });
+            let mut params = serde_json::to_value(create).unwrap();
+            if id != "legacy" {
+                params["introduce"] = true.into();
+            }
+            value(&service, "ZapperCommand", params.clone()).await;
+            value(&service, "ZapperCommand", params).await;
+            let bot = core.zappers.get(id).unwrap();
+            let chat = &bot.coordinator_chat_id;
+            let handle = core.doc_host.open(chat).unwrap();
+            let entries = handle.doc().read_entries().unwrap();
+            if id == "legacy" {
+                assert!(entries.is_empty());
+                handle.write_user_message("first", "Hello", 1).unwrap();
+                assert!(!handle.introduce_zapper("Late greeting").unwrap());
+                continue;
+            }
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].role, zuse_model::MessageRole::Assistant);
+            let zuse_model::MessagePart::Text { text, .. } = &entries[0].parts[0] else {
+                panic!()
+            };
+            assert!(text.contains(question) && text.contains(purpose));
+            let prompt = |message: &str| {
+                let mut request: zuse_protocol::RunRequest = serde_json::from_value(
+                    serde_json::json!({"prompt":message, "cwd":"/tmp","sandbox":"workspace-write"}),
+                )
+                .unwrap();
+                core.zappers
+                    .prepare_request(chat, HarnessId::Codex, &mut request)
+                    .unwrap();
+                request.prompt
+            };
+            let first = prompt("Green builds");
+            assert!(first.contains(question) && first.contains("wait for confirmation"));
+            assert!(!first.contains("two at a time"));
+            assert!(first.ends_with("Green builds"));
+            let wake = zuse_protocol::presentation::zapper_message::activity(&bot, "Build passed");
+            assert!(prompt(&wake).contains("Do not conduct setup"));
+            core.zappers
+                .command(crate::zappers::tests::command(
+                    id,
+                    &format!("save-{id}"),
+                    ZapperAction::WriteFile {
+                        path: "INSTRUCTIONS.md".into(),
+                        expected_version: 1,
+                        content: "Keep the builds green.".into(),
+                    },
+                ))
+                .unwrap();
+            let saved = prompt("What is your job?");
+            assert!(saved.contains("Keep the builds green."));
+            assert!(!saved.contains("Initial setup"));
+        }
+    }
 
     #[tokio::test]
     async fn configure_rejects_a_moved_coordinator_before_committing() {

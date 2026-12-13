@@ -124,24 +124,19 @@ fn labeled(p: &UiBlockPalette, label: &str, control: impl IntoElement) -> AnyEle
         .into_any_element()
 }
 
-/// An outline button: border, card fill, muted on hover. `selected` marks
-/// the chosen radio option (primary border and tint).
-fn outline_button(
-    p: &UiBlockPalette,
-    id: ElementId,
-    disabled: bool,
-    selected: bool,
-) -> Stateful<Div> {
-    let (border, bg, hover_border, hover_bg) = if selected {
-        let primary = p.primary;
-        (
-            primary,
-            primary.opacity(0.15),
-            primary,
-            primary.opacity(0.2),
-        )
+/// Resting fill for borderless controls: a faint wash of the text colour,
+/// so it reads on any surface in light and dark themes.
+fn soft_fill(p: &UiBlockPalette) -> Hsla {
+    p.foreground.opacity(if p.dark { 0.06 } else { 0.05 })
+}
+
+/// A borderless tonal button: a soft fill that deepens on hover. `selected`
+/// marks the chosen option with an accent tint.
+fn soft_button(p: &UiBlockPalette, id: ElementId, disabled: bool, selected: bool) -> Stateful<Div> {
+    let (bg, hover_bg) = if selected {
+        (p.primary.opacity(0.16), p.primary.opacity(0.22))
     } else {
-        (p.border, p.card, p.input, p.muted)
+        (soft_fill(p), p.foreground.opacity(0.1))
     };
     div()
         .id(id)
@@ -150,10 +145,8 @@ fn outline_button(
         .items_center()
         .gap(px(6.))
         .h(px(28.))
-        .px(px(10.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(border)
+        .px(px(11.))
+        .rounded(px(8.))
         .bg(bg)
         .text_size(px(12.))
         .line_height(px(16.))
@@ -164,7 +157,7 @@ fn outline_button(
         .when(!disabled, |d| {
             d.cursor_pointer()
                 .tab_index(0)
-                .hover(move |style| style.bg(hover_bg).border_color(hover_border))
+                .hover(move |style| style.bg(hover_bg))
         })
 }
 
@@ -203,6 +196,7 @@ impl UiBlockView {
             self.set_field_value(path, &name, FieldValue::Text(value));
         }
         let values = self.forms.get(path).cloned().unwrap_or_default();
+        self.submitted_form = Some(path.to_string());
         self.send(form_submission_text(form, &values), cx);
     }
 
@@ -227,7 +221,7 @@ impl UiBlockView {
             .or_insert_with(|| default_field_values(node));
         let body = self.children(children, path, Some(path), window, cx);
         let disabled = self.disabled();
-        let sent = self.status == super::Status::Sent;
+        let sent = self.form_sent(path);
         let label = if sent {
             crate::localization::message(cx, |l| {
                 zuse_i18n::messages::chat::message_row_ui_spec_sent(l)
@@ -242,35 +236,45 @@ impl UiBlockView {
         let form_node = node.clone();
         let key = path.to_string();
         let hover_bg = p.primary.opacity(0.9);
-        let submit = div()
-            .id(eid(path, "submit"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(28.))
-            .px(px(15.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(p.primary)
-            .bg(p.primary)
-            .text_color(p.primary_foreground)
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .font_weight(FontWeight::MEDIUM)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .when(sent, |d| d.child(icon("check", 14.0, p.primary_foreground)))
-            .child(label)
-            .when(disabled, |d| d.opacity(DISABLED_OPACITY))
-            .when(!disabled, |d| {
-                d.cursor_pointer()
-                    .tab_index(0)
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.submit_form(&form_node, &key, cx);
-                    }))
-            });
+        let submit = if sent {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .text_color(p.muted_foreground)
+                .child(icon("check", 14., p.success))
+                .child(label)
+                .into_any_element()
+        } else {
+            div()
+                .id(eid(path, "submit"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .px(px(15.))
+                .rounded(px(8.))
+                .bg(p.primary)
+                .text_color(p.primary_foreground)
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .child(label)
+                .when(disabled, |d| d.opacity(DISABLED_OPACITY))
+                .when(!disabled, |d| {
+                    d.cursor_pointer()
+                        .tab_index(0)
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.submit_form(&form_node, &key, cx);
+                        }))
+                })
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -419,10 +423,8 @@ impl UiBlockView {
         div()
             .flex()
             .min_w_0()
-            .rounded(px(7.))
-            .border_1()
-            .border_color(p.input)
-            .bg(p.card)
+            .rounded(px(8.))
+            .bg(soft_fill(&p))
             .px(px(9.))
             .text_size(px(12.))
             .text_color(p.foreground)
@@ -471,10 +473,8 @@ impl UiBlockView {
             .gap(px(6.))
             .h(px(28.))
             .min_w(px(112.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(p.input)
-            .bg(p.card)
+            .rounded(px(8.))
+            .bg(soft_fill(&p))
             .px(px(9.))
             .text_size(px(12.))
             .line_height(px(16.))
@@ -555,10 +555,8 @@ impl UiBlockView {
                         .overflow_y_scroll()
                         .p(px(4.))
                         .rounded(px(10.))
-                        .border_1()
-                        .border_color(p.border.opacity(0.8))
                         .bg(p.popover)
-                        .shadow_md()
+                        .shadow_lg()
                         .font_family(p.font_sans.clone())
                         .role(Role::ListBox)
                         .on_mouse_down_out(cx.listener(
@@ -598,21 +596,92 @@ impl UiBlockView {
             Some(FieldValue::Text(text)) => text.clone(),
             _ => String::new(),
         };
+        if self.form_sent(form) {
+            return div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(2.))
+                .child(field_label(&p, label))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(p.foreground)
+                        .child(if current.is_empty() {
+                            "—".to_string()
+                        } else {
+                            current
+                        }),
+                )
+                .into_any_element();
+        }
+        // Keep short choices inline, but align sentence-length alternatives in rows.
+        let stacked = options.iter().any(|option| option.chars().count() > 24);
         let buttons = options.iter().enumerate().map(|(index, option)| {
             let selected = *option == current;
             let (form, name, value) = (form.to_string(), name.to_string(), option.clone());
-            outline_button(&p, eid(path, &format!("radio{index}")), disabled, selected)
+            let button = soft_button(&p, eid(path, &format!("radio{index}")), disabled, selected)
                 .role(Role::RadioButton)
                 .aria_selected(selected)
                 .aria_label(option.clone())
-                .when(selected, |d| d.child(icon("check", 14.0, p.foreground)))
-                .child(option.clone())
-                .when(!disabled, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_field_value(&form, &name, FieldValue::Text(value.clone()));
-                        cx.notify();
-                    }))
+                .max_w_full()
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
+                .text_color(if selected {
+                    p.foreground
+                } else {
+                    p.foreground.opacity(0.82)
+                });
+            let button = if stacked {
+                // Sentence-length choices: full-width rows with a filled dot.
+                button
+                    .w_full()
+                    .h_auto()
+                    .min_h(px(36.))
+                    .py(px(8.))
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .rounded(px(10.))
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(if selected {
+                                p.primary
+                            } else {
+                                p.foreground.opacity(0.12)
+                            })
+                            .when(selected, |d| {
+                                d.child(div().size(px(6.)).rounded_full().bg(p.primary_foreground))
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().child(option.clone()))
+            } else {
+                // Short choices: compact pills, the chosen one tinted and checked.
+                button
+                    .h(px(30.))
+                    .px(px(12.))
+                    .gap(px(5.))
+                    .rounded_full()
+                    .when(selected, |d| d.child(icon("check", 13.0, p.primary)))
+                    .child(div().min_w_0().truncate().child(option.clone()))
+            };
+            button.when(!disabled, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_field_value(&form, &name, FieldValue::Text(value.clone()));
+                    cx.notify();
+                }))
+            })
         });
         div()
             .flex()
@@ -623,8 +692,9 @@ impl UiBlockView {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
+                    .when(stacked, |d| d.flex_col())
+                    .when(!stacked, |d| d.flex_wrap())
+                    .gap(px(if stacked { 4. } else { 6. }))
                     .id(eid(path, "radios"))
                     .role(Role::RadioGroup)
                     .aria_label(label.to_string())
@@ -668,17 +738,13 @@ impl UiBlockView {
                     .items_center()
                     .justify_center()
                     .size(px(16.))
-                    .rounded(px(4.))
-                    .border_1()
+                    .rounded(px(5.))
                     .map(|d| {
                         if checked {
-                            d.border_color(p.primary).bg(p.primary).child(icon(
-                                "check",
-                                12.0,
-                                p.primary_foreground,
-                            ))
+                            d.bg(p.primary)
+                                .child(icon("check", 12.0, p.primary_foreground))
                         } else {
-                            d.border_color(p.input).bg(p.background)
+                            d.bg(p.foreground.opacity(0.12))
                         }
                     }),
             )
@@ -881,7 +947,7 @@ impl UiBlockView {
             .min_w_0()
             .children(items.iter().enumerate().map(|(index, item)| {
                 let (key, prompt) = (path.to_string(), item.prompt.clone());
-                outline_button(&p, eid(path, &format!("follow{index}")), disabled, false)
+                soft_button(&p, eid(path, &format!("follow{index}")), disabled, false)
                     .flex_shrink(1.)
                     .max_w_full()
                     .aria_label(item.label.clone())

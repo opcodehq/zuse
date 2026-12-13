@@ -180,6 +180,7 @@ impl Fences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::{PluginControl, catalog::Auth, digest};
 
     fn row(tenant: &str, id: &str, subject: &str) -> ConnectionRow {
         ConnectionRow {
@@ -213,12 +214,49 @@ mod tests {
                     name: tenant.into(),
                     endpoint: format!("https://{tenant}.example/mcp"),
                     header: None,
+                    adapter: None,
                 },
             )]),
         }
     }
     fn ids(view: &View) -> Vec<String> {
         view.rows.iter().map(|row| row.id.clone()).collect()
+    }
+
+    #[test]
+    fn old_automatic_scope_grants_require_consent_once_but_explicit_scopes_do_not() {
+        let server = CustomServer {
+            name: "Tools".into(),
+            endpoint: "https://tools.example/mcp".into(),
+            header: None,
+            adapter: None,
+        };
+        let mut definition = PluginControl::custom_definition("custom-a", server);
+        let mut connection = row("a", "c1", "s");
+        connection.auth = Some("oauth".into());
+        connection.definition_hash = Some(digest(
+            &serde_json::to_string(&(&definition, "oauth")).unwrap(),
+        ));
+        assert!(PluginControl::scope_reconnect_required(&connection, &definition).unwrap());
+        connection.definition_hash =
+            Some(PluginControl::definition_hash(&definition, Auth::Oauth).unwrap());
+        assert!(!PluginControl::scope_reconnect_required(&connection, &definition).unwrap());
+        definition.scopes = Some(vec!["query:read".into()]);
+        connection.definition_hash = Some(digest(
+            &serde_json::to_string(&(&definition, "oauth")).unwrap(),
+        ));
+        assert_eq!(
+            connection.definition_hash.as_deref(),
+            Some(
+                PluginControl::definition_hash(&definition, Auth::Oauth)
+                    .unwrap()
+                    .as_str()
+            )
+        );
+        assert!(!PluginControl::scope_reconnect_required(&connection, &definition).unwrap());
+        definition.scopes = Some(vec![]);
+        connection.auth = Some("header".into());
+        assert!(!PluginControl::scope_reconnect_required(&connection, &definition).unwrap());
     }
 
     #[test]

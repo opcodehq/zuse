@@ -174,6 +174,19 @@ fn issue_code(summary: &str) -> Option<&str> {
 /// One line for the updates a wake carries, such as
 /// "2 thread reports · ZAP-7 changed".
 pub(crate) fn turn_summary(events: &[ZapperEvent]) -> String {
+    if let [event] = events
+        && event.kind == "automation"
+    {
+        let label: String = event
+            .summary
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(100)
+            .collect();
+        return format!("Automation · {label}");
+    }
     let count = |kind: &str| events.iter().filter(|e| e.kind == kind).count();
     let mut codes: Vec<&str> = Vec::new();
     let mut unnamed_issues = 0;
@@ -190,6 +203,7 @@ pub(crate) fn turn_summary(events: &[ZapperEvent]) -> String {
         "needsInput",
         "interrupted",
         "issueChanged",
+        "automation",
     ];
     let other = events
         .iter()
@@ -205,6 +219,7 @@ pub(crate) fn turn_summary(events: &[ZapperEvent]) -> String {
         )
     };
     let parts: Vec<String> = [
+        counted(count("automation"), "automation", "automations"),
         counted(count("settled"), "thread report", "thread reports"),
         counted(count("failed"), "thread failed", "threads failed"),
         counted(

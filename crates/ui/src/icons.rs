@@ -80,6 +80,8 @@ icon_assets![
     (PANEL_BOTTOM, "panel-bottom"),
     // The fork action's split-arrow glyph (a branch that leaves the line).
     (FORK, "fork-split"),
+    (REPLY, "message-reply"),
+    (REACT, "message-react"),
     (GIT_BRANCH, "git-lane-branch"),
     (GIT_COMPARE, "git-compare"),
     (PULL_REQUEST, "git-lane-pr"),
@@ -95,7 +97,6 @@ icon_assets![
     (PULL_REQUEST_CLOSED, "git-lane-pr-closed"),
     (GIT_MERGE, "git-lane-merge"),
     (CLOUD, "cloud"),
-    (DITHER_CLOUD, "cloud-dither"),
     (STATUS_QUESTION, "status-question"),
     (STATUS_PERMISSION, "status-permission"),
     (STATUS_PLAN, "status-plan"),
@@ -107,31 +108,8 @@ icon_assets![
     (GIT_STATE_REVIEW, "git-state-review"),
     (GIT_STATE_MERGED, "git-state-merged"),
     (GIT_STATE_CLOSED, "git-state-closed"),
-    (DITHER_PLUS, "dither-plus"),
-    (DITHER_SEND, "dither-send"),
-    (DITHER_MIC, "dither-mic"),
-    (DITHER_FOLDER, "dither-folder"),
-    (DITHER_BOOKMARK, "dither-bookmark"),
-    (DITHER_BOLT, "dither-bolt"),
-    (DITHER_FLAG, "dither-flag"),
-    (DITHER_BRANCH, "dither-branch"),
-    (DITHER_TERMINAL, "dither-term"),
-    (DITHER_NOTE, "dither-note"),
-    (DITHER_SEARCH, "dither-search"),
-    (DITHER_GEAR, "dither-gear"),
-    (DITHER_CLOUD_FILLED, "dither-cloud"),
-    (DITHER_CHAT, "dither-chat"),
-    (DITHER_PLUG, "dither-plug"),
-    (DITHER_LOCK, "dither-lock"),
-    (DITHER_BELL, "dither-bell"),
-    (DITHER_KEY, "dither-key"),
-    (DITHER_KEYBOARD, "dither-keyboard"),
-    (DITHER_MONITOR, "dither-monitor"),
-    (DITHER_SLIDERS, "dither-sliders"),
-    (DITHER_ARCHIVE, "dither-archive"),
-    (DITHER_PEN, "dither-pen"),
-    (DITHER_DOCUMENT, "dither-doc"),
-    (DITHER_QR, "dither-qr"),
+    (FLAG, "flag"),
+    (QR, "qr"),
     (TAG, "tag"),
     (KEY_MINIMALISTIC, "key-minimalistic"),
     (KEYBOARD, "keyboard"),
@@ -233,6 +211,7 @@ icon_assets![
     (CLAUDE_MARK, "claude-mark"),
     (OPENAI_MARK, "openai-mark"),
     (CODEX_MARK, "codex-mark"),
+    (MODEL_CODE_MARK, "model-code-mark"),
     (CURSOR_MARK, "cursor-mark"),
     (DEVIN_MARK, "devin-mark"),
     (GROK_MARK, "grok-mark"),
@@ -280,6 +259,7 @@ pub const BROWSER_CAMERA: &str = "icons/browser-camera.svg";
 pub const SETTINGS_GENERAL: &str = "icons/settings-general.svg";
 pub const SETTINGS_PROVIDERS: &str = "icons/settings-providers.svg";
 pub const SETTINGS_DEFAULTS: &str = "icons/settings-defaults.svg";
+pub const ACCESS_ASK: &str = "icons/access-ask.svg";
 pub const SETTINGS_PLUGINS: &str = "icons/settings-plugins.svg";
 pub const SETTINGS_REMOTE: &str = "icons/settings-remote.svg";
 /// The session card's activity sections and a stopped task's mark.
@@ -359,6 +339,42 @@ pub fn icon(path: &'static str) -> Svg {
     svg().path(path).flex_none()
 }
 
+/// Render the same color artwork in the picker and on the message, even
+/// when the platform's default font supplies a monochrome emoji glyph.
+pub(crate) fn reaction(emoji: &str, size: f32) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, StyledImage as _};
+    macro_rules! bitmap {
+        ($name:literal) => {{
+            static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+            IMAGE.get_or_init(|| {
+                Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    include_bytes!(concat!("../assets/reactions/", $name, ".png")).to_vec(),
+                ))
+            })
+        }};
+    }
+    let image = match emoji {
+        "👍" => bitmap!("like"),
+        "👎" => bitmap!("dislike"),
+        "❤️" | "❤" => bitmap!("love"),
+        "😂" => bitmap!("laugh"),
+        "🎉" => bitmap!("celebrate"),
+        "👀" => bitmap!("eyes"), // Reactions saved by earlier desktop builds.
+        _ => {
+            return div()
+                .text_size(px(size))
+                .child(emoji.to_owned())
+                .into_any_element();
+        }
+    };
+    gpui::img(image.clone())
+        .size(px(size))
+        .object_fit(gpui::ObjectFit::Contain)
+        .flex_none()
+        .into_any_element()
+}
+
 fn codex_brand_image() -> &'static Arc<gpui::Image> {
     static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -402,7 +418,7 @@ pub fn brand_icon(path: &'static str, size: f32, color: Hsla) -> gpui::AnyElemen
     }
 }
 
-/// The sidebar toggle: a solid panel beside a dimmed content plate, split
+/// The sidebar toggle: two solid plates, split
 /// by a gap, in the source's 24-unit space scaled to `size`. gpui SVGs are
 /// static, so it is drawn from quads; the panel's width morphs 3.5 → 7.5 as
 /// the sidebar opens. `open` is the morph progress (1 = open; drive it with
@@ -412,7 +428,7 @@ pub fn sidebar_glyph(open: f32, right: bool, size: f32, color: Hsla) -> Div {
     let panel_w = crate::motion::lerp(3.5, 7.5, open.clamp(0.0, 1.0));
     let content_w = PLATE_W - panel_w - PLATE_GAP;
     let panel = plate(panel_w, right, s).bg(color);
-    let content = plate(content_w, !right, s).bg(color.opacity(CONTENT_OPACITY));
+    let content = plate(content_w, !right, s).bg(color);
     let (panel, content) = if right {
         (panel.right(px(PLATE_X * s)), content.left(px(PLATE_X * s)))
     } else {
@@ -433,10 +449,6 @@ const PLATE_W: f32 = 20.0;
 const PLATE_H: f32 = 16.0;
 const PLATE_RADIUS: f32 = 3.5;
 const PLATE_GAP: f32 = 1.6;
-/// The dimmed half of a two-tone glyph: the average tone of the SVG set's
-/// dither (half lit cells, half at 22%), which quads this small can't draw.
-const CONTENT_OPACITY: f32 = 0.61;
-
 /// One part of a toggle's plate, `w` units wide. Its outer pair of corners
 /// (the right pair when `outer_right`) take the plate's radius; the inner
 /// pair stays nearly square where the parts meet across the gap.
@@ -472,7 +484,7 @@ pub fn corner_card_glyph(size: f32, color: Hsla) -> Div {
         .w(px(PLATE_W * s))
         .h(px(PLATE_H * s))
         .rounded(px(PLATE_RADIUS * s))
-        .bg(color.opacity(CONTENT_OPACITY));
+        .bg(color.opacity(0.55));
     let card = div()
         .absolute()
         .top(px(PLATE_Y * s))

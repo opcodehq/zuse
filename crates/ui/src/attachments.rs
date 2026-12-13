@@ -1058,6 +1058,16 @@ pub async fn read_attachment_image(
 /// Decode with a fixed allocation budget and retain only a small queue image.
 /// Full resolution is fetched on explicit preview, never retained by queue rows.
 pub(crate) fn queue_thumbnail_image(source: &Image) -> Option<Arc<Image>> {
+    let thumb = decode_thumbnail_source(source)?.thumbnail(160, 112);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        bytes.into_inner(),
+    )))
+}
+
+fn decode_thumbnail_source(source: &Image) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(source.bytes.as_slice()))
         .with_guessed_format()
         .ok()?;
@@ -1066,13 +1076,44 @@ pub(crate) fn queue_thumbnail_image(source: &Image) -> Option<Arc<Image>> {
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let thumb = reader.decode().ok()?.thumbnail(160, 112);
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    thumb.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
-    Some(Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        bytes.into_inner(),
-    )))
+    reader.decode().ok()
+}
+
+/// Match the square Cover crop at 2x. Return paint-ready BGRA so the first
+/// frame doesn't start another asynchronous decode in GPUI.
+pub(crate) fn transcript_thumbnail(source: &Image) -> Option<Arc<gpui::RenderImage>> {
+    let decoded = decode_thumbnail_source(source)?;
+    let (w, h) = (decoded.width(), decoded.height());
+    let side = w.min(h);
+    let edge = side.min(128);
+    let mut pixels = decoded
+        .crop_imm((w - side) / 2, (h - side) / 2, side, side)
+        .thumbnail_exact(edge, edge)
+        .into_rgba8();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(gpui::RenderImage::new([image::Frame::new(
+        pixels,
+    )])))
+}
+
+#[test]
+fn transcript_thumbnail_crops_and_bounds_portrait_png() {
+    let pixels = image::RgbaImage::from_fn(256, 768, |_, y| {
+        if (256..512).contains(&y) {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 0, 0, 255])
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let source = Image::from_bytes(ImageFormat::Png, png.into_inner());
+    let thumb = transcript_thumbnail(&source).unwrap();
+    let bytes = thumb.as_bytes(0).unwrap();
+    assert_eq!(bytes.len(), 128 * 128 * 4);
+    assert!(bytes.chunks_exact(4).all(|p| p == [0, 0, 255, 255]));
 }
 
 // ---------------------------------------------------------------------------
@@ -1469,7 +1510,7 @@ impl PreviewImage {
     }
 }
 
-/// Shared image viewer over a dim scrim. Escape and a click close it;
+/// Shared image viewer over a dim scrim. Escape and a backdrop click close it;
 /// dragging and zoom controls are consumed by the viewer.
 pub fn lightbox(
     window: &mut gpui::Window,
@@ -1509,7 +1550,7 @@ pub(crate) struct LightboxNav {
     pub count: usize,
     /// One preview per image for the strip under the viewer; `None` while
     /// an image is still being read.
-    pub thumbs: Vec<Option<Arc<Image>>>,
+    pub thumbs: Vec<Option<gpui::ImageSource>>,
     /// Survives image changes so one swipe moves one image.
     pub swipe: std::rc::Rc<std::cell::Cell<crate::image_viewer::Swipe>>,
     pub on_step: std::rc::Rc<dyn Fn(isize, &mut gpui::Window, &mut gpui::App)>,
@@ -1547,8 +1588,8 @@ pub(crate) fn lightbox_gallery(
         )
     } else {
         (
-            px(view_width * 0.75),
-            px((view_height * 0.75 - strip).max(0.0)),
+            px(view_width * 0.84),
+            px((view_height * 0.84 - strip).max(0.0)),
         )
     };
     let natural_size = natural_size.or_else(|| {
@@ -1570,7 +1611,7 @@ pub(crate) fn lightbox_gallery(
             natural,
             None,
             preview.plate,
-            window,
+            px(16.),
             cx,
         ),
         None => div()
@@ -1581,6 +1622,7 @@ pub(crate) fn lightbox_gallery(
     let on_close: std::rc::Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)> =
         std::rc::Rc::new(on_close);
     let close_on_key = on_close.clone();
+    let key_viewer = preview.viewer.clone();
     let press_state = preview.viewer.clone();
     let click_state = preview.viewer.clone();
     let (key_nav, wheel_nav) = (nav.clone(), nav.clone());
@@ -1695,6 +1737,9 @@ pub(crate) fn lightbox_gallery(
                     .items_center()
                     .justify_center()
                     .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                        if key_viewer.key(event, cx) {
+                            return;
+                        }
                         match event.keystroke.key.as_str() {
                             "escape" => {
                                 cx.stop_propagation();
@@ -1764,7 +1809,7 @@ fn preview_close_button(
         .into_any_element()
 }
 
-const GALLERY_THUMB_HEIGHT: f32 = 52.0;
+const GALLERY_THUMB_HEIGHT: f32 = 60.0;
 /// The strip and the gap above it.
 const GALLERY_STRIP_HEIGHT: f32 = GALLERY_THUMB_HEIGHT + 24.0;
 
@@ -1781,7 +1826,7 @@ fn gallery_strip(nav: &LightboxNav, max_w: gpui::Pixels, cx: &gpui::App) -> AnyE
             .flex_none()
             .w(px(GALLERY_THUMB_HEIGHT * 4.0 / 3.0))
             .h(px(GALLERY_THUMB_HEIGHT))
-            .rounded(px(6.0))
+            .rounded(px(11.0))
             .overflow_hidden()
             .border_2()
             .border_color(if current {
@@ -1807,6 +1852,7 @@ fn gallery_strip(nav: &LightboxNav, max_w: gpui::Pixels, cx: &gpui::App) -> AnyE
             .children(thumb.clone().map(|image| {
                 gpui::img(image)
                     .size_full()
+                    .rounded(px(9.0))
                     .object_fit(gpui::ObjectFit::Cover)
             }))
     });

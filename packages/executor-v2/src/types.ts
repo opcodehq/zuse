@@ -17,6 +17,7 @@ export interface EnginePlugin {
 	readonly id: string;
 	readonly name: string;
 	readonly endpoint: string;
+	readonly adapter?: import("./adapter.ts").HttpAdapter;
 	/** OAuth discovery URL when it differs from the endpoint. */
 	readonly oauthDiscovery?: string;
 	readonly scopes?: readonly string[];

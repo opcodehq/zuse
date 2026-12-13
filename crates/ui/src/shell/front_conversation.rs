@@ -259,12 +259,12 @@ impl ChatSurface {
             .selected_chat
             .clone()
             .unwrap_or_default();
+        if selected == self.chat.active_chat {
+            return;
+        }
         if !selected.is_empty() {
             let selected = selected.clone();
             self.defer_root(cx, move |shell, _| shell.last_appshot_chat = Some(selected));
-        }
-        if selected == self.chat.active_chat {
-            return;
         }
         self.suspend_file_images(cx);
         self.chat.active_chat = selected;

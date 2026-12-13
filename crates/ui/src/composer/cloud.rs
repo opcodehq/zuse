@@ -1254,7 +1254,7 @@ impl Composer {
             }
             if self.launch_upload_failed() {
                 return Some(
-                    pill.glyph(crate::icons::DITHER_CLOUD)
+                    pill.glyph(crate::icons::CLOUD)
                         .tone(super::tray::TrayTone::Danger)
                         .action(
                             super::tray::tray_text_action(
@@ -1286,7 +1286,7 @@ impl Composer {
                 );
             }
             return Some(
-                pill.glyph(crate::icons::DITHER_CLOUD)
+                pill.glyph(crate::icons::CLOUD)
                     .tone(super::tray::TrayTone::Danger)
                     .action(
                         super::tray::tray_text_action("retry-cloud-launch", "Retry", None, theme)
@@ -1328,7 +1328,7 @@ impl Composer {
                 cx,
             )));
         }
-        let pill = pill.glyph(crate::icons::DITHER_CLOUD);
+        let pill = pill.glyph(crate::icons::CLOUD);
         if !self.cloud.status_actions {
             return Some(pill);
         }
@@ -1527,7 +1527,7 @@ impl Composer {
                         "Reconnect to cloud workspace"
                     },
                 )
-                .glyph(crate::icons::DITHER_CLOUD)
+                .glyph(crate::icons::CLOUD)
                 .subtitle("Sending a message will resume this workspace.")
                 .action(
                     super::tray::tray_text_action(
@@ -1558,7 +1558,7 @@ impl Composer {
                 "Couldn’t pause cloud workspace"
             },
         )
-        .glyph(crate::icons::DITHER_CLOUD);
+        .glyph(crate::icons::CLOUD);
         if let Some(error) = &self.cloud.pause_error {
             row = row.subtitle(error.clone());
         }

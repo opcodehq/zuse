@@ -1335,3 +1335,62 @@ async fn plugin_schema_preflight_rejects_missing_sharing_columns() {
         .await
         .unwrap();
 }
+
+#[path = "plugin_adapter.rs"]
+mod adapter;
+
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn scopeless_oauth_connections_are_persistently_flagged_for_reconnect_before_tool_use() {
+    let (admin, pool, schema) = fixture().await;
+    PluginControl::migrate(&pool, &configuration().key)
+        .await
+        .unwrap();
+    let connection = format!("c{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO zuse_plugin_connections(tenant_id,connection_id,subject,plugin_id,label,owner,state,auth,definition_hash,created_at,updated_at) VALUES('personal:user-alice',$1,'user-alice','posthog','Analytics','user','connected','oauth','legacy-empty-scopes',0,0)")
+        .bind(&connection).execute(&pool).await.unwrap();
+    let host = PluginControl::from_pool(pool.clone(), configuration()).unwrap();
+    let app = router(
+        AppState {
+            store: Store::from_pool(pool.clone()).with_plugin_control(host),
+            identity: Arc::new(TestIdentity),
+            organizations_enabled: true,
+            organization_ids: Arc::new(vec![]),
+            runtime: None,
+            gateway: Arc::new(zuse_cloud::gateway::Hub::default()),
+        },
+        vec![],
+    );
+    let (status, snapshot) = send(
+        &app,
+        "/v1/plugins",
+        "alice",
+        "personal",
+        json!({"action":"list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    assert_eq!(snapshot["connections"][0]["state"], "needs-auth");
+    let persisted: String =
+        sqlx::query_scalar("SELECT state FROM zuse_plugin_connections WHERE connection_id=$1")
+            .bind(&connection)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(persisted, "needs-auth");
+    let (status, tools) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tools}");
+    assert_eq!(tools, json!([]));
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}

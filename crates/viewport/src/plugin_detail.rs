@@ -204,7 +204,7 @@ pub fn render<T: 'static>(
                 "connected" => date
                     .map(|date| format!("Connected {date}"))
                     .unwrap_or_else(|| "Connected".into()),
-                "needs-auth" => "Needs authorization".into(),
+                "needs-auth" => "Reconnect to grant access".into(),
                 "connecting" => "Connecting…".into(),
                 _ => "Connection failed".into(),
             }
@@ -671,7 +671,7 @@ pub fn render<T: 'static>(
     }
     if connections.is_empty() && can_add && !asking_key {
         actions = actions.child(
-            crate::styling::dither_action("plugin-detail-connect", "Connect", add_available, true)
+            crate::styling::solid_action("plugin-detail-connect", "Connect", add_available, true)
                 .track_focus(&connect_focus)
                 .tab_index(0)
                 .on_click(cx.listener(move |this, _, window, cx| {

@@ -63,7 +63,7 @@ impl Shell {
                 .px(px(8.))
                 .py(px(8.))
                 .child(
-                    icon(icons::DITHER_CLOUD)
+                    icon(icons::CLOUD)
                         .size(px(14.))
                         .text_color(theme.text_muted),
                 )

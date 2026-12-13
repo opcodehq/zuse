@@ -1744,7 +1744,7 @@ impl WorkspaceView {
                             ("recent-cloud-thread", i),
                             SharedString::from(w["title"].as_str().unwrap_or("Cloud thread")),
                         )
-                        .child(icon("cloud-dither").size(px(13.)))
+                        .child(icon("cloud").size(px(13.)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_cloud(w.clone());
                             cx.notify();
@@ -2226,7 +2226,7 @@ impl WorkspaceView {
                     .gap_2()
                     .rounded(px(10.))
                     .bg(crate::palette::composer_toolbar())
-                    .child(icon("cloud-dither").size(px(14.)))
+                    .child(icon("cloud").size(px(14.)))
                     .child(
                         column()
                             .min_w_0()

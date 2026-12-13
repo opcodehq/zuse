@@ -115,7 +115,7 @@ impl RepositoryPanel {
         vec![
             SetupRow {
                 id: "overview-github",
-                glyph: "dither-plug",
+                glyph: "settings-plugins",
                 title: "GitHub",
                 detail: github.0,
                 status: github.1,
@@ -123,7 +123,7 @@ impl RepositoryPanel {
             },
             SetupRow {
                 id: "overview-repositories",
-                glyph: "dither-branch",
+                glyph: "git-branch",
                 title: "Repositories",
                 detail: repositories.0,
                 status: repositories.1,
@@ -131,7 +131,7 @@ impl RepositoryPanel {
             },
             SetupRow {
                 id: "overview-agents",
-                glyph: "dither-key",
+                glyph: "key-minimalistic",
                 title: "Agent accounts",
                 detail: agents.0,
                 status: agents.1,
@@ -139,7 +139,7 @@ impl RepositoryPanel {
             },
             SetupRow {
                 id: "overview-machine",
-                glyph: "dither-monitor",
+                glyph: "monitor",
                 title: "Machine",
                 detail: machine.0,
                 status: machine.1,
@@ -147,7 +147,7 @@ impl RepositoryPanel {
             },
             SetupRow {
                 id: "overview-environments",
-                glyph: "dither-sliders",
+                glyph: "tuning",
                 title: "Environments",
                 detail: String::new(),
                 status: kit::pill("Optional", Tone::Neutral),
@@ -185,7 +185,7 @@ impl RepositoryPanel {
         let mut body = column().child(
             s::row(true)
                 .flex_nowrap()
-                .child(kit::icon_tile("dither-cloud", 28.))
+                .child(kit::icon_tile("cloud", 28.))
                 .child(row().flex_1().min_w_0().items_center().child(if ready {
                     kit::pill("Ready", Tone::Ready)
                 } else {

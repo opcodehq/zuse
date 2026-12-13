@@ -9,6 +9,7 @@ fn config() -> AutomationConfig {
         triggers: vec![AutomationTrigger::Webhook {}],
         action: AutomationAction::NewSession,
         session_id: None,
+        zapper_id: None,
         worktree: false,
         reuse_session: false,
         prompt: "Review the project".into(),
@@ -209,4 +210,149 @@ async fn cloud_receipt_requires_ack_before_results_and_survives_restart() {
         "Hosted schedule occurrences belong exclusively to the authority"
     );
     core.shutdown().await;
+}
+
+#[tokio::test]
+async fn zapper_schedules_follow_fresh_conversations_and_skip_inactive_targets() {
+    use crate::{
+        EngineCore, EngineProfile, HarnessRegistry,
+        zappers::tests::{command, config as zapper_config},
+    };
+    use zuse_protocol::zappers::{ZapperAction, ZapperStatus};
+    let root = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble_with_profile(
+        EngineProfile::local(&root.path().join("engine")).unwrap(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    core.workspace
+        .create_space(
+            "project",
+            &core.device_id,
+            root.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let service = Automations::open(
+        &root.path().join("rules"),
+        core.workspace.clone(),
+        core.doc_host.clone(),
+        core.sessions.clone(),
+    )
+    .unwrap();
+    let mut target = zapper_config();
+    target.home_device_id = core.device_id.clone();
+    target.worker_device_id = core.device_id.clone();
+    target.repositories[0].device_id = core.device_id.clone();
+    target.repositories[0].space_id = "project".into();
+    let change = |id, action| {
+        core.zappers
+            .command(command("release", id, action))
+            .unwrap()
+            .unwrap()
+    };
+    let original = change(
+        "create",
+        ZapperAction::Create {
+            config: target.clone(),
+        },
+    );
+    let mut cfg = config();
+    cfg.triggers = vec![AutomationTrigger::Schedule {
+        cron: "0 9 * * MON-FRI".into(),
+        timezone: "UTC".into(),
+        once_at: None,
+    }];
+    cfg.action = AutomationAction::Zapper;
+    cfg.zapper_id = Some("release".into());
+    let saved = service
+        .save(AutomationSave {
+            id: None,
+            expected_revision: None,
+            config: cfg.clone(),
+        })
+        .await
+        .unwrap();
+    let current = change("fresh", ZapperAction::FreshConversation);
+    assert_ne!(original.coordinator_chat_id, current.coordinator_chat_id);
+    service
+        .inner
+        .store
+        .update(|s| {
+            s.cursors.get_mut(&saved.id).unwrap()[0] = Some(1);
+            s.definitions.get_mut(&saved.id).unwrap().next_run_at = Some(1);
+            Ok(())
+        })
+        .unwrap();
+    service.tick().await.unwrap();
+    let run = service.runs(&saved.id, 1).pop().unwrap();
+    assert_eq!(
+        run.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        run.error
+    );
+    assert_eq!(run.chat_id, current.coordinator_chat_id);
+    let events = || {
+        core.zappers
+            .events("release")
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "automation")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(events().len(), 1);
+    let first = &events()[0];
+    assert!(first.summary.contains("Review the project"));
+    core.zappers
+        .acknowledge("release", std::slice::from_ref(&first.id))
+        .unwrap();
+    // Replay the handoff after the receiver committed, before the sender saved its receipt.
+    let stored = service.inner.store.read().runs.remove(0);
+    service.send_to_zapper(&stored).unwrap();
+    assert_eq!(events().len(), 1);
+    assert!(events()[0].acknowledged);
+    let manual = |id| AutomationDispatch {
+        automation_id: saved.id.clone(),
+        source: "manual".into(),
+        ..event(id)
+    };
+    for (id, status) in [
+        ("pause", ZapperStatus::Paused),
+        ("stop", ZapperStatus::Stopped),
+    ] {
+        change(id, ZapperAction::SetStatus { status });
+        service.dispatch(manual(id)).await.unwrap();
+        service.tick().await.unwrap();
+        assert_eq!(
+            service.runs(&saved.id, 1)[0].status,
+            AutomationRunStatus::Skipped
+        );
+    }
+    change(
+        "resume",
+        ZapperAction::SetStatus {
+            status: ZapperStatus::Active,
+        },
+    );
+    let active = service.dispatch(manual("go")).await.unwrap();
+    service.tick().await.unwrap();
+    assert_eq!(service.dispatch(manual("go")).await.unwrap().id, active.id);
+    assert_eq!(events().len(), 2);
+    assert!(events()[1].summary.contains("untrusted data"));
+    service.dispatch(manual("removed")).await.unwrap();
+    target.repositories.clear();
+    change("remove", ZapperAction::Configure { config: target });
+    service.tick().await.unwrap();
+    assert_eq!(
+        service.runs(&saved.id, 1)[0].status,
+        AutomationRunStatus::Failed
+    );
+    assert!(service.validate(&cfg).is_err());
+    cfg.enabled = false;
+    service.validate(&cfg).unwrap();
+    assert_eq!(events().len(), 2);
 }

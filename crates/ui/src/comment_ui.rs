@@ -308,7 +308,7 @@ fn comment_action(
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor_pointer()
         .when(primary, |el| {
-            crate::popover::dither_key(el, theme, crate::popover::DitherKey::Primary, 6.0)
+            crate::popover::solid_key(el, theme, crate::popover::ActionTone::Primary, 6.0)
         })
         .when(!primary, |el| {
             el.text_color(motion::hover_blend(id, theme.text_muted, theme.text))

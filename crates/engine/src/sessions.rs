@@ -684,7 +684,7 @@ impl SessionsEngine {
             .store(true, std::sync::atomic::Ordering::Release);
     }
     /// `text` with registered secrets masked, as transcripts store it.
-    fn mask_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn mask_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
         match self.inner.secret_filter.get() {
             Some(filter) => std::borrow::Cow::Owned(filter.mask(text)),
             None => std::borrow::Cow::Borrowed(text),
