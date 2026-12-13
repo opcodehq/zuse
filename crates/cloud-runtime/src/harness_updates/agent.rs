@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{cloud::CloudRuntimeBootstrap, cloud_harness_updates::HarnessDirective};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
+pub const ARTIFACT_UNAVAILABLE: &str = "harness_update_artifact_unavailable";
 pub const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// How often a staged bundle checks for its boundary.
 pub const BOUNDARY_CHECK: Duration = Duration::from_secs(2);
@@ -54,7 +55,7 @@ impl Updater {
     ) {
         let mut checked = None;
         loop {
-            let generation = authority.admission.generation();
+            let generation = authority.update_wake.generation();
             let before_work = checked != Some(generation);
             if before_work {
                 self.harnesses.require_confirmation();
@@ -73,7 +74,7 @@ impl Updater {
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
             while Instant::now() < deadline {
-                if cancel.is_cancelled() || authority.admission.generation() != generation {
+                if cancel.is_cancelled() || authority.update_wake.generation() != generation {
                     break;
                 }
                 if self.harnesses.has_staged()
@@ -87,23 +88,11 @@ impl Updater {
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = authority.admission.changed(generation) => break,
+                    _ = authority.update_wake.changed(generation) => break,
                     _ = tokio::time::sleep(BOUNDARY_CHECK) => {}
                 }
             }
         }
-    }
-
-    /// One poll: deliver attestations, then handle each directive.
-    pub async fn cycle(
-        &self,
-        authority: &Authority,
-        boot: &watch::Receiver<CloudRuntimeBootstrap>,
-        _activity: &dyn Activity,
-        cancel: &CancellationToken,
-    ) {
-        self.poll(authority, boot, cancel, authority.admission.generation())
-            .await;
     }
 
     async fn poll(
@@ -131,10 +120,10 @@ impl Updater {
             tracing::warn!(%error, "harness_update_confirmation_failed");
         }
         for directive in offer.directives {
-            if cancel.is_cancelled() || authority.admission.generation() != generation {
+            if cancel.is_cancelled() || authority.update_wake.generation() != generation {
                 return;
             }
-            self.handle(cancel, directive, &authority.admission, generation)
+            self.handle(cancel, directive, &authority.update_wake, generation)
                 .await;
         }
         self.attest(authority, boot).await;
@@ -155,7 +144,7 @@ impl Updater {
         &self,
         cancel: &CancellationToken,
         directive: HarnessDirective,
-        admission: &crate::updates::admission::Admission,
+        wake: &crate::updates::wake::Wake,
         generation: u64,
     ) {
         let artifact = &directive.artifact;
@@ -202,9 +191,9 @@ impl Updater {
         }
         let result = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download_until(&directive, admission.changed(generation)) => result,
+            result = self.download_until(&directive, wake.changed(generation)) => result,
         };
-        if generation != admission.generation() {
+        if generation != wake.generation() {
             return;
         }
         match result {
@@ -264,6 +253,11 @@ impl Updater {
                     .send()
                     .await
                     .map_err(|_| DOWNLOAD_FAILED)?;
+                // A missing published object is a release failure, not a
+                // transient transport outage. Attest it so two failures stop offers.
+                if matches!(response.status().as_u16(), 404 | 410) {
+                    return Err(ARTIFACT_UNAVAILABLE);
+                }
                 if !response.status().is_success() {
                     return Err(DOWNLOAD_FAILED);
                 }

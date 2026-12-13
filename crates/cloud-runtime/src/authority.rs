@@ -107,7 +107,7 @@ impl Pinned {
 #[derive(Clone)]
 pub struct Authority {
     #[cfg(unix)]
-    pub(crate) admission: crate::updates::admission::Admission,
+    pub(crate) update_wake: crate::updates::wake::Wake,
     client: reqwest::Client,
     origin: reqwest::Url,
     /// Attachment parts fetched at once, across every file being fetched.
@@ -137,7 +137,7 @@ impl Authority {
                 .timeout(Duration::from_secs(10))
                 .build()?,
             #[cfg(unix)]
-            admission: Default::default(),
+            update_wake: Default::default(),
             origin: parsed,
             parts: std::sync::Arc::new(tokio::sync::Semaphore::new(PARTS_IN_FLIGHT)),
         })

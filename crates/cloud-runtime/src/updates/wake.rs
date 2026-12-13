@@ -2,13 +2,13 @@
 use tokio::sync::watch;
 
 #[derive(Clone)]
-pub(crate) struct Admission(watch::Sender<u64>);
-impl Default for Admission {
+pub(crate) struct Wake(watch::Sender<u64>);
+impl Default for Wake {
     fn default() -> Self {
         Self(watch::channel(0).0)
     }
 }
-impl Admission {
+impl Wake {
     pub fn wake(&self) {
         self.0.send_modify(|generation| *generation += 1);
     }
@@ -26,7 +26,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn wake_invalidates_only_background_work() {
-        let wake = Admission::default();
+        let wake = Wake::default();
         let generation = wake.generation();
         assert!(futures::poll!(Box::pin(wake.changed(generation))).is_pending());
         wake.wake();

@@ -146,7 +146,7 @@ async fn start_inner(canonical: bool, push: Arc<CommandPush>, stalled_update: bo
         };
         let updater = crate::updates::Updater::new(config, "a".repeat(64), vec![]).unwrap();
         let (_, boot_receiver) = watch::channel(boot.clone());
-        authority.admission.wake();
+        authority.update_wake.wake();
         tokio::spawn(updater.run(
             authority.clone(),
             boot_receiver,
@@ -230,7 +230,7 @@ async fn concurrent_mailbox_leases_on_hints_and_drains_until_empty() {
 }
 
 #[tokio::test]
-async fn first_message_after_wake_completes_while_update_status_never_responds() {
+async fn first_command_after_wake_is_admitted_while_update_status_never_responds() {
     let push = Arc::new(CommandPush::default());
     let fixture = start_inner(true, push.clone(), true).await;
     fixture

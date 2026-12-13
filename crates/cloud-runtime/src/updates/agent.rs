@@ -170,7 +170,7 @@ impl Updater {
             if cancel.is_cancelled() {
                 return;
             }
-            let generation = authority.admission.generation();
+            let generation = authority.update_wake.generation();
             let before_work = checked != Some(generation);
             if before_work {
                 // Never act on a pre-sleep offer until it is reconfirmed.
@@ -204,7 +204,7 @@ impl Updater {
                 checked = Some(generation);
             }
             tokio::select! {
-                _ = authority.admission.changed(generation) => {}
+                _ = authority.update_wake.changed(generation) => {}
                 _ = cancel.cancelled() => return,
                 _ = self.poll.notified() => {}
                 _ = nudges.notified() => {}
@@ -277,7 +277,7 @@ impl Updater {
         if directive.urgency == Urgency::Background {
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = authority.admission.changed(generation) => return,
+                _ = authority.update_wake.changed(generation) => return,
                 _ = self.background_gate(activity) => {}
             }
         }
@@ -288,9 +288,9 @@ impl Updater {
         }
         let downloaded = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download_until(&directive, authority.admission.changed(generation)) => result,
+            result = self.download_until(&directive, authority.update_wake.changed(generation)) => result,
         };
-        if generation != authority.admission.generation() {
+        if generation != authority.update_wake.generation() {
             return;
         }
         match downloaded {

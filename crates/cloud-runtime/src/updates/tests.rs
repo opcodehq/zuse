@@ -559,7 +559,7 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
     ));
     let budget = Duration::from_secs(10);
     timeout(budget, started.notified()).await.unwrap();
-    authority.admission.wake();
+    authority.update_wake.wake();
     updater.woke();
     // Recovery must be allowed to deliver the missing acknowledgment first.
     timeout(budget, async {

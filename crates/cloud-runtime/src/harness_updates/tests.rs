@@ -254,7 +254,7 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
     .unwrap();
     assert!(store.has_staged());
     assert_eq!(store.current("codex").unwrap().version, "0.166.0");
-    authority.admission.wake();
+    authority.update_wake.wake();
     busy.0.store(false, Ordering::SeqCst);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while store.current("codex").unwrap().version != "0.177.3" {
@@ -276,4 +276,35 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
         .unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout.as_slice(), transcript);
+}
+
+#[tokio::test]
+async fn missing_bundles_are_permanent_failures_while_server_outages_are_retryable() {
+    use axum::{Router, http::StatusCode};
+    let fixture = fixture();
+    let store = std::sync::Arc::new(Harnesses::open(fixture.config));
+    let updater = Updater::new(store).unwrap();
+    for (status, expected) in [
+        (StatusCode::NOT_FOUND, agent::ARTIFACT_UNAVAILABLE),
+        (StatusCode::GONE, agent::ARTIFACT_UNAVAILABLE),
+        (StatusCode::SERVICE_UNAVAILABLE, DOWNLOAD_FAILED),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/missing", listener.local_addr().unwrap());
+        let app = Router::new().fallback(move || async move { status });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (bundle, signature) = signed("codex", "0.177.3", b"missing", &[]);
+        let directive = wire::HarnessDirective {
+            update_id: "missing-release".into(),
+            artifact: wire::HarnessArtifact {
+                bundle,
+                signature,
+                url,
+                compressed_size_bytes: 1,
+                url_expires_at: crate::now_ms() + 60_000,
+            },
+        };
+        assert_eq!(updater.download(&directive).await.unwrap_err(), expected);
+        server.abort();
+    }
 }

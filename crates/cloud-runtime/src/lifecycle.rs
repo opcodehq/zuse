@@ -360,7 +360,7 @@ pub async fn memory_sleep(
         }
         wake_trace::record(&mut timing, "resumed-acknowledged");
         // Close both active admission paths before reopening the retained graph.
-        authority.admission.wake();
+        authority.update_wake.wake();
         core.chat_runtime.resume(parked)?;
         wake_trace::record(&mut timing, "core-reopened");
         return Ok(true);
