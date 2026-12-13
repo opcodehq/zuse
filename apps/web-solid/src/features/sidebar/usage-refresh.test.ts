@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { FRESH_MS, RETRY_MS, turnEnded, usageStale, workingCount } from "./usage-refresh";
+import { FRESH_MS, RETRY_MS, retryAfterOwnerChange, turnEnded, usageStale, workingCount } from "./usage-refresh";
 
 describe("usage refresh rules", () => {
   test("complete usage is stale after a minute, not before", () => {
@@ -23,5 +23,11 @@ describe("usage refresh rules", () => {
     assert.equal(turnEnded(1, 0), true);
     assert.equal(turnEnded(1, 1), false);
     assert.equal(turnEnded(0, 1), false);
+  });
+
+  test("a new call follows only when the owner changed during the call", () => {
+    assert.equal(retryAfterOwnerChange("", "a\u0000"), true);
+    assert.equal(retryAfterOwnerChange("a\u0000", ""), true);
+    assert.equal(retryAfterOwnerChange("a\u0000", "a\u0000"), false);
   });
 });

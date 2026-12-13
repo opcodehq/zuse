@@ -16,3 +16,6 @@ export const workingCount = (sessions: Record<string, { status?: string } | unde
 
 /** A turn ended when fewer sessions are working than before. */
 export const turnEnded = (before: number, after: number) => after < before;
+
+/** A response for another owner is dropped, so the current owner has no usage until a new call starts. */
+export const retryAfterOwnerChange = (requestKey: string, currentKey: string) => requestKey !== currentKey;
