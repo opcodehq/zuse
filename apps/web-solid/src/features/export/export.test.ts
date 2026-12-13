@@ -6,12 +6,12 @@ import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 
 // The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
 mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
-const { attachmentsOf, buildExport, exportStem, formatWhen, groupSteps, outputRefs, parseAnswers, planFiles, stepsLabel, SUMMARY_MAX } = await import("./model");
+const { attachmentsOf, buildExport, exportStem, fileLink, filePath, formatWhen, groupSteps, outputRefs, parseAnswers, planFiles, stepsLabel, SUMMARY_MAX } = await import("./model");
 const { codeBlocksIn, highlightKey, resolveColor, segments, shikiCss } = await import("./code-colors");
 const { renderHtml } = await import("./render-html");
 const { renderJson } = await import("./render-json");
 const { fenced, hardBreaks, renderMarkdown } = await import("./render-md");
-const { pdfDocument, CJK_FONT } = await import("./render-pdf");
+const { pdfDocument, CJK_FONT, decodeEntities } = await import("./render-pdf");
 
 const entry = (id: string, role: SessionMessageEntry["role"], parts: MessagePart[], createdAt = Date.UTC(2026, 6, 1, 15, 45)): SessionMessageEntry => ({
   id, role, parts, createdAt, deviceId: "d1", status: "complete",
@@ -467,5 +467,88 @@ describe("the PDF library", () => {
       }
     }
     assert.ok(operations > 0 && operations <= words.split(/\s+/).length / 4, `${operations} text operations for ${words.split(/\s+/).length} words`);
+  });
+});
+
+describe("review fixes", () => {
+  test("a Claude Code answer loses its closing sentence", () => {
+    const raw = `User has answered your questions: "A?"="one", "B?"="two". You can now continue with the user's answers in mind.`;
+    assert.deepEqual(parseAnswers(raw, [{ question: "A?" }, { question: "B?" }]), ["one", "two"]);
+  });
+
+  test("a call keeps its input when the summary changed it, and a clipped path is kept whole", () => {
+    const path = `/home/me/${"deep/".repeat(30)}file.ts`;
+    const built = buildExport({ id: "x", utcOffset: () => 0 }, [entry("m", "assistant", [
+      { kind: "tool", id: "a", call: { kind: "exec", command: "printf 'a  b'" } as never },
+      { kind: "tool", id: "b", call: { kind: "readFile", path } as never },
+    ])]);
+    const [spaced, read] = built.messages[0]!.blocks;
+    assert.ok(spaced?.kind === "tool" && spaced.input === "printf 'a  b'");
+    assert.ok(read?.kind === "tool" && read.detail.endsWith("…") && read.input === path);
+  });
+
+  test("hard breaks leave a fence inside a quote alone, and a fence closes only with its own character", () => {
+    assert.equal(hardBreaks("> ```\n> a\n> b\n> ```\nx\ny"), "> ```\n> a\n> b\n> ```\nx  \ny");
+    assert.equal(hardBreaks("```\na\n```~~~\nb\n```\nx\ny"), "```\na\n```~~~\nb\n```\nx  \ny");
+  });
+
+  test("a link to a file name with parentheses keeps the whole name", () => {
+    const attachment = { path: "/up/a).txt", name: "a).txt", mime: "text/plain", image: false } as never;
+    assert.equal(fileLink(new Map([["/up/a).txt", "a).txt"]]), attachment), "attachments/a%29.txt");
+  });
+
+  test("the JSON holds the plain path of a file, not a link", () => {
+    const attachment = { path: "/up/a b (1).txt", name: "a b (1).txt", mime: "text/plain", image: false } as never;
+    assert.equal(filePath(new Map([["/up/a b (1).txt", "a b (1).txt"]]), attachment), "attachments/a b (1).txt");
+    assert.equal(filePath(undefined, attachment), null);
+  });
+
+  test("the PDF shows character references as the characters", () => {
+    assert.equal(decodeEntities("A &amp; B &lt;c&gt; &#39;d&#x27; &unknown;"), "A & B <c> 'd' &unknown;");
+  });
+});
+
+describe("compact form", () => {
+  const turn = buildExport({ id: "x", utcOffset: () => 0 }, [entry("m", "assistant", [
+    text("a", "First I look."),
+    { kind: "tool", id: "b", call: { kind: "exec", command: "ls" } as never, output: "x" },
+    text("c", "Now I read."),
+    { kind: "reasoning", id: "d", text: "Hmm" },
+    text("e", "The answer."),
+    text("f", "More of it."),
+  ])]);
+  const blocks = turn.messages[0]!.blocks;
+
+  test("one fold holds the steps and the narration, and the last run of text stays outside", () => {
+    const sections = groupSteps(blocks, true);
+    assert.deepEqual(sections.map((section) => section.kind), ["steps", "text", "text"]);
+    const fold = sections[0]!;
+    assert.ok(fold.kind === "steps" && fold.steps.length === 2 && fold.body.map((b) => b.kind).join() === "text,tool,text,reasoning");
+  });
+
+  test("normal form keeps each run of steps where it was", () => {
+    assert.deepEqual(groupSteps(blocks).map((section) => section.kind), ["text", "steps", "text", "steps", "text", "text"]);
+  });
+
+  test("the brief PDF hides the narration in one line and the detailed PDF shows it", () => {
+    assert.ok(!textOf(pdfDocument(turn, { images: new Map() })).includes("Now I read."));
+    assert.ok(textOf(pdfDocument(turn, { images: new Map() })).includes("› 2 steps"));
+    assert.ok(textOf(pdfDocument(turn, { images: new Map(), detailed: true })).includes("Now I read."));
+  });
+
+  test("Markdown folds the turn once", () => {
+    assert.equal((renderMarkdown(turn).match(/<details>/g) ?? []).length, 3);
+  });
+
+  test("the PDF asks the browser for the names it knows, and keeps text that names nothing", () => {
+    const names: Record<string, string> = { "&copy;": "\u00a9", "&hearts;": "\u2665" };
+    const area = { value: "", set innerHTML(reference: string) { this.value = names[reference] ?? reference; } };
+    const saved = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { createElement: () => area };
+    try {
+      assert.equal(decodeEntities("&copy; 2026 &hearts; &nope; AT&T a&para=1"), "\u00a9 2026 \u2665 &nope; AT&T a&para=1");
+    } finally {
+      (globalThis as { document?: unknown }).document = saved;
+    }
   });
 });

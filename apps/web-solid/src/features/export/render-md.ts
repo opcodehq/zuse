@@ -32,9 +32,12 @@ export function hardBreaks(text: string): string {
   let fence: { char: string; size: number } | null = null;
   return lines
     .map((line, i) => {
-      const edge = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      // A fence inside a blockquote is a fence still; its lines start with the quote marks.
+      const body = line.replace(/^(?: {0,3}> ?)+/, "");
+      const edge = /^ {0,3}(`{3,}|~{3,})/.exec(body)?.[1];
       if (fence) {
-        if (edge && edge[0] === fence.char && edge.length >= fence.size && /^ {0,3}[`~]+\s*$/.test(line)) fence = null;
+        const closing = edge && edge[0] === fence.char && edge.length >= fence.size && new RegExp(`^ {0,3}\\${fence.char}+\\s*$`).test(body);
+        if (closing) fence = null;
         return line;
       }
       if (edge) {
@@ -88,11 +91,11 @@ export function renderMarkdown(chat: ExportChat, files?: ReadonlyMap<string, str
       list = [];
     };
     const typed = message.role === "user";
-    for (const section of groupSteps(message.blocks)) {
+    for (const section of groupSteps(message.blocks, message.role === "assistant")) {
       if (section.kind === "steps") {
         flushList();
-        const { steps } = section;
-        out.push(steps.length === 1 ? blockText(steps[0]!, files) : folded(stepsSummary(steps), steps.map((step) => blockText(step, files)).join("\n\n")));
+        const { steps, body } = section;
+        out.push(body.length === 1 ? blockText(body[0]!, files) : folded(stepsSummary(steps), body.map((block) => blockText(block, files)).join("\n\n")));
       } else if (section.kind === "attachment") list.push(blockText(section, files));
       else {
         flushList();

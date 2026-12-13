@@ -17,10 +17,8 @@ writeFileSync(picture, PNG);
 const assets = process.env.ZUSE_ASSETS ?? buildApp();
 const home = join(scratch, "home");
 mkdirSync(home);
-const engine = await startEngine({ assets, env: { HOME: home } });
-// This agent streams text the way the engine reads it, which the default fixture agent does not.
-writeComposerAgent(agentPath(engine.root));
-const page = await openBrowser(engine.url, { width: 1280, height: 820 });
+let engine;
+let page;
 const q = JSON.stringify;
 const E = (expression) => page.eval(expression);
 
@@ -46,6 +44,10 @@ async function download(run) {
 }
 
 try {
+  engine = await startEngine({ assets, env: { HOME: home } });
+  // This agent streams text the way the engine reads it, which the default fixture agent does not.
+  writeComposerAgent(agentPath(engine.root));
+  page = await openBrowser(engine.url, { width: 1280, height: 820 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
   // Start a project-less chat from the composer, with a picture, answered by the fixture agent.
   await page.waitFor(`document.querySelector(".cmp-onboarding-title")?.textContent === "Add a project to get started"`);
@@ -72,7 +74,7 @@ try {
   const input = await page.call("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector: ".cmp-root input[type=file]" });
   await page.call("DOM.setFileInputFiles", { nodeId: input.result.nodeId, files: [picture] });
   await page.waitFor(`document.querySelector('.cmp-thumb[data-state=ready]') !== null`);
-  await page.type("What is in the picture? 说明书\n\n```ts\nlet answer = 42;\n```");
+  await page.type("What is in the picture &copy; &amp; 说明书\n\n```ts\nlet answer = 42;\n```");
   await page.key("Enter", "Enter", 13);
   await page.waitFor(`window.__zuse.view.selectedChatId && window.__zuse.state.transcript?.messages.some((m) => m.role === "assistant" && m.status === "complete")`, 30000);
   const chatId = await E(`window.__zuse.view.selectedChatId`);
@@ -82,7 +84,7 @@ try {
   assert.match(markdown.name, /^.+-\d{4}-\d\d-\d\d\.md$/);
   const md = Buffer.from(markdown.bytes).toString("utf8");
   assert.match(md, /^# \S/);
-  assert.match(md, /What is in the picture\? 说明书/);
+  assert.match(md, /What is in the picture &copy; &amp; 说明书/, "Markdown keeps the text as typed");
   assert.ok(md.includes("```ts\nlet answer = 42;\n```"), "a code block stays a code block");
   assert.match(md, /Fixture reply\./);
   assert.match(md, /^- picture\.png$/m, "a lone markdown file names the attachment");
@@ -131,7 +133,7 @@ try {
   assert.deepEqual(page.errors.filter((e) => !/favicon/i.test(e)), [], "the page logs no errors");
   console.log("export: ok");
 } finally {
-  await page.close().catch(() => {});
-  await engine.close();
+  await page?.close().catch(() => {});
+  await engine?.close();
   rmSync(scratch, { recursive: true, force: true });
 }
