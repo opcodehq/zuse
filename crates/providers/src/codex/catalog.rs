@@ -19,17 +19,12 @@ pub(crate) const REASONING_LEVELS: &[ReasoningLevel] = &[
     ReasoningLevel::Ultra,
 ];
 
-pub(super) const PERSISTENT_MODEL: &str = "gpt-6.3-astra";
-
 /// Codex's API rejects `minimal` when default tools (web_search, image_gen)
 /// are enabled, and doesn't know Claude's ultracode/ultrathink modes. It DOES
 /// accept `max` and `ultra` natively (gpt-5.6+), so those pass straight
 /// through — only the levels Codex can't take are clamped to the nearest
 /// effort (port of codex.ts `toEffort`).
-pub(crate) fn to_effort(
-    model: Option<&str>,
-    reasoning: Option<ReasoningLevel>,
-) -> Option<&'static str> {
+pub(crate) fn to_effort(reasoning: Option<ReasoningLevel>) -> Option<&'static str> {
     Some(match reasoning? {
         ReasoningLevel::Minimal | ReasoningLevel::Low => "low",
         ReasoningLevel::Medium => "medium",
@@ -37,9 +32,7 @@ pub(crate) fn to_effort(
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => "xhigh",
         ReasoningLevel::Max => "max",
         ReasoningLevel::Ultra => "ultra",
-        ReasoningLevel::Persistent => {
-            return (model == Some(PERSISTENT_MODEL)).then_some("persistent");
-        }
+        ReasoningLevel::Persistent => "persistent",
     })
 }
 
