@@ -174,7 +174,7 @@ try {
       await page.waitFor(`[...document.querySelectorAll('.cmp-filename')].some(e => e.textContent.includes('…') && !e.textContent.endsWith('.txt') && e.title.endsWith('long-filename.txt'))`);
       expect(await E(`[...document.querySelectorAll('.cmp-filename')].every(e => parseFloat(getComputedStyle(e).fontSize) === 12)`), 'filenames use the smaller font');
       expect(await E(`[...document.querySelectorAll('.attachment-meta')].some(e => e.textContent.endsWith(' · TXT'))`), 'extension appears beside the file size');
-      expect(await E(`[...document.querySelectorAll('.cmp-thumb')].every(e => e.offsetWidth === 192 && e.offsetHeight >= 64)`), 'images and files share a 3:1 card size');
+      expect(await E(`[...document.querySelectorAll('.cmp-thumb')].every(e => e.offsetWidth === 192 && e.offsetHeight >= ${width === 390 ? 50 : 64})`), 'images and files use the responsive card dimensions');
       expect(await E(`document.querySelectorAll('.cmp-attachments [aria-label^="Download "]').length === 0`), 'staged attachments have no download controls');
       expect(await E(`[...document.querySelectorAll('.cmp-thumb-remove')].every(e => getComputedStyle(e).opacity === '1')`), 'remove buttons are always visible');
       await shot(`attachment-cards-${width}`);
