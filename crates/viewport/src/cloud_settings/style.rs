@@ -110,10 +110,7 @@ fn button_base(
     icon_only: bool,
 ) -> Stateful<Div> {
     let text = text.into();
-    let lime = palette::accent_or(palette::tone(
-        hsla(83. / 360., 0.72, 0.46, 1.),
-        hsla(83. / 360., 0.74, 0.43, 1.),
-    ));
+    let lime = palette::action_fill();
     let mut view = div()
         .id(id)
         .role(Role::Button)
@@ -137,17 +134,11 @@ fn button_base(
         .line_height(px(13.3333))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if primary {
-            white()
+            palette::on_solid(lime)
         } else {
             palette::rgb(TEXT).into()
         })
-        // Primary keys use the app's existing dithered action
-        // (`styling::dither_action`): same plate, same texture.
-        .when(primary, |v| {
-            v.overflow_hidden()
-                .bg(hsla(lime.h, (lime.s * 0.4).min(0.2), 0.07, 1.))
-                .child(crate::styling::dither_background(true, !disabled && !busy))
-        })
+        .when(primary, |v| v.bg(lime))
         .when(disabled, |v| v.opacity(0.64))
         .when(!disabled && !busy, |v| {
             v.cursor_pointer().hover(move |v| {
@@ -181,7 +172,7 @@ fn button_base(
                     icon("loading")
                         .size(px(12.))
                         .text_color(if primary {
-                            white()
+                            palette::on_solid(lime)
                         } else {
                             palette::rgb(TEXT).into()
                         })
@@ -236,7 +227,9 @@ pub(crate) fn icon_label_button(
         .child(
             icon(glyph)
                 .size(px(14.))
-                .when(primary, |v| v.text_color(white()))
+                .when(primary, |v| {
+                    v.text_color(palette::on_solid(palette::action_fill()))
+                })
                 .when(busy, |v| v.opacity(0.)),
         )
 }

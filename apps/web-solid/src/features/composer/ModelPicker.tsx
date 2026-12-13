@@ -9,7 +9,7 @@ import { Popover } from "@kobalte/core/popover";
 import { Tooltip as KTooltip } from "@kobalte/core/tooltip";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { BrandMark, ditherBackground } from "./assets";
+import { BrandMark } from "./assets";
 import { PreviewSlider } from "./PreviewSlider";
 import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { focusComposer } from "./drafts";
@@ -407,7 +407,7 @@ function PickerBody(props: { close: () => void }) {
                         <Show when={first()}>
                           <div class="cmp-models-group" role="presentation">
                             <div class="cmp-models-group-head">
-                              {row.favoriteSection ? <Icon name="dither-bookmark" size={14} /> : <BrandMark harness={row.harness.id} size={14} />}
+                              {row.favoriteSection ? <Icon name="bookmark" size={14} /> : <BrandMark harness={row.harness.id} size={14} />}
                               <span class="cmp-models-group-name">{row.favoriteSection ? "Favorites" : row.account ? `${harnessName(row.harness)} · ${accountName(row.account)}` : harnessName(row.harness)}</span>
 
                             </div>
@@ -648,14 +648,14 @@ function ModelDetail(props: { row: Row; selected: boolean }) {
       <Show when={!props.selected}><p class="cmp-detail-reasoning">Select this model to change its settings.</p></Show>
       <Show when={props.selected && effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
       <Show when={props.selected && fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
-        <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} style={{"background-image":f().on ? ditherBackground([137,202,33],32,20,10) : undefined}} aria-hidden="true" />
+        <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} aria-hidden="true" />
       </button>}</Show>
       <div class="cmp-detail-controls">
-        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
+        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
         <Show when={props.selected && context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
       </div>
       <Show when={props.selected}><Settings resolved={resolved()} change={change} /></Show>
-      <button type="button" class="cmp-favorite-action" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="dither-bookmark" size={16}/><span>{favorite()?"Favorited":"Favorite"}</span></button>
+      <button type="button" class="cmp-favorite-action" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="bookmark" size={16}/><span>{favorite()?"Favorited":"Favorite"}</span></button>
     </div>
   </aside>;
 }

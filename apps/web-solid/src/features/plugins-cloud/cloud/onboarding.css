@@ -1,4 +1,4 @@
-/* Hosted setup flow: a narrow question column beside the dithered art panel. Flat surfaces, no shadows. */
+/* Hosted setup flow: a narrow question column beside the marble art panel. Flat surfaces, no shadows. */
 .ob { box-sizing: border-box; height: 100%; display: grid; grid-template-columns: minmax(440px, 1fr) minmax(0, 1.12fr); gap: 12px; padding: 12px; overflow: hidden; background: var(--bg); color: var(--text); }
 .ob-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 16px 14px; overflow-y: auto; }
 .ob-top { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--text-strong); }
@@ -8,7 +8,7 @@
 .ob-step { display: flex; flex-direction: column; }
 .ob-title { margin: 0; font-size: 26px; line-height: 32px; font-weight: 400; letter-spacing: -0.022em; color: var(--text-strong); }
 .ob-sub { margin: 8px 0 0; font-size: 14px; line-height: 21px; color: var(--text-muted); text-wrap: pretty; }
-.ob-body { display: flex; flex-direction: column; gap: 10px; margin-top: 24px; }
+.ob-body { display: flex; flex-direction: column; gap: 16px; margin-top: 24px; }
 .ob-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
 .ob-dots { display: flex; justify-content: center; gap: 6px; padding-top: 8px; }
 .ob-dots > span { width: 16px; height: 2px; border-radius: 1px; background: var(--border); }
@@ -16,8 +16,8 @@
 .ob-dots > span[data-state="current"] { background: var(--text-strong); }
 
 /* Controls */
-.ob-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 40px; border: 0; border-radius: 9px; background: var(--solid); color: var(--on-solid); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-.ob-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--solid) 88%, var(--bg)); }
+.ob-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 44px; border: 0; border-radius: 11px; background: var(--action-fill); color: var(--action-text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.ob-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--action-fill) 88%, var(--bg)); }
 .ob-primary:disabled { opacity: 0.4; cursor: default; }
 .ob-secondary, .ob-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--card-border); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .ob-secondary:hover:not(:disabled), .ob-chip:hover:not(:disabled) { background: var(--hover); }
@@ -37,7 +37,10 @@
 .ob-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
 
 /* Entry choice and numbered instructions */
-.ob-option { min-height: 64px; padding: 10px 14px; }
+.ob-row.ob-option { min-height: 72px; padding: 12px 16px; }
+.ob-row.ob-option .ob-row-title { font-size: 14px; font-weight: 500; }
+.ob-row.ob-option .ob-row-sub { margin-top: 3px; font-size: 13px; line-height: 18px; }
+.ob-option[aria-checked="true"] .ob-mark { color: var(--accent); }
 .ob-option[aria-checked="true"] .ob-radio { border: 4.5px solid var(--text-strong); }
 .ob-steps { display: flex; flex-direction: column; padding: 4px 0; }
 .ob-steps .ob-numbered { align-items: flex-start; min-height: 32px; }
@@ -60,15 +63,15 @@
 .ob-row-meta small { font-size: 11px; color: var(--text-faint); }
 .ob-price { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
 .ob-price > span { font-size: 13px; color: var(--text-strong); }
-.ob-tag { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--dither-ink) 16%, transparent); font-size: 11px; font-weight: 500; color: var(--dither-ink); vertical-align: 1px; }
+.ob-tag { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 16%, transparent); font-size: 11px; font-weight: 500; color: var(--accent); vertical-align: 1px; }
 .ob-grow { flex: 1; }
 .ob-muted { color: var(--text-muted); font-size: 13px; }
 .ob-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg); }
 .ob-mark-lg { width: 40px; height: 40px; border-radius: 10px; }
 .ob-radio { flex: none; box-sizing: border-box; width: 15px; height: 15px; border: 1.5px solid var(--text-faint); border-radius: 50%; }
 .ob-choice[aria-checked="true"] .ob-radio { border: 4.5px solid var(--text-strong); }
-.ob-check { display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box; width: 15px; height: 15px; border: 1.5px solid var(--text-faint); border-radius: 4px; color: var(--on-solid); }
-.ob-choice[aria-selected="true"] .ob-check { border-color: var(--solid); background: var(--solid); }
+.ob-check { display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box; width: 15px; height: 15px; border: 1.5px solid var(--text-faint); border-radius: 4px; color: var(--action-text); }
+.ob-choice[aria-selected="true"] .ob-check { border-color: var(--action-fill); background: var(--action-fill); }
 .ob-choice:disabled[aria-selected="true"] .ob-check { opacity: 0.5; }
 .ob-list-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 2px; font-size: 12px; color: var(--text-muted); }
 .ob-ok { color: var(--success); }
@@ -104,8 +107,11 @@
 .ob-numbered-action .ob-chip { min-width: 150px; justify-content: space-between; }
 
 /* Art */
-.ob-art { position: relative; min-width: 0; border-radius: 16px; overflow: hidden; background: var(--frame); }
-.ob-art > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ob-art {
+  min-width: 0;
+  border-radius: 16px;
+  background: #0d0c0b url("@repo/crates/ui/assets/pegasus.webp") center / cover no-repeat;
+}
 
 @media (max-width: 900px) {
   .ob { grid-template-columns: minmax(0, 1fr); padding: 0; }

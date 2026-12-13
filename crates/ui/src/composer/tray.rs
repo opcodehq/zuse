@@ -1041,7 +1041,7 @@ impl Composer {
 
     fn cloud_model_notice_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         let (message, retry) = self.pickers.read(cx).cloud_model_notice(cx)?;
-        let row = TrayPill::new("native-cloud-models", message).glyph(crate::icons::DITHER_CLOUD);
+        let row = TrayPill::new("native-cloud-models", message).glyph(crate::icons::CLOUD);
         Some(if retry {
             row.action(
                 tray_text_action("retry-cloud-models", "Retry", None, theme).on_click(cx.listener(
@@ -1084,7 +1084,7 @@ impl Composer {
             .child("Discard")
             .on_click(cx.listener(|this, _, _, cx| this.discard_cloud_refused(cx)));
         let split = tray.split.map(|n| {
-            crate::popover::dither_key(
+            crate::popover::solid_key(
                 div()
                     .id("cloud-refused-split")
                     .debug_selector(|| "cloud-refused-split".into())
@@ -1100,7 +1100,7 @@ impl Composer {
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.opacity(0.9)),
                 theme,
-                crate::popover::DitherKey::Primary,
+                crate::popover::ActionTone::Primary,
                 6.0,
             )
             .child(

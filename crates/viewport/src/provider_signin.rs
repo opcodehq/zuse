@@ -153,18 +153,18 @@ fn button<C: 'static>(
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.))
         .bg(if primary {
-            rgb(0x89ca21).into()
+            crate::palette::action_fill()
         } else {
             transparent_black()
         })
         .text_color(if primary {
-            gpui::rgb(0x152000)
+            crate::palette::on_solid(crate::palette::action_fill())
         } else {
-            rgb(crate::shell::TEXT)
+            rgb(crate::shell::TEXT).into()
         })
         .hover(move |v| {
             v.bg(if primary {
-                rgb(0x81bf1d).into()
+                crate::palette::action_fill().opacity(0.9)
             } else {
                 s::frame_bg()
             })

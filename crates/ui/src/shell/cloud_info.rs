@@ -259,7 +259,7 @@ impl ChatSurface {
         let open = self.chat.cloud_info.menu.get().is_some();
         let mut button = header_icon_button(
             "cloud-workspace-details",
-            icons::DITHER_CLOUD,
+            icons::CLOUD,
             "Cloud workspace details",
             theme,
             cx.listener(|this, _, _, cx| {
@@ -369,7 +369,7 @@ impl ChatSurface {
             .child(
                 popover::menu_row(&theme, false, "pause-cloud-workspace")
                     .id("pause-cloud-workspace")
-                    .child(icon(icons::DITHER_CLOUD).size(px(14.)))
+                    .child(icon(icons::CLOUD).size(px(14.)))
                     .child(tr(cx, msg::native::pause_workspace))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_cloud_info(cx);

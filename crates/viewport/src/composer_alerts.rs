@@ -201,7 +201,7 @@ impl WorkspaceView {
                     .child(if preparation.busy {
                         crate::acp_catalog::spinner("cloud-preparation-spinner", 14.)
                     } else {
-                        icon("cloud-dither").size(px(14.)).into_any_element()
+                        icon("cloud").size(px(14.)).into_any_element()
                     })
                     .child(column().flex_1().min_w_0().child(label(title.to_owned())).when_some(
                         issue.map(|issue| issue.detail.to_owned()).or_else(|| {
@@ -557,7 +557,7 @@ impl WorkspaceView {
                             )
                             .when(!local, |d| {
                                 d.child(
-                                    crate::styling::dither_action(
+                                    crate::styling::solid_action(
                                         "restore-provider-message",
                                         "Restore message",
                                         true,

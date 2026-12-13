@@ -3,8 +3,7 @@
 Rules: forms sit inside 2.5..21.5 with room to breathe; detail is carved
 out of them (K wide); inner marks stay small; open glyphs (arrows, check,
 plus) use an S stroke. A glyph returns its solid shape, or a pair of
-(solid, dithered): back and secondary surfaces take the checkerboard of
-the dither icons, the set's retro accent. Small dots and git nodes are
+(front, back) shapes separated by negative space. Small dots and git nodes are
 rounded squares.
 """
 import math
@@ -78,7 +77,7 @@ def x_mark(cx=12, cy=12, r=5.5, w=S):
     return U(line([(cx - r, cy - r), (cx + r, cy + r)], w), line([(cx + r, cy - r), (cx - r, cy + r)], w))
 
 def over(solid, back, gap=1.2):
-    """`solid` in front of a dithered `back`, split by a gap."""
+    """`solid` in front of a solid `back`, split by a gap."""
     return solid, cut(back, solid, gap=gap)
 
 def shield():
@@ -788,3 +787,16 @@ def _(): return cut(circle(12, 12, 9.5), circle(20.2, 3.8, 4.6), dot(8.2, 9.2, 2
 def _():
     head = poly([(11.6, 9.8), (14.2, 12.4), (12.4, 17.2), (6, 20.6), (3.4, 18), (6.8, 11.6)], 1.1)
     return line([(20, 4), (14.4, 9.6)], 2.4), head
+
+
+@icon('flag')
+def _():
+    return U(rr(4, 3, 2, 18, 1), poly([(5, 4), (12, 3), (20.5, 5), (20.5, 15),
+                                      (12, 13), (5, 14)], 1.0))
+
+@icon('qr')
+def _():
+    def finder(x, y):
+        return cut(rr(x, y, 8, 8, 1.8), rr(x + 2.6, y + 2.6, 2.8, 2.8, .5))
+    return U(finder(3, 3), finder(13, 3), finder(3, 13),
+             rr(13, 13, 3, 3, .5), rr(18, 13, 3, 8, .5), rr(13, 18, 7, 3, .5))

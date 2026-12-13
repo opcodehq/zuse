@@ -573,7 +573,7 @@ impl RepositoryPanel {
         true
     }
 
-    /// The trigger: the dithered primary "Add repository".
+    /// The trigger: the solid primary "Add repository".
     pub(super) fn add_action(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.repository_busy();
         let disabled = busy || !self.github_connected() || !self.can_manage();

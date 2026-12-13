@@ -817,7 +817,7 @@ impl CloudConversation {
         let theme = Theme::of(cx).clone();
         let open = self.computer.open;
         let online = self.availability(cx).online();
-        let glyph = icon(icons::DITHER_CLOUD)
+        let glyph = icon(icons::CLOUD)
             .size(px(14.0))
             .text_color(header_status_color(online, &theme));
         let mut button = header_icon_button_with(

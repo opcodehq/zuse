@@ -6,8 +6,8 @@
 }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:disabled { opacity: 0.5; cursor: default; }
-.btn[data-variant="primary"] { background: var(--solid); color: var(--on-solid); }
-.btn[data-variant="primary"]:hover:not(:disabled) { background: color-mix(in srgb, var(--solid) 88%, var(--bg)); }
+.btn[data-variant="primary"] { background: var(--action-fill); color: var(--action-text); }
+.btn[data-variant="primary"]:hover:not(:disabled) { background: color-mix(in srgb, var(--action-fill) 88%, var(--bg)); }
 .btn[data-variant="ghost"] { background: transparent; color: var(--text-muted); }
 .btn[data-variant="ghost"]:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .btn[data-variant="danger"] { background: transparent; color: var(--danger); }
@@ -68,13 +68,13 @@
   position: relative; flex: none; width: 32px; height: 20px; padding: 0; border-radius: 10px; cursor: pointer;
   border: 1px solid var(--border-alpha); background: var(--raised); transition: background 120ms, border-color 120ms;
 }
-.toggle[aria-checked="true"], .toggle[data-on="true"] { background: var(--accent); border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.toggle[aria-checked="true"], .toggle[data-on="true"] { background: var(--action-fill); border-color: color-mix(in srgb, var(--action-fill) 60%, transparent); }
 .toggle::after {
   content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
   background: var(--text); border: 1px solid rgb(0 0 0 / 0.3); transition: transform 120ms cubic-bezier(0.33, 1, 0.68, 1);
 }
 [data-theme="light"] .toggle::after { background: #fff; border-color: rgb(0 0 0 / 0.1); }
-.toggle[aria-checked="true"]::after, .toggle[data-on="true"]::after { transform: translateX(14px); }
+.toggle[aria-checked="true"]::after, .toggle[data-on="true"]::after { background: var(--action-text); transform: translateX(14px); }
 .toggle:disabled, .toggle[data-disabled="true"] { opacity: 0.5; cursor: default; }
 .tabs { display: flex; gap: 2px; }
 .tab {

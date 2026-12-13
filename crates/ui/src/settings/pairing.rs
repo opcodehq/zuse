@@ -1962,7 +1962,7 @@ fn phone_peek(theme: &Theme) -> Div {
                                                 .items_center()
                                                 .justify_center()
                                                 .child(
-                                                    crate::icons::icon(crate::icons::DITHER_QR)
+                                                    crate::icons::icon(crate::icons::QR)
                                                         .size(px(16.))
                                                         .text_color(ink),
                                                 ),

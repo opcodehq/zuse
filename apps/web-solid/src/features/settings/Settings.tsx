@@ -27,17 +27,17 @@ interface Section {
 }
 
 const SECTIONS: Section[] = [
-  { id: "general", icon: "dither-gear", label: () => t("settings-settings_page_general", "General") },
-  { id: "providers", icon: "dither-term", label: () => t("settings-settings_page_providers", "Providers") },
-  { id: "defaults", icon: "dither-sliders", label: () => t("settings-settings_page_default_models", "Default models") },
-  { id: "plugins", icon: "dither-plug", label: () => t("plugins-plugins_title", "Plugins") },
-  { id: "devices", icon: "dither-monitor", label: () => t("settings-settings_page_remote_access", "Remote access") },
-  { id: "cloud", icon: "dither-cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
-  { id: "appearance", icon: "dither-pen", label: () => t("settings-settings_page_appearance", "Appearance") },
-  { id: "notifications", icon: "dither-bell", label: () => t("settings-settings_page_notifications", "Notifications") },
-  { id: "shortcuts", icon: "dither-keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
-  { id: "experimental", icon: "dither-flag", label: () => t("settings-experimental", "Experimental") },
-  { id: "archived", icon: "dither-archive", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
+  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General") },
+  { id: "providers", icon: "terminal", label: () => t("settings-settings_page_providers", "Providers") },
+  { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
+  { id: "plugins", icon: "settings-plugins", label: () => t("plugins-plugins_title", "Plugins") },
+  { id: "devices", icon: "monitor", label: () => t("settings-settings_page_remote_access", "Remote access") },
+  { id: "cloud", icon: "cloud", label: () => t("native-cloud_workspaces", "Cloud workspaces") },
+  { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
+  { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
+  { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
+  { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
+  { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
 ];
 
 /** Route slugs, including desktop's former page names. */

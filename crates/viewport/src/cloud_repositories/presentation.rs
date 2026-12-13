@@ -207,7 +207,7 @@ impl RepositoryPanel {
         if empty {
             body = body.child(if busy && self.github.is_none() {
                 kit::empty_state(
-                    "dither-branch",
+                    "git-branch",
                     crate::localization::text(
                         "projects-project_setup_dialog_loading_repositories",
                         cx,
@@ -216,10 +216,10 @@ impl RepositoryPanel {
                     None,
                 )
             } else if !self.github_connected() {
-                kit::empty_state("dither-branch", "Connect GitHub first", "", None)
+                kit::empty_state("git-branch", "Connect GitHub first", "", None)
             } else {
                 kit::empty_state(
-                    "dither-branch",
+                    "git-branch",
                     "No repositories yet",
                     if can_manage {
                         ""

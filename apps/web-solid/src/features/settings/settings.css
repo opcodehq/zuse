@@ -130,7 +130,7 @@
 .st-action[data-tone="quiet"]:hover:not(:disabled) { background: var(--st-wash-2); color: var(--text); }
 .st-action[data-tone="filled"] { background: var(--st-wash-2); }
 .st-action[data-tone="filled"]:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 12%, transparent); }
-.st-action[data-tone="solid"] { background: var(--solid); color: var(--on-solid); }
+.st-action[data-tone="solid"] { background: var(--action-fill); color: var(--action-text); }
 .st-action[data-tone="danger"] { color: var(--danger); }
 .st-action[data-tone="danger"]:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .st-action:disabled { opacity: 0.5; cursor: default; }
@@ -344,7 +344,7 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .us-summary { display: flex; align-items: flex-end; gap: 24px; padding: 20px; }
 .us-lead { width: 320px; flex: none; min-width: 0; }
 .us-eyebrow { display: flex; align-items: center; gap: 8px; font-size: 10px; letter-spacing: 0.02em; color: var(--text-muted); }
-.us-eyebrow i { width: 6px; height: 6px; border-radius: 2px; background: #89ca21; }
+.us-eyebrow i { width: 6px; height: 6px; border-radius: 2px; background: var(--accent); }
 .us-total { font-size: 36px; line-height: 40px; font-weight: 600; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .us-hint { margin-top: 4px; max-width: 320px; font-size: var(--text-xs); line-height: 17.875px; color: var(--text-muted); }
 .us-sources { flex: 1; min-width: 0; }
@@ -393,7 +393,7 @@ textarea.st-field { height: auto; min-height: 60px; padding: 6px 10px; resize: v
 .us-limit-left { text-align: right; font-size: var(--text-md); line-height: 20px; font-weight: 500; }
 .us-segments { display: flex; gap: 2px; height: 16px; margin-top: 8px; }
 .us-segments i { flex: 1; border-radius: 2px; background: color-mix(in srgb, var(--text-muted) 16%, transparent); }
-.us-segments i[data-on] { background: color-mix(in srgb, #89ca21 70%, transparent); }
+.us-segments i[data-on] { background: color-mix(in srgb, var(--accent) 70%, transparent); }
 .us-segments[data-high] i[data-on] { background: color-mix(in srgb, #fcd34d 65%, transparent); }
 .us-table-wrap { overflow-x: auto; }
 .us-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }

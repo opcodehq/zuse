@@ -794,22 +794,18 @@ impl ChatSurface {
             conversation.update(cx, |view, cx| view.want_resources(cx));
         }
         let computer = "Cloud computer".to_owned();
-        let computer_row = info_row(
-            &theme,
-            row_glyph(icons::DITHER_CLOUD, &theme),
-            computer.into(),
-        )
-        .id("cloud-session-info-computer")
-        .child(
-            row_meta(&theme)
-                .child(
-                    div()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(summary.tone.color(&theme)),
-                )
-                .child(summary.label),
-        );
+        let computer_row = info_row(&theme, row_glyph(icons::CLOUD, &theme), computer.into())
+            .id("cloud-session-info-computer")
+            .child(
+                row_meta(&theme)
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(summary.tone.color(&theme)),
+                    )
+                    .child(summary.label),
+            );
         let repository_row = summary.repository.clone().map(|repository| {
             info_row(&theme, row_glyph(icons::FOLDER, &theme), repository.into())
                 .id("cloud-session-info-repository")

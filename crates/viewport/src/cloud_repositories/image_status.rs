@@ -211,7 +211,7 @@ impl RepositoryPanel {
             .into_any_element();
         let mut body = column().child(kit::row_item(
             first,
-            Some(kit::icon_tile("dither-monitor", 28.).into_any_element()),
+            Some(kit::icon_tile("monitor", 28.).into_any_element()),
             title,
             detail,
             Some(trailing),

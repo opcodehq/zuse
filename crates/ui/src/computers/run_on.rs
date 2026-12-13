@@ -64,7 +64,7 @@ pub(crate) fn device_icon(platform: Option<&str>) -> &'static str {
     match platform {
         Some("macos") => crate::icons::LAPTOP,
         Some("linux") => crate::icons::REMOTE_SERVER,
-        _ => crate::icons::DITHER_MONITOR,
+        _ => crate::icons::MONITOR,
     }
 }
 

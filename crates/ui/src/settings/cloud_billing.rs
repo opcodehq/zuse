@@ -1332,7 +1332,7 @@ pub(crate) fn desktop_preference(theme: &Theme, cx: &App) -> Div {
         None,
         kit::row_item(
             true,
-            Some(kit::icon_tile("dither-monitor", 28.).into_any_element()),
+            Some(kit::icon_tile("monitor", 28.).into_any_element()),
             "Desktop",
             "Watch and control your cloud computer's screen",
             Some(switch.into_any_element()),

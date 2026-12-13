@@ -3530,13 +3530,12 @@ impl AppearancePage {
                     .h(px(32.0))
                     .px(px(13.0))
                     .py(px(0.0))
-                    // Above the dither texture.
                     .child(
                         icons::icon(glyph)
                             .relative()
                             .size(px(13.0))
                             .text_color(if can_submit {
-                                gpui::white()
+                                crate::popover::action_text(theme)
                             } else {
                                 theme.text_muted
                             }),
@@ -4541,7 +4540,7 @@ impl Render for AppearancePage {
                                     actions.child(
                                         icon_action(
                                             &theme,
-                                            icons::DITHER_SLIDERS,
+                                            icons::TUNING,
                                             "Adjust",
                                             "new-thread-background-adjust",
                                         )

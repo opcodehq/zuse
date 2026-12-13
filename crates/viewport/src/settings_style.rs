@@ -317,11 +317,13 @@ pub fn toggle(
                 .inset_0()
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(if checked { 0x89ca21 } else { BORDER }))
+                .border_color(if checked {
+                    crate::palette::action_fill()
+                } else {
+                    rgb(BORDER).into()
+                })
                 .when(!checked, |track| track.bg(rgb(crate::shell::RAISED)))
-                .when(checked, |track| {
-                    track.child(crate::dither::fill([0x89, 0xca, 0x21], 10.))
-                }),
+                .when(checked, |track| track.bg(crate::palette::action_fill())),
         )
         .child(
             div()
@@ -330,7 +332,9 @@ pub fn toggle(
                 .left(px(if checked { 16. } else { 2. }))
                 .size(px(14.))
                 .rounded_full()
-                .bg(if crate::palette::is_light() {
+                .bg(if checked {
+                    crate::palette::on_solid(crate::palette::action_fill())
+                } else if crate::palette::is_light() {
                     gpui::white()
                 } else {
                     gpui::Hsla::from(rgb(TEXT))

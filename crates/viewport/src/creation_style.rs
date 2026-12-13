@@ -43,7 +43,7 @@ pub fn chip(
                 cx.stop_propagation()
             }
         })
-        .child(icon(glyph).size(px(if glyph == "cloud-dither" { 16. } else { 14. })))
+        .child(icon(glyph).size(px(if glyph == "cloud" { 16. } else { 14. })))
         .child(div().min_w_0().truncate().child(label))
         .child(icon("alt-arrow-down").size(px(12.)).opacity(0.6))
 }
@@ -130,7 +130,7 @@ pub fn option_with_colors(
             } else {
                 v.child(
                     icon(glyph)
-                        .size(px(if glyph == "cloud-dither" { 16. } else { 14. }))
+                        .size(px(if glyph == "cloud" { 16. } else { 14. }))
                         .flex_none()
                         .opacity(0.8),
                 )
