@@ -411,6 +411,24 @@ mod tests {
             state.apply_queue(vec![]);
         });
         composer.read_with(cx, |c, cx| assert_eq!(c.cloud_queue_waiting(cx), None));
+        // An initial envelope has no ordinary queue row. Its typed status
+        // stays visible until the server leases that same original message.
+        state.update(cx, |state, _| {
+            state.cloud_initial_turn_error = Some((
+                "session".into(),
+                zuse_protocol::cloud_runtime_updates::CODEX_UPDATING.into(),
+            ));
+        });
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.cloud_queue_waiting(cx), Some(Waiting::Codex))
+        });
+        state.update(cx, |state, _| {
+            state.cloud_initial_turn_error =
+                Some(("session".into(), RUNTIME_UPDATE_UNAVAILABLE.into()));
+        });
+        composer.read_with(cx, |c, cx| assert!(c.cloud_queue_needs_update_computer(cx)));
+        state.update(cx, |state, _| state.cloud_initial_turn_error = None);
+        composer.read_with(cx, |c, cx| assert_eq!(c.cloud_queue_waiting(cx), None));
     }
 
     #[test]

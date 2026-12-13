@@ -245,6 +245,7 @@ pub(super) async fn exercise(
             .await
             .unwrap();
         assert_eq!(q["queueError"], u::CODEX_UPDATING);
+        assert_eq!(q["initialTurnError"], u::CODEX_UPDATING);
         let boundary = control
             .begin_update_swap(id, CREDENTIAL, "harness", now + 3)
             .await
@@ -287,6 +288,7 @@ pub(super) async fn exercise(
                 .await
                 .unwrap();
             assert_eq!(q["queueError"], u::RUNTIME_UPDATE_UNAVAILABLE);
+            assert_eq!(q["initialTurnError"], u::RUNTIME_UPDATE_UNAVAILABLE);
         } else {
             control
                 .harness_update_attest(
