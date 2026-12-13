@@ -279,7 +279,18 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
     if (point) {
       // A drop leaves the chat where the line showed, whatever moved above it. Without a line, the item under the pointer stays.
       const landed = point.lineY === null ? null : offsetOf(list, isChatItem(point.chatId));
-      if (landed !== null) slab.scrollTop = props.margin + PADDING_START + landed - (point.lineY! - slab.getBoundingClientRect().top);
+      if (landed !== null) {
+        // A chat dragged down inside its own list leaves a gap that closes, so the rows below the line already stay.
+        // It lands above the line then. A chat that leaves one list for another adds its height there, below the line.
+        const size = list.find(isChatItem(point.chatId))!.size;
+        const from = offsetOf(before, isChatItem(point.chatId));
+        const edge = before.find((item) => item.key === point.key);
+        const line = edge && point.edge ? offsetOf(before, (item) => item === edge)! + (point.edge === "bottom" ? edge.size : 0) : null;
+        const zone = (item: Item | undefined) => (item?.kind === "row" || item?.kind === "note" ? JSON.stringify(item.zone) : null);
+        const same = zone(edge) !== null && zone(edge) === zone(before.find(isChatItem(point.chatId)));
+        const above = same && from !== null && line !== null && from + size <= line;
+        slab.scrollTop = props.margin + PADDING_START + landed + (above ? size : 0) - (point.lineY! - slab.getBoundingClientRect().top);
+      }
       else if (point.key) slab.scrollTop += anchorShift(before, list, (item) => item.key === point.key);
       return;
     }
@@ -413,9 +424,11 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
         <For each={visibleKeys()}>
           {(key) => {
             const place = () => placement().get(key);
+            // The item leaves byKey a moment before this row goes. Show would throw when its handlers read the item then, so keep the last one.
+            const item = createMemo<Item | undefined>((last) => byKey().get(key) ?? last);
             return (
               <div class="sb-vitem" data-index={place()?.index} style={{ transform: `translateY(${(place()?.start ?? 0) - props.margin}px)` }}>
-                <Show when={byKey().get(key)}>{(item) => <ItemView item={item()} search={model().mode === "search"} />}</Show>
+                <Show when={byKey().has(key)}><ItemView item={item()!} search={model().mode === "search"} /></Show>
               </div>
             );
           }}

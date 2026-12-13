@@ -40,8 +40,11 @@ try {
   })()`);
   const send = (type, x, y) => page.eval(`(() => { const el = document.elementFromPoint(${x}, ${y}); el.dispatchEvent(new DragEvent(${JSON.stringify(type)}, { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y}, dataTransfer: window.__dt })); return true; })()`);
 
-  /** Drag `id` to the `where` side of `target`, and report how far the chat landed from the line. */
-  async function move(id, target, where, label) {
+  /**
+   * Drag `id` to the `where` side of `target`. A chat lands with its top on the line, so the rows above it stay.
+   * Inside one section a chat from above leaves a gap that closes. Nothing below the section moves then, and it lands above the line.
+   */
+  async function move(id, target, where, label, same = false) {
     await begin(id);
     await sleep(300);
     const box = await page.eval(`(() => { const r = document.querySelector('.sb-row[data-chat-id="${target}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, top: r.top, bottom: r.bottom }; })()`);
@@ -49,11 +52,15 @@ try {
     await send("dragover", box.x, y);
     await sleep(100);
     const line = where === "before" ? await itemTop(target) : await itemBottom(target);
+    const fromAbove = same && (await itemBottom(id)) <= line + 1;
+    const below = await itemTop("x7");
     await send("drop", box.x, y);
     await send("dragend", box.x, y);
     await sleep(900);
-    const landed = await itemTop(id);
+    const landed = fromAbove ? await itemBottom(id) : await itemTop(id);
     assert.ok(Math.abs(landed - line) <= 2, `${label}: the chat landed ${landed - line}px from the line`);
+    // A move inside one section changes no height below it, so nothing there may move.
+    if (same) assert.ok(Math.abs((await itemTop("x7")) - below) <= 1, `${label}: the rows below moved ${(await itemTop("x7")) - below}px`);
   }
 
   // Review to test, below it.
@@ -62,6 +69,13 @@ try {
   // Test back to review, above it.
   await scrollTo(120);
   await move("t1", "r3", "after", "test to review");
+  // Inside one section, down below the last chat and up above the first one.
+  await scrollTo(120);
+  await move("r1", "r4", "after", "down inside a section", true);
+  await scrollTo(120);
+  await move("r3", "r1", "before", "up inside a section", true);
+  await scrollTo(120);
+  await move("r2", "r4", "after", "down inside a section, third chat", true);
   // The last pinned chat leaves Pinned: the whole section goes away above the drop.
   await scrollTo(200);
   await move("p1", "t2", "after", "leaving Pinned");
@@ -79,6 +93,21 @@ try {
   await sleep(900);
   const entered = await itemTop("x0");
   assert.ok(Math.abs(entered - note.top) <= 2, `entering Pinned: the chat landed ${entered - note.top}px from the note`);
+  // An empty section's note is as tall as the first chat it takes, so the drop changes no height.
+  await scrollTo(0);
+  await begin("x1");
+  await sleep(300);
+  const empty = await page.eval(`(() => { const n = [...document.querySelectorAll(".sb-note")].find((e) => e.textContent.trim() === "Drop sessions here"); const item = n.closest(".sb-item"); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, height: item.getBoundingClientRect().height, total: document.querySelector(".sb-scroll").scrollHeight }; })()`);
+  const first = await page.eval(`document.querySelector('.sb-row[data-chat-id="x0"]').closest(".sb-item").getBoundingClientRect().height`);
+  assert.equal(empty.height, first, "the empty section's note is as tall as the first chat of a section");
+  await send("dragover", empty.x, empty.y);
+  await send("drop", empty.x, empty.y);
+  await send("dragend", empty.x, empty.y);
+  await sleep(900);
+  const total = await page.eval(`document.querySelector(".sb-scroll").scrollHeight`);
+  assert.equal(total, empty.total, "dropping into an empty section changes no height");
+  const stale = page.errors.filter((e) => /Stale read/.test(e));
+  assert.deepEqual(stale, [], "a drop raises no stale read");
   console.log("sidebar drop stay: ok");
 } finally {
   for (const page of pages) await page.close().catch(() => {});
