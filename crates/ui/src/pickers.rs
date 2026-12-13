@@ -226,6 +226,7 @@ pub fn reasoning_label(level: ReasoningLevel) -> &'static str {
         ReasoningLevel::XHigh => "X-High",
         ReasoningLevel::Max => "Max",
         ReasoningLevel::Ultra => "Ultra",
+        ReasoningLevel::Persistent => "Persistent (24h)",
         ReasoningLevel::Ultracode => "Ultracode",
         ReasoningLevel::Ultrathink => "Ultrathink",
     }

@@ -88,6 +88,8 @@ pub(super) fn effort(level: Option<ReasoningLevel>) -> Option<&'static str> {
         ReasoningLevel::XHigh => "xhigh",
         ReasoningLevel::Max => "max",
         ReasoningLevel::Ultra => "ultra",
-        ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => return None,
+        ReasoningLevel::Persistent | ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => {
+            return None;
+        }
     })
 }

@@ -564,6 +564,7 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
         "xhigh" => ReasoningLevel::XHigh,
         "max" => ReasoningLevel::Max,
         "ultra" => ReasoningLevel::Ultra,
+        "persistent" => ReasoningLevel::Persistent,
         "ultracode" => ReasoningLevel::Ultracode,
         "ultrathink" => ReasoningLevel::Ultrathink,
         _ => return None,
@@ -2918,6 +2919,23 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn persistent_effort_round_trips_only_when_advertised() {
+        let (models, _) = parse_model_list_page(&json!({"data": [
+            {"model":"gpt-6.3-astra", "supportedReasoningEfforts":[
+                "max", {"reasoningEffort":"persistent"}, "unknown"
+            ]},
+            {"model":"gpt-6.2-astra", "supportedReasoningEfforts":["max"]},
+            {"model":"future-model", "supportedReasoningEfforts":["persistent"]}
+        ]}));
+        let levels = &models[0].0.reasoning_levels;
+        assert_eq!(levels, &[ReasoningLevel::Max, ReasoningLevel::Persistent]);
+        assert_eq!(models[1].0.reasoning_levels, [ReasoningLevel::Max]);
+        assert_eq!(json!(levels[1]), "persistent");
+        assert_eq!(models[2].0.reasoning_levels, [ReasoningLevel::Persistent]);
+        assert_eq!(to_effort(Some(levels[1])), Some("persistent"));
+    }
 
     #[test]
     fn current_schema_and_legacy_visibility_are_compatible() {

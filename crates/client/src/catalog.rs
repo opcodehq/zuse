@@ -431,6 +431,7 @@ pub fn reasoning_label(level: &str) -> String {
         "xhigh" => "X-High".into(),
         "max" => "Max".into(),
         "ultra" => "Ultra".into(),
+        "persistent" => "Persistent (24h)".into(),
         "ultracode" => "Ultracode".into(),
         "ultrathink" => "Ultrathink".into(),
         other => {

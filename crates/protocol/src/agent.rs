@@ -397,6 +397,8 @@ pub enum ReasoningLevel {
     Ultracode,
     /// Prompt-prefix driven (Claude).
     Ultrathink,
+    /// Long-running tasks on supported Codex models.
+    Persistent,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
