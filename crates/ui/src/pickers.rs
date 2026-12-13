@@ -803,7 +803,7 @@ pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui:
             crate::icons::CLAUDE_MARK,
             Some(crate::icons::claude_brand()),
         ),
-        ModelMaker::OpenAi => (crate::icons::OPENAI_MARK, None),
+        ModelMaker::OpenAi => (crate::icons::MODEL_CODE_MARK, None),
         ModelMaker::Grok => (crate::icons::GROK_MARK, None),
         ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         ModelMaker::DeepSeek => (

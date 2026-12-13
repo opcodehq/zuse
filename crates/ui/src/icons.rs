@@ -235,6 +235,7 @@ icon_assets![
     (CLAUDE_MARK, "claude-mark"),
     (OPENAI_MARK, "openai-mark"),
     (CODEX_MARK, "codex-mark"),
+    (MODEL_CODE_MARK, "model-code-mark"),
     (CURSOR_MARK, "cursor-mark"),
     (DEVIN_MARK, "devin-mark"),
     (GROK_MARK, "grok-mark"),

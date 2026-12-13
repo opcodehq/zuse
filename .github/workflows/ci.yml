@@ -218,10 +218,10 @@ jobs:
         if: always()
         run: python3 scripts/ci_source_cache.py save
 
-  # The web type-check takes about three minutes, so it gets the full
-  # five-minute ceiling; manual runs also build the release bundle.
+  # Both browser and remote WebAssembly checks share this budget. Allow
+  # dependency compilation headroom; manual runs also build the release bundle.
   browser:
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 30 || 5 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 30 || 10 }}
     runs-on: ubuntu-24.04
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
