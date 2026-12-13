@@ -32,6 +32,8 @@ pub const RELEASE_SIGNING_PUBLIC_KEY: &str = "CTEMp+P0mILHcWFjITtV0yipAeHMNdlho7
 /// to gain a feature the message needs. The message did not run; the app keeps
 /// it and resends once [`UpdateStatus`] reports `committed`. A client that
 /// sends [`QUEUE_WHILE_WAITING`] gets the message queued on the server instead.
+pub const CODEX_UPDATING: &str = "cloud_computer_codex_updating";
+pub const CODEX_UPDATE_REQUIRED: &str = "cloud_task_codex_update_required";
 pub const RUNTIME_UPDATING: &str = "cloud_computer_runtime_updating";
 /// The computer cannot update in place (no update support, repeated rollbacks,
 /// or a rollback barrier). The app offers "Update computer" (recreation onto
@@ -63,7 +65,7 @@ pub const QUEUE_WHILE_WAITING: &str = "queueWhileWaiting";
 pub fn waits_for_computer(code: &str) -> bool {
     matches!(
         code,
-        RUNTIME_UPDATING | RUNTIME_UPDATE_UNAVAILABLE | RECREATING
+        CODEX_UPDATING | RUNTIME_UPDATING | RUNTIME_UPDATE_UNAVAILABLE | RECREATING
     )
 }
 

@@ -26,6 +26,7 @@ use zuse_protocol::cloud_runtime_updates::{
 pub(super) enum Waiting {
     /// The computer is updating its runtime in place.
     Update,
+    Codex,
     /// Update computer is recreating it.
     Recreation,
     /// It can't update in place: Update computer is needed.
@@ -34,6 +35,7 @@ pub(super) enum Waiting {
 
 pub(super) fn waiting(code: &str) -> Option<Waiting> {
     match code {
+        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => Some(Waiting::Codex),
         RUNTIME_UPDATING => Some(Waiting::Update),
         RECREATING => Some(Waiting::Recreation),
         RUNTIME_UPDATE_UNAVAILABLE => Some(Waiting::UpdateComputer),
@@ -145,13 +147,20 @@ impl Composer {
         let recreating = waiting == Waiting::Recreation
             || matches!(self.cloud.runtime.phase, Some(Phase::Recreating { .. }));
         Some(
-            TrayPill::new("cloud-queue-waiting", UPDATING)
-                .subtitle(if recreating {
-                    RESTART_NOTE
+            TrayPill::new(
+                "cloud-queue-waiting",
+                if waiting == Waiting::Codex {
+                    "Updating Codex on this computer…"
                 } else {
-                    "Your queued message sends as soon as it's done."
-                })
-                .icon_element(spinner(cx)),
+                    UPDATING
+                },
+            )
+            .subtitle(if recreating {
+                RESTART_NOTE
+            } else {
+                "Your queued message sends as soon as it's done."
+            })
+            .icon_element(spinner(cx)),
         )
     }
     /// A message queued to wait for its computer had files on the computer.

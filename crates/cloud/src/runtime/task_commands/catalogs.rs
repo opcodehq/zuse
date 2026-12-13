@@ -31,7 +31,8 @@ impl Policy {
                 })
                 .filter_map(|mut catalog| {
                     support.filter(&mut catalog);
-                    (!catalog.models.is_empty()).then_some(catalog)
+                    (catalog.id == HarnessId::Codex || !catalog.models.is_empty())
+                        .then_some(catalog)
                 })
                 .collect(),
         }

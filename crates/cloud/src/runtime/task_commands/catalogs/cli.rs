@@ -3,11 +3,14 @@ use super::*;
 use crate::runtime_releases::Version;
 use zuse_protocol::cloud_catalog::CloudAgentModels;
 
-// Conservative rollout floor, not a claim about the first upstream release.
+// Conservative Astra rollout floor: verified by the staging CLI certification.
+const ASTRA_MIN_CODEX: &str = "0.177.3";
+
+// Only apply this floor to Codex-backed models.
 // Only gate known CLI dependencies. Native chatgpt/* runs don't invoke Codex.
 fn minimum(harness: HarnessId, model: &str) -> Option<&'static str> {
     match (harness, model) {
-        (HarnessId::Codex, "gpt-6.3-astra") => Some("0.177.3"),
+        (HarnessId::Codex, "gpt-6.3-astra") => Some(ASTRA_MIN_CODEX),
         _ => None,
     }
 }
@@ -18,6 +21,7 @@ pub(in crate::runtime::task_commands) struct CliSupport {
 }
 
 impl CliSupport {
+    #[cfg(test)]
     fn from_release(release: &Value) -> Self {
         let codex = release["harnesses"]
             .as_array()
@@ -65,7 +69,7 @@ impl CliSupport {
         };
         self.codex
             .as_ref()
-            .is_some_and(|v| Version::parse(floor).is_some_and(|min| v >= &min))
+            .is_none_or(|v| Version::parse(floor).is_some_and(|min| v >= &min))
     }
 
     pub(super) fn filter(&self, catalog: &mut CloudAgentModels) {
@@ -82,17 +86,12 @@ impl CliSupport {
 
     fn require(&self, harness: HarnessId, model: &str) -> Result<(), ApiError> {
         if !self.allows(harness, model) {
-            return Err(error("cloud_task_codex_update_required"));
+            return Err(error(
+                zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED,
+            ));
         }
         Ok(())
     }
-}
-
-pub(in crate::runtime::task_commands) fn require_initial(
-    release: &Value,
-    policy: &Policy,
-) -> Result<(), ApiError> {
-    CliSupport::from_release(release).require(policy.catalog.id, &policy.initial_model)
 }
 
 pub(in crate::runtime::task_commands) async fn require_run(
@@ -112,6 +111,21 @@ pub(in crate::runtime::task_commands) async fn require_run(
             return Err(ApiError::conflict(
                 zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE,
             ));
+        }
+        if !support.allows(harness, model) {
+            // Wait only this unsupported turn; all other messages keep running
+            // on the current CLI. The durable queue retries after adoption.
+            let pending: Option<String> = sqlx::query_scalar(
+                "SELECT b.version FROM zuse_rust_harness_updates u JOIN zuse_rust_harness_bundles b ON b.sha256=u.target_sha256 WHERE u.workspace_id=$1 AND u.agent='codex' AND u.state='offered' AND b.state<>'retired'"
+            ).bind(id).fetch_optional(&mut **tx).await?;
+            let target = CliSupport {
+                codex: pending.as_deref().and_then(Version::parse),
+            };
+            if pending.is_some() && target.codex.is_some() && target.allows(harness, model) {
+                return Err(ApiError::conflict(
+                    zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+                ));
+            }
         }
         support.require(harness, model)?;
     }
@@ -159,20 +173,13 @@ mod tests {
             "cloud_task_codex_update_required"
         );
         policy.catalog.models.remove(0);
-        assert!(policy.picker_catalog(&old).providers.is_empty());
+        assert_eq!(policy.picker_catalog(&old).providers.len(), 1);
     }
 
     #[test]
     fn creation_and_runs_only_gate_known_cli_dependencies() {
-        let policy = policy();
-        for version in ["0.166.0", "0.177.3-rc1", "unknown"] {
-            assert!(require_initial(&release(version), &policy).is_err());
-        }
-        for version in ["0.177.3", "0.180.0", "1.0.0"] {
-            assert!(require_initial(&release(version), &policy).is_ok());
-        }
         let unknown = CliSupport::default();
-        assert!(!unknown.allows(HarnessId::Codex, ASTRA));
+        assert!(unknown.allows(HarnessId::Codex, ASTRA));
         assert!(unknown.allows(HarnessId::Codex, "future"));
         assert!(unknown.allows(HarnessId::Grok, ASTRA));
         assert!(unknown.allows(HarnessId::Zuse, "chatgpt/gpt-6.3-astra"));

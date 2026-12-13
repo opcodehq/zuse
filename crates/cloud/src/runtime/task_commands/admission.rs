@@ -82,7 +82,6 @@ impl RuntimeControl {
             &policy.agent,
             &policy.initial_model,
         )?;
-        catalogs::cli::require_initial(&record, &policy)?;
         policy.seal_initial_model()?;
 
         let ciphertext = self
@@ -461,7 +460,8 @@ impl RuntimeControl {
                             value
                         }
                         Err(refused)
-                            if refused.code == updates::RUNTIME_UPDATING
+                            if refused.code == updates::CODEX_UPDATING
+                                || refused.code == updates::RUNTIME_UPDATING
                                 || refused.code == updates::RUNTIME_UPDATE_UNAVAILABLE =>
                         {
                             attempt.rollback().await?;

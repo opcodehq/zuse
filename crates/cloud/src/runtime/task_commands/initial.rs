@@ -98,7 +98,6 @@ impl RuntimeControl {
             &policy.agent,
             &policy.initial_model,
         )?;
-        catalogs::cli::require_initial(release, &policy)?;
         policy.seal_initial_model()?;
 
         let model = policy

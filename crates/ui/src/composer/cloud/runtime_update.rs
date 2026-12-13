@@ -43,7 +43,8 @@ pub(super) enum Refusal {
 pub(super) fn refusal(code: &str) -> Option<Refusal> {
     match code.strip_prefix(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX)? {
         RUNTIME_UPDATING => Some(Refusal::Updating),
-        RUNTIME_UPDATE_UNAVAILABLE => Some(Refusal::Unavailable),
+        RUNTIME_UPDATE_UNAVAILABLE
+        | zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => Some(Refusal::Unavailable),
         _ => None,
     }
 }
