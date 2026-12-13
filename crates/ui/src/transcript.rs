@@ -4066,7 +4066,9 @@ pub struct Transcript {
     /// transcript's bottom (measured last frame): the last row pads past it
     /// so pinned content rests above the glass chrome it scrolls under.
     bottom_clearance: f32,
-    /// Primary transcript's shell-sized bottom fade; overlays stay outside it.
+    /// Main conversations scroll under the window titlebar, unlike embedded panes.
+    under_titlebar: bool,
+    /// Only a floating composer overlaps the bottom of the transcript.
     chrome_fade_bottom: Option<f32>,
     /// The rail's outline list (see `crate::rail`).
     outline_menu: crate::rail::OutlineMenu,
@@ -4503,6 +4505,13 @@ impl Transcript {
         Self::build(state, None, true, cx)
     }
 
+    /// Shared by local, remote and cloud chats in the main conversation area.
+    pub(crate) fn primary(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let mut transcript = Self::new(state, cx);
+        transcript.under_titlebar = true;
+        transcript
+    }
+
     pub(crate) fn release_html_visuals(&mut self) {
         self.html_visuals.clear();
     }
@@ -4672,6 +4681,7 @@ impl Transcript {
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
+            under_titlebar: false,
             chrome_fade_bottom: None,
             outline_menu: crate::rail::OutlineMenu::new(cx),
             hovered_entry: None,
@@ -14271,13 +14281,20 @@ impl Render for Transcript {
             list_el.into_any_element()
         };
         let content = div().size_full().child(content).child(rail);
-        let content = if let Some(bottom_band) = self.chrome_fade_bottom {
+        let content = if self.under_titlebar {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
-            crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
-                .band_bottom(bottom_band)
-                .into_any_element()
+            let mut fade = crate::edge_fade::edge_faded(
+                Theme::TRANSCRIPT_FADE_BAND,
+                true,
+                self.chrome_fade_bottom.is_some(),
+                content,
+            )
+            .inset_top(Theme::SESSION_TITLEBAR_HEIGHT);
+            if let Some(band) = self.chrome_fade_bottom {
+                fade = fade.band_bottom(band);
+            }
+            fade.into_any_element()
         } else {
             content.into_any_element()
         };
