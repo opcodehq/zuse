@@ -3072,8 +3072,8 @@ fn shimmer_strip_spans(text_width: f32, shimmer_phase: f32) -> Vec<(f32, f32, f3
         if amount <= 0.001 {
             continue;
         }
-        let q = (amount * TOOL_GROUP_SHIMMER_QUANT_LEVELS).round()
-            / TOOL_GROUP_SHIMMER_QUANT_LEVELS;
+        let q =
+            (amount * TOOL_GROUP_SHIMMER_QUANT_LEVELS).round() / TOOL_GROUP_SHIMMER_QUANT_LEVELS;
         if q <= 0.0 {
             continue;
         }

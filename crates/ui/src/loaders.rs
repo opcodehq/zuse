@@ -426,11 +426,7 @@ pub fn activity_dot(
 ) -> impl IntoElement {
     ActivityDot {
         key: key.into(),
-        style: ActivityDotStyle {
-            size_px,
-            tint,
-            dim,
-        },
+        style: ActivityDotStyle { size_px, tint, dim },
     }
 }
 

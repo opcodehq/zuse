@@ -713,7 +713,9 @@ mod tests {
         rx.changed().await.unwrap();
         assert!(rx.borrow().is_empty());
 
-        let (_, second) = access.receive_request(phone, json!({"name": "Phone"})).await;
+        let (_, second) = access
+            .receive_request(phone, json!({"name": "Phone"}))
+            .await;
         rx.changed().await.unwrap();
         assert_eq!(rx.borrow().len(), 1);
         access.withdraw(

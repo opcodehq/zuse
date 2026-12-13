@@ -2297,11 +2297,12 @@ impl AppState {
         let mut changed = false;
         if !self.spaces_synced || self.spaces != spaces {
             changed = true;
-            let link_roots_changed = !self.spaces_synced
-                || self.spaces.len() != spaces.len()
-                || self.spaces.iter().zip(&spaces).any(|(a, b)| {
-                    a.id != b.id || a.device_id != b.device_id || a.path != b.path
-                });
+            let link_roots_changed =
+                !self.spaces_synced
+                    || self.spaces.len() != spaces.len()
+                    || self.spaces.iter().zip(&spaces).any(|(a, b)| {
+                        a.id != b.id || a.device_id != b.device_id || a.path != b.path
+                    });
             self.spaces = spaces;
             if link_roots_changed {
                 self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
@@ -5463,7 +5464,9 @@ impl AppState {
             targets.extend(
                 self.chats
                     .iter()
-                    .filter(|chat| !chat.archived && local.as_deref() != Some(chat.device_id.as_str()))
+                    .filter(|chat| {
+                        !chat.archived && local.as_deref() != Some(chat.device_id.as_str())
+                    })
                     .map(|chat| Some(chat.device_id.clone())),
             );
             targets.insert(None);
@@ -5493,11 +5496,9 @@ impl AppState {
         let targets = if self.single_chat_only {
             self.selected_chat_row()
                 .map(|chat| {
-                    desired_watch_targets(
-                        std::slice::from_ref(chat),
-                        &self.spaces,
-                        |device| !self.change_requests.is_supported(device),
-                    )
+                    desired_watch_targets(std::slice::from_ref(chat), &self.spaces, |device| {
+                        !self.change_requests.is_supported(device)
+                    })
                 })
                 .unwrap_or_default()
         } else {
@@ -6321,8 +6322,8 @@ fn spawn_watch<T: DeserializeOwned + Send + 'static>(
                         while let Ok(newer) = stream.try_recv() {
                             value = newer;
                         }
-                        let parsed = serde_json::from_value::<T>(value)
-                            .map_err(|err| err.to_string());
+                        let parsed =
+                            serde_json::from_value::<T>(value).map_err(|err| err.to_string());
                         (stream, Some(parsed))
                     })
                     .await;
@@ -8004,15 +8005,11 @@ mod tests {
             }),
             _text: cx.subscribe(&state, {
                 let text_events = text_events.clone();
-                move |_, _, _: &TranscriptTextChanged, _| {
-                    text_events.set(text_events.get() + 1)
-                }
+                move |_, _, _: &TranscriptTextChanged, _| text_events.set(text_events.get() + 1)
             }),
             _usage: cx.subscribe(&state, {
                 let usage_events = usage_events.clone();
-                move |_, _, _: &ContextUsageChanged, _| {
-                    usage_events.set(usage_events.get() + 1)
-                }
+                move |_, _, _: &ContextUsageChanged, _| usage_events.set(usage_events.get() + 1)
             }),
         });
 

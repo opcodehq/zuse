@@ -16415,8 +16415,7 @@ impl Render for Shell {
             && self.zapper_ui.panel_chat.is_some()
             && self.zapper_ui.panel_chat.as_ref()
                 == self.front_source(cx).read(cx).selected_chat.as_ref();
-        let active_zapper_page = zapper_panel_active
-            .then(|| self.zapper_ui.tabs.active().clone());
+        let active_zapper_page = zapper_panel_active.then(|| self.zapper_ui.tabs.active().clone());
         let active_zapper_diff = active_zapper_page.as_ref().and_then(|page| match page {
             zuse_protocol::presentation::zapper_panel::ZapperPage::Diff(id) => Some(*id),
             _ => None,
@@ -16446,7 +16445,9 @@ impl Render for Shell {
             let visible = zapper_panel_active
                 && !self.zapper_editor_open(cx)
                 && active_zapper_page.as_ref()
-                    == Some(&zuse_protocol::presentation::zapper_panel::ZapperPage::PullRequest(url));
+                    == Some(
+                        &zuse_protocol::presentation::zapper_panel::ZapperPage::PullRequest(url),
+                    );
             page.update(cx, |page, cx| {
                 page.set_active(source_control_active && visible, cx)
             });
@@ -16504,21 +16505,16 @@ impl Render for Shell {
             surface.update(cx, |file, cx| file.set_active(active, cx));
         }
         let front_cloud_id = self.chat(cx).front.cloud().map(|c| c.entity_id());
-        let front_remote_key = self
-            .chat(cx)
-            .remote_front()
-            .map(|(k, _)| k.to_owned());
+        let front_remote_key = self.chat(cx).remote_front().map(|(k, _)| k.to_owned());
         let drawer_visible = on_chat && front_cloud_id.is_none() && self.terminal_open(cx);
-        let right_term_visible =
-            simulator_active && matches!(selected, RightSurface::Terminal(_));
+        let right_term_visible = simulator_active && matches!(selected, RightSurface::Terminal(_));
         if let Some(terminal) = self.chat(cx).own_terminal.clone() {
             let active = drawer_visible && front_remote_key.is_none();
             terminal.update(cx, |panel, cx| panel.set_active(active, cx));
         }
         if let Some(terminal) = self.chat(cx).own_right_terminal.clone() {
-            let active = front_cloud_id.is_none()
-                && right_term_visible
-                && front_remote_key.is_none();
+            let active =
+                front_cloud_id.is_none() && right_term_visible && front_remote_key.is_none();
             terminal.update(cx, |panel, cx| panel.set_active(active, cx));
         }
         let remote_terminals = self

@@ -3363,9 +3363,13 @@ impl Changes {
             .ok();
         });
 
-        let active = self
-            .active_diff_ref(cx)
-            .map(|diff| (diff.checkout_id.clone(), diff.cwd.clone(), diff.checksum.clone()));
+        let active = self.active_diff_ref(cx).map(|diff| {
+            (
+                diff.checkout_id.clone(),
+                diff.cwd.clone(),
+                diff.checksum.clone(),
+            )
+        });
         let engine = self.state.read(cx).engine().cloned();
         let target = self.desired_target(cx);
         let chat_id = self.chat(self.state.read(cx)).map(|chat| chat.id.clone());
@@ -3377,56 +3381,59 @@ impl Changes {
         let fetch_file = file.clone();
         let fetch_path = path.clone();
         let fetch_task = match (active, engine) {
-            (Some((checkout_id, cwd, diff_checksum)), Some(engine)) => Some(cx.spawn(async move |this, cx| {
-                let request = zuse_protocol::GetCheckoutFileDiffTextRequest {
-                    checkout_id,
-                    cwd,
-                    path: fetch_path.clone(),
-                    mode,
-                    base_ref,
-                    chat_id,
-                    commit_sha,
-                    diff_checksum,
-                };
-                let mut params = serde_json::to_value(request)
-                    .ok()
-                    .and_then(|value| value.as_object().cloned())
-                    .unwrap_or_default();
-                if let Some(target) = target {
-                    params.insert("targetDeviceId".into(), serde_json::Value::String(target));
-                }
-                let response = engine
-                    .client()
-                    .call(
-                        methods::GET_CHECKOUT_FILE_DIFF_TEXT,
-                        serde_json::Value::Object(params),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|value| {
-                        serde_json::from_value::<zuse_protocol::CheckoutFileDiffText>(value).ok()
-                    });
-                let highlights = match response {
-                    Some(response) => {
-                        cx.background_executor()
-                            .spawn(async move {
-                                full_highlights(&fetch_file, lang, &response).map(Arc::new)
-                            })
-                            .await
+            (Some((checkout_id, cwd, diff_checksum)), Some(engine)) => {
+                Some(cx.spawn(async move |this, cx| {
+                    let request = zuse_protocol::GetCheckoutFileDiffTextRequest {
+                        checkout_id,
+                        cwd,
+                        path: fetch_path.clone(),
+                        mode,
+                        base_ref,
+                        chat_id,
+                        commit_sha,
+                        diff_checksum,
+                    };
+                    let mut params = serde_json::to_value(request)
+                        .ok()
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default();
+                    if let Some(target) = target {
+                        params.insert("targetDeviceId".into(), serde_json::Value::String(target));
                     }
-                    None => None,
-                };
-                this.update(cx, |changes, cx| {
-                    if let Some(slot) = changes.highlights.get_mut(&fetch_path)
-                        && slot.fingerprint == fingerprint
-                        && let Some(highlights) = highlights
-                    {
-                        slot.state = DiffHighlightState::Ready(highlights);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })),
+                    let response = engine
+                        .client()
+                        .call(
+                            methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+                            serde_json::Value::Object(params),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|value| {
+                            serde_json::from_value::<zuse_protocol::CheckoutFileDiffText>(value)
+                                .ok()
+                        });
+                    let highlights = match response {
+                        Some(response) => {
+                            cx.background_executor()
+                                .spawn(async move {
+                                    full_highlights(&fetch_file, lang, &response).map(Arc::new)
+                                })
+                                .await
+                        }
+                        None => None,
+                    };
+                    this.update(cx, |changes, cx| {
+                        if let Some(slot) = changes.highlights.get_mut(&fetch_path)
+                            && slot.fingerprint == fingerprint
+                            && let Some(highlights) = highlights
+                        {
+                            slot.state = DiffHighlightState::Ready(highlights);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }))
+            }
             _ => None,
         };
         self.highlights.insert(

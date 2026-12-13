@@ -214,7 +214,12 @@ impl AppState {
                                     if state.chat_configuration.watch_notice.take().is_some() {
                                         changed = true;
                                     }
-                                    if state.chat_configuration.uncertain.remove(&target.chat_id).is_some() {
+                                    if state
+                                        .chat_configuration
+                                        .uncertain
+                                        .remove(&target.chat_id)
+                                        .is_some()
+                                    {
                                         changed = true;
                                     }
                                     if state.chat_configuration.clear_notice_on_confirm {
@@ -285,7 +290,11 @@ impl AppState {
         }));
     }
 
-    fn stamp_configuration(&mut self, target: &ChatConfigTarget, config: Option<ChatConfig>) -> bool {
+    fn stamp_configuration(
+        &mut self,
+        target: &ChatConfigTarget,
+        config: Option<ChatConfig>,
+    ) -> bool {
         if let Some(chat) = self
             .chats
             .iter_mut()

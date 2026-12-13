@@ -219,7 +219,9 @@ impl TranscriptCache {
                     + entry
                         .parts
                         .iter()
-                        .map(|part| std::mem::size_of::<zuse_model::MessagePart>() + part.byte_len())
+                        .map(|part| {
+                            std::mem::size_of::<zuse_model::MessagePart>() + part.byte_len()
+                        })
                         .sum::<usize>()
             })
             .sum()

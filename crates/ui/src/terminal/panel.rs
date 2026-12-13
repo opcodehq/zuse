@@ -74,7 +74,8 @@ fn collect_terminal_batch(
                 });
                 acc.last_seq = seq;
                 acc.bytes.extend_from_slice(&decoded);
-                if frames >= TERMINAL_BATCH_MAX_FRAMES || acc.bytes.len() >= TERMINAL_BATCH_MAX_BYTES
+                if frames >= TERMINAL_BATCH_MAX_FRAMES
+                    || acc.bytes.len() >= TERMINAL_BATCH_MAX_BYTES
                 {
                     break;
                 }
@@ -566,11 +567,9 @@ impl TerminalPanel {
         let mut resume = Vec::new();
         for (chat_key, chat_tabs) in &mut self.chats {
             for (idx, tab) in chat_tabs.tabs.iter_mut().enumerate() {
-                let keep_live = displayed
-                    .as_ref()
-                    .is_some_and(|(active_chat, active_idx)| {
-                        active_chat == chat_key && *active_idx == idx
-                    });
+                let keep_live = displayed.as_ref().is_some_and(|(active_chat, active_idx)| {
+                    active_chat == chat_key && *active_idx == idx
+                });
                 if !keep_live {
                     // Never drop an in-flight OPEN_TERMINAL handshake before
                     // its terminal_id lands; wait until spawn_session records it.
@@ -988,18 +987,20 @@ impl TerminalPanel {
                     {
                         Ok(session) => session,
                         Err(err) => {
-                    tracing::warn!(error = %err, "OpenTerminal failed");
-                    let _ = this.update(cx, |panel, cx| {
-                        if let Some(tab) = panel.tab_mut(&chat, key) {
-                            tab.emulator.feed(
-                                format!("\x1b[31mfailed to open terminal: {err}\x1b[0m\r\n")
-                                    .as_bytes(),
-                            );
-                            tab.exited = Some(-1);
-                            cx.notify();
-                        }
-                    });
-                    return;
+                            tracing::warn!(error = %err, "OpenTerminal failed");
+                            let _ = this.update(cx, |panel, cx| {
+                                if let Some(tab) = panel.tab_mut(&chat, key) {
+                                    tab.emulator.feed(
+                                        format!(
+                                            "\x1b[31mfailed to open terminal: {err}\x1b[0m\r\n"
+                                        )
+                                        .as_bytes(),
+                                    );
+                                    tab.exited = Some(-1);
+                                    cx.notify();
+                                }
+                            });
+                            return;
                         }
                     }
                 }
@@ -1080,9 +1081,9 @@ impl TerminalPanel {
     ) {
         let mut attempt: u32 = 0;
         loop {
-            let Ok(after_seq) = this.update(cx, |panel, _| {
-                panel.tab_mut(&chat, key).map(|t| t.last_seq)
-            }) else {
+            let Ok(after_seq) =
+                this.update(cx, |panel, _| panel.tab_mut(&chat, key).map(|t| t.last_seq))
+            else {
                 return; // entity released
             };
             let Some(after_seq) = after_seq else { return }; // tab closed
