@@ -16,6 +16,7 @@ import { render } from "@solidjs/web";
 import { createSignal, flush, Show } from "solid-js";
 import { setHostedBrowser } from "@/core/auth";
 import { state, setState } from "@/core/store";
+import { setZappersEnabled } from "@/core/experiments";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
@@ -142,7 +143,8 @@ function Fixture() {
       setCatalog(draft => { draft.models["local|codex"] = {status:"ready",value:[{id:"gpt-5.3-codex",label:"GPT-5.3 Codex",reasoningLevels:["low","medium","high","xhigh"]},{id:"gpt-5.2",label:"GPT-5.2"}]}; draft.models["local|claude-code"] = {status:"ready",value:[{id:"claude-opus-4-6",label:"Opus 4.6",reasoningLevels:["low","medium","high"],options:[{id:"contextWindow",label:"Context window",defaultChoice:"200k",choices:[{id:"200k",label:"200K"},{id:"1m",label:"1M"}]},{id:"speed",label:"Fast mode",defaultChoice:"normal",choices:[{id:"normal",label:"Normal"},{id:"fast",label:"Fast"}]}]},{id:"claude-sonnet-4-6",label:"Sonnet 4.6"}]}; });
       openSubagent("parent", "parent--sub--worker"); flush();
     },
-    zapper: () => {
+    zapper: (enable = false) => {
+      if (enable) setZappersEnabled(true);
       preview = true;
       setHostedBrowser(false); setMode("app");
       setState(draft => { draft.zappers = [structuredClone(sampleZapper)]; draft.zappersReady = true; draft.zappersSupported = true; draft.chats.worker = {...draft.chats.parent!,id:"worker",title:"Align cloud model picker"}; });

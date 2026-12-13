@@ -28,8 +28,8 @@ export function overviewNeedsYou(zapper: Pick<Zapper, "issues" | "decisions">): 
   return [...issues, ...decisions];
 }
 
-const LIVE: ReadonlySet<ThreadMark> = new Set(["working", "needsYou", "queued", "failed"]);
-/** The Overview's Threads section lists only live threads; finished and not-started ones stay in the Threads tab. */
+const LIVE: ReadonlySet<ThreadMark> = new Set(["working", "queued", "failed"]);
+/** Waiting threads appear in Needs you. Finished and not-started threads stay in the Threads tab. */
 export const overviewThreadShown = (mark: ThreadMark) => LIVE.has(mark);
 
 /** Drive files worth showing on the Overview: the latest non-empty version, skipping the untouched starter instructions. */
