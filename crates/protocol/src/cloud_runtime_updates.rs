@@ -215,6 +215,9 @@ mod tests {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePoll {
+    /// Rechecked on the running root disk, never inferred from a server flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_verified: Option<bool>,
     pub harness: Option<crate::cloud_harness_updates::HarnessPoll>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

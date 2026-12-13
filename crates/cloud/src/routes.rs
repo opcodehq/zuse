@@ -2611,6 +2611,7 @@ async fn command_lease(
         };
         attach_command_authors(&state, &mut page).await;
         if !page.leases.is_empty()
+            || page.swap_retry_after_ms.is_some()
             || page.fence_required
             || request
                 .after_revision
@@ -4707,6 +4708,11 @@ async fn computer_updates(
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
     let credential = runtime_bearer(&headers)?;
     let now = chrono::Utc::now().timestamp_millis();
+    if let Some(verified) = poll.launcher_verified {
+        runtime
+            .report_launcher_verification(&id, credential, verified, now)
+            .await?;
+    }
     let harness = match poll.harness {
         Some(poll) => {
             runtime

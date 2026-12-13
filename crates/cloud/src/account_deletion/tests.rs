@@ -521,6 +521,7 @@ INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,pro
 INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,1);
 INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,kind,quantity,occurred_at,created_at) VALUES('u','ws-alice','user-alice','boxd','runtime-seconds',60,1,1);
 ".replace("PROTOCOL", zuse_protocol::cloud_gateway::RUST_RPC).as_str()).await;
+    f.run("INSERT INTO zuse_rust_update_attempts(workspace_id,component,update_id,target_sha256,state,progress_at,deadline_at,created_at) VALUES('ws-alice','runtime','attempt',repeat('a',64),'in-flight',1,1000,1); INSERT INTO zuse_rust_update_swaps VALUES('ws-alice','swap',1000)").await;
     f.people
         .unavailable
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -611,6 +612,24 @@ INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,
             .await,
         1,
         "what was billed stays on record"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM api_cloud_workspaces WHERE workspace_id='ws-alice'")
+            .await,
+        1,
+        "the billing tombstone stays"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_update_attempts WHERE workspace_id='ws-alice'")
+            .await,
+        0,
+        "attempt history is explicitly erased"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_update_swaps WHERE workspace_id='ws-alice'")
+            .await,
+        0,
+        "swap fences are explicitly erased"
     );
     // Nobody else is touched.
     for sql in [

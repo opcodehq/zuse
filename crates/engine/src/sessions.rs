@@ -1154,9 +1154,20 @@ impl SessionsEngine {
     }
     /// Called only while the execution boundary is held and no turn exists.
     /// Fresh turns must resolve the adopted CLI rather than reuse an old child.
-    pub(crate) fn retire_idle_for_cli_update(&self) {
-        let runs = std::mem::take(&mut *lock(&self.inner.runs));
-        for (_, run) in runs {
+    pub(crate) fn retire_idle_for_cli_update(&self, agents: &[HarnessId]) {
+        if self.any_active() {
+            return;
+        }
+        let mut runs = lock(&self.inner.runs);
+        let targets: Vec<_> = runs
+            .iter()
+            .filter(|(_, run)| agents.contains(&run.runtime_config.harness_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in targets {
+            let Some(run) = runs.remove(&id) else {
+                continue;
+            };
             run.retiring
                 .store(true, std::sync::atomic::Ordering::Release);
             let _ = run.cancel.send(true);
@@ -3334,6 +3345,9 @@ impl Inner {
             self.sessions_tx.send_replace(list);
             session
         };
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored) {
+            self.execution.hint_idle();
+        }
         #[cfg(test)]
         tests::pause_publication(&session);
         // Mirror the transition into the workspace doc's session-status row so
@@ -7789,5 +7803,125 @@ pub fn moved_away(moved: &zuse_protocol::handoff::LocalMove) -> String {
             "This chat moved to {}. Move it back to continue here.",
             moved.destination_name
         )
+    }
+}
+
+#[cfg(test)]
+mod review_cli_retirement_tests {
+    use super::*;
+    use crate::{EngineCore, EngineProfile, HarnessRegistry};
+    use std::time::Duration;
+    struct Retained(HarnessId);
+    #[async_trait::async_trait]
+    impl Harness for Retained {
+        fn id(&self) -> HarnessId {
+            self.0
+        }
+        fn display_name(&self) -> &str {
+            "Retained fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+            zuse_protocol::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+            &[]
+        }
+        fn parked_idle_window(&self) -> Option<Duration> {
+            // Retain all three fixture children independently of the global
+            // one-process LRU budget, so this test isolates CLI retirement.
+            Some(Duration::from_secs(60))
+        }
+        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: zuse_providers::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+            zuse_providers::HarnessError,
+        > {
+            use futures::StreamExt;
+            Ok(futures::stream::iter(vec![
+                Ok(AgentEvent::SessionStarted {
+                    harness: self.0,
+                    model: "fixture".into(),
+                    tools: vec![],
+                    cwd: request.cwd,
+                    session_id: "retained".into(),
+                    assistant_message_id: "assistant".into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: Some("retained".into()),
+                }),
+            ])
+            .chain(futures::stream::pending())
+            .boxed())
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn review_codex_adoption_keeps_idle_claude_and_grok_processes() {
+        use zuse_rpc::RpcService;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        for agent in [HarnessId::Codex, HarnessId::ClaudeCode, HarnessId::Grok] {
+            registry.register(Arc::new(Retained(agent)));
+        }
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::legacy_personal(dir.path(), "owner").with_durable_command_commits(),
+            Arc::new(registry),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        for (chat, agent) in [
+            ("codex", HarnessId::Codex),
+            ("claude", HarnessId::ClaudeCode),
+            ("grok", HarnessId::Grok),
+        ] {
+            core.rpc_service().handle(zuse_protocol::methods::MUTATE,serde_json::json!({"op":"createChat","chatId":chat,"deviceId":core.device_id,"cwd":dir.path(),"config":{"harness":agent,"model":"fixture","sandbox":"workspace-write"}})).await.unwrap();
+            core.workspace
+                .rename_chat(chat, "Retained CLI fixture")
+                .unwrap();
+            let command:zuse_doc::SessionCommandEntry=serde_json::from_value(serde_json::json!({"id":chat,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":now_ms(),"expiresAt":9_007_199_254_740_991i64,"status":"pending","payload":{"kind":"run","messageId":format!("message-{chat}"),"request":{"prompt":"hello","harness":agent,"model":"fixture","cwd":dir.path(),"sandbox":"workspace-write","autoApprove":false,"attachments":[]}}})).unwrap();
+            core.chat_runtime.admit(chat, command, None).await.unwrap();
+            core.chat_runtime.drain(chat).await.unwrap();
+        }
+        let parked = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let ready = {
+                    let runs = lock(&core.sessions.inner.runs);
+                    runs.len() == 3
+                        && runs
+                            .values()
+                            .all(|r| r.started.load(std::sync::atomic::Ordering::SeqCst))
+                };
+                if ready && !core.chat_runtime.any_active() {
+                    if let Some(parked) = core.chat_runtime.try_park_idle() {
+                        break parked;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        core.chat_runtime
+            .retire_idle_for_cli_update(&[HarnessId::Codex]);
+        {
+            let runs = lock(&core.sessions.inner.runs);
+            assert!(!runs.contains_key("codex"));
+            assert!(runs.contains_key("claude"));
+            assert!(runs.contains_key("grok"));
+        }
+        core.chat_runtime.resume(parked).unwrap();
+        core.shutdown().await;
     }
 }

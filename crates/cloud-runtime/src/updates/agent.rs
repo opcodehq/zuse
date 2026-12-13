@@ -31,6 +31,9 @@ pub const ROOT_WAIT: Duration = Duration::from_secs(2);
 pub trait Activity: Send + Sync {
     /// A turn is working or waiting on the user.
     fn turn_active(&self) -> bool;
+    fn idle_hint(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
     /// No leased mailbox command lacks a delivered terminal ACK.
     fn mailbox_quiescent(&self) -> bool;
     fn quiescent(&self) -> bool {
@@ -42,7 +45,7 @@ pub trait Activity: Send + Sync {
     }
 }
 pub trait SwapBoundary: Send {
-    fn retire_idle_clis(&self) {}
+    fn retire_idle_clis(&self, _agents: &[String]) {}
 }
 struct IdleBoundary;
 impl SwapBoundary for IdleBoundary {}

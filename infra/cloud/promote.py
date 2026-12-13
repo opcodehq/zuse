@@ -61,6 +61,12 @@ def promote():
     with psycopg.connect(database) as db:
         if db.execute('SELECT current_schema()').fetchone() != ('zuse_production',):
             raise ValueError('production operator search path required')
+        if kind == 'runtime' and db.execute(
+            "SELECT EXISTS(SELECT 1 FROM pg_constraint "
+            "WHERE conrelid='zuse_rust_runtime_releases'::regclass "
+            "AND contype='c' AND pg_get_constraintdef(oid) LIKE '%canary%')"
+        ).fetchone() != (True,):
+            raise ValueError('runtime canary migration required before promotion')
         current = db.execute(
             'SELECT state FROM ' + table + ' WHERE sha256=%s', (sha,)
         ).fetchone()
@@ -101,6 +107,12 @@ def promote():
         manifest = Path(tmp) / (field + '.json')
         if json.loads(manifest.read_text())[field]['sha256'] != sha:
             raise ValueError('artifact digest does not match requested release')
+        # Verify signed metadata before any production upload or registration.
+        # upload additionally checks compressed length and decompressed digest.
+        subprocess.run(
+            ['python3', 'infra/cloud/' + name + '.py', 'verify', '--' + field, str(manifest)],
+            check=True,
+        )
         subprocess.run(
             [
                 'python3',

@@ -1404,16 +1404,11 @@ impl DocHost {
         lock(&self.inner.seed_waiting).clear();
     }
 
+    /// Durable held queues survive a swap; only an unfinished admission is busy.
     pub(crate) fn has_queued_work(&self) -> bool {
-        lock(&self.inner.handles).values().any(|handle| {
-            !lock(&handle.mailbox_pending).is_empty()
-                || !handle.doc.read_queue().is_ok_and(|q| q.is_empty())
-                || !handle.doc.read_commands().is_ok_and(|commands| {
-                    commands
-                        .iter()
-                        .all(|c| c.status != SessionCommandStatus::Pending)
-                })
-        })
+        lock(&self.inner.handles)
+            .values()
+            .any(|handle| !lock(&handle.mailbox_pending).is_empty())
     }
 
     /// Freeze every open queue before settling live runs during shutdown.

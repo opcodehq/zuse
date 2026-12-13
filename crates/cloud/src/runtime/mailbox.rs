@@ -422,6 +422,29 @@ impl RuntimeControl {
         } else {
             ""
         };
+        let completed_swap = if swap_schema {
+            if let Some(token) = &request.complete_swap_token {
+                sqlx::query("DELETE FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND token=$2")
+                    .bind(id)
+                    .bind(token)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                    > 0
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if completed_swap {
+            Self::hint_update_mailbox_tx(&mut tx, id).await?;
+        }
+        let swap_until: Option<i64> = if swap_schema {
+            sqlx::query_scalar("SELECT expires_at FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND expires_at>$2").bind(id).bind(now).fetch_optional(&mut *tx).await?
+        } else {
+            None
+        };
         let page_limit = request.max_items.unwrap_or(16);
         let mut leases = Vec::new();
         if !fence_required {
@@ -470,10 +493,11 @@ impl RuntimeControl {
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
-        if !leases.is_empty() {
+        if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(());
         }
         Ok(LeasePage {
+            swap_retry_after_ms: swap_until.map(|until| ((until - now) as u64).min(1000)),
             leases,
             nonterminal_count: count,
             mailbox_revision: revision,

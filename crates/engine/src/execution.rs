@@ -14,6 +14,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     changed: Notify,
+    idle_generation: std::sync::atomic::AtomicU64,
+    idle: Notify,
 }
 #[derive(Clone, Default)]
 pub struct ExecutionAdmission {
@@ -53,6 +55,25 @@ impl ExecutionAdmission {
         Ok(ExecutionPermit {
             inner: self.inner.clone(),
         })
+    }
+    pub fn hint_idle(&self) {
+        self.inner
+            .idle_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.idle.notify_waiters();
+    }
+    pub fn idle_generation(&self) -> u64 {
+        self.inner
+            .idle_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub async fn idle_changed(&self, generation: u64) {
+        let notified = self.inner.idle.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.idle_generation() == generation {
+            notified.await;
+        }
     }
     pub fn is_closed(&self) -> bool {
         state(&self.inner).closed
@@ -102,6 +123,10 @@ impl Drop for ExecutionPermit {
             .expect("execution permit belongs to one admission");
         if s.active == 0 {
             self.inner.changed.notify_waiters();
+            self.inner
+                .idle_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.idle.notify_waiters();
         }
     }
 }
@@ -151,5 +176,18 @@ mod swap_tests {
         assert!(admission.try_close_idle().is_none());
         drop(delivered);
         assert!(admission.try_close_idle().is_some());
+    }
+    #[tokio::test]
+    async fn review_pending_send_completion_pushes_an_idle_hint() {
+        let admission = ExecutionAdmission::default();
+        let generation = admission.idle_generation();
+        let send = admission.enter().unwrap();
+        let wait = admission.idle_changed(generation);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        drop(send);
+        tokio::time::timeout(std::time::Duration::from_millis(100), wait)
+            .await
+            .unwrap();
     }
 }

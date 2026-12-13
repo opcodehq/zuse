@@ -254,8 +254,18 @@ impl ChatRuntime {
         }
         Some(ParkedExecution { drain })
     }
-    pub fn retire_idle_for_cli_update(&self) {
-        self.runs.retire_idle_for_cli_update();
+    pub async fn idle_hint(&self) {
+        let admission = self.runs.execution_admission();
+        loop {
+            let generation = admission.idle_generation();
+            admission.idle_changed(generation).await;
+            if !self.runs.any_active() && !self.runs.update_has_pending_work() {
+                return;
+            }
+        }
+    }
+    pub fn retire_idle_for_cli_update(&self, agents: &[zuse_protocol::HarnessId]) {
+        self.runs.retire_idle_for_cli_update(agents);
     }
 
     /// Reopen what [`Self::park`] closed and drain held work. Only after the

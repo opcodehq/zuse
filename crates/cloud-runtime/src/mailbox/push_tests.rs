@@ -25,6 +25,7 @@ impl Executor for Admits {
 }
 #[derive(Default)]
 struct Server {
+    swap_blocked: std::sync::atomic::AtomicBool,
     queued: Mutex<Vec<RuntimeLease>>,
     waits: Mutex<Vec<u64>>,
 }
@@ -56,11 +57,17 @@ fn command(key: &CommandKey, id: &str) -> RuntimeLease {
 async fn lease(State(state): State<Arc<Server>>, Json(request): Json<Value>) -> Json<LeasePage> {
     let wait = request["waitMs"].as_u64().unwrap();
     state.waits.lock().unwrap().push(wait);
-    let next = state.queued.lock().unwrap().pop();
+    let blocked = state.swap_blocked.load(Ordering::SeqCst);
+    let next = if blocked {
+        None
+    } else {
+        state.queued.lock().unwrap().pop()
+    };
     if next.is_none() && wait > 0 {
         tokio::time::sleep(Duration::from_millis(wait / 100)).await;
     }
     Json(LeasePage {
+        swap_retry_after_ms: blocked.then_some(50),
         leases: next.into_iter().collect(),
         nonterminal_count: 0,
         mailbox_revision: 1,
@@ -249,4 +256,37 @@ async fn first_command_after_wake_is_admitted_while_update_status_never_responds
     .expect("an updater outage must add no admission wait");
     fixture.cancel.cancel();
     fixture.runtime.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn review_consumed_push_during_swap_does_not_wait_sixty_seconds() {
+    for canonical in [false, true] {
+        let push = Arc::new(CommandPush::default());
+        push.received();
+        let f = start(canonical, push.clone()).await;
+        until("startup", || f.server.requests() > 0).await;
+        f.server.swap_blocked.store(true, Ordering::SeqCst);
+        f.server
+            .queued
+            .lock()
+            .unwrap()
+            .push(command(&f.key, "during-swap"));
+        let before = f.server.requests();
+        push.hint();
+        until("empty fenced fetch", || f.server.requests() > before).await;
+        assert_eq!(f.executor.0.load(Ordering::SeqCst), 0);
+        let completed = tokio::time::Instant::now();
+        f.server.swap_blocked.store(false, Ordering::SeqCst);
+        // No second push: the fence metadata alone guarantees a short retry.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while f.executor.0.load(Ordering::SeqCst) != 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(completed.elapsed() < Duration::from_secs(2));
+        f.cancel.cancel();
+        f.runtime.await.unwrap().unwrap();
+    }
 }

@@ -84,7 +84,6 @@ pub(in crate::composer) enum Phase {
 #[derive(Default)]
 pub(in crate::composer) struct State {
     held: Vec<Held>,
-    codex_updating: bool,
     /// Held messages being sent again, one after another.
     ready: std::collections::VecDeque<Held>,
     pub(in crate::composer) phase: Option<Phase>,
@@ -166,6 +165,33 @@ impl Composer {
     }
     /// The server refused the pending message for the computer's runtime.
     pub(super) fn hold_cloud_refusal(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        if refusal == Refusal::CodexUpdating {
+            // The authoritative queue owns this turn. Runtime Current is not
+            // evidence that Codex adopted, and must never trigger a resend.
+            self.cloud.pending_native.take();
+            self.cloud.native_take.take();
+            self.failure = None;
+            if let Some(chat) = self
+                .cloud
+                .native
+                .as_ref()
+                .map(|task| task.target.initial_session.clone())
+            {
+                self.state.update(cx, |state, cx| {
+                    state.cloud_initial_turn_error = Some((
+                        chat,
+                        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING.into(),
+                    ));
+                    cx.notify();
+                });
+            }
+            // WATCH_QUEUE is the CLI decision source; its reconnect backoff
+            // and periodic revalidation clear this status after delivery.
+            self.send_next_ready_cloud_message(cx);
+            self.send_next_waiting_cloud_message(cx);
+            cx.notify();
+            return;
+        }
         let Some(held) = self.take_pending_as_held() else {
             return;
         };
@@ -175,8 +201,8 @@ impl Composer {
         runtime.held.extend(runtime.ready.drain(..));
         self.failure = None;
         match refusal {
-            Refusal::Updating | Refusal::CodexUpdating => {
-                self.cloud.runtime.codex_updating = refusal == Refusal::CodexUpdating;
+            Refusal::CodexUpdating => unreachable!(),
+            Refusal::Updating => {
                 if !matches!(
                     self.cloud.runtime.phase,
                     Some(Phase::Updating { .. } | Phase::Recreating { .. })
@@ -587,20 +613,13 @@ impl Composer {
             .into_any_element()
         };
         Some(match phase {
-            Phase::Updating { .. } => TrayPill::new(
-                "cloud-runtime-update",
-                if self.cloud.runtime.codex_updating {
-                    "Updating Codex on this computer…"
+            Phase::Updating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
+                .subtitle(if self.cloud.runtime.held.len() == 1 {
+                    "Your message sends as soon as it's done."
                 } else {
-                    UPDATING
-                },
-            )
-            .subtitle(if self.cloud.runtime.held.len() == 1 {
-                "Your message sends as soon as it's done."
-            } else {
-                "Your messages send as soon as it's done."
-            })
-            .icon_element(spinner(cx)),
+                    "Your messages send as soon as it's done."
+                })
+                .icon_element(spinner(cx)),
             Phase::Recreating { .. } => TrayPill::new("cloud-runtime-update", UPDATING)
                 .subtitle(self.cloud.update_step.unwrap_or(RESTART_NOTE))
                 .icon_element(spinner(cx)),
@@ -1045,6 +1064,54 @@ pub(super) mod tests {
         assert!(echoed(&state, cx).is_empty(), "it leaves the chat");
         settle(cx, &runtime);
         assert!(next(&mut requests).is_none(), "Discard never sends");
+    }
+
+    #[gpui::test]
+    fn codex_refusal_uses_cli_queue_status_without_resending(cx: &mut gpui::TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (composer, _state, mut requests, replies) = composer_with_requests(cx);
+        let first = send(&composer, cx, &runtime, &mut requests, "Use Astra");
+        composer.update(cx, |c, cx| {
+            assert!(c.send_cloud_task("Follow that message".into(), false, cx));
+        });
+        settle(cx, &runtime);
+        assert!(
+            next(&mut requests).is_none(),
+            "follower waits for admission"
+        );
+        refuse(
+            &runtime,
+            &replies,
+            &first,
+            zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+        );
+        settle(cx, &runtime);
+        let follower = next(&mut requests).expect("a held turn never strands its follower");
+        assert_ne!(
+            follower["params"]["request"]["commandId"],
+            first["params"]["request"]["commandId"]
+        );
+        refuse(
+            &runtime,
+            &replies,
+            &follower,
+            zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+        );
+        settle(cx, &runtime);
+        composer.read_with(cx, |c, cx| {
+            assert!(!c.cloud.runtime.holds_messages());
+            assert!(c.cloud.runtime.work.is_none());
+            assert_eq!(
+                c.cloud_queue_waiting(cx),
+                Some(super::super::waiting::Waiting::Codex)
+            );
+        });
+        wait(cx, &runtime, UPDATE_LIMIT * 2);
+        assert!(
+            next(&mut requests).is_none(),
+            "no runtime-status polling or duplicate send"
+        );
     }
 
     /// A message held for an update keeps its annotation: it is sent again

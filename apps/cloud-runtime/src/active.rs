@@ -299,7 +299,12 @@ impl RuntimeUpdates {
             let mut ready = this.updater.clone();
             if ready.wait_for(|updater| updater.is_some()).await.is_ok() {
                 let updater = ready.borrow().clone().unwrap();
+                let mut retry = zuse_cloud_runtime::updates::retry::SwapRetry::default();
                 loop {
+                    if !retry.ready() {
+                        retry.wait(this.activity.as_ref()).await;
+                        continue;
+                    }
                     updater.now_ready(this.activity.as_ref()).await;
                     // Lease acquisition and retries happen while the gateway
                     // still serves work. Disconnect only after both fences hold.
@@ -319,7 +324,7 @@ impl RuntimeUpdates {
                             authority.end_update_swap(&boot, &lease).await;
                         }
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    retry.rejected();
                 }
             }
         }
@@ -347,7 +352,7 @@ impl RuntimeUpdates {
                 boundary,
             } = permit;
             if let Some(binary) = updater.install(cancel).await {
-                let error = zuse_cloud_runtime::updates::exec(&binary);
+                let error = zuse_cloud_runtime::updates::exec_after_swap(&binary, &lease.token);
                 tracing::warn!(%error,"runtime_update_exec_failed");
                 updater.exec_failed().await;
             }
@@ -397,6 +402,9 @@ struct EngineActivity {
 }
 #[cfg(unix)]
 impl zuse_cloud_runtime::updates::Activity for EngineActivity {
+    fn idle_hint(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(self.core.chat_runtime.idle_hint())
+    }
     fn turn_active(&self) -> bool {
         self.core.chat_runtime.any_active()
     }
@@ -422,8 +430,17 @@ struct EngineBoundary {
 }
 #[cfg(unix)]
 impl zuse_cloud_runtime::updates::agent::SwapBoundary for EngineBoundary {
-    fn retire_idle_clis(&self) {
-        self.core.chat_runtime.retire_idle_for_cli_update();
+    fn retire_idle_clis(&self, agents: &[String]) {
+        let targets: Vec<_> = agents
+            .iter()
+            .filter_map(|a| match a.as_str() {
+                "codex" => Some(zuse_protocol::HarnessId::Codex),
+                "claude" => Some(zuse_protocol::HarnessId::ClaudeCode),
+                "grok" => Some(zuse_protocol::HarnessId::Grok),
+                _ => None,
+            })
+            .collect();
+        self.core.chat_runtime.retire_idle_for_cli_update(&targets);
     }
 }
 #[cfg(unix)]

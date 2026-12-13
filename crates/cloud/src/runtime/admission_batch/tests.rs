@@ -59,6 +59,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0036_harness_bundles.sql"),
         include_str!("../../../migrations/0100_update_attempt_history.sql"),
         include_str!("../../../migrations/0101_update_swap_leases.sql"),
+        include_str!("../../../migrations/0102_runtime_canary.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
         include_str!("../../../migrations/0089_member_agent_connections.sql"),
     ] {
@@ -352,6 +353,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
                 .unwrap(),
         )
         .with_runtime_releases(super::super::runtime_updates::RuntimeReleaseConfig {
+            canary_accounts: Default::default(),
             channel: crate::runtime_releases::Channel::Stable,
             links: Some(std::sync::Arc::new(
                 crate::objects::ArtifactLinks::new(
@@ -389,6 +391,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
                 .unwrap(),
             )
             .with_runtime_releases(super::super::runtime_updates::RuntimeReleaseConfig {
+                canary_accounts: canary.into_iter().map(str::to_owned).collect(),
                 channel: crate::runtime_releases::Channel::Stable,
                 links: Some(std::sync::Arc::new(
                     crate::objects::ArtifactLinks::new(
@@ -441,6 +444,17 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     .await;
     update_contracts::exercise(
         &harness_control(None),
+        &pool,
+        &application,
+        &access,
+        &master,
+        |id| plan(id, false),
+        now,
+    )
+    .await;
+    review_contracts::exercise(
+        &harness_control(None),
+        &harness_control(Some(access.owner_id.as_str())),
         &pool,
         &application,
         &access,
@@ -518,3 +532,5 @@ mod turn_liveness;
 
 mod publications;
 mod update_contracts;
+
+mod review_contracts;

@@ -6,11 +6,22 @@ import os
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 installer = runpy.run_path(str(Path(__file__).parents[1] / 'runtime-gate-install.py'))
 
 
 class GateInstallation(unittest.TestCase):
+    def test_review_installer_maps_system_exit_and_exceptions_to_unsupported(self):
+        for error in (SystemExit(2), RuntimeError('unsupported layout'), ValueError('unsafe')):
+            def fail(*args, **kwargs):
+                raise error
+
+            with self.subTest(error=type(error).__name__), contextlib.redirect_stderr(io.StringIO()):
+                with patch.dict(installer['main'].__globals__,
+                                GATE_SOURCE='gate', HELPER_SOURCE='helper', install=fail):
+                    self.assertEqual(installer['main'](), 3)
+
     def test_source_marker_alone_never_produces_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

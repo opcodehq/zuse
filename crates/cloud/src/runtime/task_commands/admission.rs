@@ -384,7 +384,26 @@ impl RuntimeControl {
                     .ok_or_else(missing)?;
             }
         }
-        let waiting_run = options.queue_while_waiting
+        // Codex deferrals are durable even for a sender without the generic
+        // runtime-wait flag. The desktop must never poll Current and resend.
+        let cli_wait = if !options.queue_while_waiting {
+            if let wire::Action::Submit {
+                payload: SessionCommandPayload::Run { request: run, .. },
+                ..
+            } = &request.action
+            {
+                if let (Some(harness), Some(model)) = (run.harness, run.model.as_deref()) {
+                    matches!(catalogs::cli::require_run(tx,id,harness,model).await,Err(error) if error.code==zuse_protocol::cloud_runtime_updates::CODEX_UPDATING)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let waiting_run = (options.queue_while_waiting || cli_wait)
             && matches!(
                 &request.action,
                 wire::Action::Submit {

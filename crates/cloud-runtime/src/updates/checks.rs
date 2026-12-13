@@ -1,4 +1,4 @@
-//! Shared, background-only status request. Errors are remembered until wake.
+//! Shared background status. Every cached result expires, including timeouts.
 use crate::Authority;
 use std::{
     sync::{
@@ -52,25 +52,20 @@ impl Authority {
         let mut cached = self.update_checks.cached.lock().await;
         if let Some(c) = cached.as_ref().filter(|c| {
             c.generation == generation
-                && (c
-                    .result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|e| e == "computer_updates_timed_out")
-                    || (c.at.elapsed() < Duration::from_secs(600)
-                        && c.result.as_ref().map_or(true, |offers| {
-                            let fresh = crate::now_ms() + 5_000;
-                            offers
-                                .runtime
-                                .directive
-                                .as_ref()
-                                .is_none_or(|d| d.artifact.url_expires_at > fresh)
-                                && offers
-                                    .harness
-                                    .directives
-                                    .iter()
-                                    .all(|d| d.artifact.url_expires_at > fresh)
-                        })))
+                && c.at.elapsed() < Duration::from_secs(600)
+                && c.result.as_ref().map_or(true, |offers| {
+                    let fresh = crate::now_ms() + 5000;
+                    offers
+                        .runtime
+                        .directive
+                        .as_ref()
+                        .is_none_or(|d| d.artifact.url_expires_at > fresh)
+                        && offers
+                            .harness
+                            .directives
+                            .iter()
+                            .all(|d| d.artifact.url_expires_at > fresh)
+                })
         }) {
             return c.result.clone().map_err(anyhow::Error::msg);
         }
@@ -80,7 +75,10 @@ impl Authority {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let body = serde_json::to_value(UpdatePoll { harness })?;
+        let body = serde_json::to_value(UpdatePoll {
+            harness,
+            launcher_verified: Some(super::launcher::verified_at_boot()),
+        })?;
         let request = self.post(
             &boot.workspace_id,
             &["runtime", "updates"],
@@ -260,6 +258,41 @@ mod tests {
         );
         authority.runtime_update(&boot).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn review_awake_computer_retries_after_cached_timeout_expires() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener,Router::new().route("/v1/cloud/workspaces/workspace/runtime/updates",post(move||{let seen=seen.clone();async move{seen.fetch_add(1,Ordering::SeqCst);Json(serde_json::json!({"runtime":{"directive":null},"harness":{"directives":[]}}))}}))).await.unwrap()
+        });
+        let authority = Authority::new(&origin).unwrap();
+        authority.enable_combined_updates(None);
+        *authority.update_checks.cached.lock().await = Some(Cached {
+            generation: authority.update_wake.generation(),
+            at: Instant::now(),
+            result: Err("computer_updates_timed_out".into()),
+        });
+        assert!(authority.runtime_update(&boot()).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        authority
+            .update_checks
+            .cached
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .at = Instant::now() - Duration::from_secs(601);
+        assert!(authority.runtime_update(&boot()).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            authority.update_wake.generation(),
+            0,
+            "no memory resume required"
+        );
         server.abort();
     }
 }

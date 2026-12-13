@@ -5190,6 +5190,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
     assert!(stored.get("actor").is_none());
     assert!(stored.get("plaintext").is_none());
     let lease_request = LeaseRequest {
+        complete_swap_token: None,
         control_only: false,
         max_items: None,
         storage_incarnation_id: "original-storage".into(),
@@ -5301,6 +5302,7 @@ async fn mailbox_durable_ordering_receipts_and_uncertain_lease_fences() {
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustRuntimeStorage,storageIncarnationId}','\"replacement-storage\"') WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustStorageEnrollment,storageIncarnationId}','\"replacement-storage\"') WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
     let changed = LeaseRequest {
+        complete_swap_token: None,
         storage_incarnation_id: "replacement-storage".into(),
         ..lease_request
     };

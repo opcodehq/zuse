@@ -172,7 +172,12 @@ pub(super) async fn computer_model(
             json!({"workspaceId":id,"generation":1,"gatewayEpoch":1,"capabilities":capabilities});
     }
     let row = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":format!("chat:{id}"),"initial_session_id":format!("session:{id}"),"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
-    let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Fixture","defaultModel":model,"models":[{"id":model,"label":"Fixture"}]}}]});
+    let models = if model == "fixture" {
+        json!([{"id":model,"label":"Fixture"}])
+    } else {
+        json!([{"id":model,"label":"Fixture"},{"id":"fixture","label":"Current CLI model"}])
+    };
+    let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Fixture","defaultModel":model,"models":models}}]});
     let intent = json!({"runtimeMode":"approval-required","model":model,"reasoning":null,"modelOptions":{},"firstMessage":first,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"title":"Runtime version fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control

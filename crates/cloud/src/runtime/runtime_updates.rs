@@ -36,20 +36,38 @@ pub const REQUIRES_RECREATION: &str = "runtime_update_requires_recreation";
 #[derive(Clone)]
 pub struct RuntimeReleaseConfig {
     pub channel: Channel,
+    pub canary_accounts: std::collections::BTreeSet<String>,
     pub links: Option<Arc<crate::objects::ArtifactLinks>>,
 }
 impl Default for RuntimeReleaseConfig {
     fn default() -> Self {
         Self {
             channel: Channel::Stable,
+            canary_accounts: Default::default(),
             links: None,
         }
     }
 }
 impl RuntimeReleaseConfig {
+    fn channel_for(&self, account: Option<&str>) -> Channel {
+        if self.channel == Channel::Stable
+            && account.is_some_and(|a| self.canary_accounts.contains(a))
+        {
+            Channel::Canary
+        } else {
+            self.channel
+        }
+    }
     pub fn from_env() -> anyhow::Result<Self> {
         Ok(Self {
             channel: Channel::from_env()?,
+            canary_accounts: std::env::var("ZUSE_CLOUD_RUNTIME_CANARY_ACCOUNTS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
             links: crate::objects::ArtifactLinks::from_env()?.map(Arc::new),
         })
     }
@@ -134,6 +152,9 @@ pub(super) fn fresh_machine(config: &mut Value) {
         config.remove("rustVerifiedRuntimeGate");
         for field in [
             "rustRuntimeGateRetryAfter",
+            "rustRuntimeGateBootVerified",
+            "rustRuntimeGateNeedsRecreation",
+            "rustRuntimeGateAttempts",
             "rustRuntimeGateInstallerVersion",
             "rustRuntimeGateStatus",
             "rustRuntimeGateError",
@@ -347,7 +368,11 @@ impl RuntimeControl {
             registry::RELEASE_COLUMNS
         ))
         .bind(&architecture)
-        .bind(self.runtime_releases.channel.states())
+        .bind(
+            self.runtime_releases
+                .channel_for(row["account_id"].as_str())
+                .states(),
+        )
         .fetch_all(&mut *conn)
         .await?;
         let candidates: Vec<Release> = rows
@@ -975,5 +1000,26 @@ mod tests {
         assert_eq!(gate.target(None, None, newer.clone()), None);
         assert!(gate.blocks_newer(None, &newer));
         assert!(!gate.blocks_newer(None, &[]));
+    }
+}
+
+#[cfg(test)]
+mod review_canary_tests {
+    use super::*;
+    #[test]
+    fn review_runtime_canary_only_reaches_selected_accounts() {
+        let config = RuntimeReleaseConfig {
+            canary_accounts: ["canary-account".into()].into(),
+            ..Default::default()
+        };
+        assert_eq!(config.channel_for(Some("canary-account")), Channel::Canary);
+        assert_eq!(config.channel_for(Some("other")), Channel::Stable);
+        assert_eq!(config.channel_for(None), Channel::Stable);
+        assert_eq!(Channel::Canary.states(), &["canary", "stable"]);
+        assert!(Channel::Staging.states().contains(&"canary"));
+        assert_eq!(
+            registry::ReleaseState::parse("canary"),
+            Some(registry::ReleaseState::Canary)
+        );
     }
 }

@@ -3,6 +3,7 @@
 --   \i infra/cloud/update-fleet.sql
 -- Defaults: staging in zuse_staging, stable elsewhere, no canaries. PostgreSQL
 -- cannot see the API environment. Mirror any overrides BEFORE running:
+--   SET zuse.runtime_canary_accounts = 'a,b';  -- ZUSE_CLOUD_RUNTIME_CANARY_ACCOUNTS
 --   SET zuse.runtime_channel = 'stable';       -- ZUSE_CLOUD_RUNTIME_CHANNEL
 --   SET zuse.harness_channel = 'stable';       -- ZUSE_CLOUD_HARNESS_CHANNEL
 --   SET zuse.harness_canary_accounts = 'a,b';  -- ZUSE_CLOUD_HARNESS_CANARY_ACCOUNTS
@@ -21,7 +22,8 @@
 WITH settings AS (
     SELECT COALESCE(NULLIF(current_setting('zuse.runtime_channel', true), ''), default_channel) AS runtime_channel,
            COALESCE(NULLIF(current_setting('zuse.harness_channel', true), ''), default_channel) AS harness_channel,
-           regexp_split_to_array(trim(current_setting('zuse.harness_canary_accounts', true)), '\s*,\s*') AS canaries
+           regexp_split_to_array(trim(current_setting('zuse.harness_canary_accounts', true)), '\s*,\s*') AS canaries,
+           regexp_split_to_array(trim(current_setting('zuse.runtime_canary_accounts', true)), '\s*,\s*') AS runtime_canaries
     FROM (SELECT CASE WHEN current_schema() = 'zuse_staging' THEN 'staging' ELSE 'stable' END AS default_channel) d
 ), computers AS (
     SELECT w.workspace_id, w.account_id, w.provider, w.managed_release_id,
@@ -30,6 +32,9 @@ WITH settings AS (
            w.request_config #>> '{rustVerifiedRuntimeGate,version}' AS installed_launcher_receipt,
            COALESCE(w.request_config->>'rustRuntimeGateStatus', CASE WHEN w.provider NOT IN ('boxd','boat') OR jsonb_typeof(w.request_config->'providerConnectionId') = 'string' THEN 'unsupported' ELSE 'pending' END) AS launcher_state,
            w.request_config->>'rustRuntimeGateError' AS launcher_error,
+           w.request_config->>'rustRuntimeGateBootVerified' AS launcher_boot_verified,
+           w.request_config->>'rustRuntimeGateNeedsRecreation' AS launcher_needs_recreation,
+           w.request_config->>'rustRuntimeGateAttempts' AS launcher_attempts,
            w.request_config->>'rustRuntimeGateRetryAfter' AS launcher_retry_after,
            CASE WHEN w.request_config #>> '{runtimeRelease,provisional}' = 'true'
                 THEN w.request_config #>> '{runtimeRelease,sha256}' END AS provisional_sha,
@@ -44,7 +49,8 @@ WITH settings AS (
       AND (w.state <> 'archived' OR current_setting('zuse.include_archived', true) = 'on')
 ), fleet AS (
     SELECT c.*, COALESCE(r.architecture, c.base_arch) AS architecture, part.component,
-           CASE WHEN part.component = 'runtime' THEN s.runtime_channel
+           CASE WHEN part.component = 'runtime' AND s.runtime_channel='stable' AND c.account_id=ANY(s.runtime_canaries) THEN 'canary'
+                WHEN part.component = 'runtime' THEN s.runtime_channel
                 WHEN s.harness_channel = 'stable' AND c.account_id = ANY(s.canaries) THEN 'canary'
                 ELSE s.harness_channel END AS channel,
            CASE WHEN part.component = 'runtime' THEN r.version ELSE h.version END AS current_version,
@@ -87,7 +93,7 @@ WITH settings AS (
     FROM zuse_rust_harness_update_failures f JOIN zuse_rust_harness_bundles b USING (sha256)
 )
 SELECT f.workspace_id, f.account_id, f.provider, f.state, f.runtime_state, f.managed_release_id,
-       f.architecture, f.base_launcher_compat, f.installed_launcher_receipt, f.launcher_state, f.launcher_error, f.launcher_retry_after, f.component, f.channel,
+       f.architecture, f.base_launcher_compat, f.installed_launcher_receipt, f.launcher_state, f.launcher_error, f.launcher_boot_verified, f.launcher_needs_recreation, f.launcher_attempts, f.launcher_retry_after, f.component, f.channel,
        f.current_version, t.version AS target_version, t.state AS target_publication,
        f.current_sha256, t.sha256 AS target_sha256,
        CASE WHEN f.component = 'runtime' THEN f.provisional_sha END AS provisional_sha256,

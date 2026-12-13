@@ -7,13 +7,14 @@ use zuse_protocol::{
     cloud_task_commands as w,
 };
 
-async fn ready(pool: &PgPool, id: &str, now: i64) {
+pub(super) async fn ready(pool: &PgPool, id: &str, now: i64) {
     let extra = json!({"rustRuntimeStorage":{"storageIncarnationId":format!("disk:{id}")},"runtimeCredentialKeyThumbprint":"key","runtimeSigningKeyThumbprint":"sign","rustStorageEnrollment":{"phase":"committed","generation":1,"sourceSandboxId":format!("contract-{id}"),"storageIncarnationId":format!("disk:{id}"),"credentialKeyThumbprint":"key","signingKeyThumbprint":"sign","capabilities":caps().unwrap()}});
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online',provider_sandbox_id=$3,request_config=request_config||$2 WHERE workspace_id=$1").bind(id).bind(extra).bind(format!("contract-{id}")).execute(pool).await.unwrap();
     attach_runtime(pool, id, &sha('1'), now).await;
 }
-fn lease(id: &str) -> LeaseRequest {
+pub(super) fn lease(id: &str) -> LeaseRequest {
     LeaseRequest {
+        complete_swap_token: None,
         storage_incarnation_id: format!("disk:{id}"),
         control_only: false,
         max_items: None,
@@ -21,7 +22,7 @@ fn lease(id: &str) -> LeaseRequest {
         after_revision: None,
     }
 }
-fn caps() -> Option<Vec<Value>> {
+pub(super) fn caps() -> Option<Vec<Value>> {
     Some(vec![
         json!("rust-rpc-v1"),
         json!("rust-session-commands-v1"),
@@ -30,7 +31,7 @@ fn caps() -> Option<Vec<Value>> {
         json!(u::CAPABILITY),
     ])
 }
-async fn pending(control: &RuntimeControl, id: &str, now: i64) -> h::HarnessDirective {
+pub(super) async fn pending(control: &RuntimeControl, id: &str, now: i64) -> h::HarnessDirective {
     control
         .harness_update_poll(
             id,
@@ -56,7 +57,10 @@ async fn pending(control: &RuntimeControl, id: &str, now: i64) -> h::HarnessDire
         .find(|d| d.artifact.bundle.agent == "codex")
         .expect("new Codex offer")
 }
-fn adopted(d: &h::HarnessDirective, outcome: h::HarnessOutcome) -> h::HarnessAttestation {
+pub(super) fn adopted(
+    d: &h::HarnessDirective,
+    outcome: h::HarnessOutcome,
+) -> h::HarnessAttestation {
     h::HarnessAttestation {
         update_id: Some(d.update_id.clone()),
         outcome,

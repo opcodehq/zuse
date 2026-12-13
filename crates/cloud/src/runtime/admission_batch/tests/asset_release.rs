@@ -144,6 +144,7 @@ pub(super) async fn execute(
     now: i64,
 ) {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
+        complete_swap_token: None,
         control_only: false,
         max_items: None,
         storage_incarnation_id: DISK.into(),
@@ -695,6 +696,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
 
 async fn leased(control: &RuntimeControl, now: i64) -> Vec<String> {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
+        complete_swap_token: None,
         control_only: false,
         max_items: None,
         storage_incarnation_id: DISK.into(),

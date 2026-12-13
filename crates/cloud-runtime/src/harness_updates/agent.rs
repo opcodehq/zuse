@@ -81,11 +81,13 @@ impl Updater {
             self.poll(&authority, &boot, &cancel, generation).await;
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
+            let mut retry = crate::updates::retry::SwapRetry::default();
             while Instant::now() < deadline {
                 if cancel.is_cancelled() || authority.update_wake.generation() != generation {
                     break;
                 }
-                if self.harnesses.has_staged()
+                if retry.ready()
+                    && self.harnesses.has_staged()
                     && activity.quiescent()
                     && boot.borrow().runtime_credential_expires_at > crate::now_ms()
                 {
@@ -93,10 +95,12 @@ impl Updater {
                     if let Some(lease) = authority.begin_update_swap(&current, "harness").await {
                         if lease.expires_at - crate::now_ms() > 1000 {
                             if let Some(boundary) = activity.try_swap() {
-                                if let Err(error) = self.harnesses.adopt_staged() {
-                                    tracing::warn!(%error,"harness_update_adoption_failed");
+                                match self.harnesses.adopt_staged() {
+                                    Ok(adopted) => boundary.retire_idle_clis(&adopted),
+                                    Err(error) => {
+                                        tracing::warn!(%error,"harness_update_adoption_failed")
+                                    }
                                 }
-                                boundary.retire_idle_clis();
                                 drop(boundary);
                                 authority.report_harness_binding(self.harnesses.poll());
                             }
@@ -105,6 +109,9 @@ impl Updater {
                         self.harnesses.collect_garbage();
                         self.attest(&authority, &boot).await;
                     }
+                    if self.harnesses.has_staged() {
+                        retry.rejected();
+                    }
                 }
                 if checked != Some(generation) {
                     checked = Some(generation);
@@ -112,7 +119,8 @@ impl Updater {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
                     _ = authority.update_wake.changed(generation) => break,
-                    _ = tokio::time::sleep(BOUNDARY_CHECK) => {}
+                    _ = activity.idle_hint() => retry.idle_hint(),
+                    _ = tokio::time::sleep(if retry.ready(){BOUNDARY_CHECK}else{retry.delay()}) => {}
                 }
             }
         }

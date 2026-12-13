@@ -65,7 +65,8 @@ never await update checks or downloads. Staged runtime swaps use the existing
 idle boundary. Copying, signature checks and probes finish before that boundary;
 the commit helper has a two-second bound, followed by at most 750 ms for its
 installed report. A five-second server lease retains messages through commit
-and reconnect; the local execution fence excludes active, queued and pending sends.
+and reconnect; the local execution fence excludes executing turns and in-flight claims/sends.
+Unclaimed server messages stay durable until the fence releases.
 
 A worker sweep every five minutes expires attempts after 30 minutes without progress, including
 sleep. Downloaded bytes and the staged/swapped milestones advance that deadline;
@@ -79,6 +80,38 @@ models remain offered; a running CLI rejection has a typed desktop error. An
 initial turn requiring a pending Codex update stays durable and shows “Updating
 Codex on this computer…” until adoption automatically releases that same turn.
 The combined background status request is shared by both pollers on wake, with
-a two-second timeout remembered until the next wake. Launcher backfill failures
-use backoff and appear with progress/deadline fields in the fleet SQL. Run `python3 infra/cloud/tests/update-rollout.py`
+a two-second timeout cached for at most ten minutes, invalidated earlier by a wake. Launcher backfill failures
+use bounded exponential backoff and appear with progress/deadline fields in the fleet SQL. Run `python3 infra/cloud/tests/update-rollout.py`
 for offline orchestration tests (not a real promotion).
+
+
+## Swap delivery, retries and canary channels
+
+Swap admission counts only deliveries claimed by the computer and executing turns.
+Unclaimed followers, update deferrals, paused queues and review holds stay durable
+on the server and survive a swap. Release and CLI adoption bump the mailbox revision
+and send a fetch hint. A runtime exec carries its fence token into the first lease
+request, which releases it atomically. Empty fenced fetches retry within one second
+instead of consuming a hint and sleeping for the sixty-second safety timer.
+
+Swap acquisition uses exponential backoff capped at sixty seconds. An engine idle
+hint retries promptly. Status successes, errors and timeouts all expire after ten
+minutes even if the computer never sleeps; a wake can invalidate them earlier.
+Codex deferrals use the server queue/CLI status watch and never the runtime Current
+poller, so the desktop never resends a turn that the server holds.
+
+Apply migration `0102_runtime_canary.sql` before runtime promotion. Both runtime
+and CLI releases move staging → canary → stable. Runtime production canaries are
+selected by `ZUSE_CLOUD_RUNTIME_CANARY_ACCOUNTS` (comma-separated account IDs);
+`ZUSE_CLOUD_RUNTIME_CHANNEL=canary` selects canary for an isolated deployment.
+Stable accounts receive stable only. Staging includes staging, canary and stable.
+The production promotion command checks the runtime schema and signed metadata
+before any upload or registration; upload verifies the artifact bytes too.
+The fleet query accepts `SET zuse.runtime_canary_accounts = 'account-a,account-b'`.
+
+Launcher installation failures retry at one, two, four and eight minutes. After
+five failed attempts the sweep stops and the fleet view reports needs-recreation.
+Unsupported layouts stop immediately. These are operator actions, never automatic
+machine recreation. A cold runtime checks the protected gate receipt against the
+actual gate on its current root disk and reports it in the background status call;
+a server confirmation flag alone cannot authorize cross-version offers.

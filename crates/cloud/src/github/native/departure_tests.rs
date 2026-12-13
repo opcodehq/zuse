@@ -18,7 +18,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     let independent = Arc::new(NativeGithub {
         membership_epoch: std::sync::atomic::AtomicU64::new(0),
         observation_gates: Default::default(),
-            fast_start_accounts: Default::default(),
+        fast_start_accounts: Default::default(),
         pool: pool.clone(),
         master: MasterKey::parse(&URL_SAFE_NO_PAD.encode([73; 32])).unwrap(),
         accounts: authority.accounts.clone(),
@@ -98,6 +98,7 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .await
         .unwrap();
     let lease_request = commands::LeaseRequest {
+        complete_swap_token: None,
         storage_incarnation_id: "disk".into(),
         after_revision: None,
         wait_ms: None,

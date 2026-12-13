@@ -395,10 +395,10 @@ async fn a_held_queue_stays_held_across_an_engine_restart() {
         wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(rig.prompts(), vec!["long task".to_owned()]);
-        assert!(
-            runtime.try_park_idle().is_none(),
-            "held queued messages exclude a swap"
-        );
+        let swap = runtime
+            .try_park_idle()
+            .expect("held queued messages survive swaps");
+        runtime.resume(swap).unwrap();
         rig.core.shutdown().await;
     }
 

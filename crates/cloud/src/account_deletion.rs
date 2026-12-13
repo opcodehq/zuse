@@ -824,6 +824,8 @@ impl AccountDeletions {
             "zuse_rust_runtime_repairs",
             "zuse_rust_runtime_update_failures",
             "zuse_rust_runtime_updates",
+            "zuse_rust_update_attempts",
+            "zuse_rust_update_swaps",
             "zuse_rust_zapper_snapshots",
             "zuse_rust_zapper_drive_roots",
             "zuse_rust_zapper_drive_writes",

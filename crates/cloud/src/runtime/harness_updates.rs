@@ -129,6 +129,7 @@ impl RuntimeControl {
             .states(row["account_id"].as_str());
         let mut tx = self.pool.begin().await?;
         let mut targets = Vec::new();
+        let mut adoption_changed = false;
         for agent in &poll.agents {
             if let Some(binding) = &agent.current {
                 sqlx::query("INSERT INTO zuse_rust_harness_bindings(workspace_id,agent,sha256,version,state_format,reported_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,agent) DO UPDATE SET sha256=EXCLUDED.sha256,version=EXCLUDED.version,state_format=EXCLUDED.state_format,previous_sha256=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.previous_sha256 ELSE zuse_rust_harness_bindings.sha256 END,adopted_at=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.adopted_at END,reported_at=EXCLUDED.reported_at")
@@ -144,13 +145,13 @@ impl RuntimeControl {
             // A lost adoption response (including a timeout during sleep)
             // is repaired by the next binding report, not another download.
             if let Some(sha) = agent.current.as_ref().and_then(|b| b.sha256.as_deref()) {
-                sqlx::query("UPDATE zuse_rust_harness_updates SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2 AND target_sha256=$3 AND state<>'adopted'")
+                adoption_changed |= sqlx::query("UPDATE zuse_rust_harness_updates SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2 AND target_sha256=$3 AND state<>'adopted'")
                     .bind(id)
                     .bind(&agent.agent)
                     .bind(sha)
                     .bind(now)
                     .execute(&mut *tx)
-                    .await?;
+                    .await?.rows_affected()>0;
             }
             let rows: Vec<registry::BundleRow> = sqlx::query_as(&format!(
                 "SELECT {} FROM zuse_rust_harness_bundles WHERE agent=$1 AND architecture=$2 AND (state=ANY($3) OR sha256=$4)",
@@ -234,7 +235,13 @@ impl RuntimeControl {
             }
         }
         Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
+        if adoption_changed {
+            Self::hint_update_mailbox_tx(&mut tx, id).await?;
+        }
         tx.commit().await?;
+        if adoption_changed {
+            let _ = self.mailbox_changes.send(());
+        }
         self.notify_task_drain();
         Ok(wire::HarnessOffer { directives })
     }
@@ -371,7 +378,9 @@ impl RuntimeControl {
             }
         }
         Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
+        Self::hint_update_mailbox_tx(&mut tx, id).await?;
         tx.commit().await?;
+        let _ = self.mailbox_changes.send(());
         self.notify_task_drain();
         Ok(json!({"recorded": true}))
     }

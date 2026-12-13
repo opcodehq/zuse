@@ -136,14 +136,14 @@ enum Command {
         #[arg(long)]
         release: std::path::PathBuf,
         /// Channel state to register (or move) the release into.
-        #[arg(long, default_value = "candidate", value_parser = ["candidate", "staging", "stable", "retired"])]
+        #[arg(long, default_value = "candidate", value_parser = ["candidate", "staging", "canary", "stable", "retired"])]
         state: String,
     },
     /// Move a registered runtime release to another channel state.
     SetRuntimeReleaseState {
         #[arg(long)]
         sha256: String,
-        #[arg(long, value_parser = ["candidate", "staging", "stable", "retired"])]
+        #[arg(long, value_parser = ["candidate", "staging", "canary", "stable", "retired"])]
         state: String,
     },
     /// Register a signed agent CLI harness bundle using an operator database

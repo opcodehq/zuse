@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 
 pub mod agent;
 pub(crate) mod checks;
+pub(crate) mod launcher;
+pub mod retry;
 pub mod stage;
 pub mod swap;
 pub mod verify;
@@ -239,11 +241,20 @@ const LAUNCH_ENV: [&str; 4] = [
 /// Replace this process with `binary`, so the resident supervisor still owns
 /// the same child. Returns only on failure.
 pub fn exec(binary: &Path) -> std::io::Error {
+    exec_with_swap(binary, None)
+}
+pub fn exec_after_swap(binary: &Path, token: &str) -> std::io::Error {
+    exec_with_swap(binary, Some(token))
+}
+fn exec_with_swap(binary: &Path, token: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     stop_children();
     let mut command = restart_command(binary, &launcher_for(binary), &|name| {
         std::env::var_os(name)
     });
+    if let Some(token) = token {
+        command.env("ZUSE_UPDATE_SWAP_TOKEN", token);
+    }
     tracing::info!(binary = %binary.display(), launcher = command.get_program() != binary.as_os_str(), "Restarting into the updated runtime");
     command.exec()
 }

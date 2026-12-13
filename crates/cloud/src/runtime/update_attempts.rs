@@ -2,6 +2,8 @@
 use super::*;
 use zuse_protocol::cloud_runtime_updates::{ProgressPhase, UpdateProgress};
 
+const SWAP_BUSY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('starting','running','waiting-input'))";
+
 pub(super) async fn failure(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
@@ -56,6 +58,18 @@ pub(super) async fn outcome(
 }
 
 impl RuntimeControl {
+    pub async fn report_launcher_verification(
+        &self,
+        id: &str,
+        credential: &str,
+        verified: bool,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.runtime_scope_access(id, credential, now).await?;
+        sqlx::query("UPDATE api_cloud_workspaces SET request_config=(CASE WHEN $2 THEN request_config ELSE request_config-'rustVerifiedRuntimeGate' END)||jsonb_build_object('rustRuntimeGateBootVerified',$2::boolean)||CASE WHEN NOT $2 AND request_config->>'rustRuntimeGateStatus'='verified' THEN jsonb_build_object('rustRuntimeGateStatus','unconfirmed','rustRuntimeGateError','launcher_verification_missing','rustRuntimeGateRetryAfter',0) ELSE '{}'::jsonb END WHERE workspace_id=$1 AND ((request_config->'rustRuntimeGateBootVerified') IS DISTINCT FROM to_jsonb($2::boolean) OR (NOT $2 AND request_config ? 'rustVerifiedRuntimeGate'))")
+            .bind(id).bind(verified).execute(&self.pool).await?;
+        Ok(())
+    }
     pub async fn update_progress(
         &self,
         id: &str,
@@ -101,11 +115,13 @@ impl RuntimeControl {
         if blocked(&row) || row["desired_state"] != "ready" {
             return Ok(None);
         }
-        // Explicitly deferred CLI messages are not runnable on the current CLI.
-        // They remain durable and fenced until adoption. Every other queued or
-        // leased command, turn, or pending send excludes the swap.
-        let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c LEFT JOIN zuse_rust_task_command_execution e USING(workspace_id,command_id) WHERE c.workspace_id=$1 AND c.state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown') AND NOT (NOT c.ever_leased AND COALESCE(e.error_code=$2,false))) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('starting','running','waiting-input')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q LEFT JOIN zuse_rust_task_command_drains d USING(workspace_id,session_id) WHERE q.workspace_id=$1 AND q.state='queued' AND NOT COALESCE(d.last_error=$2,false))")
-            .bind(id).bind(if component=="harness" {zuse_protocol::cloud_runtime_updates::CODEX_UPDATING} else {zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING}).fetch_one(&mut *tx).await?;
+        // Only work already claimed by this computer excludes a swap.
+        // Unleased messages (including followers, paused queues and review
+        // holds) remain durable on the server and are claimed after the fence.
+        let busy: bool = sqlx::query_scalar(SWAP_BUSY_SQL)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
         if busy {
             return Ok(None);
         }
@@ -117,6 +133,16 @@ impl RuntimeControl {
         Ok((held == 1)
             .then_some(zuse_protocol::cloud_runtime_updates::SwapLease { token, expires_at }))
     }
+    pub(super) async fn hint_update_mailbox_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("UPDATE zuse_rust_mailboxes SET revision=revision+1 WHERE workspace_id=$1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
     pub async fn end_update_swap(
         &self,
         id: &str,
@@ -125,11 +151,24 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
-        sqlx::query("DELETE FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND token=$2")
-            .bind(id)
-            .bind(token)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        mailbox::runtime_auth(&row, credential, now)?;
+        let released =
+            sqlx::query("DELETE FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND token=$2")
+                .bind(id)
+                .bind(token)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                > 0;
+        if released {
+            Self::hint_update_mailbox_tx(&mut tx, id).await?;
+        }
+        tx.commit().await?;
+        if released {
+            let _ = self.mailbox_changes.send(());
+        }
         Ok(json!({"released":true}))
     }
 }
@@ -147,4 +186,82 @@ pub(super) async fn may_pin(
     };
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_update_attempts a WHERE a.workspace_id=$1 AND a.component=$2 AND a.update_id=$3 AND a.target_sha256=$4 AND NOT a.failure_counted AND NOT EXISTS(SELECT 1 FROM zuse_rust_update_attempts newer WHERE newer.workspace_id=a.workspace_id AND newer.component=a.component AND newer.created_at>a.created_at AND NOT newer.failure_counted AND (newer.phase>=2 OR newer.state IN ('committed','adopted'))))")
         .bind(id).bind(component).bind(attempt).bind(sha).fetch_one(&mut **tx).await?)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn review_swap_busy_ignores_update_followers_paused_and_review_queues() {
+        let pool = PgPool::connect(&std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE zuse_rust_mailbox_commands(workspace_id text,command_id text,state text,ever_leased boolean) ON COMMIT DROP; CREATE TEMP TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,state text,error_code text) ON COMMIT DROP; CREATE TEMP TABLE zuse_rust_task_command_queue(workspace_id text,state text,paused boolean,review_required boolean) ON COMMIT DROP;").execute(&mut *tx).await.unwrap();
+        // Separate statements also exercise the same conditions with no queued
+        // error on followers, which was the deadlock before this change.
+        sqlx::raw_sql("INSERT INTO zuse_rust_mailbox_commands VALUES('w','first','accepted',false),('w','second','accepted',false); INSERT INTO zuse_rust_task_command_execution VALUES('w','first','queued',NULL),('w','second','queued',NULL); INSERT INTO zuse_rust_task_command_queue VALUES('w','queued',true,false),('w','queued',false,true);").execute(&mut *tx).await.unwrap();
+        for code in [
+            zuse_protocol::cloud_runtime_updates::CODEX_UPDATING,
+            zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED,
+            zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE,
+            zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING,
+        ] {
+            sqlx::query("UPDATE zuse_rust_task_command_execution SET error_code=$1 WHERE command_id='first'").bind(code).execute(&mut *tx).await.unwrap();
+            assert!(
+                !sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
+                    .bind("w")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap(),
+                "{code}"
+            );
+        }
+        sqlx::query("UPDATE zuse_rust_mailbox_commands SET ever_leased=true,state='leased' WHERE command_id='first'").execute(&mut *tx).await.unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
+                .bind("w")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "UPDATE zuse_rust_mailbox_commands SET state='applied' WHERE command_id='first'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
+                .bind("w")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            "an acknowledged but parked local queue is not executing"
+        );
+        sqlx::query(
+            "UPDATE zuse_rust_task_command_execution SET state='running' WHERE command_id='first'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
+                .bind("w")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        );
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown' WHERE command_id='first'").execute(&mut *tx).await.unwrap();
+        assert!(
+            !sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
+                .bind("w")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        );
+        tx.rollback().await.unwrap();
+        pool.close().await;
+    }
 }

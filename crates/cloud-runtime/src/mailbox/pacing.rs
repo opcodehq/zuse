@@ -48,6 +48,7 @@ pub(super) struct Pacer {
     /// Lease again at once: startup, a hint, or the last page had commands.
     drain: bool,
     failures: u32,
+    swap_retry: Option<Duration>,
 }
 impl Pacer {
     pub fn new(push: Arc<CommandPush>) -> Self {
@@ -57,15 +58,26 @@ impl Pacer {
             active,
             drain: true,
             failures: 0,
+            swap_retry: None,
         }
     }
     pub fn plan(&self) -> Plan {
-        plan(*self.active.borrow(), self.drain, self.failures)
+        let mut result = plan(*self.active.borrow(), self.drain, self.failures);
+        if self.failures == 0 && !self.drain {
+            if let Some(delay) = self.swap_retry {
+                result.sleep = Some(delay);
+            }
+        }
+        result
     }
     /// A lease page arrived. Keep leasing until one comes back empty.
     pub fn leased(&mut self, commands: usize) {
         self.failures = 0;
+        self.swap_retry = None;
         self.drain = commands > 0;
+    }
+    pub fn swap_retry(&mut self, delay: Option<u64>) {
+        self.swap_retry = delay.map(|ms| Duration::from_millis(ms.clamp(1, 1000)));
     }
     pub fn failed(&mut self) {
         self.failures = self.failures.saturating_add(1);
@@ -98,5 +110,24 @@ impl Pacer {
             self.drain = true;
         }
         self.plan().wait_ms
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[tokio::test]
+    async fn review_swap_empty_fetch_retries_within_one_second() {
+        let push = Arc::new(CommandPush::default());
+        let mut pacer = Pacer::new(push);
+        pacer.leased(0);
+        pacer.swap_retry(Some(5000));
+        assert_eq!(pacer.plan().sleep, Some(Duration::from_secs(1)));
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        pacer.sleep(&cancel, Duration::from_millis(10)).await;
+        pacer.leased(1);
+        assert!(pacer.plan().sleep.is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

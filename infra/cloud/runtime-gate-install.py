@@ -252,9 +252,14 @@ def install(
     print('verified-runtime-gate-v2')
 
 
-if __name__ == '__main__':
+def main():
     try:
         install(GATE_SOURCE, helper_source=HELPER_SOURCE)
-    except (ValueError, OSError, subprocess.SubprocessError):
+    except (Exception, SystemExit):
         print('launcher_verification_failed', file=sys.stderr)
-        sys.exit(3)
+        return 3
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
