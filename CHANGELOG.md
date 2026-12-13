@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## 0.28.0-preview.7 - 2026-12-13
+
+### Added
+
+- New workspaces get a setup checklist for projects, chats and connections.
+- Ask an agent to create a plugin for a public API that uses an API key or needs no sign-in.
+- Manage external app connections from desktop device settings.
+- Choose Persistent (24h) reasoning when the selected model supports it.
+- Experimental Zappers can collect website details privately, save them on this computer and ask you to confirm supported purchases.
+
+### Changed
+
+- Cloud computers prepare runtime and agent updates in the background while you keep messaging.
+- Each workspace gets full-window onboarding. Switching workspaces returns you to a new chat and closes the previous workspace's panes.
+- Workspace settings and invitations have clearer member controls, invite results and join screens.
+- Find connected plugins and apps in the composer's @ menu.
+- Agent update notifications return to a smaller card.
+- Controls use solid icons and brighter primary buttons. Agent questions have simpler choices and use the regular composer for typed answers.
+- File previews have floating controls, ZIP browsing and slide previews.
+- Desktop Zappers have guided setup, quoted replies, reactions and clearer progress. Project automations can send updates to a Zapper.
+- Desktop uses less background polling and redraw work, and pauses hidden pane streams.
+- The cloud desktop has refreshed window controls, files and dock, with less streaming work when windows move.
+
+### Fixed
+
+- The model picker no longer stays on "Checking available agents" when cloud model discovery fails; unavailable lists offer Retry.
+- Plugin connections request the permissions they need and show when you must reconnect to grant access.
+- Switching computers keeps the selected repository. Folder browsing and cloning stay on the chosen computer.
+- Earlier messages load in chats that initially show only recent history.
+- Text stays readable over wallpapers, and cloud chat messages fade beneath the titlebar.
+- Attachment thumbnails stay visible during reloads, and inline images open with zoom and pan controls.
+- File previews load assets and media from the computer that owns them.
+- Web chat exports warn about missing files and previews, and fold agent turns like the transcript.
+- Dragging chats in the web sidebar shows where they will land and keeps the list steady.
+- Web usage refresh recovers when the account changes during startup. The model picker no longer leaves a stray blurred rectangle.
+- Completed model replies no longer appear failed just because the connection stays open or closes afterward.
+- Review setup offers Retry, progress shows recent activity, and unresolved findings stay visible.
+- Model discovery can find models from a newer managed agent installation.
+- Windows updates use the installer for installed copies, and shutdown gives agents time to stop.
+
 ## 0.28.0-preview.6 - 2026-12-12
 
 ### Added
