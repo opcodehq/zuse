@@ -987,20 +987,36 @@ pub fn clean_message(scope: DiffScope, base: Option<&str>) -> String {
     }
 }
 
-/// Fold a `WatchCheckoutDiffs` frame into the diff set. Accepts either a full
-/// list (replace) or a single `CheckoutDiff` (upsert by checkout id) — the
-/// contract streams `CheckoutDiff` items, but list frames cost nothing to
-/// support. Returns whether anything changed.
-pub fn apply_diff_frame(diffs: &mut Vec<CheckoutDiff>, value: serde_json::Value) -> bool {
-    if let Ok(all) = serde_json::from_value::<Vec<CheckoutDiff>>(value.clone()) {
-        if *diffs != all {
-            *diffs = all;
-            return true;
-        }
-        return false;
+enum DecodedDiffFrame {
+    All(Vec<CheckoutDiff>),
+    One(CheckoutDiff),
+}
+
+enum DecodedDiffItem {
+    Error(String),
+    Frame(DecodedDiffFrame),
+    Malformed(String),
+}
+
+fn decode_diff_frame(value: serde_json::Value) -> Result<DecodedDiffFrame, serde_json::Error> {
+    if value.is_array() {
+        serde_json::from_value::<Vec<CheckoutDiff>>(value).map(DecodedDiffFrame::All)
+    } else {
+        serde_json::from_value::<CheckoutDiff>(value).map(DecodedDiffFrame::One)
     }
-    match serde_json::from_value::<CheckoutDiff>(value) {
-        Ok(one) => {
+}
+
+fn apply_decoded_diff_frame(diffs: &mut Vec<CheckoutDiff>, frame: DecodedDiffFrame) -> bool {
+    match frame {
+        DecodedDiffFrame::All(all) => {
+            if *diffs != all {
+                *diffs = all;
+                true
+            } else {
+                false
+            }
+        }
+        DecodedDiffFrame::One(one) => {
             if let Some(existing) = diffs.iter_mut().find(|d| d.checkout_id == one.checkout_id) {
                 if *existing == one {
                     return false;
@@ -1011,6 +1027,16 @@ pub fn apply_diff_frame(diffs: &mut Vec<CheckoutDiff>, value: serde_json::Value)
             }
             true
         }
+    }
+}
+
+/// Fold a `WatchCheckoutDiffs` frame into the diff set. Accepts either a full
+/// list (replace) or a single `CheckoutDiff` (upsert by checkout id) — the
+/// contract streams `CheckoutDiff` items, but list frames cost nothing to
+/// support. Returns whether anything changed.
+pub fn apply_diff_frame(diffs: &mut Vec<CheckoutDiff>, value: serde_json::Value) -> bool {
+    match decode_diff_frame(value) {
+        Ok(frame) => apply_decoded_diff_frame(diffs, frame),
         Err(err) => {
             tracing::warn!(error = %err, "changes: dropping malformed diff frame");
             false
@@ -1994,18 +2020,71 @@ impl Changes {
                     )
                     .await;
                 match subscribed {
-                    Ok(mut rx) => {
-                        while let Some(value) = rx.recv().await {
+                    Ok(rx) => {
+                        let mut rx = Some(rx);
+                        while let Some(mut stream) = rx.take() {
+                            let (stream, decoded_batch) = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let Some(first) = stream.recv().await else {
+                                        return (stream, Vec::new());
+                                    };
+                                    let mut raw = Vec::with_capacity(1);
+                                    raw.push(first);
+                                    while raw.len() < 32 {
+                                        match stream.try_recv() {
+                                            Ok(next) => raw.push(next),
+                                            Err(_) => break,
+                                        }
+                                    }
+                                    let decoded = raw
+                                        .into_iter()
+                                        .map(|value| {
+                                            if let Some(error) = value["error"].as_str() {
+                                                DecodedDiffItem::Error(error.to_owned())
+                                            } else {
+                                                match decode_diff_frame(value) {
+                                                    Ok(frame) => DecodedDiffItem::Frame(frame),
+                                                    Err(err) => {
+                                                        DecodedDiffItem::Malformed(err.to_string())
+                                                    }
+                                                }
+                                            }
+                                        })
+                                        .collect::<Vec<_>>();
+                                    (stream, decoded)
+                                })
+                                .await;
+                            if decoded_batch.is_empty() {
+                                break;
+                            }
+                            rx = Some(stream);
                             let alive = this.update(cx, |changes, cx| {
-                                if let Some(error) = value["error"].as_str() {
-                                    changes.error = Some(error.to_owned().into());
-                                    changes.diffs.clear();
-                                    changes.sync(cx);
-                                    cx.notify();
-                                    return;
+                                let mut any_changed = false;
+                                let mut error_cleared = false;
+                                for item in decoded_batch {
+                                    match item {
+                                        DecodedDiffItem::Error(error) => {
+                                            changes.error = Some(error.into());
+                                            changes.diffs.clear();
+                                            changes.sync(cx);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        DecodedDiffItem::Malformed(error) => {
+                                            tracing::warn!(%error, "changes: dropping malformed diff frame");
+                                        }
+                                        DecodedDiffItem::Frame(frame) => {
+                                            if changes.error.take().is_some() {
+                                                error_cleared = true;
+                                            }
+                                            if apply_decoded_diff_frame(&mut changes.diffs, frame) {
+                                                any_changed = true;
+                                            }
+                                        }
+                                    }
                                 }
-                                changes.error = None;
-                                if apply_diff_frame(&mut changes.diffs, value) {
+                                if any_changed {
                                     // Sidebar rows label sessions with these sizes.
                                     let diffs = &changes.diffs;
                                     changes.state.update(cx, |state, cx| {
@@ -2014,6 +2093,8 @@ impl Changes {
                                         }
                                     });
                                     changes.sync(cx);
+                                    cx.notify();
+                                } else if error_cleared {
                                     cx.notify();
                                 }
                             });
@@ -2050,27 +2131,27 @@ impl Changes {
         })
     }
 
-    fn resolved(&self, cx: &App) -> Option<CheckoutDiff> {
+    fn resolved_ref<'a>(&'a self, cx: &App) -> Option<&'a CheckoutDiff> {
         let state = self.state.read(cx);
         let chat = self.chat(state)?;
-        resolve_diff(&self.diffs, chat).cloned()
+        resolve_diff(&self.diffs, chat)
     }
 
     /// The checkout root the scoped RPCs address: the watch-resolved diff's
     /// canonical cwd when available, else the chat row's own.
     fn scoped_cwd(&self, cx: &App) -> Option<String> {
-        if let Some(diff) = self.resolved(cx) {
-            return Some(diff.cwd);
+        if let Some(diff) = self.resolved_ref(cx) {
+            return Some(diff.cwd.clone());
         }
         self.chat(self.state.read(cx))?.cwd.clone()
     }
 
     /// The diff the pane currently displays: the watch stream for the working
     /// tree, the one-shot scoped capture otherwise.
-    fn active_diff(&self, cx: &App) -> Option<CheckoutDiff> {
+    fn active_diff_ref<'a>(&'a self, cx: &App) -> Option<&'a CheckoutDiff> {
         match self.scope {
-            DiffScope::WorkingTree => self.resolved(cx),
-            DiffScope::Branch | DiffScope::LatestTurn | DiffScope::Commit => self.scoped.clone(),
+            DiffScope::WorkingTree => self.resolved_ref(cx),
+            DiffScope::Branch | DiffScope::LatestTurn | DiffScope::Commit => self.scoped.as_ref(),
             DiffScope::History => None,
         }
     }
@@ -2204,7 +2285,10 @@ impl Changes {
             base.as_deref().unwrap_or(""),
             commit_sha.as_deref().unwrap_or("")
         );
-        let watch_sum = self.resolved(cx).map(|d| d.checksum).unwrap_or_default();
+        let watch_sum = self
+            .resolved_ref(cx)
+            .map(|d| d.checksum.clone())
+            .unwrap_or_default();
         let key = format!("{context}|{watch_sum}");
         if self.scoped_for.as_deref() == Some(key.as_str())
             || self.scoped_inflight.as_deref() == Some(key.as_str())
@@ -2421,7 +2505,7 @@ impl Changes {
             self.ensure_branches(cx);
         }
         self.ensure_scoped(cx);
-        let Some(diff) = self.active_diff(cx) else {
+        let Some(diff) = self.active_diff_ref(cx) else {
             if self.parsed.take().is_some() {
                 self.rows.clear();
                 self.row_ranges.clear();
@@ -2432,7 +2516,7 @@ impl Changes {
             }
             return;
         };
-        let key = self.parse_key(&diff);
+        let key = self.parse_key(diff);
         if self.parsed.as_ref().is_some_and(|p| p.key == key) {
             self.sync_comment_rows(cx);
             return;
@@ -2465,7 +2549,7 @@ impl Changes {
                 .await;
             this.update(cx, |changes, cx| {
                 // Late results for a superseded diff are re-checked by key.
-                let current = changes.active_diff(cx).map(|d| changes.parse_key(&d));
+                let current = changes.active_diff_ref(cx).map(|d| changes.parse_key(d));
                 if current.as_deref() != Some(key.as_str()) {
                     return;
                 }
@@ -3279,7 +3363,9 @@ impl Changes {
             .ok();
         });
 
-        let active = self.active_diff(cx);
+        let active = self
+            .active_diff_ref(cx)
+            .map(|diff| (diff.checkout_id.clone(), diff.cwd.clone(), diff.checksum.clone()));
         let engine = self.state.read(cx).engine().cloned();
         let target = self.desired_target(cx);
         let chat_id = self.chat(self.state.read(cx)).map(|chat| chat.id.clone());
@@ -3291,16 +3377,16 @@ impl Changes {
         let fetch_file = file.clone();
         let fetch_path = path.clone();
         let fetch_task = match (active, engine) {
-            (Some(diff), Some(engine)) => Some(cx.spawn(async move |this, cx| {
+            (Some((checkout_id, cwd, diff_checksum)), Some(engine)) => Some(cx.spawn(async move |this, cx| {
                 let request = zuse_protocol::GetCheckoutFileDiffTextRequest {
-                    checkout_id: diff.checkout_id,
-                    cwd: diff.cwd,
+                    checkout_id,
+                    cwd,
                     path: fetch_path.clone(),
                     mode,
                     base_ref,
                     chat_id,
                     commit_sha,
-                    diff_checksum: diff.checksum,
+                    diff_checksum,
                 };
                 let mut params = serde_json::to_value(request)
                     .ok()
@@ -4328,20 +4414,20 @@ impl Changes {
                 )
                 .into_any_element()
         } else {
-            let patch = self
-                .active_diff(cx)
-                .map(|diff| diff.patch)
-                .unwrap_or_default();
             let copy = Self::header_button(
                 "changes-copy-patch",
                 crate::icons::DIFF_COPY,
                 "Copy all patches",
                 &theme,
             )
-            .on_click(move |_, _, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(patch.clone()));
-            });
+                let patch = this
+                    .active_diff_ref(cx)
+                    .map(|diff| diff.patch.clone())
+                    .unwrap_or_default();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(patch));
+            }));
             crate::surface_chrome::control_group(&theme)
                 .when(self.sidebar_review, |el| {
                     el.child(
@@ -5576,7 +5662,7 @@ impl Render for Changes {
             self.set_mode(mode, cx);
         }
         let theme = Theme::of(cx).clone();
-        let active = self.active_diff(cx);
+        let active = self.active_diff_ref(cx);
         let scope = self.scope;
         let base = self.base_ref.clone();
         // With no session selected (new-chat canvas) there is nothing to
@@ -5585,7 +5671,7 @@ impl Render for Changes {
         let phase = if no_chat {
             DiffPhase::Clean
         } else {
-            diff_phase(active.as_ref())
+            diff_phase(active)
         };
         let error = self.error.clone();
         // Scoped fetch failures replace the content area. "no turn recorded"
@@ -5864,5 +5950,40 @@ mod tests {
             assert!(c.watch_task.is_some());
             assert_eq!(c.diffs.len(), 1);
         });
+    }
+
+    #[test]
+    fn apply_diff_frame_handles_single_and_array_payloads_without_cloning() {
+        let now = chrono::Utc::now();
+        let make = |id: &str, checksum: &str, patch: &str| {
+            serde_json::json!({
+                "checkoutId": id,
+                "deviceId": "dev-1",
+                "cwd": "/tmp/repo",
+                "patch": patch,
+                "files": [],
+                "additions": 1,
+                "deletions": 0,
+                "truncated": false,
+                "checksum": checksum,
+                "updatedAt": now,
+            })
+        };
+
+        let mut diffs = Vec::new();
+        assert!(apply_diff_frame(&mut diffs, make("c1", "s1", "diff a")));
+        assert_eq!(diffs.len(), 1);
+        assert!(!apply_diff_frame(&mut diffs, make("c1", "s1", "diff a")));
+
+        assert!(apply_diff_frame(
+            &mut diffs,
+            serde_json::json!([make("c1", "s2", "diff b"), make("c2", "s3", "diff c")])
+        ));
+        assert_eq!(diffs.len(), 2);
+        assert_eq!(diffs[0].checksum, "s2");
+        assert!(!apply_diff_frame(
+            &mut diffs,
+            serde_json::json!([make("c1", "s2", "diff b"), make("c2", "s3", "diff c")])
+        ));
     }
 }

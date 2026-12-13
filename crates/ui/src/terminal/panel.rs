@@ -46,6 +46,75 @@ pub const TAB_WIDTH: f32 = 118.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub(crate) const LOCAL_MIRROR_PREFIX: &str = "cloud-local/";
 const SELECTION_SCROLL_TICK_MS: u64 = 24;
+const TERMINAL_BATCH_MAX_BYTES: usize = 64 * 1024;
+const TERMINAL_BATCH_MAX_FRAMES: usize = 32;
+
+struct DecodedTerminalBatch {
+    bytes: Vec<u8>,
+    last_seq: u64,
+    exit: Option<i32>,
+}
+
+fn collect_terminal_batch(
+    first: serde_json::Value,
+    mut try_next: impl FnMut() -> Option<serde_json::Value>,
+) -> Option<DecodedTerminalBatch> {
+    let mut batch: Option<DecodedTerminalBatch> = None;
+    let mut frames = 0usize;
+    let mut next_value = Some(first);
+    while let Some(value) = next_value.take().or_else(&mut try_next) {
+        frames += 1;
+        match serde_json::from_value::<TerminalEvent>(value) {
+            Ok(TerminalEvent::Data { seq, data }) => {
+                let decoded = decode_base64(&data);
+                let acc = batch.get_or_insert_with(|| DecodedTerminalBatch {
+                    bytes: Vec::with_capacity(decoded.len()),
+                    last_seq: seq,
+                    exit: None,
+                });
+                acc.last_seq = seq;
+                acc.bytes.extend_from_slice(&decoded);
+                if frames >= TERMINAL_BATCH_MAX_FRAMES || acc.bytes.len() >= TERMINAL_BATCH_MAX_BYTES
+                {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::Exit { seq, exit_code, .. }) => {
+                let acc = batch.get_or_insert_with(|| DecodedTerminalBatch {
+                    bytes: Vec::new(),
+                    last_seq: seq,
+                    exit: None,
+                });
+                acc.last_seq = seq;
+                acc.exit = Some(exit_code);
+                break;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "terminal: malformed stream frame");
+                if frames >= TERMINAL_BATCH_MAX_FRAMES {
+                    break;
+                }
+            }
+        }
+    }
+    batch
+}
+
+async fn next_terminal_batch(
+    mut rx: tokio::sync::mpsc::Receiver<serde_json::Value>,
+) -> (
+    tokio::sync::mpsc::Receiver<serde_json::Value>,
+    Option<DecodedTerminalBatch>,
+) {
+    loop {
+        let Some(first) = rx.recv().await else {
+            return (rx, None);
+        };
+        if let Some(batch) = collect_terminal_batch(first, || rx.try_recv().ok()) {
+            return (rx, Some(batch));
+        }
+    }
+}
 
 actions!(terminal, [ToggleTerminal]);
 
@@ -1028,7 +1097,7 @@ impl TerminalPanel {
                     ),
                 )
                 .await;
-            let mut rx = match subscribed {
+            let rx = match subscribed {
                 Ok(rx) => rx,
                 Err(err) => {
                     tracing::debug!(error = %err, attempt, "SubscribeTerminal failed; backing off");
@@ -1040,17 +1109,19 @@ impl TerminalPanel {
                 }
             };
 
-            while let Some(value) = rx.recv().await {
-                let event: TerminalEvent = match serde_json::from_value(value) {
-                    Ok(event) => event,
-                    Err(err) => {
-                        tracing::warn!(error = %err, "terminal: malformed stream frame");
-                        continue;
-                    }
+            let mut rx = Some(rx);
+            while let Some(stream) = rx.take() {
+                let (stream, batch) = cx
+                    .background_executor()
+                    .spawn(async move { next_terminal_batch(stream).await })
+                    .await;
+                let Some(batch) = batch else {
+                    break;
                 };
+                rx = Some(stream);
                 attempt = 0;
                 let outcome = this.update(cx, |panel, cx| {
-                    panel.apply_stream_event(&chat, key, &engine, event, cx)
+                    panel.apply_stream_batch(&chat, key, &engine, batch, cx)
                 });
                 match outcome {
                     Ok(StreamDisposition::Continue) => {}
@@ -1078,52 +1149,53 @@ impl TerminalPanel {
         }
     }
 
-    fn apply_stream_event(
+    fn apply_stream_batch(
         &mut self,
         chat: &str,
         key: u64,
         engine: &EngineHandle,
-        event: TerminalEvent,
+        batch: DecodedTerminalBatch,
         cx: &mut Context<Self>,
     ) -> StreamDisposition {
         let Some(tab) = self.tab_mut(chat, key) else {
             return StreamDisposition::Stop;
         };
         let target = tab.target_device_id.clone();
-        match event {
-            TerminalEvent::Data { seq, data } => {
-                tab.last_seq = seq;
-                let responses = tab.emulator.feed(&decode_base64(&data));
-                if !responses.is_empty()
-                    && let Some(id) = tab.terminal_id.clone()
-                {
-                    // Query responses (DSR etc.) go straight back, no coalescing.
-                    let engine = engine.clone();
-                    let data = encode_base64(&responses);
-                    cx.spawn(async move |_, _| {
-                        let _ = engine
-                            .client()
-                            .call(
-                                methods::WRITE_TERMINAL,
-                                with_target(
-                                    serde_json::json!({ "terminalId": id, "data": data }),
-                                    &target,
-                                ),
-                            )
-                            .await;
-                    })
-                    .detach();
-                }
-                self.schedule_output_notify(cx);
-                StreamDisposition::Continue
-            }
-            TerminalEvent::Exit { seq, exit_code, .. } => {
-                tab.last_seq = seq;
-                tab.exited = Some(exit_code);
-                tab.emulator.feed(&exit_message(exit_code));
-                cx.notify();
-                StreamDisposition::Stop
-            }
+        tab.last_seq = batch.last_seq;
+        let responses = if batch.bytes.is_empty() {
+            Vec::new()
+        } else {
+            tab.emulator.feed(&batch.bytes)
+        };
+        if !responses.is_empty()
+            && let Some(id) = tab.terminal_id.clone()
+        {
+            // Query responses (DSR etc.) go straight back, no coalescing.
+            let engine = engine.clone();
+            let data = encode_base64(&responses);
+            cx.spawn(async move |_, _| {
+                let _ = engine
+                    .client()
+                    .call(
+                        methods::WRITE_TERMINAL,
+                        with_target(
+                            serde_json::json!({ "terminalId": id, "data": data }),
+                            &target,
+                        ),
+                    )
+                    .await;
+            })
+            .detach();
+        }
+        if let Some(exit_code) = batch.exit {
+            tab.exited = Some(exit_code);
+            tab.emulator.feed(&exit_message(exit_code));
+            self.notify_task = None;
+            cx.notify();
+            StreamDisposition::Stop
+        } else {
+            self.schedule_output_notify(cx);
+            StreamDisposition::Continue
         }
     }
 
@@ -2176,5 +2248,44 @@ mod tests {
             assert!(tab._run.is_some());
             assert_eq!(tab.last_seq, 42);
         });
+    }
+
+    #[test]
+    fn collect_terminal_batch_coalesces_respects_budget_and_stops_on_exit() {
+        let data_frame = |seq: u64, payload: &[u8]| {
+            serde_json::json!({
+                "type": "data",
+                "seq": seq,
+                "data": encode_base64(payload),
+            })
+        };
+        let exit_frame = |seq: u64, code: i32| {
+            serde_json::json!({
+                "type": "exit",
+                "seq": seq,
+                "exitCode": code,
+            })
+        };
+
+        // Coalesces consecutive data chunks and stops immediately on Exit.
+        let mut queue = std::collections::VecDeque::from(vec![
+            data_frame(2, b"world"),
+            exit_frame(3, 7),
+            data_frame(4, b"ignored"),
+        ]);
+        let batch = collect_terminal_batch(data_frame(1, b"hello "), || queue.pop_front()).unwrap();
+        assert_eq!(batch.bytes, b"hello world");
+        assert_eq!(batch.last_seq, 3);
+        assert_eq!(batch.exit, Some(7));
+        assert_eq!(queue.len(), 1);
+
+        // Stops once TERMINAL_BATCH_MAX_BYTES is reached so GPUI yields to AppKit.
+        let big = vec![b'x'; TERMINAL_BATCH_MAX_BYTES];
+        let mut queue = std::collections::VecDeque::from(vec![data_frame(11, b"next")]);
+        let batch = collect_terminal_batch(data_frame(10, &big), || queue.pop_front()).unwrap();
+        assert_eq!(batch.bytes.len(), TERMINAL_BATCH_MAX_BYTES);
+        assert_eq!(batch.last_seq, 10);
+        assert_eq!(batch.exit, None);
+        assert_eq!(queue.len(), 1);
     }
 }

@@ -170,6 +170,13 @@ impl RpcSubscription {
     pub async fn recv(&mut self) -> Option<serde_json::Value> {
         tokio::select! {biased;_=self.retired.cancelled()=>None,item=self.items.recv()=>item}
     }
+
+    pub fn try_recv(&mut self) -> Result<serde_json::Value, mpsc::error::TryRecvError> {
+        if self.retired.is_cancelled() {
+            return Err(mpsc::error::TryRecvError::Disconnected);
+        }
+        self.items.try_recv()
+    }
 }
 
 impl Drop for RpcSubscription {

@@ -319,20 +319,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(workspace) = super::RowId::parse(chat_id).workspace() {
-            let project = {
-                let state = self.state.read(cx);
-                state
-                    .cloud_sidebar_workspaces(cx)
-                    .into_iter()
-                    .find(|row| row["workspaceId"].as_str() == Some(workspace))
-                    .and_then(|row| {
-                        let id = row["projectId"].as_str()?.to_owned();
-                        state
-                            .cloud_sidebar_projects(cx)
-                            .into_iter()
-                            .find(|project| project["projectId"].as_str() == Some(id.as_str()))
-                    })
-            };
+            let project = self
+                .state
+                .read(cx)
+                .cloud_sidebar_workspace_project(workspace, cx)
+                .cloned();
             let (name, art) = match project {
                 Some(project) => self.cloud_project_artwork(&project, selected, cx),
                 None => (
@@ -371,7 +362,7 @@ impl Shell {
             let state = self.state.read(cx);
             let group = zuse_protocol::presentation::cloud_project_group(
                 project,
-                &state.cloud_sidebar_projects(cx),
+                state.cloud_sidebar_projects_slice(cx),
                 &state.spaces,
             );
             let space = group

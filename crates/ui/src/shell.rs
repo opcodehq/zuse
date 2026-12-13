@@ -4144,14 +4144,25 @@ impl Shell {
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
+                let chats_by_id: std::collections::HashMap<&str, Option<&str>> =
+                    if state.sessions.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        state
+                            .chats
+                            .iter()
+                            .map(|c| (c.id.as_str(), c.title.as_deref()))
+                            .collect()
+                    };
                 let sessions: Vec<Ping> = state
                     .sessions
                     .iter()
                     .map(|s| {
                         let status = crate::sound::SessionNotificationState::new(s, now);
                         let send_pending = state.send_pending(&s.chat_id, now);
-                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
-                        let title = chat.and_then(|c| c.title.clone());
+                        let title = chats_by_id
+                            .get(s.chat_id.as_str())
+                            .and_then(|title| title.map(str::to_owned));
                         let gate = state.attention_alert_gate(&s.chat_id, now);
                         (s.chat_id.clone(), status, send_pending, title, gate)
                     })
@@ -13974,7 +13985,7 @@ impl ChatSurface {
         let _ = (text, border);
         let has_selection = self.source().read(cx).selected_chat.is_some();
         let has_spaces = !self.source().read(cx).spaces.is_empty()
-            || !self.source().read(cx).cloud_sidebar_projects(cx).is_empty();
+            || self.source().read(cx).has_cloud_sidebar_projects(cx);
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();

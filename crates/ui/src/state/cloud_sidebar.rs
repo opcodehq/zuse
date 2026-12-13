@@ -741,6 +741,31 @@ impl AppState {
             .map(|catalog| catalog.projects.clone())
             .unwrap_or_default()
     }
+    pub(crate) fn cloud_sidebar_projects_slice<'a>(&self, cx: &'a App) -> &'a [Value] {
+        self.cloud_catalog(cx)
+            .map(|catalog| catalog.projects.as_slice())
+            .unwrap_or(&[])
+    }
+    pub(crate) fn has_cloud_sidebar_projects(&self, cx: &App) -> bool {
+        self.cloud_catalog(cx)
+            .is_some_and(|catalog| !catalog.projects.is_empty())
+    }
+    pub(crate) fn has_cloud_sidebar_workspaces(&self, cx: &App) -> bool {
+        self.cloud_catalog(cx)
+            .is_some_and(|catalog| catalog.workspaces.iter().any(|row| !archived_row(row)))
+    }
+    pub(crate) fn cloud_sidebar_workspace_project<'a>(
+        &self,
+        workspace: &str,
+        cx: &'a App,
+    ) -> Option<&'a Value> {
+        let catalog = self.cloud_catalog(cx)?;
+        let project_id = catalog.workspace(workspace)?["projectId"].as_str()?;
+        catalog
+            .projects
+            .iter()
+            .find(|project| project["projectId"].as_str() == Some(project_id))
+    }
     pub(crate) fn cloud_sidebar_workspaces(&self, cx: &App) -> Vec<Value> {
         self.cloud_catalog(cx)
             .map(Catalog::workspaces)

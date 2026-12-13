@@ -4281,7 +4281,7 @@ impl Shell {
         } = self.sidebar_listing(on, shared_projects, cx);
         let group_labels = {
             let state = on.source.read(cx);
-            state.project_labels(&state.cloud_sidebar_projects(cx))
+            state.project_labels(state.cloud_sidebar_projects_slice(cx))
         };
         let organization = self.settings.sidebar_organization;
         let now = Utc::now();

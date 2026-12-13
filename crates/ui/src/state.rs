@@ -2146,6 +2146,8 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
+            let link_roots_changed =
+                !self.chats_synced || chat_link_roots_changed(&self.chats, &chats);
             let live: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
             self.vanished_chats.retain(|id| !live.contains(id.as_str()));
             self.vanished_chats.extend(
@@ -2159,7 +2161,9 @@ impl AppState {
             self.pending_send_tasks
                 .retain(|id, _| !self.vanished_chats.contains(id));
             self.chats = chats;
-            self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            if link_roots_changed {
+                self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            }
             self.chats_synced = true;
             self.transcript_cache
                 .retain(|cached| self.chats.iter().any(|c| c.id == cached.chat_id));
@@ -2210,15 +2214,19 @@ impl AppState {
             || self.session_presence_presentation != presence;
         // Background work that ended out of sight reads as done, like a turn
         // that did. A row gone stale is a dead engine, not finished work.
+        let sessions_by_chat: HashMap<&str, &Session> = sessions
+            .iter()
+            .map(|session| (session.chat_id.as_str(), session))
+            .collect();
         for previous in &self.sessions {
             if zuse_protocol::view::background_work(Some(previous), now) == 0
                 || self.selected_chat.as_deref() == Some(previous.chat_id.as_str())
             {
                 continue;
             }
-            let settled = sessions
-                .iter()
-                .find(|session| session.chat_id == previous.chat_id)
+            let settled = sessions_by_chat
+                .get(previous.chat_id.as_str())
+                .copied()
                 .is_some_and(|session| {
                     now.signed_duration_since(session.updated_at)
                         .num_milliseconds()
@@ -2289,8 +2297,15 @@ impl AppState {
         let mut changed = false;
         if !self.spaces_synced || self.spaces != spaces {
             changed = true;
+            let link_roots_changed = !self.spaces_synced
+                || self.spaces.len() != spaces.len()
+                || self.spaces.iter().zip(&spaces).any(|(a, b)| {
+                    a.id != b.id || a.device_id != b.device_id || a.path != b.path
+                });
             self.spaces = spaces;
-            self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            if link_roots_changed {
+                self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            }
             self.spaces_synced = true;
         }
         self.heal_space_selection();
@@ -5963,7 +5978,7 @@ fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
             if !handle.same_connection(&handle.current_connection()) {
                 return;
             }
-            let mut rx = match handle
+            let rx = match handle
                 .client()
                 .subscribe_scoped(method, serde_json::json!({"delta":true}))
                 .await
@@ -5980,22 +5995,42 @@ fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
                     continue;
                 }
             };
+            let mut rx = Some(rx);
             let mut retained = Vec::new();
-            while let Some(value) = rx.recv().await {
-                let decoded = cx
+            while let Some(mut stream) = rx.take() {
+                let (stream, outcome) = cx
                     .background_executor()
                     .spawn(async move {
-                        zuse_protocol::list_delta::apply_typed(&mut retained, &value, key)?;
-                        Ok::<_, &'static str>((retained.clone(), retained))
+                        let Some(first) = stream.recv().await else {
+                            return (stream, Ok(None));
+                        };
+                        let mut batch = Vec::with_capacity(1);
+                        batch.push(first);
+                        while batch.len() < 64 {
+                            match stream.try_recv() {
+                                Ok(next) => batch.push(next),
+                                Err(_) => break,
+                            }
+                        }
+                        for value in &batch {
+                            if let Err(error) =
+                                zuse_protocol::list_delta::apply_typed(&mut retained, value, key)
+                            {
+                                return (stream, Err(error));
+                            }
+                        }
+                        (stream, Ok(Some((retained.clone(), retained))))
                     })
                     .await;
-                let (parsed, next) = match decoded {
-                    Ok(rows) => rows,
+                let (parsed, next) = match outcome {
+                    Ok(Some(rows)) => rows,
+                    Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(method, error, "list delta desync; resubscribing");
                         break;
                     }
                 };
+                rx = Some(stream);
                 retained = next;
                 backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
@@ -6204,7 +6239,45 @@ fn spawn_change_request_watch(
     })
 }
 
-fn spawn_watch<T: DeserializeOwned + 'static>(
+fn chat_link_roots_changed(prev: &[Chat], next: &[Chat]) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    if prev.iter().zip(next).all(|(a, b)| {
+        a.id == b.id
+            && a.device_id == b.device_id
+            && a.cwd == b.cwd
+            && a.parent_chat_id == b.parent_chat_id
+    }) {
+        return false;
+    }
+    let prev_by_id: HashMap<&str, (&str, Option<&str>, Option<&str>)> = prev
+        .iter()
+        .map(|chat| {
+            (
+                chat.id.as_str(),
+                (
+                    chat.device_id.as_str(),
+                    chat.cwd.as_deref(),
+                    chat.parent_chat_id.as_deref(),
+                ),
+            )
+        })
+        .collect();
+    if prev_by_id.len() != next.len() {
+        return true;
+    }
+    next.iter().any(|chat| {
+        prev_by_id.get(chat.id.as_str())
+            != Some(&(
+                chat.device_id.as_str(),
+                chat.cwd.as_deref(),
+                chat.parent_chat_id.as_deref(),
+            ))
+    })
+}
+
+fn spawn_watch<T: DeserializeOwned + Send + 'static>(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
     method: &'static str,
@@ -6220,7 +6293,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             {
                 return;
             }
-            let mut rx = match handle
+            let rx = match handle
                 .client()
                 .subscribe_scoped(method, serde_json::json!({}))
                 .await
@@ -6237,11 +6310,30 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     continue;
                 }
             };
-            while let Some(value) = rx.recv().await {
-                let parsed: T = match serde_json::from_value(value) {
+            let mut rx = Some(rx);
+            while let Some(mut stream) = rx.take() {
+                let (stream, outcome) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let Some(mut value) = stream.recv().await else {
+                            return (stream, None);
+                        };
+                        while let Ok(newer) = stream.try_recv() {
+                            value = newer;
+                        }
+                        let parsed = serde_json::from_value::<T>(value)
+                            .map_err(|err| err.to_string());
+                        (stream, Some(parsed))
+                    })
+                    .await;
+                let Some(outcome) = outcome else {
+                    break;
+                };
+                rx = Some(stream);
+                let parsed = match outcome {
                     Ok(parsed) => parsed,
-                    Err(err) => {
-                        tracing::warn!(method, error = %err, "dropping malformed watch frame");
+                    Err(error) => {
+                        tracing::warn!(method, %error, "dropping malformed watch frame");
                         continue;
                     }
                 };
@@ -8093,6 +8185,48 @@ mod tests {
             assert_eq!(s.diff_stat_tasks.len(), 1);
             assert!(s.diff_stat_tasks.contains_key(&Some("dev-1".to_string())));
         });
+    }
+
+    #[test]
+    fn apply_chats_and_spaces_preserve_link_roots_revision_across_metadata_and_reorder_updates() {
+        let mut state = AppState::new();
+        let mut c1 = chat("c1", 0, None);
+        c1.cwd = Some("/repo/one".into());
+        let mut c2 = chat("c2", 1, None);
+        c2.cwd = Some("/repo/two".into());
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        let rev_after_initial_chats = state.link_roots_revision;
+        assert_eq!(rev_after_initial_chats, 1);
+
+        // Changing title / last_message_at (which also reorders chats) does NOT bump revision.
+        c1.title = Some("Renamed".into());
+        c1.last_message_at = Some(c2.created_at + chrono::Duration::seconds(30));
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_chats);
+
+        // Changing cwd DOES bump link_roots_revision.
+        c2.cwd = Some("/repo/two-moved".into());
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        let rev_after_cwd = state.link_roots_revision;
+        assert_eq!(rev_after_cwd, rev_after_initial_chats + 1);
+
+        // Adding a chat DOES bump link_roots_revision.
+        let mut c3 = chat("c3", 2, None);
+        c3.cwd = Some("/repo/three".into());
+        assert!(state.apply_chats(vec![c1, c2, c3]));
+        assert_eq!(state.link_roots_revision, rev_after_cwd + 1);
+
+        // Spaces: toggling git_detected does NOT bump link_roots_revision; changing path DOES.
+        let mut s1 = space("s1", "dev", "/repo/one", 0);
+        assert!(state.apply_spaces(vec![s1.clone()]));
+        let rev_after_initial_space = state.link_roots_revision;
+        s1.git_detected = true;
+        assert!(state.apply_spaces(vec![s1.clone()]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_space);
+
+        s1.path = "/repo/one-relocated".into();
+        assert!(state.apply_spaces(vec![s1]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_space + 1);
     }
 }
 
