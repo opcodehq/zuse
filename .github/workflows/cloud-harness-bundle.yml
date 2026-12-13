@@ -149,9 +149,3 @@ jobs:
             out/*.tar.zst
           retention-days: 1
           compression-level: 0
-  copy:
-    needs: bundle
-    if: inputs.ship_id != '' && inputs.environment == 'staging'
-    uses: ./.github/workflows/cloud-publish-signed.yml
-    with:
-      kind: harness

@@ -69,12 +69,12 @@ def release(args):
     import psycopg
     # Never forward operator URLs to gh or a certification subprocess.
     staging = os.environ.pop('ZUSE_STAGING_RELEASE_DATABASE_URL')
-    production = os.environ.pop('ZUSE_PRODUCTION_RELEASE_DATABASE_URL')
+    os.environ.pop('ZUSE_PRODUCTION_RELEASE_DATABASE_URL', None)
     workspace = os.environ['ZUSE_RELEASE_STAGING_WORKSPACE']
     certify = os.environ['ZUSE_RELEASE_CERTIFY']
     if not workspace or not os.path.isabs(certify) or not os.access(certify, os.X_OK):
         raise SystemExit('Configure an existing test computer and certification executable')
-    for url, schema in [(staging, 'zuse_staging'), (production, 'zuse_production')]:
+    for url, schema in [(staging, 'zuse_staging')]:
         with psycopg.connect(url) as db:
             if db.execute('SELECT current_schema()').fetchone() != (schema,):
                 raise SystemExit(f'Operator connection must select {schema}')
@@ -114,8 +114,7 @@ def release(args):
             check_staging(db, runtime, args.kind, sha, workspace)
             subprocess.run([certify, workspace, args.kind, str(manifest)], check=True, timeout=1800)
             check_staging(db, runtime, args.kind, sha, workspace)
-        operator(production, *register)
-        operator(production, 'set-' + name + '-state', '--sha256', sha, '--state', 'stable')
+        print(f'Staging verified: {sha}. Promote separately with cloud-update-promote.yml (run {run_id}).')
 
 
 if __name__ == '__main__':

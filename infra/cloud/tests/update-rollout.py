@@ -39,7 +39,7 @@ class Rollout(unittest.TestCase):
 
         db = MagicMock()
         db.connect.return_value.__enter__.return_value.execute.return_value.fetchone.side_effect = [
-            ('zuse_staging',), ('zuse_production',), (True,), (True,)]
+            ('zuse_staging',), (True,), (True,)]
         options = argparse.Namespace(kind=kind, version='0.177.3' if kind == 'codex' else revision,
                                      reader=[], arch='x86_64')
         with patch.dict(os.environ, env), patch.dict('sys.modules', psycopg=db), \
@@ -52,9 +52,7 @@ class Rollout(unittest.TestCase):
     def test_both_release_types_require_staging_first(self):
         for kind, name in [('codex', 'harness-bundle'), ('runtime', 'runtime-release')]:
             self.run_release(kind)
-            self.assertEqual(self.operations, [('stage', 'register-' + name, 'staging'),
-                                               ('prod', 'register-' + name, 'staging'),
-                                               ('prod', 'set-' + name + '-state', 'stable')])
+            self.assertEqual(self.operations, [('stage', 'register-' + name, 'staging')])
 
     def test_certification_failure_leaves_production_alone(self):
         with self.assertRaises(RuntimeError):

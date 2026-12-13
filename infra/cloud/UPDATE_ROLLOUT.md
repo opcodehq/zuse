@@ -20,10 +20,10 @@ v1 CLI writers; do not use it for a format transition without updating the tests
 ## Operator setup and safety
 
 * Use Python 3 with psycopg 3, authenticated `gh` for this repo and a trusted
-  `zuse-cloud-api` on PATH. Configure `ZUSE_STAGING_RELEASE_DATABASE_URL` and
-  `ZUSE_PRODUCTION_RELEASE_DATABASE_URL` privately with operator access and
-  `options=-csearch_path%3Dzuse_staging` or `options=-csearch_path%3Dzuse_production`
-  respectively. Do not place operator URLs in Actions. Use the existing environment
+  `zuse-cloud-api` on PATH. Configure `ZUSE_STAGING_RELEASE_DATABASE_URL` privately with operator access
+  and `options=-csearch_path%3Dzuse_staging`. Production promotion uses the
+  `ZUSE_CLOUD_RELEASE_DATABASE_URL` secret in the production environment with
+  `options=-csearch_path%3Dzuse_production`. Use the existing environment
   signing and bucket secrets; protect both environments and restrict to main.
 * Configure `ZUSE_RELEASE_STAGING_WORKSPACE` with an already running, disposable
   staging computer on the correct architecture and staging channels. The driver
@@ -37,13 +37,16 @@ v1 CLI writers; do not use it for a format transition without updating the tests
   automatically start or stop paid computers. The driver does not supply
   test accounts or a live provider certification harness. Missing configuration,
   an unsuccessful check, or no adoption blocks promotion.
-* The staging build signs once. Actions copies those same verified bytes into
-  production object storage, **not the registry**. The driver verifies the main
-  revision and metadata, registers staging, checks staging, then registers and
-  promotes in production using the operator CLI. Run only one rollout per
-  component at a time. If interrupted, inspect both registries before retrying;
-  use the existing manual runbooks to retire a failed staging release. Do not
-  deploy the API implicitly with a release; review other pending server changes.
+* The release command builds, signs, uploads and registers staging, then checks
+  the designated staging computer. It never promotes. It prints the digest and
+  build run ID for the separate `cloud-update-promote.yml` workflow.
+* Dispatch promotion on main with `kind=runtime|harness`, `build_run`, `sha256`
+  and `state=canary`. After checking the canary fleet, dispatch the same inputs
+  with `state=stable`. The production GitHub environment must have required
+  reviewers and the `ZUSE_CLOUD_RELEASE_DATABASE_URL` operator secret; protect
+  it to main. Every production promotion requires that approval. Stable requires
+  an existing canary registry row. The job uploads the identical signed bytes,
+  and never starts, stops or wakes a computer.
 
 ## Inspect and recover
 
@@ -54,9 +57,9 @@ machine-specific launcher receipt. Inspect worker logs for `Runtime launcher
 upgrade deferred`. The worker only inspects already-online managed Boxd/Boat
 machines and patches a recognized, protected helper layout. No root patch on
 Prized, custom provider connections or unknown layouts. An old runtime must
-already support polling to bootstrap; the new pre-work barrier only applies
-after installation. The barrier times out after 45 seconds and lets the previous
-version serve while idle update checks continue.
+already support polling to bootstrap. Gateway connection and message admission
+never await update checks or downloads. Staged runtime swaps use the existing
+idle boundary and bound the root-helper wait to five seconds.
 
 A worker sweep every five minutes expires attempts after 30 minutes, including
 sleep. Refreshing the URL does not extend the attempt. Timeouts are retryable,

@@ -124,9 +124,3 @@ jobs:
             out/*.zst
           retention-days: 1
           compression-level: 0
-  copy:
-    needs: release
-    if: inputs.ship_id != '' && inputs.environment == 'staging'
-    uses: ./.github/workflows/cloud-publish-signed.yml
-    with:
-      kind: runtime
