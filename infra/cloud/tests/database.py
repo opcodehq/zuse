@@ -439,5 +439,15 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
         self.assertNotIn("DATABASE_URL", env)
 
 
+class MigrationManifestTest(unittest.TestCase):
+    # Retired before the manifest existed; every newer migration must be applied by deploys.
+    RETIRED = {"0009_slack.sql", "0010_slack_links.sql", "0022_computer_recreations.sql"}
+
+    def test_every_migration_file_is_in_the_manifest(self):
+        on_disk = {path.name for path in database.MIGRATIONS.glob("*.sql")}
+        listed = set(database.FILES) | set(database.OPTIONAL_FILES)
+        self.assertEqual(sorted(on_disk - listed - self.RETIRED), [])
+
+
 if __name__ == "__main__":
     unittest.main()
