@@ -608,8 +608,14 @@ impl AgentAccounts {
                 why: NoCredentials::ApiKey,
             });
         }
-        let cli =
-            zuse_providers::acp::find_antigravity_cli().ok_or_else(|| ProbeError::Unavailable {
+        let cli = zuse_providers::acp::find_antigravity_cli()
+            .or_else(|| {
+                self.acp_harness(HarnessId::Antigravity)?
+                    .launch_program()
+                    .ok()
+                    .filter(|path| zuse_providers::acp::is_antigravity_cli_binary(path))
+            })
+            .ok_or_else(|| ProbeError::Unavailable {
                 message: "Install the Antigravity CLI (`agy` 1.5.22+) to view limits".into(),
             })?;
         let mut cmd = zuse_providers::process::Command::new(&cli);
@@ -641,6 +647,9 @@ impl AgentAccounts {
                 }
             }
             cmd.env("HOME", &usage_home);
+            // Windows CLI home resolution uses USERPROFILE rather than HOME.
+            #[cfg(windows)]
+            cmd.env("USERPROFILE", &usage_home);
             cmd.env("GEMINI_HOME", &usage_gemini);
             if !self.inner.config.antigravity_keychain {
                 cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");

@@ -633,6 +633,16 @@ fn antigravity_entry() -> &'static str {
     }
 }
 
+const REGISTRY_CLI_ARGS: &[&str] = &["acp", "--process-per-session"];
+
+fn registry_cli_entry(platform: &str) -> &'static str {
+    match platform {
+        "windows-x86_64" => "cli_windows_x64.exe",
+        "windows-aarch64" => "cli_windows_arm64.exe",
+        _ => "antigravity",
+    }
+}
+
 fn antigravity_registry_platform() -> Option<&'static str> {
     Some(if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "darwin-aarch64"
@@ -672,12 +682,19 @@ fn trusted_antigravity_installs() -> Vec<(semver::Version, PathBuf)> {
             if !trusted {
                 return None;
             }
-            crate::archive_install::installed_entry_with_marker(
-                ANTIGRAVITY_ARCHIVE_NAME,
-                &version,
+            [
+                registry_cli_entry(antigravity_registry_platform()?),
                 antigravity_entry(),
-                &marker,
-            )
+            ]
+            .into_iter()
+            .find_map(|entry| {
+                crate::archive_install::installed_entry_with_marker(
+                    ANTIGRAVITY_ARCHIVE_NAME,
+                    &version,
+                    entry,
+                    &marker,
+                )
+            })
             .map(|entry| (parsed, entry))
         })
         .collect()
@@ -691,7 +708,12 @@ fn newest_antigravity_install() -> Option<(semver::Version, PathBuf)> {
 
 /// whether `executable` is the server zuse installed and may replace.
 pub fn is_managed_antigravity_server(executable: &Path) -> bool {
-    newest_antigravity_install().is_some_and(|(_, entry)| entry == executable)
+    managed_antigravity_version(executable).is_some()
+}
+
+pub(crate) fn managed_antigravity_version(executable: &Path) -> Option<semver::Version> {
+    newest_antigravity_install()
+        .and_then(|(version, entry)| (entry == executable).then_some(version))
 }
 
 /// the registry's current release for this platform.
@@ -700,6 +722,7 @@ pub struct AntigravityRelease {
     pub version: String,
     /// `None` when the manifest has no usable google-hosted archive here.
     archive_url: Option<String>,
+    entry: &'static str,
     sha256: Option<String>,
 }
 
@@ -718,21 +741,20 @@ pub fn antigravity_release(manifest: &Value) -> Option<AntigravityRelease> {
     }
     let version = manifest.get("version")?.as_str()?;
     semver::Version::parse(version).ok()?;
-    let binary = antigravity_registry_platform()
-        .and_then(|platform| manifest.get("distribution")?.get("binary")?.get(platform))
-        .filter(|binary| {
-            binary
-                .get("cmd")
-                .and_then(Value::as_str)
-                .is_some_and(|cmd| cmd.strip_prefix("./").unwrap_or(cmd) == antigravity_entry())
+    let platform = antigravity_registry_platform()?;
+    let binary = manifest
+        .get("distribution")
+        .and_then(|d| d.get("binary"))
+        .and_then(|b| b.get(platform));
+    let (entry, archive_url) = binary
+        .and_then(|b| antigravity_distribution(platform, b))
+        .map_or((antigravity_entry(), None), |(entry, url)| {
+            (entry, Some(url))
         });
-    let archive_url = binary
-        .and_then(|binary| binary.get("archive")?.as_str())
-        .filter(|url| is_google_release_url(url))
-        .map(str::to_owned);
     Some(AntigravityRelease {
         version: version.to_owned(),
         archive_url,
+        entry,
         sha256: binary
             .and_then(|b| b.get("sha256")?.as_str())
             .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -740,15 +762,46 @@ pub fn antigravity_release(manifest: &Value) -> Option<AntigravityRelease> {
     })
 }
 
-fn is_google_release_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str() == Some("dl.google.com")
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path().starts_with("/agy-extensions/releases/")
-    })
+fn antigravity_distribution(platform: &str, binary: &Value) -> Option<(&'static str, String)> {
+    let cmd = binary.get("cmd")?.as_str()?;
+    let cmd = cmd.strip_prefix("./").unwrap_or(cmd);
+    let url = reqwest::Url::parse(binary.get("archive")?.as_str()?).ok()?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let cli = registry_cli_entry(platform);
+    let entry = match url.host_str()? {
+        "dl.google.com"
+            if cmd == antigravity_entry()
+                && url.path().starts_with("/agy-extensions/releases/")
+                && url.path().ends_with(".zip") =>
+        {
+            antigravity_entry()
+        }
+        // Only allow the known ACP invocation, never arbitrary remote arguments.
+        "storage.googleapis.com"
+            if cmd == cli
+                && url
+                    .path()
+                    .starts_with("/antigravity-public/antigravity-cli/")
+                && binary.get("args")? == &serde_json::json!(REGISTRY_CLI_ARGS)
+                && (if platform.starts_with("windows-") {
+                    url.path_segments()?.next_back()? == cli
+                } else {
+                    url.path().ends_with(".tar.gz")
+                }) =>
+        {
+            cli
+        }
+        _ => return None,
+    };
+    Some((entry, url.into()))
 }
 
 /// install `release` beside earlier ones; launches switch to it once complete.
@@ -779,7 +832,7 @@ pub async fn install_antigravity_release(
         name: ANTIGRAVITY_ARCHIVE_NAME,
         version: &release.version,
         url,
-        entry: antigravity_entry(),
+        entry: release.entry,
         marker: marker.as_deref().unwrap_or(ANTIGRAVITY_SIGNED_MARKER),
     };
     let expected = release.version.clone();
@@ -790,14 +843,19 @@ pub async fn install_antigravity_release(
         // a signature proves google built the server, not that it is the
         // release the registry named; the install directory, and so launch
         // order, is keyed by that name.
-        confirm_reported_version(&dir.join(antigravity_entry()), &expected).await
+        let legacy_digest = release.entry == antigravity_entry() && release.sha256.is_some();
+        confirm_reported_version(&dir.join(release.entry), &expected, legacy_digest).await
     })
     .await
 }
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-async fn confirm_reported_version(server: &Path, expected: &str) -> Result<(), HarnessError> {
+async fn confirm_reported_version(
+    server: &Path,
+    expected: &str,
+    legacy_digest: bool,
+) -> Result<(), HarnessError> {
     let mut command = Command::new(server);
     command
         .arg("--version")
@@ -818,20 +876,40 @@ async fn confirm_reported_version(server: &Path, expected: &str) -> Result<(), H
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    match antigravity_build_version(&text) {
+    check_antigravity_version(&text, expected, legacy_digest, output.status.success())
+}
+
+fn check_antigravity_version(
+    text: &str,
+    expected: &str,
+    legacy_digest: bool,
+    success: bool,
+) -> Result<(), HarnessError> {
+    match antigravity_build_version(text) {
         Some(reported) if reported == expected => Ok(()),
         Some(reported) => Err(HarnessError::Install(format!(
             "the ACP registry lists Antigravity {expected}, but its archive contains {reported}"
         ))),
+        // Some standalone gflags servers lack --version. Only a verified registry
+        // digest can bind those bytes to the requested release without a label.
+        None if legacy_digest
+            && !success
+            && text.contains("Unknown command line flag 'version'") =>
+        {
+            Ok(())
+        }
         None => Err(HarnessError::Install(format!(
-            "the downloaded Antigravity {expected} server reported no build label"
+            "the downloaded Antigravity {expected} server reported no version"
         ))),
     }
 }
 
-/// the release in `--version` output's `Build label:` line. google's build
+/// CLI releases print plain semver; standalone servers print a `Build label:`. Google's build
 /// metadata also names branch revisions, which are not releases.
 pub fn antigravity_build_version(output: &str) -> Option<String> {
+    if semver::Version::parse(output.trim()).is_ok() {
+        return Some(output.trim().to_owned());
+    }
     output
         .lines()
         .find_map(|line| line.trim().strip_prefix("Build label: "))
@@ -1129,10 +1207,27 @@ pub fn find_antigravity_cli() -> Option<PathBuf> {
     find_on_paths(exe, antigravity_cli_extra_paths())
 }
 
-fn is_antigravity_cli_binary(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
+fn is_registry_cli(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            [
+                "antigravity",
+                "cli_windows_x64.exe",
+                "cli_windows_arm64.exe",
+            ]
+            .iter()
+            .any(|entry| name.eq_ignore_ascii_case(entry))
+        })
+}
+
+/// Full CLI distributions support usage probes, unlike the standalone ACP server.
+pub fn is_antigravity_cli_binary(path: &Path) -> bool {
+    is_registry_cli(path)
+        || path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
 }
 
 /// `agy acp` shipped in CLI 1.5.1. Delegate to `executable::binary_version`,
@@ -1148,19 +1243,21 @@ fn antigravity_launch_args(
     spec_args: &[String],
     default_app_data: bool,
 ) -> Vec<String> {
-    if is_antigravity_cli_binary(program) && default_app_data {
-        // agy's own default folder (`antigravity-cli`), where its
-        // `--login` stores the sign-in a cloud machine receives.
-        vec!["acp".into()]
+    let mut args: Vec<String> = if is_registry_cli(program) {
+        REGISTRY_CLI_ARGS
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect()
     } else if is_antigravity_cli_binary(program) {
-        vec![
-            "acp".into(),
-            "--app-data-dir".into(),
-            "antigravity-acp".into(),
-        ]
+        vec!["acp".into()]
     } else {
-        spec_args.to_vec()
+        return spec_args.to_vec();
+    };
+    // Cloud machines use the CLI's default sign-in; local sessions share Zuse's ACP credentials.
+    if !default_app_data {
+        args.extend(["--app-data-dir".into(), "antigravity-acp".into()]);
     }
+    args
 }
 
 fn sign_in_auth_method(
@@ -1897,8 +1994,8 @@ impl AcpHarness {
                 .installed_archive_entry()
                 .ok_or_else(|| HarnessError::NotInstalled(self.spec.install_hint.into()))?;
             return Ok(Launch::Archive {
+                args: args_for(&entry),
                 entry,
-                args: spec_args,
             });
         }
         Err(HarnessError::NotInstalled(self.spec.install_hint.into()))
@@ -7431,6 +7528,67 @@ for line in sys.stdin:
         assert_ne!(first, permission_rule_input(&repeated));
         assert_eq!(first["locations"], call["locations"]);
         assert_eq!(first["rawInput"], call["rawInput"]);
+    }
+
+    #[test]
+    fn antigravity_version_fallback_requires_verified_legacy_bytes() {
+        let unsupported = "FATAL Flags parsing error: Unknown command line flag 'version'";
+        assert!(check_antigravity_version(unsupported, "1.5.2", true, false).is_ok());
+        assert!(check_antigravity_version(unsupported, "1.5.2", false, false).is_err());
+        assert!(check_antigravity_version("", "1.5.2", true, false).is_err());
+        assert!(check_antigravity_version("1.5.29", "1.5.2", true, true).is_err());
+    }
+
+    #[test]
+    fn antigravity_registry_cli_layouts_and_launch() {
+        for (platform, entry, file) in [
+            (
+                "windows-x86_64",
+                "cli_windows_x64.exe",
+                "cli_windows_x64.exe",
+            ),
+            (
+                "windows-aarch64",
+                "cli_windows_arm64.exe",
+                "cli_windows_arm64.exe",
+            ),
+            ("linux-x86_64", "antigravity", "cli_linux_x64.tar.gz"),
+            ("darwin-aarch64", "antigravity", "cli_mac_arm64.tar.gz"),
+        ] {
+            let url = format!(
+                "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-123/platform/{file}"
+            );
+            let mut binary = json!({"cmd": format!("./{entry}"), "archive":url, "args":["acp", "--process-per-session"]});
+            assert_eq!(
+                antigravity_distribution(platform, &binary),
+                Some((entry, url.clone()))
+            );
+            assert_eq!(
+                antigravity_launch_args(Path::new(entry), &["--uid=".into()], false),
+                [
+                    "acp",
+                    "--process-per-session",
+                    "--app-data-dir",
+                    "antigravity-acp"
+                ]
+            );
+            assert!(is_antigravity_cli_binary(Path::new(entry)));
+            binary["archive"] = json!(url.replace("antigravity-public", "other-bucket"));
+            assert!(antigravity_distribution(platform, &binary).is_none());
+            binary["archive"] = json!(url);
+            binary["args"] = json!(["other"]);
+            assert!(antigravity_distribution(platform, &binary).is_none());
+        }
+        assert!(!is_antigravity_cli_binary(Path::new("agy_acp_server.exe")));
+        assert_eq!(
+            antigravity_build_version("1.5.29\r\n").as_deref(),
+            Some("1.5.29")
+        );
+        assert_eq!(
+            antigravity_build_version("Build label: agy_acp_server_1.1.1").as_deref(),
+            Some("1.1.1")
+        );
+        assert_eq!(antigravity_build_version("revision: 1.5.29"), None);
     }
 
     #[test]

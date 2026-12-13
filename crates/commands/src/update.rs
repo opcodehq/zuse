@@ -90,6 +90,13 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
             println!("updated to {} — relaunch Zuse to finish.", manifest.version);
             Ok(())
         }
+        #[cfg(windows)]
+        InstallKind::Unmanaged if zuse_update::windows::is_setup_install() => {
+            println!("downloading Zuse Setup {}…", manifest.version);
+            zuse_update::windows::launch_setup(edge_url, &manifest).await?;
+            println!("Zuse Setup launched — follow its prompts to finish updating.");
+            Ok(())
+        }
         InstallKind::Unmanaged => {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\

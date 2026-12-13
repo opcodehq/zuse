@@ -20,7 +20,11 @@ pub struct ControlUpdateStatus {
     pub error: Option<String>,
 }
 fn home() -> Result<PathBuf> {
-    Ok(PathBuf::from(std::env::var_os("HOME").context("HOME is unavailable")?).join(".zuse"))
+    // Explorer normally sets USERPROFILE, not HOME. Keep explicit HOME overrides.
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()));
+    Ok(PathBuf::from(home.context("user home directory is unavailable")?).join(".zuse"))
 }
 pub fn status() -> Result<ControlUpdateStatus> {
     let path = home()?.join("control/status.json");

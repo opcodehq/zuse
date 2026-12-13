@@ -330,6 +330,10 @@ pub fn run_app(config: UiConfig) {
             app_update::install_on_quit(cx);
             // GPUI drops quit-hook futures after 200 ms. Keep the engine drain
             // on the runtime so a cancelled UI observer cannot cancel it too.
+            // Windows returns from run(), so finish() below can join the engine.
+            // Only the analytics flush needs GPUI to keep polling UI tasks.
+            #[cfg(windows)]
+            let (flushed, flush_done) = tokio::sync::oneshot::channel();
             let completion = quit_shutdown.start(&quit_runtime, async move {
                 let _ = tokio::time::timeout(
                     // Leave time for engine cleanup before GPUI stops polling UI
@@ -338,15 +342,25 @@ pub fn run_app(config: UiConfig) {
                     futures::future::join_all(drains),
                 )
                 .await;
+                #[cfg(windows)]
+                let _ = flushed.send(());
                 if let Some(handle) = engine {
                     handle.shutdown().await
                 }
             });
+            #[cfg(not(windows))]
             let termination =
                 quit_shutdown.before_termination(&quit_runtime, std::time::Duration::from_secs(15));
             async move {
+                #[cfg(windows)]
+                {
+                    drop(completion);
+                    let _ = flush_done.await;
+                }
+                #[cfg(not(windows))]
                 let _ = completion.await;
                 drop(analytics_states);
+                #[cfg(not(windows))]
                 drop(termination);
             }
         })
