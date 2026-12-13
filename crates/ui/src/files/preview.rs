@@ -1277,7 +1277,7 @@ impl FilesSurface {
                 }
             };
             let mut web_bytes = None;
-            if remote_web && let Ok(file) = &result && file.as_ref().is_none_or(|f| f.truncated) {
+            if remote_web && let Ok(file) = &result && file.as_ref().is_none_or(super::web_preview::needs_bytes) {
                 let checkout = file.as_ref().map(|f| f.checkout_id.clone()).or_else(|| {
                     context.checkout_id.clone().filter(|id| !id.is_empty() && !super::path_is_outside(&task_path))
                 });
@@ -1879,6 +1879,8 @@ impl FilesSurface {
         let client = WorkspaceFilesClient::new(engine, context.clone());
         let task_path = path.clone();
         let task_key = key.clone();
+        let remote_web =
+            super::web_preview::supported(&path) && self.system_open_path(&path, cx).is_none();
         let task = cx.spawn(async move |this, cx| {
             let started_at = Instant::now();
             let result = client.read_file(request).await;
@@ -1889,6 +1891,25 @@ impl FilesSurface {
                 error = ?result.as_ref().err(),
                 "workspace document reconciliation read completed"
             );
+            let mut web_bytes = Ok(None);
+            if remote_web
+                && let Ok(file) = &result
+                && super::web_preview::needs_bytes(file)
+                && this
+                    .read_with(cx, |surface, _| {
+                        surface.preview.documents.get(&task_path).is_some_and(|d| {
+                            d.accepts(&task_key, generation)
+                                && !d.is_dirty()
+                                && !d.matches_disk(file)
+                        })
+                    })
+                    .unwrap_or(false)
+            {
+                let checkout = Some(file.checkout_id.clone());
+                web_bytes = super::web_preview::read_bytes(&client, &task_path, checkout)
+                    .await
+                    .map(|bytes| Some(Arc::new(bytes)));
+            }
             let _ = this.update(cx, |surface, cx| {
                 if surface.request_context.as_ref() != Some(&context) {
                     return;
@@ -1907,7 +1928,7 @@ impl FilesSurface {
                 let Ok(file) = result else {
                     return;
                 };
-                if file.content_hash == document.saved_hash {
+                if document.matches_disk(&file) {
                     let context_changed = document.file.as_ref().map(|old| old.read_only_reason)
                         != Some(file.read_only_reason);
                     let recovered = if context_changed
@@ -1932,7 +1953,12 @@ impl FilesSurface {
                 if document.is_dirty() {
                     document.mark_external(file.content_hash);
                 } else {
-                    document.queue_external_reload(file);
+                    // Keep showing the old revision rather than half of the
+                    // new one; the next change or reconnect tries again.
+                    let Ok(web_bytes) = web_bytes else {
+                        return;
+                    };
+                    document.queue_external_reload(file, web_bytes);
                 }
                 cx.notify();
             });
@@ -2124,7 +2150,7 @@ impl FilesSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = self
+        let Some((file, web_bytes)) = self
             .preview
             .documents
             .get_mut(path)
@@ -2143,7 +2169,7 @@ impl FilesSurface {
             super::editor::replace_file_contents(&editor, text, window, cx);
         }
         if let Some(document) = self.preview.documents.get_mut(path) {
-            document.apply_external_reload(file);
+            document.apply_external_reload(file, web_bytes);
         }
         self.sync_preview_list();
         if let (Some(text), Some(hash)) = (text, hash) {
@@ -2449,6 +2475,7 @@ impl FilesSurface {
     fn ensure_archive(
         &mut self,
         path: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<super::archive_preview::ArchivePreview>> {
         use super::archive_preview::{ArchivePreview, Source};
@@ -2459,16 +2486,13 @@ impl FilesSurface {
             Some(path) => Source::File(path),
             None => Source::Memory(document.web_bytes.clone()?),
         };
-        let version = document
-            .file
-            .as_ref()
-            .and_then(|file| file.content_hash.clone());
+        let version = document.disk_version();
         if let Some(view) = &document.archive
             && view.update(cx, |view, _| view.serves(&source, version.as_deref()))
         {
             return Some(view.clone());
         }
-        let view = cx.new(|cx| ArchivePreview::new(path, source, version, cx));
+        let view = cx.new(|cx| ArchivePreview::new(path, source, version, window, cx));
         document.archive = Some(view.clone());
         // The header was laid out before the listing existed.
         cx.notify();
@@ -2507,11 +2531,12 @@ impl FilesSurface {
         }
         let file = document.file.as_ref();
         let hash = file.and_then(|file| file.content_hash.as_ref());
-        if document
-            .web
-            .as_ref()
-            .is_some_and(|web| web.serves(path, hash.map(String::as_str)))
-        {
+        // Replacing the retained bytes drops the page they backed, so one
+        // that is still open serves them whatever hash was learned since.
+        if document.web.as_ref().is_some_and(|web| {
+            web.serves(path, hash.map(String::as_str))
+                || (document.web_bytes.is_some() && web.opened(path))
+        }) {
             return None;
         }
         let bytes = document.web_bytes.clone().or_else(|| {
@@ -2696,7 +2721,7 @@ impl FilesSurface {
                         .preview
                         .documents
                         .get(path)
-                        .is_some_and(|d| d.web_bytes.is_none()),
+                        .is_some_and(|d| d.web_bytes.is_none() || !d.show_web),
                 |el| {
                     el.child(
                         toolbar_button(
@@ -2782,7 +2807,9 @@ impl FilesSurface {
                                                 {
                                                     d.show_diff = diff;
                                                     if !diff {
-                                                        d.show_web = false;
+                                                        // Without source to edit, the page
+                                                        // is all there is to return to.
+                                                        d.show_web = d.web_bytes.is_some();
                                                         d.show_markdown = false;
                                                     }
                                                 }
@@ -3136,7 +3163,8 @@ impl FilesSurface {
             return view.into_any_element();
         }
         if super::web_preview::is_archive(path) {
-            if let Some(view) = self.ensure_archive(path, cx) {
+            self.apply_pending_external_reload(path, window, cx);
+            if let Some(view) = self.ensure_archive(path, window, cx) {
                 return view.into_any_element();
             }
         } else if super::web_preview::supported(path)

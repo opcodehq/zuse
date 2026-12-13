@@ -391,6 +391,9 @@ static void page_window_show(GtkWidget *widget) {
     GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->show(widget);
     gtk_container_check_resize(GTK_CONTAINER(widget));
     gtk_widget_map(widget);
+    // WebKit replays a key the page ignored through its window, and drops the
+    // next one if the replay never comes back to the view.
+    gtk_window_set_focus(GTK_WINDOW(widget), gtk_bin_get_child(GTK_BIN(widget)));
 }
 static void page_window_hide(GtkWidget *widget) {
     GTK_WIDGET_CLASS(g_type_class_peek(GTK_TYPE_WIDGET))->hide(widget);

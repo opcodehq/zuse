@@ -35,7 +35,7 @@ impl<R: Read + Seek> Deck<R> {
 
     fn relationships(&mut self, path: &str) -> HashMap<String, String> {
         let xml = self.xml(path).unwrap_or_default();
-        let Ok(doc) = Document::parse(&xml) else {
+        let Some(doc) = parse(&xml) else {
             return HashMap::new();
         };
         doc.root_element()
@@ -54,7 +54,7 @@ impl<R: Read + Seek> Deck<R> {
 
     fn slides(&mut self) -> Option<String> {
         let xml = self.xml("ppt/presentation.xml")?;
-        let doc = Document::parse(&xml).ok()?;
+        let doc = parse(&xml)?;
         let size = find(doc.root_element(), "sldSz")?;
         let width = points(size, "cx")?.clamp(72., 4096.);
         let height = points(size, "cy")?.clamp(72., 4096.);
@@ -89,7 +89,7 @@ impl<R: Read + Seek> Deck<R> {
         let target = target.strip_prefix("/ppt/").unwrap_or(target);
         let name = target.strip_prefix("slides/")?;
         let xml = self.xml(&format!("ppt/{target}"))?;
-        let doc = Document::parse(&xml).ok()?;
+        let doc = parse(&xml)?;
         let rels = self.relationships(&format!("ppt/slides/_rels/{name}.rels"));
         let mut html = String::new();
         for shape in find(doc.root_element(), "spTree")?
@@ -177,6 +177,50 @@ impl<R: Read + Seek> Deck<R> {
     }
 }
 
+/// Deeper than any real slide nests its groups.
+const MAX_DEPTH: usize = 128;
+
+/// Parse a part, refusing deep nesting first: the parser recurses once per
+/// element, and running out of stack would take the whole app down.
+fn parse(xml: &str) -> Option<Document<'_>> {
+    let mut depth = 0usize;
+    let mut rest = xml;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        let skip_past = |end: &str| rest.find(end).map(|at| at + end.len());
+        let end = if rest.starts_with("<!--") {
+            skip_past("-->")?
+        } else if rest.starts_with("<![CDATA[") {
+            skip_past("]]>")?
+        } else if rest.starts_with("<?") {
+            skip_past("?>")?
+        } else if rest.starts_with("</") {
+            depth = depth.saturating_sub(1);
+            skip_past(">")?
+        } else {
+            // An attribute may contain `>`.
+            let mut quote = None;
+            let close = rest.bytes().position(|byte| {
+                match quote {
+                    Some(open) if byte == open => quote = None,
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+                    _ => {}
+                }
+                quote.is_none() && byte == b'>'
+            })?;
+            if rest.as_bytes()[close - 1] != b'/' {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return None;
+                }
+            }
+            close + 1
+        };
+        rest = &rest[end..];
+    }
+    Document::parse(xml).ok()
+}
+
 fn find<'a, 'b>(parent: Node<'a, 'b>, tag: &str) -> Option<Node<'a, 'b>> {
     parent.descendants().find(|n| n.has_tag_name(tag))
 }
@@ -253,5 +297,21 @@ mod tests {
         let html = render(zip.finish().unwrap());
         assert!(html.find("&lt;unsafe&gt;").unwrap() < html.find("Last slide").unwrap());
         assert_eq!(html.matches("<section hidden").count(), 2);
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_it_can_exhaust_the_stack() {
+        let nested = |inner: &str, count: usize| {
+            format!("<a>{}{}</a>", inner.repeat(count), "</b>".repeat(count))
+        };
+        assert!(parse(&nested("<b>", MAX_DEPTH - 1)).is_some());
+        assert!(parse(&nested("<b>", 100_000)).is_none());
+        // Markup that only looks like a closing tag must not lower the count.
+        assert!(parse(&nested("<b><!--</b>-->", 100_000)).is_none());
+        assert!(parse(&nested("<b><![CDATA[</b>]]>", 100_000)).is_none());
+        assert!(parse(&nested("<b x='/>'>", 100_000)).is_none());
+        // Long documents are fine as long as they are shallow.
+        let flat = format!("<a>{}</a>", "<b x='>'/><c></c><!-- <d> -->".repeat(1000));
+        assert!(parse(&flat).is_some());
     }
 }

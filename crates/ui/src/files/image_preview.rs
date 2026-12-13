@@ -153,6 +153,12 @@ impl ImagePreview {
         );
     }
 
+    /// Whether other pages can be opened, even while this one loads or after
+    /// it failed.
+    fn paged(&self) -> bool {
+        self.pages > 1 && self.pdf.is_some()
+    }
+
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(page) = self.page.checked_add_signed(delta)
             && page < self.pages
@@ -175,7 +181,7 @@ impl ImagePreview {
         let ready = self.source.is_some();
         let zoomed = self.viewer.zoomed().filter(|_| ready);
         let page_button = |id, label, glyph, delta: isize| {
-            let enabled = ready
+            let enabled = self.task.is_none()
                 && self
                     .page
                     .checked_add_signed(delta)
@@ -417,7 +423,25 @@ impl Render for ImagePreview {
             .overflow_hidden()
             .flex()
             .items_center()
-            .justify_center();
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
+            )
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "left" | "pageup" if view.paged() => view.turn_page(-1, cx),
+                    "right" | "pagedown" if view.paged() => view.turn_page(1, cx),
+                    _ if view.source.is_some() && view.viewer.key(event, cx) => {}
+                    _ => return,
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }));
         if let Some(source) = self.source.clone() {
             let viewport = (
                 f32::from(self.bounds.size.width).max(1.0),
@@ -446,24 +470,6 @@ impl Render for ImagePreview {
                 .when(zoomed.is_some_and(|zoomed| zoomed.pannable), |el| {
                     el.cursor_grab()
                 })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
-                )
-                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                    let modifiers = event.keystroke.modifiers;
-                    if modifiers.control || modifiers.alt || modifiers.platform {
-                        return;
-                    }
-                    match event.keystroke.key.as_str() {
-                        "left" | "pageup" if view.pages > 1 => view.turn_page(-1, cx),
-                        "right" | "pagedown" if view.pages > 1 => view.turn_page(1, cx),
-                        _ if view.viewer.key(event, cx) => {}
-                        _ => return,
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
                 .child(self.viewer.viewport(
                     display.image,
                     gpui::size(px(source.width), px(source.height)),
@@ -517,20 +523,48 @@ impl Render for ImagePreview {
             .min_h_0()
             .child(root)
             .child(super::chrome::hover_area(hover))
-            .when(
-                self.source.is_some() || (self.pages > 1 && self.task.is_some()),
-                |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(super::chrome::INSET))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(self.controls(theme, shown, cx)),
-                    )
-                },
-            )
+            .when(self.source.is_some() || self.paged(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(super::chrome::INSET))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(self.controls(theme, shown, cx)),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_failed_page_leaves_the_others_within_reach(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            ImagePreview::embedded("guide.pdf".into(), Arc::new(b"broken".to_vec()), cx)
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.error.is_some() && view.source.is_none());
+            // As left behind when the second of three pages fails to render.
+            view.pdf = Some(Arc::new(b"broken".to_vec()));
+            (view.page, view.pages) = (1, 3);
+            view.focus.focus(window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page), 0);
+        for _ in 0..3 {
+            cx.simulate_keystrokes("right");
+            cx.run_until_parked();
+        }
+        assert_eq!(view.read_with(cx, |view, _| view.page), 2);
     }
 }

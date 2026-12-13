@@ -57,16 +57,61 @@ impl AsRef<[u8]> for Shared {
 trait Reader: Read + Seek {}
 impl<T: Read + Seek> Reader for T {}
 
+/// Which revision of a file on disk was listed. An entry's index only means
+/// something in that revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// Device and inode, which a replaced file changes even within the
+    /// clock's resolution.
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl Stamp {
+    fn of(file: &std::fs::File) -> Option<Self> {
+        let metadata = file.metadata().ok()?;
+        Some(Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            file: {
+                use std::os::unix::fs::MetadataExt as _;
+                (metadata.dev(), metadata.ino())
+            },
+        })
+    }
+}
+
+type Archive = zip::ZipArchive<Box<dyn Reader>>;
+
 impl Source {
-    fn open(&self) -> Result<zip::ZipArchive<Box<dyn Reader>>, String> {
-        let reader: Box<dyn Reader> = match self {
-            Self::File(path) => Box::new(
-                std::fs::File::open(path)
-                    .map_err(|_| "This file is no longer available.".to_string())?,
-            ),
-            Self::Memory(bytes) => Box::new(Cursor::new(Shared(bytes.clone()))),
+    fn open_file(path: &std::path::Path) -> Result<std::fs::File, String> {
+        std::fs::File::open(path).map_err(|_| "This file is no longer available.".to_string())
+    }
+
+    /// The archive, and its revision when it can change underneath us.
+    fn open(&self) -> Result<(Archive, Option<Stamp>), String> {
+        let (reader, stamp): (Box<dyn Reader>, _) = match self {
+            Self::File(path) => {
+                let file = Self::open_file(path)?;
+                let stamp = Stamp::of(&file);
+                (Box::new(file), stamp)
+            }
+            Self::Memory(bytes) => (Box::new(Cursor::new(Shared(bytes.clone()))), None),
         };
-        zip::ZipArchive::new(reader).map_err(|_| "Could not read this ZIP archive.".to_string())
+        let archive = zip::ZipArchive::new(reader)
+            .map_err(|_| "Could not read this ZIP archive.".to_string())?;
+        Ok((archive, stamp))
+    }
+
+    fn is_at(&self, stamp: &Option<Stamp>) -> bool {
+        match self {
+            Self::File(path) => std::fs::File::open(path)
+                .is_ok_and(|file| stamp.is_some() && Stamp::of(&file) == *stamp),
+            Self::Memory(_) => true,
+        }
     }
 }
 
@@ -93,9 +138,16 @@ impl Row {
     }
 }
 
-/// Every entry under a clean relative path, and whether some were left out.
-fn read_entries(source: &Source) -> Result<(Vec<Entry>, bool), String> {
-    let mut zip = source.open()?;
+struct Listing {
+    /// Every entry under a clean relative path.
+    entries: Vec<Entry>,
+    /// Some entries were left out.
+    partial: bool,
+    stamp: Option<Stamp>,
+}
+
+fn read_entries(source: &Source) -> Result<Listing, String> {
+    let (mut zip, stamp) = source.open()?;
     let mut entries = Vec::new();
     let mut partial = zip.len() > MAX_ENTRIES;
     for index in 0..zip.len().min(MAX_ENTRIES) {
@@ -123,7 +175,11 @@ fn read_entries(source: &Source) -> Result<(Vec<Entry>, bool), String> {
             directory: entry.is_dir(),
         });
     }
-    Ok((entries, partial))
+    Ok(Listing {
+        entries,
+        partial,
+        stamp,
+    })
 }
 
 /// What `folder` shows: its folders, then its files. A query matches paths
@@ -212,6 +268,17 @@ enum Content {
     Text(String),
 }
 
+/// [`read_entry`] from the listed revision only: `None` once the archive has
+/// changed, before or while reading.
+fn read_listed_entry(
+    source: &Source,
+    stamp: &Option<Stamp>,
+    entry: &Entry,
+) -> Option<Result<Content, String>> {
+    let content = source.is_at(stamp).then(|| read_entry(source, entry))?;
+    source.is_at(stamp).then_some(content)
+}
+
 /// Inflate one entry, trusting the bytes read rather than its declared size.
 fn read_entry(source: &Source, entry: &Entry) -> Result<Content, String> {
     let media = image_preview::supported(&entry.path);
@@ -224,7 +291,7 @@ fn read_entry(source: &Source, entry: &Entry) -> Result<Content, String> {
             "No preview for this file.".into()
         });
     }
-    let mut zip = source.open()?;
+    let (mut zip, _) = source.open()?;
     if zip
         .by_index_raw(entry.index)
         .is_ok_and(|file| file.encrypted())
@@ -263,6 +330,7 @@ pub(super) struct ArchivePreview {
     version: Option<String>,
     entries: Option<Vec<Entry>>,
     partial: bool,
+    stamp: Option<Stamp>,
     error: Option<String>,
     folder: String,
     rows: Vec<Row>,
@@ -290,6 +358,7 @@ impl ArchivePreview {
         path: &str,
         source: Source,
         version: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
@@ -298,48 +367,71 @@ impl ArchivePreview {
                 .with_accessibility_role(gpui::Role::SearchInput)
                 .with_text_metrics(crate::typography::TEXT_XS, 16.0)
         });
-        let search_events = cx.subscribe(&search, |view: &mut Self, _, event, cx| {
-            if matches!(event, ComposerInputEvent::Edited) {
-                view.refresh_rows(cx);
-            }
-        });
-        let reading = source.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { read_entries(&reading) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.task = None;
-                match result {
-                    Ok((entries, partial)) => {
-                        view.entries = Some(entries);
-                        view.partial = partial;
-                        view.refresh_rows(cx);
-                    }
-                    Err(error) => view.error = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        Self {
+        let search_events = cx.subscribe_in(
+            &search,
+            window,
+            |view: &mut Self, _, event, window, cx| match event {
+                ComposerInputEvent::Edited => view.refresh_rows(cx),
+                ComposerInputEvent::Submitted => view.open_result(window, cx),
+                _ => {}
+            },
+        );
+        let mut view = Self {
             focus: cx.focus_handle(),
             name: basename(path).to_owned().into(),
             source,
             version,
             entries: None,
             partial: false,
+            stamp: None,
             error: None,
             folder: String::new(),
             rows: Vec::new(),
             cursor: None,
             opened: None,
-            task: Some(task),
+            task: None,
             search,
             scroll: UniformListScrollHandle::new(),
             scrollbar: Default::default(),
             _search_events: search_events,
-        }
+        };
+        view.list(cx);
+        view
+    }
+
+    /// Read what the archive holds now, staying in the open folder if it is
+    /// still there.
+    fn list(&mut self, cx: &mut Context<Self>) {
+        self.opened = None;
+        self.error = None;
+        let source = self.source.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { read_entries(&source) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.task = None;
+                match result {
+                    Ok(listing) => {
+                        let inside = format!("{}/", view.folder);
+                        if !listing.entries.iter().any(|entry| {
+                            entry.path.starts_with(&inside)
+                                || (entry.directory && entry.path == view.folder)
+                        }) {
+                            view.folder.clear();
+                        }
+                        view.entries = Some(listing.entries);
+                        view.partial = listing.partial;
+                        view.stamp = listing.stamp;
+                        view.refresh_rows(cx);
+                    }
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Whether this view still shows `source`. A version first learned after
@@ -395,26 +487,41 @@ impl ArchivePreview {
         true
     }
 
+    /// Enter in the search field opens the selected match, or the first.
+    fn open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = !self.search.read(cx).text().trim().is_empty();
+        if let Some(index) = self.cursor.or(searching.then_some(0)) {
+            self.open_row(index, window, cx);
+        }
+    }
+
     fn open_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index).cloned() else {
+            return;
+        };
         self.focus.focus(window, cx);
-        match self.rows.get(index).cloned() {
-            Some(Row::Folder { path, .. }) => self.show_folder(path, cx),
-            Some(Row::File(entry)) => self.open_entry(entry, window, cx),
-            None => {}
+        match row {
+            Row::Folder { path, .. } => self.show_folder(path, cx),
+            Row::File(entry) => self.open_entry(entry, window, cx),
         }
     }
 
     fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let source = self.source.clone();
+        let (source, stamp) = (self.source.clone(), self.stamp.clone());
         self.opened = Some((entry.clone(), View::Loading));
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reading = entry.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { read_entry(&source, &reading) })
+                .spawn(async move { read_listed_entry(&source, &stamp, &reading) })
                 .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.task = None;
+                let Some(result) = result else {
+                    // This index may be another file now.
+                    view.list(cx);
+                    return;
+                };
                 let shown = match result {
                     Ok(Content::Media(bytes)) => {
                         let media = cx.new(|cx| {
@@ -903,7 +1010,9 @@ mod tests {
             ("__MACOSX/._notes.md", b""),
             ("photos/.DS_Store", b""),
         ]);
-        let (entries, partial) = read_entries(&source).unwrap();
+        let Listing {
+            entries, partial, ..
+        } = read_entries(&source).unwrap();
         assert!(!partial);
         assert_eq!(
             labels(&rows(&entries, "", "")),
@@ -927,7 +1036,7 @@ mod tests {
             ("b.bin", &[0, 1, 2]),
             ("c.txt", &big),
         ]);
-        let (mut entries, _) = read_entries(&source).unwrap();
+        let mut entries = read_entries(&source).unwrap().entries;
         assert!(
             matches!(read_entry(&source, &entries[0]), Ok(Content::Text(text)) if text == "one\ntwo")
         );
@@ -936,5 +1045,72 @@ mod tests {
         entries[2].size = 4;
         assert!(read_entry(&source, &entries[2]).is_err());
         assert!(read_entries(&Source::Memory(Arc::new(b"not a zip".to_vec()))).is_err());
+    }
+
+    #[test]
+    fn an_entry_never_opens_from_another_revision_of_the_archive() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.zip");
+        let write = |to: &std::path::Path, name: &str, text: &[u8]| {
+            let Source::Memory(bytes) = archive(&[(name, text)]) else {
+                unreachable!()
+            };
+            std::fs::write(to, bytes.as_slice()).unwrap();
+        };
+        write(&path, "old.txt", b"old");
+        let source = Source::File(path.clone());
+        let listing = read_entries(&source).unwrap();
+        let open = |listing: &Listing| {
+            read_listed_entry(&source, &listing.stamp, &listing.entries[0])
+                .map(|content| matches!(content, Ok(Content::Text(text)) if text == "old"))
+        };
+        assert_eq!(open(&listing), Some(true));
+
+        // Replaced by an archive of the same size, the way editors save.
+        let next = directory.path().join("next.zip");
+        write(&next, "new.txt", b"new");
+        std::fs::rename(&next, &path).unwrap();
+        assert_eq!(open(&listing), None);
+        assert_eq!(read_entries(&source).unwrap().entries[0].path, "new.txt");
+    }
+
+    #[gpui::test]
+    fn enter_in_search_opens_the_selected_or_first_match(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let source = archive(&[
+            ("a.txt", b"a"),
+            ("docs/one.md", b"1"),
+            ("docs/two.md", b"2"),
+        ]);
+        let window =
+            cx.add_window(|window, cx| ArchivePreview::new("a.zip", source, None, window, cx));
+        cx.run_until_parked();
+        let mut submit = |query: &str, cursor: Option<usize>| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.show_folder(String::new(), cx);
+                    view.search
+                        .update(cx, |search, cx| search.set_text(query, cx));
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |view, _, cx| {
+                    view.cursor = cursor;
+                    view.search
+                        .update(cx, |_, cx| cx.emit(ComposerInputEvent::Submitted));
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .read_with(cx, |view, _| {
+                    view.opened.as_ref().map(|(entry, _)| entry.path.clone())
+                })
+                .unwrap()
+        };
+        assert_eq!(submit("docs", None).as_deref(), Some("docs/one.md"));
+        assert_eq!(submit("docs", Some(1)).as_deref(), Some("docs/two.md"));
+        assert_eq!(submit("missing", None), None);
+        assert_eq!(submit("", None), None);
     }
 }

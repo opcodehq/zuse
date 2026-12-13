@@ -28,6 +28,12 @@ pub(super) fn is_archive(path: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
 }
 
+/// Whether a remote page's text response cannot stand in for the file: it was
+/// cut off, or its encoding has no text form.
+pub(super) fn needs_bytes(file: &zuse_protocol::WorkspaceFileText) -> bool {
+    file.truncated || file.text.is_none()
+}
+
 pub(super) fn supported(path: &str) -> bool {
     matches!(
         path.rsplit('.')
@@ -184,6 +190,13 @@ impl WebPreview {
         }
     }
 
+    /// Whether this remote preview was opened for `entry`.
+    pub fn opened(&self, entry: &str) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|(served, _)| served == entry)
+    }
+
     /// Whether a remote page asked for a file that could not be read.
     pub fn missing_assets(&self) -> bool {
         self.missing_assets.load(Ordering::Relaxed)
@@ -296,11 +309,14 @@ pub(super) fn remote_relative_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// A remote page's text files arrive as UTF-8 strings from the workspace
-/// file service, so they say so; binary types keep their plain type.
-fn remote_content_type(path: &str) -> String {
+/// Most of a remote page's text files arrive as UTF-8 strings from the
+/// workspace file service, so they say so. Text in another encoding is left
+/// for the page to declare, and binary types keep their plain type.
+fn remote_content_type(path: &str, body: &[u8]) -> String {
     let mime = mime(Path::new(path));
-    if mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml" {
+    if (mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml")
+        && std::str::from_utf8(body).is_ok()
+    {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_owned()
@@ -336,6 +352,7 @@ fn serve_source(
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::spawn(move || {
+        let mut media_snapshots = MediaSnapshots::default();
         while !stopped.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
@@ -392,7 +409,7 @@ fn serve_source(
                             let fetched;
                             let body = if &path == entry {
                                 bytes.as_slice()
-                            } else if let Some(bytes) = fetch(&path) {
+                            } else if let Some(bytes) = media_snapshots.read(&path, fetch) {
                                 fetched = bytes;
                                 fetched.as_slice()
                             } else {
@@ -406,7 +423,7 @@ fn serve_source(
                                 &token,
                                 std::io::Cursor::new(body),
                                 body.len() as u64,
-                                &remote_content_type(&path),
+                                &remote_content_type(&path, body),
                             );
                         }
                     }
@@ -416,6 +433,36 @@ fn serve_source(
         }
     });
     Ok((url.into(), stop))
+}
+
+/// The media a remote page is playing. A player reads one file through many
+/// range requests, and each must come from the same revision of it.
+#[derive(Default)]
+struct MediaSnapshots(std::collections::VecDeque<(String, Arc<Vec<u8>>)>);
+
+impl MediaSnapshots {
+    /// Room for two of the largest files the transfer service sends.
+    const MAX_BYTES: usize = 2 * zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES;
+
+    fn read(&mut self, path: &str, fetch: &RemoteFetch) -> Option<Arc<Vec<u8>>> {
+        let kind = mime(Path::new(path));
+        if !kind.starts_with("video/") && !kind.starts_with("audio/") {
+            return fetch(path).map(Arc::new);
+        }
+        let kept = self.0.iter().position(|(kept, _)| kept == path);
+        let snapshot = match kept.and_then(|index| self.0.remove(index)) {
+            Some(snapshot) => snapshot,
+            None => (path.to_owned(), Arc::new(fetch(path)?)),
+        };
+        let bytes = snapshot.1.clone();
+        self.0.push_back(snapshot);
+        while self.0.len() > 1
+            && self.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > Self::MAX_BYTES
+        {
+            self.0.pop_front();
+        }
+        Some(bytes)
+    }
 }
 
 fn respond_local(
@@ -535,9 +582,11 @@ fn respond_file(
     }
 }
 
-/// How long a remote page's asset may take to arrive before it counts as
-/// missing.
+/// How long a remote page's asset may take to arrive, once its transfer
+/// starts, before it counts as missing.
 const REMOTE_ASSET_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long it may wait for other previews of the same computer first.
+const REMOTE_QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 
 type AssetRequest = (String, std::sync::mpsc::SyncSender<Option<Vec<u8>>>);
 
@@ -556,19 +605,16 @@ pub(super) fn remote_fetch(
     let fetch: RemoteFetch = Arc::new(move |path: &str| {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         requests.unbounded_send((path.to_owned(), reply)).ok()?;
-        answer.recv_timeout(REMOTE_ASSET_TIMEOUT).ok().flatten()
+        // The reader below enforces the deadlines, and dropping the preview
+        // drops `reply`.
+        answer.recv().ok().flatten()
     });
     let task = cx.spawn(async move |this, cx| {
         while let Some((path, reply)) = incoming.next().await {
-            let bytes = read_remote_asset(&client, &context, &path).await;
+            let bytes = read_remote_asset(&client, &context, &path, cx.background_executor()).await;
             let found = bytes.is_some();
-            // A reply nobody waits for any more (the page's request timed
-            // out) is as missing as a file that could not be read.
-            let delivered = reply.send(bytes).is_ok();
-            if (!found || !delivered)
-                && path != "favicon.ico"
-                && !missing.swap(true, Ordering::Relaxed)
-            {
+            let _ = reply.send(bytes);
+            if !found && path != "favicon.ico" && !missing.swap(true, Ordering::Relaxed) {
                 let _ = this.update(cx, |_, cx| cx.notify());
             }
         }
@@ -590,21 +636,36 @@ pub(super) async fn read_bytes(
     result.map(|(_, bytes)| bytes)
 }
 
+/// `read`, cancelled once `limit` passes.
+async fn within<T>(
+    executor: &gpui::BackgroundExecutor,
+    limit: Duration,
+    read: impl Future<Output = T>,
+) -> Option<T> {
+    match futures::future::select(Box::pin(read), Box::pin(executor.timer(limit))).await {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
 /// Preserve decoded text on older hosts. Fonts, media and large scripts need
 /// the byte transfer service rather than the editor's text representation.
 pub(super) async fn read_remote_asset(
     client: &super::client::WorkspaceFilesClient,
     context: &super::client::FilesRequestContext,
     path: &str,
+    executor: &gpui::BackgroundExecutor,
 ) -> Option<Vec<u8>> {
     let request = zuse_protocol::ReadWorkspaceFileRequest {
         target: context.target.clone(),
         path: path.to_owned(),
     };
-    if super::image_preview::is_image(path)
-        && let Ok((_, bytes)) = client.read_preview_image(path.to_owned()).await
-    {
-        return Some(bytes);
+    if super::image_preview::is_image(path) {
+        let client = within(executor, REMOTE_QUEUE_TIMEOUT, client.in_turn()).await?;
+        let read = client.read_preview_image(path.to_owned());
+        if let Ok((_, bytes)) = within(executor, REMOTE_ASSET_TIMEOUT, read).await? {
+            return Some(bytes);
+        }
     }
     let mut checkout = context
         .checkout_id
@@ -617,7 +678,7 @@ pub(super) async fn read_remote_asset(
             "application/json" | "image/svg+xml" | "application/octet-stream"
         )
     {
-        match client.read_file(request).await {
+        match within(executor, REMOTE_ASSET_TIMEOUT, client.read_file(request)).await? {
             Ok(file) => {
                 if let Some(text) = file.text.filter(|_| !file.truncated) {
                     return Some(text.into_bytes());
@@ -628,7 +689,9 @@ pub(super) async fn read_remote_asset(
             Err(_) => (),
         }
     }
-    read_bytes(client, path, checkout).await.ok()
+    let client = within(executor, REMOTE_QUEUE_TIMEOUT, client.in_turn()).await?;
+    let read = read_bytes(&client, path, checkout);
+    within(executor, REMOTE_ASSET_TIMEOUT, read).await?.ok()
 }
 
 fn byte_range(header: Option<&str>, len: u64) -> Result<(u64, u64), ()> {
@@ -814,5 +877,109 @@ mod tests {
             assert!(get(&address, "/outside/secret.txt", &cookie).starts_with("HTTP/1.1 404"));
         }
         stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn media_ranges_keep_one_revision_while_the_page_is_open() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        // The file changes after every read.
+        let fetch: RemoteFetch = Arc::new(move |_| {
+            let revision = counted.fetch_add(1, Ordering::Relaxed) as u8;
+            Some(vec![b'a' + revision; 6])
+        });
+        let (address, stop) =
+            serve_remote("index.html", Arc::new(b"page".to_vec()), fetch).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let token = url.path().split('/').nth(1).unwrap();
+        let clip = format!("/{token}/clip.mp4");
+        assert!(get(&address, &clip, "Range: bytes=0-2\r\n").ends_with("\r\naaa"));
+        assert!(get(&address, &clip, "Range: bytes=3-\r\n").ends_with("\r\naaa"));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        // Anything else is read again, so a reload shows its current version.
+        let style = format!("/{token}/style.css");
+        assert!(get(&address, &style, "").ends_with("bbbbbb"));
+        assert!(get(&address, &style, "").ends_with("cccccc"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn only_utf8_text_is_labelled_as_such() {
+        assert_eq!(
+            remote_content_type("a.html", "caf\u{e9}".as_bytes()),
+            "text/html; charset=utf-8"
+        );
+        // Windows-1252: the page's own <meta charset> has to decide.
+        assert_eq!(remote_content_type("a.html", b"caf\xe9"), "text/html");
+    }
+
+    /// Answers every chunk request with a whole file, or never.
+    struct Chunks {
+        hang: bool,
+    }
+    #[async_trait::async_trait]
+    impl super::super::client::WorkspaceFilesTransport for Chunks {
+        async fn call(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            Ok(serde_json::json!({
+                "name": "a.png", "checkoutId": "checkout", "contentHash": "hash",
+                "mimeType": "image/png", "data": "YWI=", "nextOffset": 2, "size": 2, "done": true,
+            }))
+        }
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
+            unreachable!()
+        }
+    }
+
+    #[gpui::test]
+    async fn an_asset_deadline_starts_with_its_transfer(cx: &mut gpui::TestAppContext) {
+        use super::super::client::{FilesRequestContext, WorkspaceFilesClient};
+        let context = FilesRequestContext {
+            profile_id: None,
+            target: zuse_protocol::WorkspaceTarget {
+                chat_id: Some("chat".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            target_device_id: Some("asset-deadline-host".into()),
+            cwd: "/remote".into(),
+            checkout_id: Some("checkout".into()),
+        };
+        let executor = cx.executor();
+        let read = |hang| {
+            let client =
+                WorkspaceFilesClient::with_transport(Arc::new(Chunks { hang }), context.clone());
+            let (context, background) = (context.clone(), executor.clone());
+            executor.spawn(async move {
+                read_remote_asset(&client, &context, "a.png", &background).await
+            })
+        };
+        let busy =
+            WorkspaceFilesClient::with_transport(Arc::new(Chunks { hang: false }), context.clone());
+        let turn = busy.in_turn().await;
+        let queued = read(false);
+        executor.advance_clock(REMOTE_ASSET_TIMEOUT * 2);
+        cx.run_until_parked();
+        drop(turn);
+        assert_eq!(queued.await.as_deref(), Some(b"ab".as_slice()));
+
+        // A stalled transfer is cancelled, which frees the next one to start.
+        let stalled = read(true);
+        cx.run_until_parked();
+        let next = read(false);
+        cx.run_until_parked();
+        executor.advance_clock(REMOTE_ASSET_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(stalled.await, None);
+        assert_eq!(next.await.as_deref(), Some(b"ab".as_slice()));
     }
 }

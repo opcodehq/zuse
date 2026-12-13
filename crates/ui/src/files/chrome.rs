@@ -21,6 +21,10 @@ pub(super) const BAND: f32 = HEIGHT + 2.0 * INSET;
 
 /// A glass capsule at `shown` (0..=1) opacity.
 pub(super) fn capsule(theme: &Theme, shown: f32, content: impl IntoElement) -> AnyElement {
+    // Transparent elements still take clicks meant for what is beneath them.
+    if shown <= 0.0 {
+        return gpui::Empty.into_any_element();
+    }
     let capsule = popover::glass_surface(theme, div().rounded(px(HEIGHT / 2.0)))
         .h(px(HEIGHT))
         .p(px(PADDING))
@@ -33,11 +37,7 @@ pub(super) fn capsule(theme: &Theme, shown: f32, content: impl IntoElement) -> A
         .occlude()
         .child(content);
     // The blur ignores element opacity, so it has to fade on its own.
-    let capsule = if shown > 0.0 {
-        frost::floating_glass(HEIGHT / 2.0, frost::MENU_BLUR * shown, capsule).into_any_element()
-    } else {
-        capsule.into_any_element()
-    };
+    let capsule = frost::floating_glass(HEIGHT / 2.0, frost::MENU_BLUR * shown, capsule);
     div()
         .min_w_0()
         .opacity(shown)

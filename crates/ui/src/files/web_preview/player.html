@@ -43,11 +43,16 @@
   document.body.classList.toggle('audio', !isVideo);
   full.hidden = !isVideo || !document.fullscreenEnabled;
   const clock = s => isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '–:––';
-  let idle;
+  // Whether a control was reached from the keyboard. The embedded view on
+  // Linux never matches :focus, so this cannot be left to CSS.
+  const nav = document.querySelector('nav');
+  let idle, keyed = false;
   function wake() {
     document.body.classList.remove('idle');
     clearTimeout(idle);
-    if (isVideo && !media.paused) idle = setTimeout(() => document.body.classList.add('idle'), 1800);
+    if (isVideo && !media.paused) idle = setTimeout(() => {
+      document.body.classList.toggle('idle', !(keyed && nav.contains(document.activeElement)));
+    }, 1800);
   }
   function tick() {
     const length = isFinite(media.duration) ? media.duration : 0;
@@ -73,8 +78,10 @@
   media.ontimeupdate = media.ondurationchange = media.onseeked = tick;
   media.onplay = media.onpause = media.onended = media.onvolumechange = state;
   media.onerror = () => { document.querySelector('main').hidden = true; document.querySelector('p').hidden = false };
-  onmousemove = wake;
+  onmousemove = onmousedown = () => { keyed = false; wake() };
   onkeydown = e => {
+    keyed = true;
+    wake();
     if (e.target.matches('button') && (e.key === ' ' || e.key === 'Enter')) return;
     if (e.key === ' ') toggle();
     else if (e.key === 'ArrowLeft') media.currentTime -= 5;

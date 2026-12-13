@@ -88,6 +88,8 @@ impl From<RpcError> for FilesClientError {
 pub struct WorkspaceFilesClient {
     transport: Arc<dyn WorkspaceFilesTransport>,
     context: FilesRequestContext,
+    /// Held while this client already has the computer's transfer turn.
+    turn: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
 }
 
 #[async_trait]
@@ -128,6 +130,7 @@ impl WorkspaceFilesClient {
         Self {
             transport: Arc::new(EngineFilesTransport(engine, context.profile_id.clone())),
             context,
+            turn: None,
         }
     }
 
@@ -136,7 +139,11 @@ impl WorkspaceFilesClient {
         transport: Arc<dyn WorkspaceFilesTransport>,
         context: FilesRequestContext,
     ) -> Self {
-        Self { transport, context }
+        Self {
+            transport,
+            context,
+            turn: None,
+        }
     }
 
     /// The workspace every request of this client addresses.
@@ -370,6 +377,16 @@ impl WorkspaceFilesClient {
         self.read_image(path, checkout).await
     }
 
+    /// Wait for the computer's transfer turn and keep it until the returned
+    /// client is dropped, so a caller can time its read apart from the queue.
+    pub(super) async fn in_turn(&self) -> Self {
+        let gate = preview_gate(self.context.target_device_id.as_deref());
+        Self {
+            turn: Some(Arc::new(gate.lock_owned().await)),
+            ..self.clone()
+        }
+    }
+
     pub async fn read_preview_file(
         &self,
         path: String,
@@ -393,8 +410,13 @@ impl WorkspaceFilesClient {
         use zuse_protocol::WORKSPACE_FILE_CHUNK_BYTES;
         // The host retains one preview snapshot. Interleaving two transfers
         // evicts the first snapshot before its continuation can be read.
-        let gate = preview_gate(self.context.target_device_id.as_deref());
-        let _transfer = gate.lock().await;
+        let _transfer = match &self.turn {
+            Some(turn) => turn.clone(),
+            None => {
+                let gate = preview_gate(self.context.target_device_id.as_deref());
+                Arc::new(gate.lock_owned().await)
+            }
+        };
         let mut request = zuse_protocol::ReadWorkspaceFileChunkRequest {
             target: self.context.target.clone(),
             path,
@@ -739,6 +761,7 @@ mod tests {
                 cwd: "/remote/checkout".into(),
                 checkout_id: Some("checkout".into()),
             },
+            turn: None,
         };
         (client, transport)
     }
