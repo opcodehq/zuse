@@ -14853,7 +14853,7 @@ impl ChatSurface {
             Indicator::Errored
                 if crate::composer::tray::latest_transcript_error(&state.transcript)
                     .is_some_and(|(_, message)| {
-                        crate::composer::tray::interrupted_zapper_ack(&message)
+                        crate::composer::tray::interrupted_zapper_action(&message)
                             || crate::composer::tray::classify_provider_error(&message)
                                 == crate::composer::tray::ProviderErrorKind::UsageLimit
                     }) =>
@@ -17281,9 +17281,16 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
+                // Keep update notifications clear of the Zapper navigation
+                // throughout the panel's reveal and while dragging its edge.
+                let update_inset = if on_zapper_panel {
+                    right_override.unwrap_or_default()
+                } else {
+                    0.
+                };
                 let update_card = self.render_harness_update_card(
                     window,
-                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().width) - update_inset,
                     cx,
                 );
                 let page = div()
@@ -17321,7 +17328,7 @@ impl Render for Shell {
                             div()
                                 .absolute()
                                 .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0))
+                                .right(px(16.0 + update_inset))
                                 .child(card),
                         )
                     })

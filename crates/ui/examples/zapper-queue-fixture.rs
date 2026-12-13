@@ -1,5 +1,5 @@
 //! Zapper threads beyond `maxConcurrentWorkers` in the production shell:
-//! the sidebar with a hovered thread row (its archive button), then a queued
+//! the sidebar with a single Zapper row, then a queued
 //! thread opened. Isolated engine, seeded offline data, no agent runs, and the
 //! window never takes focus. Usage: `HOVER_X=.. HOVER_Y=.. zapper-queue-fixture
 //! <capture directory>` (X11 display). Builds against older shells too, so the

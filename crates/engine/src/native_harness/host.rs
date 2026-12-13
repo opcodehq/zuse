@@ -1,4 +1,4 @@
-use super::{Models, failure};
+use super::{Models, failure, pr_review};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -206,6 +206,9 @@ pub(super) fn permission_mode(request: &RunRequest) -> PermissionMode {
     }
 }
 fn category(name: &str) -> ToolCategory {
+    if name == pr_review::TOOL {
+        return ToolCategory::Network;
+    }
     if matches!(
         name,
         "whoami"
@@ -242,16 +245,34 @@ fn application_verdict(
     // the same schema as execution, including JSON-encoded actions.
     if runtime == RuntimeMode::Auto && mode != PermissionMode::Plan {
         let routine = match name {
-            "zapper_acknowledge" => true,
+            "zapper_acknowledge" | pr_review::TOOL => true,
             "zapper_command" => {
                 serde_json::from_value::<ZapperCommand>(input.clone()).is_ok_and(|command| {
-                    matches!(
-                        command.action,
-                        ZapperAction::CreateIssue { .. }
-                            | ZapperAction::EditIssue { .. }
-                            | ZapperAction::CommentIssue { .. }
-                            | ZapperAction::AskUser { .. }
-                    )
+                    match command.action {
+                        // Drive writes are versioned and scoped to this Zapper.
+                        // Keep changes to standing user and worker rules explicit.
+                        ZapperAction::WriteFile { path, .. } => {
+                            !matches!(path.as_str(), "AGENTS.md" | "WORKERS.md")
+                        }
+                        // Delegation is restricted to the board's repositories.
+                        // Automatic follow-ups also enforce the board's limit.
+                        ZapperAction::Delegate { .. }
+                        | ZapperAction::MessageWorker {
+                            automatic: true, ..
+                        }
+                        | ZapperAction::Create { .. }
+                        | ZapperAction::CreateFolder { .. }
+                        | ZapperAction::CreateIssue { .. }
+                        | ZapperAction::EditIssue { .. }
+                        | ZapperAction::CommentIssue { .. }
+                        | ZapperAction::LinkIssueThread { .. }
+                        | ZapperAction::UnlinkIssueThread { .. }
+                        | ZapperAction::LinkIssuePullRequest { .. }
+                        | ZapperAction::UnlinkIssuePullRequest { .. }
+                        | ZapperAction::CloseIssue { .. }
+                        | ZapperAction::AskUser { .. } => true,
+                        _ => false,
+                    }
                 })
             }
             _ => false,
@@ -281,6 +302,41 @@ fn application_output(name: &str, value: Value) -> ToolOutput {
     }
 }
 
+// The coordinator may answer and acknowledge the owner request in one
+// response. A subsequent empty completion has nothing left to add. Only
+// accept the immediately preceding exchange, never a prior turn or a batch.
+fn acknowledged_reply(messages: &[Message]) -> Option<String> {
+    const ACK: &str = "zuse_zapper_acknowledge";
+    let [.., answer, receipt] = messages else {
+        return None;
+    };
+    if answer.role != Role::Assistant || receipt.role != Role::Tool {
+        return None;
+    }
+    let [result] = receipt.content.as_array()?.as_slice() else {
+        return None;
+    };
+    let parts = answer.content.as_array()?;
+    let mut calls = parts.iter().filter(|part| part["type"] == "tool-call");
+    let call = calls.next()?;
+    if calls.next().is_some()
+        || call["toolName"] != ACK
+        || result["type"] != "tool-result"
+        || result["toolName"] != ACK
+        || result["toolCallId"] != call["toolCallId"].as_str()?
+        || result["output"]["type"] != "text"
+        || serde_json::from_str::<Value>(result["output"]["value"].as_str()?).ok()?["ok"] != true
+    {
+        return None;
+    }
+    let text: String = parts
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
 pub(super) struct Application {
     pub models: Arc<dyn Models>,
     pub events: mpsc::Sender<Event>,
@@ -295,13 +351,15 @@ pub(super) struct Application {
 #[async_trait]
 impl Host for Application {
     fn replay_safe(&self, name: &str) -> bool {
-        // This scoped operation only sets acknowledged=1 on explicit event
-        // IDs. Never replay a command that could create work or send a message.
-        name == "zuse_zapper_acknowledge"
-            && self
-                .tools
-                .as_ref()
-                .is_some_and(|tools| tools.has("zapper_acknowledge"))
+        // The harness verifies the saved call signature before recovery.
+        // Acknowledgements set a flag. Zapper commands require a stable
+        // commandId and atomically store their input and result with the
+        // mutation. RPC returns that receipt or rejects a changed payload.
+        let Some(tool @ ("zapper_acknowledge" | "zapper_command")) = name.strip_prefix("zuse_")
+        else {
+            return false;
+        };
+        self.tools.as_ref().is_some_and(|tools| tools.has(tool))
     }
     fn tools(&self) -> Tools {
         let mut definitions = self
@@ -324,6 +382,9 @@ impl Host for Application {
                     .collect()
             })
             .unwrap_or_else(BTreeMap::new);
+        if definitions.contains_key("zuse_zapper_issue") {
+            definitions.insert(format!("zuse_{}", pr_review::TOOL), pr_review::definition());
+        }
         definitions.insert("zuse_read_upload".into(), ToolDefinition { description: "Read a file uploaded to this profile. Text is decoded; binary data is a bounded base64 chunk. Continue with nextOffset when done is false.".into(), parameters: json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}), category: ToolCategory::Read });
         definitions
     }
@@ -355,10 +416,34 @@ impl Host for Application {
                 .map_err(|_| Error::Storage)?;
             result.push_str(&format!("\nRepository instructions ({name}):\n{text}\n"));
         }
+        if self
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.has("zapper_issue"))
+        {
+            result.push_str("\nUse zuse_zapper_review_pr for public GitHub pull requests linked to issues, changed files, CI checks and status. Do not run shell commands or scripts for those checks. If a read fails, report what remains unverified. Use the Zapper tools for routine issue, file and thread work.\n");
+        }
         Ok(result)
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
-        self.models.request(input).await
+        let history = (input.purpose == RequestPurpose::Agent && input.agent_id == input.root_id)
+            .then(|| input.messages.clone());
+        let response = self.models.request(input).await;
+        if let Err(Error::Model { code, status: None }) = &response
+            && code == "empty_model_response"
+            && let Some(history) = history
+            && let Some(text) = acknowledged_reply(&history)
+        {
+            // The answer is already streamed and persisted. Supply only
+            // the turn summary without replaying text or the tool.
+            return Ok(ModelOutput {
+                text,
+                messages: vec![],
+                calls: vec![],
+                usage: Usage::default(),
+            });
+        }
+        response
     }
     async fn execute(
         &self,
@@ -408,7 +493,13 @@ impl Host for Application {
         let tools = self
             .tools
             .as_ref()
-            .filter(|tools| tools.has(name))
+            .filter(|tools| {
+                tools.has(if name == pr_review::TOOL {
+                    "zapper_issue"
+                } else {
+                    name
+                })
+            })
             .ok_or_else(|| Error::Tool("Unavailable application tool".into()))?;
         let mode = if context.read_only {
             PermissionMode::Plan
@@ -444,7 +535,13 @@ impl Host for Application {
             biased;
             _=context.cancel.cancelled()=>Err(Error::Interrupted),
             _=self.stop.cancelled()=>Err(Error::Interrupted),
-            result=tools.call(name,input)=>result.map(|value| application_output(name,value)).map_err(Error::Tool)
+            result=async {
+                if name == pr_review::TOOL {
+                    pr_review::execute(tools,input).await
+                } else {
+                    tools.call(name,input).await.map(|value| application_output(name,value)).map_err(Error::Tool)
+                }
+            }=>result
         }
     }
     fn notify(&self, event: Event) {
@@ -529,6 +626,39 @@ pub(super) fn callbacks(controls: &mut RunControls) -> Arc<Callbacks> {
 #[cfg(test)]
 mod simulator_tests {
     use super::*;
+
+    #[test]
+    fn zapper_empty_completion_requires_an_answer_and_its_successful_ack() {
+        let call = Call {
+            id: "ack".into(),
+            name: "zuse_zapper_acknowledge".into(),
+            input: json!({}),
+        };
+        let answer = |text: &str| Message {
+            role: Role::Assistant,
+            content: json!([{"type":"text","text":text},
+                {"type":"tool-call","toolName":call.name,"toolCallId":call.id}])
+            .into(),
+            metadata: Default::default(),
+        };
+        let receipt = Message::tool(&call, &ToolOutput::Text(r#"{"ok":true}"#.into()));
+        assert_eq!(
+            acknowledged_reply(&[answer("Ready"), receipt.clone()]).as_deref(),
+            Some("Ready")
+        );
+        assert!(acknowledged_reply(&[answer(" "), receipt.clone()]).is_none());
+        assert!(
+            acknowledged_reply(&[
+                answer("Ready"),
+                Message::tool(&call, &ToolOutput::Text("Tool failed".into()))
+            ])
+            .is_none()
+        );
+        assert!(
+            acknowledged_reply(&[answer("Ready"), receipt, Message::text(Role::User, "Next")])
+                .is_none()
+        );
+    }
 
     #[test]
     fn persisted_image_callbacks_survive_restart_without_reopening_uploads() {
@@ -646,6 +776,7 @@ mod simulator_tests {
             "zapper_files",
             "zapper_events",
             "zapper_acknowledge",
+            pr_review::TOOL,
         ] {
             assert_eq!(
                 application_verdict(
@@ -657,8 +788,38 @@ mod simulator_tests {
                 Verdict::Allow
             );
         }
+        assert_eq!(
+            application_verdict(
+                RuntimeMode::Auto,
+                PermissionMode::Plan,
+                pr_review::TOOL,
+                &Value::Null
+            ),
+            Verdict::Deny
+        );
+        assert_eq!(
+            application_verdict(
+                RuntimeMode::ApprovalRequired,
+                PermissionMode::Default,
+                pr_review::TOOL,
+                &Value::Null
+            ),
+            Verdict::Prompt
+        );
         let details = json!({"title":"Check release", "description":"Check the release notes."});
         for action in [
+            json!({"type":"create","config":crate::zappers::tests::config()}),
+            json!({"type":"delegate","issueId":"a","worker":{"chatId":"zapper-worker-one","deviceId":"local","spaceId":"repo","objective":"Review","followups":0},"model":{"harness":"mock"},"base":"main"}),
+            json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":true}),
+            json!({"type":"createFolder","path":"reports"}),
+            json!({"type":"writeFile","path":"INSTRUCTIONS.md","content":"Review","expectedVersion":1}),
+            json!({"type":"writeFile","path":"DIGEST.md","content":"Ready","expectedVersion":2}),
+            json!({"type":"writeFile","path":"task.md","content":"x","expectedVersion":0}),
+            json!({"type":"linkIssueThread","issueId":"a","chatId":"thread"}),
+            json!({"type":"unlinkIssueThread","issueId":"a","chatId":"thread"}),
+            json!({"type":"linkIssuePullRequest","issueId":"a","url":"https://example.com/pr","title":"Review"}),
+            json!({"type":"unlinkIssuePullRequest","issueId":"a","url":"https://example.com/pr"}),
+            json!({"type":"closeIssue","issueId":"a","outcome":"merged","note":"Done"}),
             json!({"type":"createIssue","issueId":"a","details":details}),
             json!({"type":"editIssue","issueId":"a","details":details}),
             json!({"type":"commentIssue","issueId":"a","text":"Ready"}),
@@ -685,8 +846,10 @@ mod simulator_tests {
         }
         for action in [
             json!({"type":"delete"}),
-            json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":true}),
-            json!({"type":"writeFile","path":"task.md","content":"x","expectedVersion":0}),
+            json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":false}),
+            json!({"type":"deleteFile","path":"task.md","expectedVersion":1}),
+            json!({"type":"writeFile","path":"AGENTS.md","content":"x","expectedVersion":1}),
+            json!({"type":"writeFile","path":"WORKERS.md","content":"x","expectedVersion":1}),
             json!({"type":"askUser"}),
             json!({"type":"unknown"}),
         ] {

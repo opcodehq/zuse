@@ -275,14 +275,19 @@ impl Render for ImagePreview {
                     release_media([old], cx);
                 }
             }
-            root = root.child(self.viewer.render(
-                display.image,
-                gpui::size(px(source.width), px(source.height)),
-                None,
-                None,
-                window,
-                cx,
-            ));
+            let viewer = self.viewer.clone();
+            root = root
+                .on_key_down(move |event, _, cx| {
+                    viewer.key(event, cx);
+                })
+                .child(self.viewer.render(
+                    display.image,
+                    gpui::size(px(source.width), px(source.height)),
+                    None,
+                    None,
+                    px(0.),
+                    cx,
+                ));
         } else if let Some(error) = self.error.clone() {
             // A missing image (or one whose computer went away) offers a
             // retry instead of a dead end.
