@@ -1,7 +1,6 @@
 //! Workspace defaults: how new cloud chats start. Owners and admins choose;
 //! everyone else sees the choice.
 use super::*;
-use crate::cloud_settings::kit;
 use crate::palette::rgb;
 use crate::shell::BORDER;
 
@@ -107,19 +106,36 @@ impl TeamCard {
         } else {
             format!("{detail} Only owners and admins can change this.")
         };
-        Some(kit::section(
+        let look = crate::onboarding::look::note(tip)
+            .text_size(px(12.))
+            .line_height(px(17.));
+        Some(super::style::section(
             "Defaults",
-            "",
             None,
-            s::row(true)
-                .flex_nowrap()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(kit::title_with_tip("New chats start", tip)),
-                )
-                .child(choices),
+            crate::onboarding::look::card(vec![
+                s::row(true)
+                    .px(px(14.))
+                    .py(px(12.))
+                    .flex_nowrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(crate::onboarding::look::text())
+                                    .child("New chats start"),
+                            )
+                            .child(look),
+                    )
+                    .child(choices)
+                    .into_any_element(),
+            ]),
         ))
     }
 }
