@@ -10,7 +10,7 @@ import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
-import { dropHandlers } from "./drag";
+import { dropHandlers, type DropTarget } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
 import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
@@ -41,7 +41,7 @@ function Count(props: { count: number; show: boolean }) {
 
 function PinnedHeader(props: { item: ItemOf<"pinned"> }) {
   return (
-    <div class="sb-head" {...dropHandlers(() => ({ kind: "pinned" }))}>
+    <div {...dropHandlers(() => ({ kind: "pinned" }), "sb-head")}>
       <button
         type="button"
         class="sb-head-toggle sb-focus"
@@ -63,9 +63,8 @@ function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
   const toggle = () => (props.item.shelf === "pinned" ? setOption("pinnedOpen", !props.item.open) : toggleShelf(props.item.shelf));
   return (
     <div
-      class="sb-head"
       data-shelf={props.item.shelf}
-      {...dropHandlers(() => (props.item.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: props.item.shelf }))}
+      {...dropHandlers(() => (props.item.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: props.item.shelf }), "sb-head")}
     >
       <Show
         when={props.item.collapsible}
@@ -96,7 +95,7 @@ function ShelfHeader(props: { item: ItemOf<"shelf"> }) {
 function SectionHeader(props: { item: ItemOf<"section"> }) {
   const section = () => props.item.section;
   return (
-    <div class="sb-head" {...dropHandlers(() => ({ kind: "section", id: section().id }))}>
+    <div {...dropHandlers(() => ({ kind: "section", id: section().id }), "sb-head")}>
       <button
         type="button"
         class="sb-head-toggle sb-focus"
@@ -128,7 +127,7 @@ function GroupHeader(props: { item: ItemOf<"group"> }) {
   const showIcon = () => props.item.project && option("showProjectIcon") && !!space();
   const toggle = () => toggleCollapsed(props.item.groupKey);
   const header = (rest: Record<string, unknown>): JSX.Element => (
-    <div {...rest} class="sb-head" data-project={props.item.project ? "true" : undefined} {...dropHandlers(() => ({ kind: "regular" }))}>
+    <div {...rest} data-project={props.item.project ? "true" : undefined} {...dropHandlers(() => ({ kind: "regular" }), "sb-head")}>
       <button type="button" class="sb-head-toggle sb-focus" aria-expanded={(props.item.open) ? "true" : "false"} onClick={toggle}>
         <Show
           when={props.item.project}
@@ -207,14 +206,13 @@ function Note(props: { item: ItemOf<"note"> }) {
     <Show when={zone()} fallback={<div class="sb-note">{props.item.text}</div>}>
       {(z) => (
         <div
-          class="sb-note"
           data-drop={dragging() ? "true" : undefined}
           {...dropHandlers(() => {
             const current = z();
             return current.kind === "section" ? { kind: "section", id: current.id }
               : current.kind === "pinned" ? { kind: "pinned" }
                 : current.kind === "shelf" ? { kind: "shelf", shelf: current.shelf } : { kind: "regular" };
-          })}
+          }, "sb-note")}
         >
           {props.item.text}
         </div>
@@ -223,9 +221,16 @@ function Note(props: { item: ItemOf<"note"> }) {
   );
 }
 
+/** Rows take drops on the whole list item, so the gap between two rows is part of the drop zone. */
+function rowTarget(item: Item): DropTarget | null {
+  if (item.kind === "row") return { kind: "row", chatId: item.chatId, zone: item.zone };
+  if (item.kind === "cloud") return { kind: "row", chatId: item.entry.id, zone: item.entry.shelf === "pinned" ? { kind: "pinned" } : { kind: "shelf", shelf: item.entry.shelf } };
+  return null;
+}
+
 function ItemView(props: { item: Item; search: boolean }) {
   return (
-    <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px` }}>
+    <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px`, "--sb-gap": `${props.item.top}px` }} {...dropHandlers(() => rowTarget(props.item), "sb-item")}>
       <Switch>
         <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
         <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>

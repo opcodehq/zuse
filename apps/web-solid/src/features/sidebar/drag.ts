@@ -24,11 +24,15 @@ export type DropTarget =
 /** Shelves a row can be dropped on. */
 export const shelfTakesDrops = (shelf: Shelf) => shelf === "pinned" || shelf === "active" || shelf === "settled";
 
-type Position = "before" | "after" | "into";
+/** "zone" marks every item of the unsectioned list at once, because a drop there has no place in an order. */
+type Position = "before" | "after" | "into" | "zone";
 const [indicator, setIndicator] = createSignal<{ key: string; position: Position } | null>(null);
 
+/** The unsectioned list keeps its activity order, so a drop on any of its items is a drop on the list. */
+const inRegular = (target: DropTarget) => target.kind === "regular" || (target.kind === "row" && target.zone.kind === "regular");
+
 const keyOf = (target: DropTarget) =>
-  target.kind === "row" ? `row:${target.chatId}` : target.kind === "section" ? `section:${target.id}` : target.kind === "shelf" ? `shelf:${target.shelf}` : target.kind;
+  inRegular(target) ? "regular" : target.kind === "row" ? `row:${target.chatId}` : target.kind === "section" ? `section:${target.id}` : target.kind === "shelf" ? `shelf:${target.shelf}` : target.kind;
 
 export function startDrag(event: DragEvent, chatId: string) {
   if (!event.dataTransfer) return;
@@ -45,6 +49,7 @@ export function startDrag(event: DragEvent, chatId: string) {
 let pending = 0;
 
 export function endDrag() {
+  owner = null;
   if (pending) cancelAnimationFrame(pending);
   pending = 0;
   setDragging(null);
@@ -52,9 +57,13 @@ export function endDrag() {
 }
 
 function position(event: DragEvent, target: DropTarget): Position {
-  if (target.kind !== "row" || target.zone.kind === "regular" || target.zone.kind === "shelf") return "into";
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  if (inRegular(target)) return "zone";
+  if (target.kind !== "row" || target.zone.kind === "shelf") return "into";
+  // The list item includes the gap above its row as padding. The centerline belongs to the row alone.
+  const el = event.currentTarget as HTMLElement;
+  const rect = el.getBoundingClientRect();
+  const gap = parseFloat(getComputedStyle(el).paddingTop) || 0;
+  return event.clientY < rect.top + gap + (rect.height - gap) / 2 ? "before" : "after";
 }
 
 function accepts(target: DropTarget) {
@@ -65,32 +74,48 @@ function accepts(target: DropTarget) {
   return !(target.kind === "row" && target.chatId === id && target.zone.kind !== "regular" && target.zone.kind !== "shelf");
 }
 
-/** Spread onto any element that takes drops. The indicator class follows the pointer. */
-export function dropHandlers(target: () => DropTarget) {
+// The element the pointer is over. Browsers send dragenter for the next element before dragleave for the
+// last one. Items of the unsectioned list share one indicator, so a late dragleave must not clear it.
+let owner: EventTarget | null = null;
+
+/**
+ * Spread onto any element that takes drops. The indicator class follows the pointer. Solid ignores
+ * `classList` in a spread, so the class comes from here and the element sets no `class` of its own.
+ */
+export function dropHandlers(target: () => DropTarget | null, base = "") {
   return {
-    get classList() {
+    get class() {
       const current = indicator();
-      const mine = current && current.key === keyOf(target());
-      return { "sb-drop-before": !!mine && current.position === "before", "sb-drop-after": !!mine && current.position === "after", "sb-drop-into": !!mine && current.position === "into" };
+      const t = target();
+      const mine = !!t && !!current && current.key === keyOf(t);
+      return [base, { "sb-drop-before": mine && current!.position === "before", "sb-drop-after": mine && current!.position === "after", "sb-drop-into": mine && current!.position === "into", "sb-drop-zone": mine && current!.position === "zone" }];
+    },
+    onDragEnter: (event: DragEvent) => {
+      const t = target();
+      if (t && accepts(t)) owner = event.currentTarget;
     },
     onDragOver: (event: DragEvent) => {
       const t = target();
-      if (!accepts(t)) return;
+      if (!t || !accepts(t)) return;
       event.preventDefault();
+      owner = event.currentTarget;
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       const next = { key: keyOf(t), position: position(event, t) };
       const current = indicator();
       if (current?.key !== next.key || current.position !== next.position) setIndicator(next);
     },
     onDragLeave: (event: DragEvent) => {
+      if (owner !== event.currentTarget) return;
       const related = event.relatedTarget as Node | null;
       if (related && (event.currentTarget as HTMLElement).contains(related)) return;
-      if (indicator()?.key === keyOf(target())) setIndicator(null);
+      const t = target();
+      if (t && indicator()?.key === keyOf(t)) setIndicator(null);
+      owner = null;
     },
     onDrop: (event: DragEvent) => {
       const t = target();
       const id = dragging();
-      if (!id || !accepts(t)) return;
+      if (!id || !t || !accepts(t)) return;
       event.preventDefault();
       const where = position(event, t);
       endDrag();

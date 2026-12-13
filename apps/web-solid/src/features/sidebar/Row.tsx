@@ -19,7 +19,7 @@ import { Dynamic, type JSX } from "@solidjs/web";
 import { createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { renameChat, selectChat, setArchived } from "./actions";
 import { diffFor } from "./diffs";
-import { dropHandlers, endDrag, startDrag } from "./drag";
+import { endDrag, startDrag } from "./drag";
 import { chatEntries, MenuEntries } from "./menus";
 import { avatarSpace, awaitingKind, branchOf, deviceName, harnessOf, isRemote, locationLabel, projectRemotes, spaceName, type Indicator, type Item, type RowItem } from "./model";
 import { dialog, dragging, isArchived, renaming, setRenaming, titleOf } from "./overlay";
@@ -314,7 +314,6 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
         draggable={(!props.search && !archived() && renaming() !== id()) ? "true" : "false"}
         onDragStart={(e: DragEvent) => startDrag(e, id())}
         onDragEnd={endDrag}
-        {...dropHandlers(() => ({ kind: "row", chatId: id(), zone: props.item.zone }))}
       >
         <Show when={props.item.shelf || twoLine()} fallback={
           <>

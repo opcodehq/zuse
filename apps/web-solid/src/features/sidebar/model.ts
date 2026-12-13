@@ -314,6 +314,8 @@ export function layout(input: LayoutInput): Layout {
     const open = option("pinnedOpen");
     items.push({ kind: "pinned", key: "pinned", top: 0, size: HEADER, open, count: pins.length });
     if (open) pins.forEach((id, index) => row(byId.get(id)!, index ? LIST_GAP : BODY_INSET, twoLine(false), false, { kind: "pinned" }));
+    // An empty Pinned shows only while a chat is dragged, so it needs a visible place to drop, as an empty section has.
+    if (open && !pins.length) items.push({ kind: "note", key: "pinned:empty", top: BODY_INSET, size: BODY_INSET + 40, text: "Drop sessions here", zone: { kind: "pinned" } });
   }
 
   for (const section of custom) {
