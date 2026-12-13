@@ -62,9 +62,16 @@ The plugin hands back its own deep `UserImageBackend` (`ProviderPlugin::user_ima
 
 There is no shared create/step/save/delete `ImageBackend`. The strategies differ in more than their calls: a Snapshot image is a saved disk of a builder that is then deleted, while a PausedFork image *is* the paused builder, which must never be sent a command and whose lifetime is the image's. A shared step interface would either leak those rules to every caller or be so thin that each provider re-implements the phases behind it. Keeping the whole build behind `UserImageBackend` (base version, step, builder guest) keeps that knowledge in one place per provider. The per-provider host traits (`ImageHost`, `BoatImageHost`, `SandboxHost`) are internal seams of each builder, private to its image module; the Boxd and Boat builders' own tests drive them with fakes.
 
-### 5. Plugins outside this repo
+### 5. Cloud integrations catalog
 
-A generic `HttpProvider` adapter implements `Provider` by calling an HTTPS endpoint that speaks a small JSON protocol mirroring the trait (`GET /manifest`, `POST /machines`, `/machines/{id}/sleep`, `/resume`, `/exec`, `/upload`, …). Anyone can then host a provider plugin in any language without a Zuse release. Requests are signed, endpoints must be public HTTPS (no private addresses), and a conformance kit built on the existing certification checks must pass before a connection turns `ready`.
+Zuse hosts the backend, workers, provider adapters and relay. The user supplies a provider token, not a server, driver package or endpoint. The same adapter runs for managed and user connections; only the credential source and account-scoped resources differ. A provider need not have managed credentials to offer a user connection.
+
+Settings → Cloud shows available integrations and connected accounts. Populate cards and setup fields from public metadata for eligible server plugins in `PLUGINS`, not a client allow-list. Never expose worker environment settings or credentials.
+
+1. Click **Add** on a provider card and enter the API token. Ask for other account settings only if required. Explain provider charges before starting any billable preparation.
+2. Adding an integration creates an account-scoped provider connection through the existing API, not a separate software installation. Show **Verifying** → **Preparing your cloud** → **Ready**, or an actionable failure. Verification alone must not unlock creation.
+3. Choose a ready connection for a new computer. Use its ID, not just the provider slug, for machine and image operations. Never fall back to managed keys.
+4. Allow token rotation and removal from the connected account card. Refuse removal while computers depend on it.
 
 ### 6. Billing
 
@@ -72,17 +79,22 @@ Machines on a user's own connection are not charged machine-minutes: the user pa
 
 ## Phases
 
-Each phase ships on its own and changes nothing for current users until phase 5.
+Keep changes behind the connections flag until the driver and product launch checks pass.
 
 1. **Manifests.** Add `ProviderManifest` to each adapter and replace the provider-equality checks in layout, first start, memory sleep, artifact binding and image provider lists with manifest queries. No behavior change; existing tests stay green.
 2. **Plugins and slugs.** `ProviderPlugin::connect` for every adapter, `PLUGINS` replaces the registry match and the four other env constructors, and one migration drops the provider-name CHECKs.
 3. **Connections.** Table, sealing, connect/verify/remove API, `Resolver::for_workspace`, per-connection reconciliation.
 4. **Images.** Plugins hand back their own image builders; per-connection base builds.
-5. **Product.** Settings → Cloud → Your cloud accounts; choosing a connection for a new computer; the plan and billing changes.
-6. **HTTP plugins.** Protocol spec, `HttpProvider`, conformance kit.
+5. **Integration catalog.** Expose eligible hosted adapters and their setup forms. Test adding a connection without any managed key for that provider.
+6. **Product.** Settings → Cloud → Your cloud accounts; choosing a connection for a new computer; the plan and billing changes.
 
-## Open decisions
+## Rollout decisions (not launch status)
 
-- Price and shape of the plan (for example $10/month on its own, or an add-on to Cloud).
-- First provider offered for bring-your-own-cloud.
-- Required features: create, sleep, wake, delete and hand off as the minimum; memory sleep and project caches only where the provider supports them.
+- Bring your own cloud first. No preferred provider. Users add a hosted integration with their own provider token. The standalone plan is $10/month for control plane, storage and relay. The provider bills compute directly; no managed machine-minute charges.
+- Managed choice follows. Show the selected provider's rate before creation. Keep the existing managed default until rollout.
+- Selection and default changes apply only to new computers. Existing computers stay on their original provider and connection. Handoff is required, but cross-provider moves are not supported.
+- Require create, sleep, wake, delete and handoff; memory sleep and project caches only where the manifest supports them.
+
+### Before enabling BYO creation
+
+Keep allocation blocked until in-place runtime and CLI updates work, the connection has a verified base for the current release, and the worker can reconcile and clean up every machine it creates. Verification alone is not launch readiness. Test key revocation, quota exhaustion, region mismatch and rollback with live machines. Stop new placements before draining workers; disabling connections must never redirect a machine to managed credentials.

@@ -453,6 +453,8 @@ pub const CLOUD_WORKSPACE_DEFAULTS_UPDATE: &str = "CloudWorkspaceDefaultsUpdate"
 /// Who else in the workspace can open a cloud chat; only its creator changes it.
 pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
+/// Local desktop cloud integrations. `action` is list, create, rotate or remove.
+pub const CLOUD_PROVIDER_CONNECTIONS: &str = "CloudProviderConnections";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
 pub const SET_ZAPPER_REACTION: &str = "SetZapperReaction";

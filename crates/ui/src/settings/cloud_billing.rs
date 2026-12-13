@@ -8,6 +8,7 @@ use zuse_rpc::methods;
 type Owner = (String, Option<String>);
 mod member_limits_ui;
 mod phones_ui;
+mod providers_ui;
 fn active_owner(state: &AppState) -> Option<Owner> {
     Some((
         state.cloud_user_id()?.to_owned(),
@@ -104,6 +105,7 @@ pub enum Navigate {
 const USAGE_PAGES: usize = 10;
 pub struct CloudBillingPage {
     view: CloudView,
+    integrations: providers_ui::Integrations,
     usage_pages: usize,
     repository_panel: Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
     slack_panel: Entity<zuse_viewport::slack_settings::SlackPanel>,
@@ -348,6 +350,7 @@ impl CloudBillingPage {
         .detach();
         Self {
             view: CloudView::Overview,
+            integrations: Default::default(),
             usage_pages: 0,
             slack_panel,
             slack_tasks: Default::default(),
@@ -964,6 +967,7 @@ impl Render for CloudBillingPage {
         let active = active_owner(self.state.read(cx));
         if self.owner != active {
             self.owner = active;
+            self.integrations = Default::default();
             self.loaded = false;
             self.task = None;
             self.portal_task = None;
@@ -999,6 +1003,7 @@ impl Render for CloudBillingPage {
             self.phone_key
                 .update(cx, |i, cx| i.set_value(String::new(), cx));
         }
+        self.sync_integrations(cx);
         if !self.loaded {
             self.load(false, cx);
         }
@@ -1209,6 +1214,7 @@ impl Render for CloudBillingPage {
                             && self.view == CloudView::Overview,
                         |d| d.child(div().mt(px(24.)).child(self.slack_panel.clone())),
                     )
+                    .when_some(self.integrations_card(cx), |d, card| d.child(card))
             }
         };
         body = body.child(content.mt(px(if self.view == CloudView::Compute {

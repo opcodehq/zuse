@@ -254,6 +254,31 @@ impl ProviderConnections {
         }
         Ok(())
     }
+    /// Public setup metadata only. A hosted adapter needs no managed account
+    /// to accept credentials from a user.
+    pub(crate) fn catalog(&self) -> Vec<Value> {
+        self.plugins
+            .iter()
+            .map(|plugin| {
+                let manifest = plugin.manifest();
+                let id = manifest.id.as_str();
+                let mut label = id.to_owned();
+                label[..1].make_ascii_uppercase();
+                if id.bytes().any(|b| b.is_ascii_digit()) {
+                    label.make_ascii_uppercase();
+                }
+                let fields: Vec<_> = manifest
+                    .config
+                    .iter()
+                    .filter(|field| field.required)
+                    .map(|field| {
+                        json!({"name": field.name, "required": field.required, "secret": field.secret})
+                    })
+                    .collect();
+                json!({"id": id, "label": label, "fields": fields})
+            })
+            .collect()
+    }
     fn plugin(&self, id: ProviderId) -> Option<&'static dyn ProviderPlugin> {
         self.plugins
             .iter()

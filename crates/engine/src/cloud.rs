@@ -14,6 +14,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
+mod provider_connections;
 mod publications;
 mod recreation;
 mod repair;
@@ -2028,6 +2029,17 @@ impl CloudApi {
                     )
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
+            }
+            zuse_protocol::methods::CLOUD_PROVIDER_CONNECTIONS => {
+                let value = provider_connections::request(
+                    self,
+                    &token,
+                    &account,
+                    organization.as_deref(),
+                    params,
+                )
+                .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
             }
             zuse_protocol::methods::CLOUD_PHONE_SETTINGS
             | zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE

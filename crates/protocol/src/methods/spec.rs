@@ -928,6 +928,12 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .feature("cloud phones revyl key connected"),
     m(CLOUD_PHONE_KEY_DISCONNECT).route(Cloud).hosted(),
+    // Account credentials stay on the desktop → cloud path. This method also
+    // mutates connections, so it must not be retried as a read.
+    m(CLOUD_PROVIDER_CONNECTIONS)
+        .route(Cloud)
+        .guest_blocked()
+        .beta(),
     // Cloud projects, agents and machines.
     m(CLOUD_PROJECTS).route(Cloud).read().hosted().beta(),
     m(CLOUD_PROJECT_CONNECT)
@@ -1114,6 +1120,14 @@ mod tests {
     }
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_connections_never_forward_to_another_computer() {
+        let row = spec(CLOUD_PROVIDER_CONNECTIONS);
+        assert_eq!(row.route, Route::Cloud);
+        assert!(!row.route.forwardable() && row.guest_blocked && !row.hosted);
+        assert!(!row.retryable_read());
+    }
 
     #[test]
     fn every_name_is_described_once() {

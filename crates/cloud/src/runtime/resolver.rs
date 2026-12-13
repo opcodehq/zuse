@@ -120,8 +120,8 @@ impl<'a> Resolver<'a> {
     /// A named connection is used only while connections are enabled; it
     /// must belong to the row's account, be ready and be of the row's
     /// provider, and is never replaced by the managed connection. With
-    /// connections disabled the managed connection serves the row (and the
-    /// refusals at allocation and deletion guard it).
+    /// connections disabled, refuse the operation even during rollback:
+    /// machine identifiers can collide across provider accounts.
     ///
     /// Errors: `cloud_provider_not_configured` (unknown provider or no
     /// managed adapter), the connection codes
@@ -139,7 +139,10 @@ impl<'a> Resolver<'a> {
                 let account = row["account_id"].as_str().unwrap_or_default();
                 connections.resolve(account, connection, provider).await
             }
-            _ => self.managed.get(provider).ok_or_else(not_configured),
+            (Some(_), None) => Err(ApiError::unavailable(
+                "cloud_provider_connection_unavailable",
+            )),
+            (None, _) => self.managed.get(provider).ok_or_else(not_configured),
         }
     }
 

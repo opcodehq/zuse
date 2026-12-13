@@ -83,6 +83,9 @@ async fn every_busy_computer_on_a_limited_provider_is_renewed_across_pages() {
     // progress inside the idle window is busy.
     sqlx::raw_sql(r#"INSERT INTO api_cloud_workspaces VALUES('x-idle','e2b','sbx-idle','ready','ready','online',0),('x-asleep','e2b','sbx-asleep','sleeping','sleeping','offline',0),('x-boxd','boxd','vm-busy','ready','ready','online',0);INSERT INTO api_cloud_workspaces VALUES('x-stale-bg','e2b','sbx-stale-bg','ready','ready','online',0,'{"rustBackgroundWork":{"tasks":2,"since":0,"progressAt":0}}'),('y-bg','e2b','sbx-bg','ready','ready','online',0,'{"rustBackgroundWork":{"tasks":2,"since":0,"progressAt":863999000}}');INSERT INTO zuse_rust_task_command_execution VALUES('x-asleep','running'),('x-boxd','running')"#).execute(&pool).await.unwrap();
 
+    // Busy in another provider account: never renew through the managed adapter.
+    sqlx::raw_sql(r#"INSERT INTO api_cloud_workspaces VALUES('x-byo','e2b','sbx-byo','ready','ready','online',0,'{"providerConnectionId":"pconn_1"}');INSERT INTO zuse_rust_task_command_execution VALUES('x-byo','running')"#).execute(&pool).await.unwrap();
+
     let encoded = B64.encode([71; 32]);
     let signer = ed25519_dalek::SigningKey::from_bytes(&[72; 32]);
     let jwk = serde_json::json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([72;32]),"x":B64.encode(signer.verifying_key().as_bytes())});

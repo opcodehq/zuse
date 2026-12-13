@@ -128,6 +128,31 @@ fn lazy() -> ProviderConnections {
 }
 
 #[tokio::test]
+async fn catalog_exposes_only_required_setup_metadata_for_registered_plugins() {
+    let connections = lazy();
+    assert_eq!(
+        json!(connections.catalog()),
+        json!([{"id":"boxd","label":"Boxd","fields":[{"name":"api_key","required":true,"secret":true}]}])
+    );
+    let catalog = ProviderConnections::new(connections.pool.clone(), master(92)).catalog();
+    assert_eq!(catalog.len(), PLUGINS.len());
+    for (row, plugin) in catalog.iter().zip(PLUGINS) {
+        let manifest = plugin.manifest();
+        assert_eq!(row["id"], manifest.id.as_str());
+        assert!(!row["label"].as_str().unwrap().is_empty());
+        let fields = row["fields"].as_array().unwrap();
+        let required = manifest.config.iter().filter(|field| field.required);
+        assert_eq!(fields.len(), required.clone().count());
+        for (field, spec) in fields.iter().zip(required) {
+            assert_eq!(
+                field,
+                &json!({"name":spec.name,"required":true,"secret":spec.secret})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn sealing_is_bound_to_account_connection_and_epoch() {
     let connections = lazy();
     let boxd = &crate::providers::boxd::MANIFEST;
@@ -498,6 +523,7 @@ async fn routes_are_hidden_when_off_and_never_return_secrets() {
     assert!(!body.contains("lists-route-secret"));
     let listed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(listed["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["providers"], json!(db.connections().catalog()));
     // Another account sees and changes nothing.
     let (_, body) = call(&app, "GET", "/v1/cloud/provider-connections", "eve", None).await;
     assert_eq!(

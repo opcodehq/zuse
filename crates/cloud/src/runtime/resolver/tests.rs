@@ -203,12 +203,14 @@ async fn for_workspace_uses_the_managed_registry_without_a_connection() {
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&resolved, &managed));
-    // Connections off: a named connection keeps the managed path.
-    let resolved = resolver
-        .for_workspace(&row(json!("e2b"), None, Some(json!("pconn_1"))))
-        .await
-        .unwrap();
-    assert!(Arc::ptr_eq(&resolved, &managed));
+    // Rolling back the flag must not redirect a connection to managed credentials.
+    for connection in ["pconn_1", ""] {
+        let bound = row(json!("e2b"), Some(json!(1)), Some(json!(connection)));
+        assert_eq!(
+            code(resolver.for_workspace(&bound).await),
+            Some("cloud_provider_connection_unavailable")
+        );
+    }
     for provider in [json!("boxd"), json!("box"), json!(null)] {
         assert_eq!(
             code(resolver.for_workspace(&row(provider, None, None)).await),
