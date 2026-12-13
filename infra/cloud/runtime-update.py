@@ -469,6 +469,40 @@ def keep_previous(paths, current):
     finally: temporary.unlink(missing_ok=True)
 
 
+def rollback_source(paths, current):
+    """An unconfirmed disk commit must never become its own rollback copy."""
+    journal = load_journal(paths)
+    if (
+        not isinstance(journal, dict)
+        or journal.get('sha256') != current
+        or journal.get('phase') not in ('swapped', 'committed')
+    ):
+        return paths.installed, current
+    healthy = None
+    directory = None
+    try:
+        directory = open_task_directory(paths.data, paths)
+        healthy = read_task_json(directory, 'healthy.json', paths)
+    except (Failed, OSError):
+        pass
+    finally:
+        if directory is not None:
+            os.close(directory)
+    if (
+        isinstance(healthy, dict)
+        and healthy.get('sha256') == current
+        and healthy.get('updateId') == journal.get('updateId')
+    ):
+        return paths.installed, current
+    previous = journal.get('previousSha256')
+    if (
+        not isinstance(previous, str)
+        or not SHA.fullmatch(previous)
+        or sha256_path(paths.previous) != previous
+    ):
+        raise Failed('runtime_update_previous_missing')
+    return paths.previous, previous
+
 # Heavy work is done while the existing runtime keeps serving. Commit only
 # renames these protected, already-verified copies under the idle fence.
 def prepare(paths, sha, update):
@@ -480,7 +514,7 @@ def prepare(paths, sha, update):
         root_directory(paths.work, paths, 0o700)
         work = Path(tempfile.mkdtemp(prefix='prepare-', dir=paths.work))
         try:
-            previous = installed_sha(paths)
+            previous_source, previous = rollback_source(paths, installed_sha(paths))
             copy = stage_copy(paths, sha, update, work)
             release = store_release(paths, sha, work, copy)
             probe(release, sha, paths)
@@ -488,7 +522,7 @@ def prepare(paths, sha, update):
             next_previous = paths.runtime_root / '.previous.prepared'
             for destination, source, digest in (
                 (next_binary, release, sha),
-                (next_previous, paths.installed, previous),
+                (next_previous, previous_source, previous),
             ):
                 destination.unlink(missing_ok=True)
                 temporary = copy_path(

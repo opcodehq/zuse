@@ -325,7 +325,8 @@ pub(super) async fn exercise(
         assert_eq!(count, 1);
     }
     deadlines(control, owner, pool, access, master, &plan, now).await;
-    late_pins(control, owner, pool, access, master, plan, now).await;
+    late_pins(control, owner, pool, access, master, &plan, now).await;
+    retried_swap_pin(control, owner, pool, access, master, plan, now).await;
 }
 #[allow(clippy::too_many_arguments)]
 async fn deadlines(
@@ -640,5 +641,130 @@ async fn late_pins(
     assert_eq!(
         config["runtimeRelease"]["sha256"], target,
         "failed cold launch restores the previously committed pin"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn retried_swap_pin(
+    control: &std::sync::Arc<RuntimeControl>,
+    owner: &PgPool,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    master: &crate::crypto::MasterKey,
+    plan: impl Fn(&str) -> Value,
+    now: i64,
+) {
+    let id = "retried-swap-pin";
+    computer(control, pool, access, master, plan(id), caps(), now).await;
+    ready(owner, id, now).await;
+    let window = crate::runtime::runtime_updates::IN_FLIGHT_DEADLINE_MS;
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeCredentialExpiresAtMs}',to_jsonb($2::bigint)) WHERE workspace_id=$1").bind(id).bind(now+10*window).execute(owner).await.unwrap();
+    let first = control
+        .runtime_update_offer(id, CREDENTIAL, now)
+        .await
+        .unwrap()
+        .directive
+        .unwrap();
+    let target = first.artifact.release.sha256;
+    control
+        .runtime_update_attest(
+            id,
+            CREDENTIAL,
+            attestation(
+                u::Outcome::Installed,
+                Some(first.update_id.clone()),
+                &target,
+                &caps().unwrap(),
+            ),
+            now + 1,
+        )
+        .await
+        .unwrap();
+    let expired = now + 1 + window;
+    control.expire_runtime_updates(expired).await.unwrap();
+    let retry = control
+        .runtime_update_offer(id, CREDENTIAL, expired + 1)
+        .await
+        .unwrap()
+        .directive
+        .unwrap();
+    assert_ne!(first.update_id, retry.update_id);
+    control
+        .runtime_update_attest(
+            id,
+            CREDENTIAL,
+            attestation(
+                u::Outcome::Installed,
+                Some(retry.update_id.clone()),
+                &target,
+                &caps().unwrap(),
+            ),
+            expired + 2,
+        )
+        .await
+        .unwrap();
+    let expired_again = expired + 2 + window;
+    control.expire_runtime_updates(expired_again).await.unwrap();
+    let third = control
+        .runtime_update_offer(id, CREDENTIAL, expired_again + 1)
+        .await
+        .unwrap()
+        .directive
+        .unwrap();
+    assert_ne!(retry.update_id, third.update_id);
+    // An older rollback cannot undo the retry's provisional installation.
+    control
+        .runtime_update_attest(
+            id,
+            CREDENTIAL,
+            attestation(
+                u::Outcome::RolledBack,
+                Some(first.update_id),
+                &sha('1'),
+                &caps().unwrap(),
+            ),
+            expired_again + 2,
+        )
+        .await
+        .unwrap();
+    let config: Value =
+        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(config["runtimeRelease"]["sha256"], target);
+    assert_eq!(config["runtimeRelease"]["attemptId"], retry.update_id);
+    // Its actual owner's late rollback repairs the pin even after a third
+    // offer has replaced the latest-offer slot. It also stops that bad digest.
+    control
+        .runtime_update_attest(
+            id,
+            CREDENTIAL,
+            attestation(
+                u::Outcome::RolledBack,
+                Some(retry.update_id),
+                &sha('1'),
+                &caps().unwrap(),
+            ),
+            expired_again + 3,
+        )
+        .await
+        .unwrap();
+    let config: Value =
+        sqlx::query_scalar("SELECT request_config FROM api_cloud_workspaces WHERE workspace_id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(config["runtimeRelease"]["sha256"], sha('1'));
+    let offered = control
+        .runtime_update_offer(id, CREDENTIAL, expired_again + 4)
+        .await
+        .unwrap();
+    assert!(
+        offered
+            .directive
+            .is_none_or(|d| d.artifact.release.sha256 != target)
     );
 }

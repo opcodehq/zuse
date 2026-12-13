@@ -605,7 +605,12 @@ impl RuntimeControl {
                         &attestation.sha256,
                     )
                     .await?;
-                if in_flight && config["runtimeRelease"]["sha256"] != attestation.sha256.as_str() {
+                if in_flight
+                    && (config["runtimeRelease"]["sha256"] != attestation.sha256.as_str()
+                        || (config["runtimeRelease"]["provisional"] == true
+                            && config["runtimeRelease"]["attemptId"].as_str()
+                                != attestation.update_id.as_deref()))
+                {
                     let current = current_sha(&config).map(str::to_owned);
                     config["runtimeRelease"] = json!({
                         "sha256": attestation.sha256,

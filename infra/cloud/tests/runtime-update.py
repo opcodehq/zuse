@@ -84,6 +84,27 @@ class RuntimeUpdateTest(unittest.TestCase):
         os.replace(tmp, self.data / 'request.json')
         return request_sha
 
+    def test_unconfirmed_commit_retry_keeps_the_last_running_runtime_for_rollback(self):
+        for label in ('first', 'second'):
+            binary=runtime_bytes(label)
+            digest=self.stage(binary,update=label)
+            paths=helper.Paths();helper.prepare(paths,digest,label)
+            helper.commit_prepared(paths,digest,label)
+            self.assertEqual(paths.previous.read_bytes(),self.old,
+                'a commit whose caller timed out must not become its own rollback')
+        # Retrying the identical installed digest is safe too.
+        digest=self.stage(binary,update='retry')
+        helper.prepare(paths,digest,'retry');helper.commit_prepared(paths,digest,'retry')
+        self.assertEqual(paths.previous.read_bytes(),self.old)
+
+    def test_healthy_commit_becomes_previous_for_the_next_swap(self):
+        first=runtime_bytes('first');digest=self.stage(first)
+        paths=helper.Paths();helper.prepare(paths,digest,'update-1');helper.commit_prepared(paths,digest,'update-1')
+        (self.data/'healthy.json').write_text(json.dumps({'updateId':'update-1','sha256':digest}))
+        second=self.stage(runtime_bytes('second'),update='next')
+        helper.prepare(paths,second,'next');helper.commit_prepared(paths,second,'next')
+        self.assertEqual(paths.previous.read_bytes(),first)
+
     def test_prepare_keeps_previous_and_commit_only_renames_verified_copies(self):
         from unittest.mock import patch
         digest=self.stage(runtime_bytes('prepared'))

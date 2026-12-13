@@ -247,6 +247,7 @@ class LaunchRepairTest(unittest.TestCase):
         installer,source,stored,gate=self.gate_fixture(store_new=False)
         self.install(self.old);self.install_gate(installer,source)
         self.real_swap()
+        (self.updates/'healthy.json').write_text(json.dumps({'sha256':sha(self.new),'updateId':'real-swap'}))
         self.old,self.new=self.new,runtime('1.2.0')
         self.real_swap()
         self.env['ZUSE_TEST_FAIL_LAUNCH']='1'
