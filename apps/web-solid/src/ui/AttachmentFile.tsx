@@ -14,7 +14,7 @@ const Pdf = lazy(async () => ({ default: (await import("@/features/workspace/fil
 const Preview = lazy(async () => ({ default: (await import("./AttachmentPreview")).AttachmentPreview }));
 
 export function AttachmentIcon(props: { name: string }) {
-  return <img class="attachment-type-icon" src={fileIconUrl(props.name)} alt="" draggable={false} />;
+  return <img class="attachment-type-icon" src={fileIconUrl(props.name)} alt="" draggable="false" />;
 }
 
 export function AttachmentFile(props: { name: string; path?: string; device: string | null; class: string; download?: boolean; card?: boolean; children?: JSX.Element }) {

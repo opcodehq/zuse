@@ -1,7 +1,7 @@
 import { CodeBlock } from "@/features/transcript/Markdown";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
-import { createEffect, createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import { readAttachmentBytes, type AttachmentChunk } from "./attachmentBytes";
 import { attachmentText, type AttachmentPreviewKind } from "./attachmentPreviewModel";
 import { attachmentMarkdownHtml } from "./markdown";
@@ -17,7 +17,6 @@ export function AttachmentPreview(props: { name: string; path: string; device: s
     if (!ext || /^(txt|text|log|srt|vtt)$/.test(ext)) return;
     return /^(jsonl|ndjson)$/.test(ext) ? "json" : ext === "htm" ? "html" : ext;
   };
-  const html = createMemo(() => props.kind === "markdown" && text() !== null ? attachmentMarkdownHtml(text()!) : "");
   createEffect(() => [props.path, props.device, props.kind, props.mime, attempt()] as const, ([path, targetDeviceId, kind, mime]) => {
     let stale = false;
     let objectUrl: string | undefined;
@@ -44,7 +43,13 @@ export function AttachmentPreview(props: { name: string; path: string; device: s
         <div class="t-root"><CodeBlock code={text()!} lang={language()} settled /></div>
       </Match>
       <Match when={text() !== null && props.kind === "text"}><pre class="attachment-text">{text()}</pre></Match>
-      <Match when={text() !== null && props.kind === "markdown"}><div class="md attachment-markdown" innerHTML={html()} /></Match>
+      <Match when={text() !== null && props.kind === "markdown"}>
+        <div
+          class="md attachment-markdown"
+          // eslint-disable-next-line solid/no-innerhtml -- attachmentMarkdownHtml sanitizes the parsed Markdown with DOMPurify.
+          innerHTML={attachmentMarkdownHtml(text() ?? "")}
+        />
+      </Match>
       <Match when={url() && props.kind === "audio"}><audio controls preload="metadata" src={url()!} onError={mediaError} aria-label="Audio preview" /></Match>
       <Match when={url() && props.kind === "video"}><video controls playsinline preload="metadata" src={url()!} onError={mediaError} aria-label="Video preview" /></Match>
     </Switch>
