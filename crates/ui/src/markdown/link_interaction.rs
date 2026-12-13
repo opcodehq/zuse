@@ -45,6 +45,7 @@ struct Interaction {
     tooltip_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     focused: Option<usize>,
 }
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for LinkRanges {
     type Element = Self;
     fn into_element(self) -> Self {

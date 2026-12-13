@@ -11,6 +11,8 @@
 //! `(deviceId, path)`, seeded locally after a send so own bubbles never
 //! round-trip).
 
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use std::collections::HashMap;
 use std::path::Path;

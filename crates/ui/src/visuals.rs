@@ -11,6 +11,8 @@
 //! run their draw functions at paint time and are painted as GPUI paths and
 //! shaped text in theme colors.
 
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -2216,7 +2218,7 @@ impl VisualFrame {
                 move |bounds, image, window, _| {
                     if let Some(image) = image {
                         let _ =
-                            window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+                            zuse_viewport::assets::paint_image(window, bounds, gpui::Corners::default(), image);
                     }
                 },
             )
@@ -2460,12 +2462,11 @@ impl VisualFrame {
                     let Some((image, hovered)) = rendered else {
                         return;
                     };
-                    let _ = window.paint_image(
+                    let _ = zuse_viewport::assets::paint_image(
+                        window,
                         bounds,
                         gpui::Corners::default(),
                         image.image.clone(),
-                        0,
-                        false,
                     );
                     for label in image.labels.iter() {
                         paint_text(

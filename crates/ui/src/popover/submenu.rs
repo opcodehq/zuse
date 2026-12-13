@@ -585,6 +585,7 @@ struct SubmenuLayer {
     on_placed: OnPlaced,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for SubmenuLayer {
     type Element = Self;
     fn into_element(self) -> Self {

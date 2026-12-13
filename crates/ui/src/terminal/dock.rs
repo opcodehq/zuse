@@ -53,6 +53,7 @@ struct Terminal {
     build: Option<Box<dyn FnOnce(Geometry) -> AnyElement>>,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for Terminal {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -135,6 +136,7 @@ struct AboveTerminal {
     geometry: SharedGeometry,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for AboveTerminal {
     type Element = Self;
     fn into_element(self) -> Self {

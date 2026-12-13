@@ -25,6 +25,8 @@
 //! Wheel/touch releases that anchor immediately, including when background
 //! streaming has advanced beyond the last measured frame.
 
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
@@ -4042,6 +4044,10 @@ pub struct Transcript {
     own_turn_scheduled: bool,
     /// Wall-clock of the previous entry-glide tick (`None` = not gliding).
     own_turn_last_tick: Option<Instant>,
+    #[cfg(feature = "gpui-fast")]
+    runway: Option<(usize, Pixels)>,
+    #[cfg(feature = "gpui-fast")]
+    runway_padding: Pixels,
     spring: StickSpring,
     /// Wall-clock of the previous spring tick (`None` = parked).
     spring_last_tick: Option<Instant>,
@@ -4660,6 +4666,10 @@ impl Transcript {
             own_turn_kick: false,
             own_turn_scheduled: false,
             own_turn_last_tick: None,
+            #[cfg(feature = "gpui-fast")]
+            runway: None,
+            #[cfg(feature = "gpui-fast")]
+            runway_padding: px(0.),
             spring: StickSpring::new(),
             spring_last_tick: None,
             spring_settled_at: None,
@@ -5634,13 +5644,36 @@ impl Transcript {
                             _ => target,
                         }
                     });
-            self.list.set_tail_reservation(Some((
+            self.set_runway(Some((
                 ix,
                 px(self.own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
-            self.list.set_tail_reservation(self.resting_reservation());
+            self.set_runway(self.resting_reservation());
         }
+    }
+
+    fn set_runway(&mut self, reservation: Option<(usize, Pixels)>) {
+        #[cfg(not(feature = "gpui-fast"))]
+        self.list.set_tail_reservation(reservation);
+        #[cfg(feature = "gpui-fast")]
+        {
+            self.runway = reservation;
+            self.runway_padding = self.measured_runway_padding().unwrap_or_default();
+        }
+    }
+
+    // Fast has no height-tree reservation. Use list padding for the unfilled
+    // portion of the viewport, based on the last measured prompt and tail.
+    // Missing measurements during a splice aren't evidence of a full reply.
+    #[cfg(feature = "gpui-fast")]
+    fn measured_runway_padding(&self) -> Option<Pixels> {
+        let (start, inset) = self.runway?;
+        let last = self.list.item_count().checked_sub(1)?;
+        let prompt = self.list.bounds_for_item(start)?;
+        let tail = self.list.bounds_for_item(last)?;
+        let height = self.list.viewport_bounds().size.height;
+        Some((height - inset - (tail.bottom() - prompt.top())).max(px(0.)))
     }
 
     /// Once a turn's hold retires, its prompt keeps the space below it: a
@@ -5713,10 +5746,20 @@ impl Transcript {
         // The list consumes the reservation in the same layout that measures
         // new rows. The height tree remains available when the prompt or tail
         // is outside the viewport, so neither can block the handoff.
-        if self.list.tail_reservation_filled() {
+        #[cfg(not(feature = "gpui-fast"))]
+        let filled = self.list.tail_reservation_filled();
+        #[cfg(feature = "gpui-fast")]
+        let filled = {
+            let padding = self.measured_runway_padding();
+            if padding.is_some_and(|p| p != self.runway_padding) {
+                cx.notify();
+            }
+            padding == Some(px(0.))
+        };
+        if filled {
             let held = self.own_turn.take().is_some_and(|a| a.held);
             self.own_turn_last_tick = None;
-            self.list.set_tail_reservation(None);
+            self.set_runway(None);
             if held
                 || self.pinned
                 || (self.selection_drag_position.is_none()
@@ -5835,6 +5878,11 @@ impl Transcript {
                 -f32::from(self.list.logical_scroll_top().offset_in_item) - inset,
                 true,
             ),
+            // Fast doesn't expose offscreen item offsets. Land by row identity
+            // rather than estimating a pixel offset from unmeasured rows.
+            #[cfg(feature = "gpui-fast")]
+            None => (0.0, false),
+            #[cfg(not(feature = "gpui-fast"))]
             None => {
                 // Remeasurement retains preceding row heights as hints. Read
                 // the prompt's coordinate from that same height tree rather
@@ -11964,6 +12012,7 @@ struct ChipOverlays {
     well: gpui::Hsla,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for ChipOverlays {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -14243,12 +14292,13 @@ impl Render for Transcript {
         let rail = self.render_rail(cx);
         // The shell positions the scroll-to-bottom pill above the composer.
         self.update_runway_minimum(cx);
+        let rows = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
+        #[cfg(feature = "gpui-fast")]
+        let rows = rows.pb(self.runway_padding);
         let list_el = crate::overscroll::overscroll(
             "transcript-overscroll",
             crate::overscroll::OverscrollSource::List(self.list.clone()),
-            list(self.list.clone(), cx.processor(Self::render_row))
-                .size_full()
-                .with_sizing_behavior(gpui::ListSizingBehavior::Auto),
+            rows.with_sizing_behavior(gpui::ListSizingBehavior::Auto),
         );
         let content: AnyElement = if self.doc_override.is_some() {
             // An override instance fades its list's top edge only (nothing

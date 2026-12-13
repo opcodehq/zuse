@@ -1,24 +1,26 @@
 //! [`rounded_clip`] — clips a child's whole subtree to its own bounds with
-//! rounded corners ([`Window::with_rounded_clip`]): quads, text and images
+//! rounded corners (Zkit's `Window::with_rounded_clip`): quads, text and images
 //! are cut per pixel along the arcs, with an antialiased edge. Built for
 //! scrolling content inside a rounded card on glass, where no painted
 //! corner cover can hide what scrolls past the corners.
 
 use gpui::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Window, px,
+    Pixels, Window,
 };
 
 /// Clip `child` to its own bounds with `radius` corners. Takes the child's
 /// layout as is, so it can wrap a flex item without changing its sizing.
-pub fn rounded_clip(radius: f32, child: impl IntoElement) -> RoundedClip {
+pub fn rounded_clip(_radius: f32, child: impl IntoElement) -> RoundedClip {
     RoundedClip {
-        radius,
+        #[cfg(not(feature = "gpui-fast"))]
+        radius: _radius,
         child: child.into_any_element(),
     }
 }
 
 pub struct RoundedClip {
+    #[cfg(not(feature = "gpui-fast"))]
     radius: f32,
     child: AnyElement,
 }
@@ -70,12 +72,19 @@ impl Element for RoundedClip {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_rounded_clip(bounds, px(self.radius), |window| {
+        // Fast only supports rectangular subtree clips. Match the hitbox mask.
+        #[cfg(feature = "gpui-fast")]
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            self.child.paint(window, cx)
+        });
+        #[cfg(not(feature = "gpui-fast"))]
+        window.with_rounded_clip(bounds, gpui::px(self.radius), |window| {
             self.child.paint(window, cx)
         });
     }
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for RoundedClip {
     type Element = Self;
 

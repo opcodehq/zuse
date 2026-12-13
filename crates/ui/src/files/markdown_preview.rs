@@ -1,4 +1,6 @@
 //! Native, virtualized preview of a file's current Markdown buffer.
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::image_media::release_media;
 use crate::localization::message as tr;
 use crate::{

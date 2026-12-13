@@ -104,6 +104,7 @@ struct ContainedMenu {
     align: MenuAlign,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for ContainedMenu {
     type Element = Self;
     fn into_element(self) -> Self {

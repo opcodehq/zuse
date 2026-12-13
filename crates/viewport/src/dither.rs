@@ -1019,7 +1019,7 @@ pub fn paint_raster(
         .round()
         .clamp(1.0, 8192.0) as u32;
     let image = cache.image(raster, (width, height), window, cx);
-    let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
+    let _ = crate::assets::paint_image(window, bounds, gpui::Corners::default(), image);
 }
 
 /// An absolutely positioned element filling its parent with `raster`.

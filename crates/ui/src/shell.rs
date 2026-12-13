@@ -12,6 +12,7 @@
 //! dock. Double-clicking a handle resets that pane to its default width.
 
 use crate::localization::message as tr;
+use crate::settings::keybindings::{key_binding, parse_keystroke};
 use crate::tooltip::TooltipExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,9 +21,9 @@ use zuse_i18n::messages as msg;
 use chrono::{DateTime, Utc};
 use gpui::{
     Action, AnyElement, App, ClipboardItem, Context, Empty, Entity, FocusHandle, Focusable as _,
-    IntoElement, KeyBinding, Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, NavigationDirection, Pixels, Point, Render, SharedString, Subscription, Task,
-    Window, WindowControlArea, actions, div, prelude::*, px,
+    IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    NavigationDirection, Pixels, Point, Render, SharedString, Subscription, Task, Window,
+    WindowControlArea, actions, div, prelude::*, px,
 };
 
 use gpui_tokio::Tokio;
@@ -475,7 +476,7 @@ pub fn apply_keymap(
 ) {
     fn valid_or_default(combo: &str, fallback: &str) -> String {
         let candidate = platform_combo(combo);
-        if Keystroke::parse(&candidate).is_ok() {
+        if parse_keystroke(&candidate).is_ok() {
             candidate
         } else {
             tracing::warn!(%combo, "unparseable shortcut combo; using default");
@@ -489,7 +490,8 @@ pub fn apply_keymap(
     // rebuilding Zuse's bindings so the file editor keymap remains active.
     gpui_base::init(cx);
     crate::composer::init_with_keymap(cx, composer_send_behavior, keymap);
-    cx.bind_keys([KeyBinding::new(
+    cx.bind_keys([key_binding(
+        cx,
         &valid_or_default(
             &keymap.toggle_dictation,
             ShortcutId::ToggleDictation.default_combo(),
@@ -508,21 +510,21 @@ pub fn apply_keymap(
         ShortcutId::ArchiveSession,
     ] {
         let combo = platform_combo(keymap.get(id));
-        if combo.is_empty() || Keystroke::parse(&combo).is_err() {
+        if combo.is_empty() || parse_keystroke(&combo).is_err() {
             continue;
         }
         let binding = match id {
-            ShortcutId::RandomWallpaper => KeyBinding::new(&combo, RandomWallpaper, None),
-            ShortcutId::ToggleFiles => KeyBinding::new(&combo, ToggleFiles, None),
-            _ => KeyBinding::new(&combo, ArchiveSession, None),
+            ShortcutId::RandomWallpaper => key_binding(cx, &combo, RandomWallpaper, None),
+            ShortcutId::ToggleFiles => key_binding(cx, &combo, ToggleFiles, None),
+            _ => key_binding(cx, &combo, ArchiveSession, None),
         };
         cx.bind_keys([binding]);
     }
     crate::browser::bind_keys(cx, keymap);
     for slot in 0..JUMP_SLOTS {
         let combo = platform_combo(keymap.get(ShortcutId::JumpSession(slot)));
-        if !combo.is_empty() && Keystroke::parse(&combo).is_ok() {
-            cx.bind_keys([KeyBinding::new(&combo, JumpSession(slot), None)]);
+        if !combo.is_empty() && parse_keystroke(&combo).is_ok() {
+            cx.bind_keys([key_binding(cx, &combo, JumpSession(slot), None)]);
         }
     }
     keyboard_commands::bind(cx, keymap);
@@ -530,17 +532,14 @@ pub fn apply_keymap(
     // so a palette binding must too: one for the palette's focused search
     // input, one for the card itself. Bound after the jumps, they win the tie.
     let palette_input = format!("{} > PaletteSearch", command_palette::KEY_CONTEXT);
-    cx.bind_keys((0..command_palette::Tab::ALL.len()).flat_map(|ix| {
+    let mut bindings = Vec::with_capacity(command_palette::Tab::ALL.len() * 2);
+    for ix in 0..command_palette::Tab::ALL.len() {
         let combo = platform_combo(&format!("mod-{}", ix + 1));
-        [
-            KeyBinding::new(&combo, SelectPaletteTab(ix), Some(&palette_input)),
-            KeyBinding::new(
-                &combo,
-                SelectPaletteTab(ix),
-                Some(command_palette::KEY_CONTEXT),
-            ),
-        ]
-    }));
+        for context in [palette_input.as_str(), command_palette::KEY_CONTEXT] {
+            bindings.push(key_binding(cx, &combo, SelectPaletteTab(ix), Some(context)));
+        }
+    }
+    cx.bind_keys(bindings);
 }
 
 /// The settings sections (feature-inventory §1.5 routes).
