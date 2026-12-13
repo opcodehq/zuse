@@ -413,12 +413,20 @@ impl NativeTransport {
         let mut chunks = response.bytes_stream();
         let mut decoder = stream::Sse::default();
         let mut assembly = stream::Assembly::new(audit.started);
-        while let Some(chunk) =
-            tokio::time::timeout(std::time::Duration::from_secs(120), chunks.next())
-                .await
-                .map_err(|_| failed("model_stream_timeout"))?
-        {
-            let chunk = chunk.map_err(|_| failed("stream_interrupted"))?;
+        let mut trailer_deadline = None;
+        loop {
+            let deadline = trailer_deadline.unwrap_or_else(|| {
+                tokio::time::Instant::now() + std::time::Duration::from_secs(120)
+            });
+            let chunk = match tokio::time::timeout_at(deadline, chunks.next()).await {
+                Ok(Some(Ok(chunk))) => chunk,
+                // Once STOP is validated, a missing trailer or broken connection
+                // cannot invalidate the completed output.
+                _ if assembly.done => break,
+                Ok(None) => break,
+                Ok(Some(Err(_))) => return Err(failed("stream_interrupted")),
+                Err(_) => return Err(failed("model_stream_timeout")),
+            };
             for data in decoder.push(&chunk)? {
                 if data == b"[DONE]" {
                     if credential.route.protocol != Protocol::ChatCompletions {
@@ -440,9 +448,27 @@ impl NativeTransport {
                     }
                     result?;
                 }
+                // A validated terminal event completes the model request. The
+                // connection may remain open or fail after delivering it.
+                if assembly.done {
+                    if credential.route.protocol != Protocol::GenerateContent
+                        || assembly.usage.is_object()
+                    {
+                        return assembly.finish(
+                            input,
+                            credential,
+                            audit.attempt.request_id.clone(),
+                        );
+                    }
+                    // This protocol may send usage in a separate event after
+                    // STOP. Bound the whole trailer wait, including keepalives.
+                    trailer_deadline.get_or_insert_with(|| {
+                        tokio::time::Instant::now() + std::time::Duration::from_millis(500)
+                    });
+                }
             }
         }
-        if !decoder.complete() {
+        if !assembly.done && !decoder.complete() {
             return Err(failed("stream_incomplete"));
         }
         assembly.finish(input, credential, audit.attempt.request_id.clone())
