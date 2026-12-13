@@ -85,12 +85,23 @@ interface AttachmentChunk {
   done: boolean;
 }
 
+/** How long one chunk read may take. The engine's own read goes on after this; the export does not wait for it. */
+const CHUNK_TIMEOUT_MS = 30_000;
+
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The file read timed out.")), ms);
+  });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
 /** An attachment's bytes, read in chunks from the device that owns it. */
 export async function fetchAttachment(path: string, device: string | null): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let offset = 0;
   for (;;) {
-    const chunk = await rpc.call<AttachmentChunk>(M.READ_ATTACHMENT_CHUNK, { path, offset, targetDeviceId: device });
+    const chunk = await withDeadline(rpc.call<AttachmentChunk>(M.READ_ATTACHMENT_CHUNK, { path, offset, targetDeviceId: device }), CHUNK_TIMEOUT_MS);
     const binary = atob(chunk.data);
     if (chunk.nextOffset !== offset + binary.length || (!chunk.done && !binary.length)) throw new Error("The file read did not advance.");
     if (chunk.nextOffset > ATTACHMENT_MAX) throw new Error("The file is too large.");

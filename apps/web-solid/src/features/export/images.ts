@@ -15,12 +15,28 @@ function readAsDataUrl(blob: Blob): Promise<string> {
 
 export const dataUrl = (bytes: Uint8Array, mime: string) => readAsDataUrl(new Blob([bytes as BlobPart], { type: mime }));
 
+/** A `data:` URL for an HTML page, or null when the bytes are not an image the browser decodes (SVG is left to the page). */
+export async function htmlImageUrl(bytes: Uint8Array, mime: string): Promise<string | null> {
+  if (mime !== "image/svg+xml") {
+    try {
+      (await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }))).close();
+    } catch {
+      return null;
+    }
+  }
+  return await dataUrl(bytes, mime);
+}
+
 /** A PNG or JPEG URL pdfmake accepts, or null when the image cannot be drawn (SVG, or a type the browser cannot decode). */
 export async function pdfImageUrl(bytes: Uint8Array, mime: string): Promise<string | null> {
-  if (PDF_NATIVE.has(mime)) return await dataUrl(bytes, mime);
   if (mime === "image/svg+xml") return null;
   try {
+    // Decoding first keeps bytes that are not an image out of pdfmake, which would fail the whole document.
     const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }));
+    if (PDF_NATIVE.has(mime)) {
+      bitmap.close();
+      return await dataUrl(bytes, mime);
+    }
     const scale = Math.min(1, PDF_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));

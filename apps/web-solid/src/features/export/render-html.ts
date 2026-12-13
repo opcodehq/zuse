@@ -23,7 +23,7 @@ h1{margin:0 0 .25rem}.meta{color:var(--muted);font-size:.85rem;margin:0 0 1.5rem
 .who{font-size:.9rem;font-weight:600}.who time{color:var(--muted);font-weight:400;margin-left:.5rem;font-size:.8rem}
 .msg.user .who{color:var(--user)}.msg.assistant .who{color:var(--assistant)}
 pre{background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:.6rem .8rem;overflow:auto;font:13px/1.45 ui-monospace,monospace;white-space:pre}
-code{font:.9em ui-monospace,monospace;background:var(--soft);padding:.1em .3em;border-radius:4px}pre code{background:none;padding:0}
+code{font:.9em ui-monospace,monospace;background:var(--soft);padding:.1em .3em;border-radius:4px;white-space:pre-wrap}pre code{background:none;padding:0;white-space:inherit}
 details{margin:.5rem 0}summary{cursor:pointer;color:var(--muted);font-size:.9rem}details.failed summary{color:var(--bad)}details.tool>summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}pre.in{border-left:3px solid var(--line)}
 .reasoning{border-left:3px solid var(--line);padding-left:.8rem;color:var(--muted)}
 .qa{border:1px solid var(--line);border-left:3px solid var(--user);border-radius:8px;margin:.9rem 0;overflow:hidden}
@@ -78,11 +78,11 @@ export function renderHtml(chat: ExportChat, options: HtmlOptions): string {
       if (list.length) body.push(`<ul class="files">${list.join("")}</ul>`);
       list = [];
     };
-    for (const section of groupSteps(message.blocks)) {
+    for (const section of groupSteps(message.blocks, message.role === "assistant")) {
       if (section.kind === "steps") {
         flush();
-        const { steps } = section;
-        body.push(steps.length === 1 ? blockHtml(steps[0]!, options) : `<details class="steps"><summary>${stepsSummary(steps)}</summary>${steps.map((step) => blockHtml(step, options)).join("")}</details>`);
+        const { steps, body: inside } = section;
+        body.push(inside.length === 1 ? blockHtml(inside[0]!, options) : `<details class="steps"><summary>${stepsSummary(steps)}</summary>${inside.map((block) => blockHtml(block, options)).join("")}</details>`);
         continue;
       }
       const html = blockHtml(section, options);

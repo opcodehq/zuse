@@ -1,5 +1,5 @@
-// JSON export. Attachments are names and types, with a file link inside the zip.
-import { fileLink, type ExportBlock, type ExportChat } from "./model";
+// JSON export. Attachments are names and types, with the path of its file inside the zip.
+import { filePath, type ExportBlock, type ExportChat } from "./model";
 
 export const EXPORT_FORMAT = "zuse-chat-export";
 export const EXPORT_VERSION = 1;
@@ -9,7 +9,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 function blockJson(block: ExportBlock, files: ReadonlyMap<string, string> | undefined) {
   if (block.kind !== "attachment") return block;
   const { name, mime } = block.attachment;
-  return { kind: "attachment", name, mime, file: fileLink(files, block.attachment) ?? undefined };
+  return { kind: "attachment", name, mime, file: filePath(files, block.attachment) ?? undefined };
 }
 
 export function renderJson(chat: ExportChat, files?: ReadonlyMap<string, string>): string {

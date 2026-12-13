@@ -35,6 +35,16 @@ const HEADING_SIZE = [18, 15, 13, 12, 11, 10];
 
 const safeHref = (href: string) => /^(https?:|mailto:)/i.test(href);
 
+const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+
+/** Prose as the reader sees it: marked leaves `&amp;` and `&#39;` in a text token for the HTML renderer to pass on. */
+export const decodeEntities = (text: string) =>
+  text.replace(/&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|([a-z]+));/g, (all, dec?: string, hex?: string, name?: string) => {
+    const code = dec ? Number(dec) : hex ? parseInt(hex, 16) : undefined;
+    if (code === undefined) return NAMED_ENTITIES[name!] ?? all;
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : all;
+  });
+
 function inline(tokens: Token[] | undefined, style: Node = {}): Node[] {
   const out: Node[] = [];
   for (const token of tokens ?? []) {
@@ -43,7 +53,7 @@ function inline(tokens: Token[] | undefined, style: Node = {}): Node[] {
       case "escape": {
         const text = token as Tokens.Text;
         if (text.tokens?.length) out.push(...inline(text.tokens, style));
-        else out.push({ ...style, text: text.text });
+        else out.push({ ...style, text: decodeEntities(text.text) });
         break;
       }
       case "strong": out.push(...inline((token as Tokens.Strong).tokens, { ...style, bold: true })); break;
@@ -196,7 +206,7 @@ function blocks(tokens: Token[], highlights?: PdfOptions["highlights"]): Node[] 
       case "paragraph": out.push({ text: inline((token as Tokens.Paragraph).tokens), margin: [0, 0, 0, 6] }); break;
       case "text": {
         const text = token as Tokens.Text;
-        out.push({ text: text.tokens?.length ? inline(text.tokens) : text.text, margin: [0, 0, 0, 3] });
+        out.push({ text: text.tokens?.length ? inline(text.tokens) : decodeEntities(text.text), margin: [0, 0, 0, 3] });
         break;
       }
       case "list": {
@@ -345,7 +355,8 @@ function layout(chat: ExportChat, options: PdfOptions): Node {
       text: [{ text: roleLabel(message.role), bold: true, color: message.role === "user" ? LINK_COLOR : "#1a7f37" }, { text: `   ${formatWhen(message.createdAt, chat.utcOffset)}`, fontSize: 8, color: MUTED }],
       margin: [0, 12, 0, 4],
     });
-    for (const section of groupSteps(message.blocks)) {
+    // The brief form is compact, as the transcript folds a turn; the detailed form lists everything in time order.
+    for (const section of groupSteps(message.blocks, !options.detailed && message.role === "assistant")) {
       if (section.kind !== "steps") content.push(...blockNodes(section, options));
       else if (options.detailed) for (const step of section.steps) content.push(...blockNodes(step, options));
       else content.push({ text: `› ${stepsLabel(section.steps)}`, fontSize: 9, color: MUTED, margin: [0, 2, 0, 4] });

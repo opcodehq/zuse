@@ -5,7 +5,7 @@ import { dismissToast, toast } from "@/ui/primitives";
 import { strToU8, zipSync, type Zippable } from "fflate";
 import { codeBlocksIn, highlightKey } from "./code-colors";
 import { fetchAttachments, fetchOutputs, fetchTranscript } from "./collect";
-import { dataUrl, pdfImageUrl } from "./images";
+import { htmlImageUrl, pdfImageUrl } from "./images";
 import { markdownHtmlFor } from "./markdown-html";
 import { ATTACHMENT_DIR, attachmentsOf, buildExport, exportStem, outputRefs, planFiles, type ExportChat } from "./model";
 import { renderHtml } from "./render-html";
@@ -58,18 +58,21 @@ export async function exportChat(chatId: string, format: ExportFormat): Promise<
     // A file that could not be read is not linked, so nothing in the export points at a missing file.
     const files = format === "zip" ? planFiles(wanted.filter((item) => bytes.has(item.path))) : undefined;
 
+    // Images that were read but cannot be drawn, by path. SVG is left out of the PDF on purpose, so it is not one.
+    const undrawn = new Map<string, string>();
     const images = async (convert: (bytes: Uint8Array, mime: string) => Promise<string | null>) => {
       const urls = new Map<string, string>();
       for (const item of wanted) {
         const data = bytes.get(item.path);
         const url = item.image && data ? await convert(data, item.mime) : null;
         if (url) urls.set(item.path, url);
+        else if (item.image && data && item.mime !== "image/svg+xml") undrawn.set(item.path, item.name);
       }
       return urls;
     };
     const html = async () => {
       const markdown = await markdownHtmlFor(markdownSources(doc));
-      return renderHtml(doc, { files, images: await images(dataUrl), markdown: (source) => markdown.get(source) ?? "" });
+      return renderHtml(doc, { files, images: await images(htmlImageUrl), markdown: (source) => markdown.get(source) ?? "" });
     };
     // Both PDFs colour the same code, so it is tokenized once.
     let colours: Promise<Map<string, CodeTokens | null>> | undefined;
@@ -99,7 +102,13 @@ export async function exportChat(chatId: string, format: ExportFormat): Promise<
       for (const [path, name] of files ?? []) archive[`${stem}/${ATTACHMENT_DIR}/${name}`] = [bytes.get(path)!, { level: 0 }];
       saveBlob(`${stem}.zip`, new Blob([zipSync(archive) as BlobPart], { type: "application/zip" }));
     }
-    toast(failed.length ? `Exported. ${failed.length} attachment${failed.length === 1 ? "" : "s"} could not be read and ${failed.length === 1 ? "was" : "were"} left out.` : `Chat exported as ${label}.`, failed.length ? "danger" : "default");
+    const names = (list: readonly string[]) => (list.length > 3 ? `${list.slice(0, 3).join(", ")} and ${list.length - 3} more` : list.join(", "));
+    const warnings = [
+      failed.length ? `${failed.length} attachment${failed.length === 1 ? "" : "s"} could not be read and ${failed.length === 1 ? "is" : "are"} not in the export (${names(failed.map((path) => all.find((item) => item.path === path)?.name ?? path))}).` : "",
+      undrawn.size ? `${undrawn.size} image${undrawn.size === 1 ? " is" : "s are"} corrupt or of a type the browser cannot show, so ${undrawn.size === 1 ? "it has" : "they have"} no preview (${names([...undrawn.values()])}).` : "",
+    ].filter(Boolean);
+    if (warnings.length) toast(`Chat exported as ${label}, but the export is incomplete. ${warnings.join(" ")}`, "danger", undefined, 30_000);
+    else toast(`Chat exported as ${label}.`);
   } catch (error) {
     toast(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
   } finally {

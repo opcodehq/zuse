@@ -17,10 +17,8 @@ writeFileSync(picture, PNG);
 const assets = process.env.ZUSE_ASSETS ?? buildApp();
 const home = join(scratch, "home");
 mkdirSync(home);
-const engine = await startEngine({ assets, env: { HOME: home } });
-// This agent streams text the way the engine reads it, which the default fixture agent does not.
-writeComposerAgent(agentPath(engine.root));
-const page = await openBrowser(engine.url, { width: 1280, height: 820 });
+let engine;
+let page;
 const q = JSON.stringify;
 const E = (expression) => page.eval(expression);
 
@@ -46,6 +44,10 @@ async function download(run) {
 }
 
 try {
+  engine = await startEngine({ assets, env: { HOME: home } });
+  // This agent streams text the way the engine reads it, which the default fixture agent does not.
+  writeComposerAgent(agentPath(engine.root));
+  page = await openBrowser(engine.url, { width: 1280, height: 820 });
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId`);
   // Start a project-less chat from the composer, with a picture, answered by the fixture agent.
   await page.waitFor(`document.querySelector(".cmp-onboarding-title")?.textContent === "Add a project to get started"`);
@@ -131,7 +133,7 @@ try {
   assert.deepEqual(page.errors.filter((e) => !/favicon/i.test(e)), [], "the page logs no errors");
   console.log("export: ok");
 } finally {
-  await page.close().catch(() => {});
-  await engine.close();
+  await page?.close().catch(() => {});
+  await engine?.close();
   rmSync(scratch, { recursive: true, force: true });
 }
