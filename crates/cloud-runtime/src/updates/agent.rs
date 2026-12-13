@@ -25,7 +25,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// How long a `now` or sleep swap waits for the root helper's result.
-pub const ROOT_WAIT: Duration = Duration::from_secs(120);
+pub const ROOT_WAIT: Duration = Duration::from_secs(5);
 
 /// What the swap boundaries need to know about the engine.
 pub trait Activity: Send + Sync {
@@ -124,7 +124,7 @@ impl Updater {
     pub fn poll_now(&self) {
         self.poll.notify_one();
     }
-    /// Memory resume already triggered a fresh poll via the admission barrier.
+    /// Memory resume already triggered a fresh poll via the wake generation.
     /// Reset the grace clock for subsequent background downloads.
     pub fn woke(&self) {
         *self
@@ -149,7 +149,6 @@ impl Updater {
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) -> impl std::future::Future<Output = ()> {
-        authority.admission.runtime();
         self.poll_loop(authority, boot, activity, cancel)
     }
 
@@ -185,12 +184,7 @@ impl Updater {
             let current = boot.borrow().clone();
             match authority.runtime_update(&current).await {
                 Ok(offer) => match offer.directive {
-                    Some(mut directive) => {
-                        // The first check must not wait for a turn we are holding
-                        // back. Now still requires a quiescent engine and mailbox.
-                        if before_work {
-                            directive.urgency = Urgency::Now;
-                        }
+                    Some(directive) => {
                         self.handle(
                             &authority,
                             &boot,
@@ -208,8 +202,6 @@ impl Updater {
             }
             if before_work {
                 checked = Some(generation);
-                let swap = self.ready().is_some() && activity.quiescent();
-                authority.admission.runtime_done(generation, swap);
             }
             tokio::select! {
                 _ = authority.admission.changed(generation) => {}
@@ -450,18 +442,10 @@ impl Updater {
     pub async fn now_ready(&self, activity: &dyn Activity) -> Ready {
         let mut changes = self.ready.subscribe();
         loop {
-            let admission = self.admission();
-            let can_swap = admission.as_ref().is_none_or(|gate| gate.can_swap());
             let ready = changes.borrow_and_update().clone();
-            if can_swap {
-                if let Some(ready) = ready {
-                    if ready.urgency == Urgency::Now && activity.quiescent() {
-                        return ready;
-                    }
-                }
-                // A turn or pending receipt needs normal serving to drain.
-                if let Some(gate) = admission {
-                    gate.release_swap();
+            if let Some(ready) = ready {
+                if activity.quiescent() {
+                    return ready;
                 }
             }
             tokio::select! {
@@ -471,22 +455,9 @@ impl Updater {
         }
     }
 
-    fn admission(&self) -> Option<super::admission::Admission> {
-        self.link
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|(authority, _)| authority.admission.clone())
-    }
-
     /// Install the ready release. The caller proved quiescence and closed
     /// execution admission. Returns the binary to exec.
     pub async fn install(&self, cancel: &CancellationToken) -> Option<PathBuf> {
-        // The gateway and mailbox futures have now been dropped. If the
-        // installation fails the next active cycle must be able to serve.
-        if let Some(gate) = self.admission() {
-            gate.release_swap();
-        }
         let ready = self.ready()?;
         let Some(staged) = stage::load(&self.config, &ready.sha256) else {
             self.ready.send_replace(None);

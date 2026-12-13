@@ -150,7 +150,7 @@ class LaunchRepairTest(unittest.TestCase):
         stored.write_bytes(self.new)
         self.assertNotEqual(self.launch().returncode, 0)
         # Substitute fixture paths in the injected code, never via guest env.
-        source = (source.strip().replace('/usr/local/bin/zuse-cloud-runtime', str(self.installed))
+        source = (source.strip().replace('/usr/local/bin/zuse-cloud-runtime', str(self.root / 'usr/local/bin/zuse-cloud-runtime'))
                   .replace('/opt/zuse/runtime/releases', str(self.runtime_root / 'releases'))
                   .replace('parent in path.parents:', f'parent in path.parents:\n            if parent == Path({str(self.root)!r}): break')
                   .replace('st_uid != 0', f'st_uid != {os.getuid()}')
@@ -163,7 +163,7 @@ class LaunchRepairTest(unittest.TestCase):
         self.assertEqual(launched.returncode, 0, launched.stderr)
         self.assertTrue(self.launched.read_text().startswith('1.1.0 --workspace-id'))
         self.assertEqual(pin.read_bytes(), before)
-        self.assertEqual(self.repair()['code'], 'verified_runtime_gate')
+        # A failed cold launch on a patched gate must retain rollback recovery.
         # Neither writable evidence nor an unverified binary with the same
         # --version output may satisfy the cross-version exception.
         stored.chmod(0o666)
@@ -173,6 +173,14 @@ class LaunchRepairTest(unittest.TestCase):
         self.assertNotEqual(self.launch().returncode, 0)
         self.install(self.old)
         self.assertEqual(self.launch().returncode, 0)
+
+    def test_unverified_patch_marker_cannot_disable_cold_launch_rollback(self):
+        gate = self.root / 'unverified-gate.py'
+        gate.write_text('# and not verified_runtime(args):\n')
+        self.env['ZUSE_LAUNCH_REPAIR_GATE'] = str(gate)
+        self.assertEqual(self.repair()['outcome'], 'rolled-back')
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(sha(self.installed.read_bytes()), sha(self.old))
 
     def test_an_incompatible_in_place_update_is_rolled_back_and_launches(self):
         # The repro: the committed update reports a version the gate refuses,

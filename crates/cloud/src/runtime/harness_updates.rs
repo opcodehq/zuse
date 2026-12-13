@@ -234,6 +234,7 @@ impl RuntimeControl {
             }
         }
         tx.commit().await?;
+        self.notify_task_drain();
         Ok(wire::HarnessOffer { directives })
     }
 
@@ -269,7 +270,7 @@ impl RuntimeControl {
         }
         self.harness_runtime_row(id, credential, now).await?;
         let mut tx = self.pool.begin().await?;
-        let prior: Option<(String, String, String)> = sqlx::query_as("SELECT update_id,target_sha256,state FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND agent=$2 FOR UPDATE")
+        let prior: Option<(String, String, String)> = sqlx::query_as("SELECT update_id,target_sha256,CASE WHEN state='failed' AND error_code='harness_update_timed_out' THEN 'offered' ELSE state END FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND agent=$2 FOR UPDATE")
             .bind(id)
             .bind(&attestation.agent)
             .fetch_optional(&mut *tx)
@@ -336,6 +337,7 @@ impl RuntimeControl {
             }
         }
         tx.commit().await?;
+        self.notify_task_drain();
         Ok(json!({"recorded": true}))
     }
 }

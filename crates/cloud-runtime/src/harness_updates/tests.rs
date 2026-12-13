@@ -172,7 +172,7 @@ fn artifacts_are_verified_before_anything_is_installed() {
 }
 
 #[tokio::test]
-async fn wake_reconfirms_staged_codex_and_continues_image_session_before_admission() {
+async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_boundary() {
     use axum::{
         Json, Router,
         routing::{get, post},
@@ -245,18 +245,24 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_before_admissi
         busy.clone(),
         cancel.clone(),
     ));
-    let admitted = || {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            authority.admission.wait(&cancel),
-        )
-    };
-    assert!(admitted().await.unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !store.has_staged() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(store.has_staged());
     assert_eq!(store.current("codex").unwrap().version, "0.166.0");
     authority.admission.wake();
     busy.0.store(false, Ordering::SeqCst);
-    assert!(admitted().await.unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while store.current("codex").unwrap().version != "0.177.3" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(store.current("codex").unwrap().version, "0.177.3");
     assert!(store.pending_attestations().is_empty());
     cancel.cancel();

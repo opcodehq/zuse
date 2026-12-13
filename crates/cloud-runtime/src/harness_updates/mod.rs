@@ -136,20 +136,6 @@ pub fn verify_bundle(
     Ok(())
 }
 
-/// Never during the first turn after a wake: memory resumes record it here.
-static WOKE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-/// A memory resume happened: restart the first-turn grace for downloads.
-pub fn note_wake() {
-    *WOKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
-}
-pub(crate) fn last_wake() -> Option<std::time::Instant> {
-    *WOKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() > 256 * 1024 {

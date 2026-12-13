@@ -529,7 +529,7 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
                     directive: Some(UpdateDirective {
                         update_id: id.into(),
                         artifact,
-                        urgency: Urgency::Background,
+                        urgency: Urgency::Now,
                     }),
                 })
             }),
@@ -559,15 +559,16 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
     ));
     let budget = Duration::from_secs(10);
     timeout(budget, started.notified()).await.unwrap();
-    assert!(futures::poll!(Box::pin(authority.admission.wait(&cancel))).is_pending());
     authority.admission.wake();
     updater.woke();
     // Recovery must be allowed to deliver the missing acknowledgment first.
-    assert!(
-        timeout(budget, authority.admission.wait(&cancel))
-            .await
-            .unwrap()
-    );
+    timeout(budget, async {
+        while updater.ready().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(updater.ready().unwrap().update_id, "fresh");
     assert!(futures::poll!(Box::pin(updater.now_ready(activity.as_ref()))).is_pending());
     activity.acknowledged.store(true, Ordering::SeqCst);

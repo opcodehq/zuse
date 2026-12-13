@@ -54,9 +54,11 @@ impl RuntimeControl {
              WHERE w.state='ready' AND w.desired_state='ready' AND w.runtime_state='online'
                 AND w.provider IN ('boxd','boat') AND w.provider_sandbox_id IS NOT NULL
                 AND b.runtime_manifest#>>'{manifest,rustHarnessRuntimeCompatibilityVersion}' IS NULL
+                AND COALESCE((w.request_config->>'rustRuntimeGateRetryAfter')::bigint,0) <= $2
                 AND w.request_config#>'{runtimeBootstrapReceipt,capabilities}' ? $1",
         )
         .bind(wire::CAPABILITY)
+        .bind(chrono::Utc::now().timestamp_millis())
         .fetch_all(&self.pool)
         .await?;
         for row in rows {
@@ -84,6 +86,11 @@ impl RuntimeControl {
                 Ok(Some(()))
             ) {
                 tracing::warn!(workspace = %id, "Runtime launcher upgrade deferred");
+                // Unsupported/unsafe layouts need operator attention, not a
+                // provider exec on every sweep. Metadata never changes command revision.
+                sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustRuntimeGateRetryAfter}',to_jsonb($2::bigint)) WHERE workspace_id=$1 AND provider_sandbox_id=$3")
+                    .bind(id).bind(chrono::Utc::now().timestamp_millis() + 6 * 60 * 60_000).bind(machine)
+                    .execute(&self.pool).await?;
                 continue;
             }
             let mut tx = self.pool.begin().await?;
@@ -92,7 +99,7 @@ impl RuntimeControl {
             if receipt(&current).as_ref() != Some(&expected) || confirmed(&current) {
                 continue;
             }
-            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustVerifiedRuntimeGate}',$2),revision=revision+1 WHERE workspace_id=$1")
+            sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustVerifiedRuntimeGate}',$2) WHERE workspace_id=$1")
                 .bind(id).bind(expected).execute(&mut *tx).await?;
             tx.commit().await?;
         }

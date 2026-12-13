@@ -151,7 +151,6 @@ pub async fn run(
                     .await?
                     {
                         RuntimeUpdates::woke(runtime_updates);
-                        zuse_cloud_runtime::harness_updates::note_wake();
                         continue;
                     }
                     return Ok(());
@@ -215,7 +214,7 @@ enum Cycle {
 /// The runtime-update poller and what the swap boundaries need from it.
 pub struct RuntimeUpdates {
     #[cfg(unix)]
-    updater: Arc<zuse_cloud_runtime::updates::Updater>,
+    updater: watch::Receiver<Option<Arc<zuse_cloud_runtime::updates::Updater>>>,
     #[cfg(unix)]
     activity: Arc<dyn zuse_cloud_runtime::updates::Activity>,
     #[cfg(unix)]
@@ -236,25 +235,31 @@ impl RuntimeUpdates {
         {
             use zuse_cloud_runtime::updates::{Activity, Updater};
             let data = directory.to_path_buf();
-            // Hashes the running binary: keep it off the async workers.
-            let updater = match tokio::task::spawn_blocking(move || Updater::detect(&data)).await {
-                Ok(Ok(updater)) => updater,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "runtime_update_poller_unavailable");
-                    return None;
-                }
-                Err(_) => return None,
-            };
             let activity: Arc<dyn Activity> = Arc::new(EngineActivity {
                 core: core.clone(),
                 database: database.into(),
             });
-            let poller = AbortOnDropHandle::new(tokio::spawn(updater.clone().run(
+            let (ready, updater) = watch::channel(None);
+            let (authority, boot, activity2, token) = (
                 authority.clone(),
                 boot.clone(),
                 activity.clone(),
                 cancel.child_token(),
-            )));
+            );
+            // Detection hashes a large executable. Even that local work belongs
+            // to the background path; serving must connect immediately.
+            let poller = AbortOnDropHandle::new(tokio::spawn(async move {
+                let detected = tokio::task::spawn_blocking(move || Updater::detect(&data)).await;
+                let updater = match detected {
+                    Ok(Ok(updater)) => updater,
+                    _ => {
+                        tracing::warn!("runtime_update_poller_unavailable");
+                        return;
+                    }
+                };
+                ready.send_replace(Some(updater.clone()));
+                updater.run(authority, boot, activity2, token).await;
+            }));
             Some(Self {
                 updater,
                 activity,
@@ -270,7 +275,13 @@ impl RuntimeUpdates {
     async fn now_ready(this: Option<&Self>) {
         #[cfg(unix)]
         if let Some(this) = this {
-            this.updater.now_ready(this.activity.as_ref()).await;
+            let mut ready = this.updater.clone();
+            if ready.wait_for(|updater| updater.is_some()).await.is_ok() {
+                let updater = ready.borrow().clone().unwrap();
+                updater.now_ready(this.activity.as_ref()).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
             return;
         }
         let _ = this;
@@ -278,7 +289,12 @@ impl RuntimeUpdates {
     }
     fn staged_for_next_start(this: Option<&Self>) -> bool {
         #[cfg(unix)]
-        return this.is_some_and(|this| this.updater.staged_for_next_start());
+        return this.is_some_and(|this| {
+            this.updater
+                .borrow()
+                .as_ref()
+                .is_some_and(|updater| updater.staged_for_next_start())
+        });
         #[cfg(not(unix))]
         {
             let _ = this;
@@ -288,7 +304,9 @@ impl RuntimeUpdates {
     fn woke(this: Option<&Self>) {
         #[cfg(unix)]
         if let Some(this) = this {
-            this.updater.woke();
+            if let Some(updater) = this.updater.borrow().as_ref() {
+                updater.woke();
+            }
         }
         let _ = this;
     }
@@ -307,7 +325,11 @@ impl RuntimeUpdates {
                 core.chat_runtime.resume(parked)?;
                 return Ok(false);
             }
-            match self.updater.install(cancel).await {
+            let Some(updater) = self.updater.borrow().clone() else {
+                core.chat_runtime.resume(parked)?;
+                return Ok(false);
+            };
+            match updater.install(cancel).await {
                 Some(binary) => {
                     zuse_cloud_runtime::updates::request_exec(binary);
                     Ok(true)

@@ -985,11 +985,6 @@ async fn run() -> Result<()> {
         });
         outcome
     };
-    // Fast-start can dispatch during checkout. Start its pollers only after
-    // the diagnostic gateway has committed storage, in parallel with grants.
-    // Keep the same handles through active serving (no second poll or writer).
-    let mut early_runtime = None;
-    let mut early_harness = None;
     let credentials = async {
         // Retained resumes keep their lazy grants/processes; only fresh task
         // preparation performs this selected-agent access prefetch.
@@ -1000,26 +995,6 @@ async fn run() -> Result<()> {
                 _ = cancel.cancelled() => anyhow::bail!("runtime_preparation_cancelled"),
                 outcome = broker.credential() => outcome.map(|_| ()),
             }
-        };
-        let access = async {
-            #[cfg(unix)]
-            if fast_start {
-                let start = async {
-                    if let Some(store) = harnesses.as_ref().filter(|h| !h.poll().agents.is_empty()) {
-                        early_harness = active::harness_updates(store, &core, storage.database_path(), &authority, &updates, &cancel);
-                    }
-                    // A pending installation must first pass the normal startup
-                    // health checks. Never attest or supersede it in preparation.
-                    if zuse_cloud_runtime::updates::Config::detect(&directory).is_ok_and(|config| {
-                        config.layout != zuse_cloud_runtime::updates::Layout::Unsupported
-                            && zuse_cloud_runtime::updates::stage::read_pending(&config).is_none()
-                    }) {
-                        early_runtime = active::RuntimeUpdates::start(&directory, &core, storage.database_path(), &authority, &updates, &cancel).await;
-                    }
-                };
-                return tokio::join!(access, start).0;
-            }
-            access.await
         };
         let outcome = if credential_reports {
             zuse_cloud_runtime::preparation::access_with_progress(
@@ -1039,12 +1014,6 @@ async fn run() -> Result<()> {
         // Never expose authority/vendor error bodies or credential material.
         outcome.map_err(|_| anyhow::anyhow!("credential_preparation_failed"))?;
         if let Some(workload) = &early_workload {
-            #[cfg(unix)]
-            if !authority.updates_allow_early_start(&binding_wait_cancel).await {
-                // Finish checkout without announcing agent readiness or leasing
-                // the first command. The active loop owns stop/park/swap/exec.
-                return Ok(());
-            }
             for (provider, broker) in &early_brokers {
                 if selected_broker.as_ref().is_some_and(|(selected, _)| selected == provider)
                     || bootstrap.extra.get("managedAgentCatalogs").and_then(|catalogs| catalogs.get(provider.id())).is_some() {
@@ -1205,7 +1174,7 @@ async fn run() -> Result<()> {
     } else {
         None
     };
-            Ok::<_, anyhow::Error>((git_auth, workload, _environment_services, early_runtime, early_harness))
+            Ok::<_, anyhow::Error>((git_auth, workload, _environment_services))
         };
         tokio::pin!(preparation);
         let cycle = cancel.child_token();
@@ -1317,7 +1286,7 @@ async fn run() -> Result<()> {
         if let Some(task) = progress_task { task.await??; }
         if let Some(task) = projection_task { let _ = task.await; }
         if let Some(task) = stop_task { task.await?; }
-        let (_git_auth, workload, _environment_services, early_runtime, early_harness) = prepared;
+        let (_git_auth, workload, _environment_services) = prepared;
     let mut resume_brokers = None;
     let registry = if args.test_harness {
         ensure!(
@@ -1639,7 +1608,7 @@ async fn run() -> Result<()> {
         #[cfg(unix)]
         zuse_cloud_runtime::updates::startup_healthy();
         #[cfg(unix)]
-        let _harness_updates = early_harness.or_else(|| harnesses.as_ref().and_then(|harnesses| {
+        let _harness_updates = harnesses.as_ref().and_then(|harnesses| {
             active::harness_updates(
                 harnesses,
                 &core,
@@ -1648,18 +1617,16 @@ async fn run() -> Result<()> {
                 &updates,
                 &cancel,
             )
-        }));
-        let runtime_updates = match early_runtime {
-            Some(updater) => Some(updater),
-            None => active::RuntimeUpdates::start(
-                &directory,
-                &core,
-                storage.database_path(),
-                &authority,
-                &updates,
-                &cancel,
-            ).await,
-        };
+        });
+        let runtime_updates = active::RuntimeUpdates::start(
+            &directory,
+            &core,
+            storage.database_path(),
+            &authority,
+            &updates,
+            &cancel,
+        )
+        .await;
         let previews = bootstrap.extra.get("cloudPreviewsEnabled") == Some(&serde_json::Value::Bool(true));
         let preview_stop = cancel.child_token();
         let preview_task = if previews {

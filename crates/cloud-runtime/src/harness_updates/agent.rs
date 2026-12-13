@@ -13,31 +13,25 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{cloud::CloudRuntimeBootstrap, cloud_harness_updates::HarnessDirective};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// Without a completed turn, a download waits this long after start or wake.
-pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// How often a staged bundle checks for its boundary.
 pub const BOUNDARY_CHECK: Duration = Duration::from_secs(2);
 
 pub struct Updater {
     harnesses: Arc<Harnesses>,
-    started: Instant,
     download: reqwest::Client,
-    first_turn_grace: Duration,
 }
 
 impl Updater {
     pub fn new(harnesses: Arc<Harnesses>) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             harnesses,
-            started: Instant::now(),
             // Presigned object URL: never send the runtime credential, never follow.
             download: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(15 * 60))
                 .build()?,
-            first_turn_grace: FIRST_TURN_GRACE,
         }))
     }
 
@@ -48,7 +42,6 @@ impl Updater {
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) -> impl std::future::Future<Output = ()> {
-        authority.admission.harness();
         self.poll_loop(authority, boot, activity, cancel)
     }
 
@@ -76,15 +69,7 @@ impl Updater {
             {
                 return;
             }
-            self.poll(
-                &authority,
-                &boot,
-                activity.as_ref(),
-                &cancel,
-                before_work,
-                generation,
-            )
-            .await;
+            self.poll(&authority, &boot, &cancel, generation).await;
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
             while Instant::now() < deadline {
@@ -99,7 +84,6 @@ impl Updater {
                 }
                 if checked != Some(generation) {
                     checked = Some(generation);
-                    authority.admission.harness_done(generation);
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -115,27 +99,18 @@ impl Updater {
         &self,
         authority: &Authority,
         boot: &watch::Receiver<CloudRuntimeBootstrap>,
-        activity: &dyn Activity,
+        _activity: &dyn Activity,
         cancel: &CancellationToken,
     ) {
-        self.poll(
-            authority,
-            boot,
-            activity,
-            cancel,
-            false,
-            authority.admission.generation(),
-        )
-        .await;
+        self.poll(authority, boot, cancel, authority.admission.generation())
+            .await;
     }
 
     async fn poll(
         &self,
         authority: &Authority,
         boot: &watch::Receiver<CloudRuntimeBootstrap>,
-        activity: &dyn Activity,
         cancel: &CancellationToken,
-        before_work: bool,
         generation: u64,
     ) {
         self.attest(authority, boot).await;
@@ -159,15 +134,8 @@ impl Updater {
             if cancel.is_cancelled() || authority.admission.generation() != generation {
                 return;
             }
-            self.handle(
-                activity,
-                cancel,
-                directive,
-                before_work,
-                &authority.admission,
-                generation,
-            )
-            .await;
+            self.handle(cancel, directive, &authority.admission, generation)
+                .await;
         }
         self.attest(authority, boot).await;
     }
@@ -185,10 +153,8 @@ impl Updater {
 
     async fn handle(
         &self,
-        activity: &dyn Activity,
         cancel: &CancellationToken,
         directive: HarnessDirective,
-        before_work: bool,
         admission: &crate::updates::admission::Admission,
         generation: u64,
     ) {
@@ -230,13 +196,6 @@ impl Updater {
             }
             return;
         }
-        if !before_work {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = admission.changed(generation) => return,
-                _ = self.background_gate(activity) => {}
-            }
-        }
         if artifact.url_expires_at <= crate::now_ms() + 5_000 {
             // The next poll brings a fresh URL.
             return;
@@ -261,24 +220,6 @@ impl Updater {
                     self.harnesses.fail(&directive.update_id, bundle, code, url);
                 }
             }
-        }
-    }
-
-    /// Never during the first turn after start or wake: wait until a turn
-    /// finished, or the computer stayed idle for the grace period.
-    async fn background_gate(&self, activity: &dyn Activity) {
-        let mut saw_turn = false;
-        loop {
-            let since = super::last_wake()
-                .filter(|w| *w > self.started)
-                .unwrap_or(self.started)
-                .elapsed();
-            if activity.turn_active() {
-                saw_turn = true;
-            } else if saw_turn || since >= self.first_turn_grace {
-                return;
-            }
-            tokio::time::sleep(BOUNDARY_CHECK).await;
         }
     }
 

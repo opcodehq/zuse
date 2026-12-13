@@ -76,6 +76,9 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
+    start_inner(canonical, push, false).await
+}
+async fn start_inner(canonical: bool, push: Arc<CommandPush>, stalled_update: bool) -> Fixture {
     let key_bytes = B64.encode([23; 32]);
     let server = Arc::new(Server::default());
     let executor = Arc::new(Admits::default());
@@ -97,7 +100,17 @@ async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
     .unwrap()
     .with_command_push(push);
     assert_eq!(mailbox.canonical, canonical);
+    let update_started = Arc::new(tokio::sync::Notify::new());
+    let notify = update_started.clone();
     let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/update",
+            axum::routing::get(move || async move {
+                notify.notify_one();
+                std::future::pending::<Json<zuse_protocol::cloud_runtime_updates::UpdateOffer>>()
+                    .await
+            }),
+        )
         .route(
             "/v1/cloud/workspaces/workspace/runtime/commands/lease",
             post(lease),
@@ -112,6 +125,38 @@ async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let cancel = CancellationToken::new();
     let token = cancel.clone();
+    if stalled_update {
+        struct Idle;
+        impl crate::updates::Activity for Idle {
+            fn turn_active(&self) -> bool {
+                false
+            }
+            fn mailbox_quiescent(&self) -> bool {
+                true
+            }
+        }
+        let config = crate::updates::Config {
+            data: dir.path().join("data"),
+            binary: dir.path().join("runtime"),
+            layout: crate::updates::Layout::Owned {
+                journal: dir.path().join("journal"),
+            },
+            verifying_key: ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key(),
+            architecture: std::env::consts::ARCH.into(),
+        };
+        let updater = crate::updates::Updater::new(config, "a".repeat(64), vec![]).unwrap();
+        let (_, boot_receiver) = watch::channel(boot.clone());
+        authority.admission.wake();
+        tokio::spawn(updater.run(
+            authority.clone(),
+            boot_receiver,
+            Arc::new(Idle),
+            cancel.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), update_started.notified())
+            .await
+            .unwrap();
+    }
     let (sender, receiver) = watch::channel(boot);
     let runtime = tokio::spawn(async move {
         let _sender = sender;
@@ -182,4 +227,26 @@ async fn pushed_runtime_leases_on_hints_and_drains(canonical: bool) {
 #[tokio::test]
 async fn concurrent_mailbox_leases_on_hints_and_drains_until_empty() {
     pushed_runtime_leases_on_hints_and_drains(true).await;
+}
+
+#[tokio::test]
+async fn first_message_after_wake_completes_while_update_status_never_responds() {
+    let push = Arc::new(CommandPush::default());
+    let fixture = start_inner(true, push.clone(), true).await;
+    fixture
+        .server
+        .queued
+        .lock()
+        .unwrap()
+        .push(command(&fixture.key, "first-after-wake"));
+    push.received();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while fixture.executor.0.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("an updater outage must add no admission wait");
+    fixture.cancel.cancel();
+    fixture.runtime.await.unwrap().unwrap();
 }

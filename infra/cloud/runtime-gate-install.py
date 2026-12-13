@@ -6,6 +6,8 @@ Patch only the known equality check; preserve the image's own harness implementa
 import os
 from pathlib import Path
 import stat
+import runpy
+from types import SimpleNamespace
 import tempfile
 
 
@@ -57,6 +59,26 @@ def install(source, root=Path('/'), owner=0):
     installed = gate.read_text()
     if source not in installed or installed.count(CURRENT) != 1:
         raise ValueError('runtime gate not installed')
+    # Execute the installed gate, not a substring assertion. The exception must
+    # authenticate the installed bytes for both argparse REMAINDER forms and
+    # the launcher's binary override. Fail closed; the worker records no receipt.
+    namespace = runpy.run_path(str(gate))
+    binary = str(root / 'usr/local/bin/zuse-cloud-runtime')
+    previous_override = os.environ.get('ZUSE_RUNTIME_BINARY')
+    try:
+        os.environ['ZUSE_RUNTIME_BINARY'] = binary
+        for prefix in ([], ['--']):
+            args = SimpleNamespace(command=prefix + [binary, '--workspace-id', 'gate-verification',
+                '--api-url', 'https://localhost', '--generation', '1',
+                '--storage-incarnation-id', 'gate-verification',
+                '--data-dir', '/home/zuse/.zuse-data', '--workspace-root', '/home/zuse/workspace'])
+            if not namespace['verified_runtime'](args):
+                raise ValueError('installed runtime gate verification failed')
+    finally:
+        if previous_override is None:
+            os.environ.pop('ZUSE_RUNTIME_BINARY', None)
+        else:
+            os.environ['ZUSE_RUNTIME_BINARY'] = previous_override
     print('verified-runtime-gate-v1')
 
 

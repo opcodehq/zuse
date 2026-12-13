@@ -118,6 +118,37 @@ async fn in_flight_deadline(
     assert_eq!(failures, 0, "a silent guest is not a bad release");
     assert_eq!(control.expire_runtime_updates(late).await.unwrap(), 0);
     sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online' WHERE workspace_id=$1").bind(id).execute(owner).await.unwrap();
+    // A late explicit failure still consumes exactly one failure after expiry.
+    let current = config(pool, id).await;
+    let serving = current["runtimeRelease"]["sha256"].as_str().unwrap();
+    for _ in 0..2 {
+        control
+            .runtime_update_attest(
+                id,
+                CREDENTIAL,
+                attestation(u::Outcome::Failed, Some(update_id.into()), serving, &[]),
+                late,
+            )
+            .await
+            .unwrap();
+    }
+    let failures: i32 = sqlx::query_scalar(
+        "SELECT failures FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .fetch_one(owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        failures, 1,
+        "late reports count once, including duplicate delivery"
+    );
+    // Isolate this expiry regression from the caller's failure-budget scenario.
+    sqlx::query("DELETE FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1")
+        .bind(id)
+        .execute(owner)
+        .await
+        .unwrap();
     // The next poll is the retry: a new attempt.
     let retry = control
         .runtime_update_offer(id, CREDENTIAL, late + 1)

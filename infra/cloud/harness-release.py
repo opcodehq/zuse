@@ -344,9 +344,10 @@ def verified_runtime(args):
     from pathlib import Path
     import hashlib
 
-    binary = Path('/usr/local/bin/zuse-cloud-runtime')
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    binary = Path(os.environ.get('ZUSE_RUNTIME_BINARY', '/usr/local/bin/zuse-cloud-runtime'))
     releases = Path('/opt/zuse/runtime/releases')
-    if args.command[:3] != ['--', str(binary), '--workspace-id']:
+    if command[:2] != [str(binary), '--workspace-id']:
         return False
 
     def protected(path):

@@ -562,7 +562,8 @@ impl RuntimeControl {
                 // Only for the attempt still in flight, named by its id: a late
                 // or anonymous report must not re-pin a rolled-back release.
                 let in_flight = prior.as_ref().is_some_and(|o| {
-                    matches!(o.state.as_str(), "pending" | "downloading")
+                    (matches!(o.state.as_str(), "pending" | "downloading")
+                        || (o.state == "failed" && o.error_code.as_deref() == Some(TIMED_OUT)))
                         && attestation
                             .update_id
                             .as_deref()
@@ -629,7 +630,8 @@ impl RuntimeControl {
                 // Only the attempt in flight counts; a duplicate or stale
                 // report changes nothing.
                 if let Some(offer) = prior.filter(|o| {
-                    matches!(o.state.as_str(), "pending" | "downloading")
+                    (matches!(o.state.as_str(), "pending" | "downloading")
+                        || (o.state == "failed" && o.error_code.as_deref() == Some(TIMED_OUT)))
                         && attestation
                             .update_id
                             .as_deref()
