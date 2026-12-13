@@ -1021,6 +1021,7 @@ pub const METHODS: &[Method] = &[
     m(control::CALL),
     m(SET_ZAPPER_REACTION).device(),
     m(control::ZAPPER_COMMAND).device().legacy("ZotCommand"),
+    m(control::ZAPPER_WEBSITE).device(),
     m(control::WATCH_ZAPPERS)
         .device()
         .stream()
