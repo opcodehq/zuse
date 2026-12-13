@@ -2912,12 +2912,40 @@ impl EngineRpc {
                     if let Some(object) = params.as_object_mut() {
                         object.remove("targetDeviceId");
                     }
-                    let options = parse_params(params)?;
-                    let status = access
-                        .start(options, std::sync::Arc::new(self.clone()))
-                        .await
+                    let open_mcp = params
+                        .as_object_mut()
+                        .and_then(|object| object.remove("openMcp"))
+                        == Some(serde_json::Value::Bool(true));
+                    let status = if open_mcp && access.status().await.running {
+                        access.status().await
+                    } else {
+                        let options = if open_mcp {
+                            crate::browser_access::Start {
+                                listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                                public_origin: None,
+                                tls_cert: None,
+                                tls_key: None,
+                                assets: None,
+                            }
+                        } else {
+                            parse_params(params)?
+                        };
+                        access
+                            .start(options, std::sync::Arc::new(self.clone()))
+                            .await
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
+                    };
+                    let mut reply = serde_json::to_value(status)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
-                    RpcReply::value(&status)
+                    if open_mcp {
+                        reply["mcpManagementUrl"] = serde_json::json!(
+                            access
+                                .mcp_management_url()
+                                .await
+                                .map_err(|error| RpcError::Failed(error.to_string()))?
+                        );
+                    }
+                    RpcReply::value(&reply)
                 }
             };
         }

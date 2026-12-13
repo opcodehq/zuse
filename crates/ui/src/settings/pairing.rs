@@ -217,6 +217,11 @@ impl PairingCard {
                 card.busy=false;
                 match result {
                     Ok(value)=>{
+                        if method == methods::START_BROWSER_ACCESS {
+                            if let Some(url) = value["mcpManagementUrl"].as_str() {
+                                cx.open_url(url);
+                            }
+                        }
                         if method==methods::CREATE_PAIRING {
                             card.code_peer=value["peer"]["id"].as_str().map(str::to_owned);
                             card.code_created=Some(std::time::Instant::now());
@@ -1159,6 +1164,15 @@ impl PairingCard {
                     .child(row)
             }))
             .child(relay)
+            .child(
+                way("link", "Connect external apps", "Let another assistant use Zuse through MCP. Local access starts on this computer only.".into())
+                    .child(row_button(&theme, widgets::ActionTone::Outlined, "native-open-mcp-connections")
+                        .child("Manage connections")
+                        .when(busy, |button| button.opacity(0.5).cursor_default())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+                        }))),
+            )
             .when_some(connected_through, |v, line| {
                 v.child(
                     widgets::card_row(&theme, false).child(

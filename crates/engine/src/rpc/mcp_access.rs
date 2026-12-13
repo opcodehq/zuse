@@ -1422,6 +1422,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_management_action_reuses_browser_and_returns_owner_link_only_on_request() {
+        let (dir, core) = fixture().await;
+        std::fs::write(dir.path().join("index.html"), "fixture").unwrap();
+        let owner = crate::browser_access::Owner::new(
+            dir.path(),
+            core.device_id.clone(),
+            core.pairings.clone(),
+        );
+        let access = owner.control();
+        let rpc = Arc::new(
+            (*core.rpc_service())
+                .clone()
+                .with_browser_access(access.clone()),
+        );
+        let status = access
+            .start(
+                crate::browser_access::Start {
+                    listen: "127.0.0.1:0".parse().unwrap(),
+                    public_origin: None,
+                    tls_cert: None,
+                    tls_key: None,
+                    assets: Some(dir.path().into()),
+                },
+                rpc.clone(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let RpcReply::Value(value) = rpc
+                .handle(
+                    zuse_rpc::methods::START_BROWSER_ACCESS,
+                    json!({"openMcp":true}),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("Expected management link")
+            };
+            let link = value["mcpManagementUrl"].as_str().unwrap();
+            assert!(link.starts_with(&format!(
+                "{}/mcp/connect#token=",
+                status.origin.as_deref().unwrap()
+            )));
+            assert_eq!(access.status().await.listen, status.listen);
+        }
+        let RpcReply::Value(value) = rpc
+            .handle(zuse_rpc::methods::BROWSER_ACCESS_STATUS, json!({}))
+            .await
+            .unwrap()
+        else {
+            panic!("Expected status")
+        };
+        assert!(value.get("mcpManagementUrl").is_none());
+        assert!(!value.to_string().contains("#token="));
+        access.stop().await;
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn http_oauth_consent_scoped_tools_and_revocation_work_together() {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         let (dir, core) = fixture().await;
