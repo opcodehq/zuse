@@ -361,8 +361,15 @@ export function chatConfig(r: Resolved) {
   return { model: r.modelId ?? null, reasoning: r.reasoning ?? null, sandbox: r.sandbox, plan: r.plan, ...wire };
 }
 
-/** Persist a change to the selected chat's saved config, or remember it for the next new chat. */
-export async function changeConfig(change: { accountId?: string | null; harness?: string; model?: string; reasoning?: string; option?: { id: string; value: string; isDefault: boolean }; sandbox?: Sandbox; plan?: boolean }): Promise<void> {
+let writes: Promise<unknown> = Promise.resolve();
+/** Persist a change to the selected chat's saved config, or remember it for the next new chat. Changes run one at a time, each built from the config the previous one saved. */
+export function changeConfig(change: Parameters<typeof writeConfig>[0]) {
+  const run = writes.then(() => writeConfig(change));
+  writes = run.catch(() => {});
+  return run;
+}
+
+async function writeConfig(change: { accountId?: string | null; harness?: string; model?: string; reasoning?: string; option?: { id: string; value: string; isDefault: boolean }; sandbox?: Sandbox; plan?: boolean }): Promise<void> {
   const chat = selectedChat();
   const r = resolve();
   if (!chat) {
@@ -428,6 +435,7 @@ export async function changeConfig(change: { accountId?: string | null; harness?
     next.modelOptions = offeredOptions(target, next.modelOptions);
   }
   if (change.sandbox !== undefined) updateDefaults((d) => (d.sandbox = change.sandbox));
+  const before = JSON.stringify(chat.config ?? null);
   setCatalog(draft => { draft["saving"]![chat.id] = true; });
   try {
     await rpc.call(M.MUTATE, {
@@ -440,6 +448,8 @@ export async function changeConfig(change: { accountId?: string | null; harness?
   } finally {
     setCatalog(draft => { draft["saving"]![chat.id] = false; });
   }
+  // The next write's expected config must be the one just saved, so wait for it to reach the chat.
+  for (let i = 0; i < 20 && selectedChat()?.id === chat.id && JSON.stringify(selectedChat()?.config ?? null) === before; i++) await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
 /** Every picker open revalidates: the enabled agents and their models move under the cache. */

@@ -96,18 +96,22 @@ export function PreviewSlider(props: {
     select(index);
     wake();
   };
+  // The chosen stop stays shown until the saved value arrives; a save that never lands falls back to the saved stop.
+  const hold = (index: number) => {
+    clearTimeout(holdTimer);
+    setPointed(index);
+    setHeld(true);
+    holdTimer = window.setTimeout(() => { setHeld(false); target = stop(props.selected, props.labels.length); select(props.selected); wake(); }, 2000);
+    props.onChange(index);
+  };
   // The drag only previews; one save happens on release, so a sweep can't queue stale-based requests.
   const release = (commit: boolean) => {
     if (!untrack(dragging)) return;
     const index = untrack(pointed);
     setDragging(false);
     pull = 0;
-    if (commit && index !== props.selected) {
-      setHeld(true);
-      // A save that never lands falls back to the saved stop.
-      holdTimer = window.setTimeout(() => { setHeld(false); target = stop(props.selected, props.labels.length); wake(); }, 2000);
-      props.onChange(index);
-    } else { target = stop(props.selected, props.labels.length); select(props.selected); }
+    if (commit && index !== props.selected) hold(index);
+    else { target = stop(props.selected, props.labels.length); select(props.selected); }
     wake();
   };
   return <div ref={root} class="cmp-preview" role="slider" tabindex={0}
@@ -123,7 +127,8 @@ export function PreviewSlider(props: {
       if (next === undefined) return;
       e.preventDefault(); e.stopPropagation();
       const index = Math.max(0, Math.min(end, next));
-      target = stop(index, props.labels.length); select(index); props.onChange(index);
+      target = stop(index, props.labels.length); select(index);
+      if (index !== props.selected) hold(index);
       wake();
     }}>
     <svg class="cmp-preview-filters" aria-hidden="true"><defs>

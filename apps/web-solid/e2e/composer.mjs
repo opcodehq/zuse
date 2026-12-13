@@ -112,7 +112,7 @@ try {
     await enter();
     await page.waitFor(`document.querySelector(".cmp-detail-header")?.innerText.includes("Sonnet")`);
     await page.key("Escape", "Escape", 27);
-    await page.waitFor(`document.querySelector(".cmp-model")?.innerText.startsWith("Sonnet") && document.activeElement === ${input}`);
+    await page.waitFor(`document.querySelector(".cmp-model-label")?.innerText.startsWith("Sonnet") && document.activeElement === ${input}`);
     await shot("landing");
     await page.type("hello project");
     await enter();

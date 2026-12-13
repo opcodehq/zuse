@@ -98,6 +98,8 @@ export function ModelPill() {
   const r = createMemo(resolve);
   // The pill's width follows the effort label, so the open picker keeps the rect it opened with instead of sliding.
   let anchorRect: { x: number; y: number; width: number; height: number } | undefined;
+  // Closing by any path (button, shortcut, outside click) drops the rect, so the next opening measures afresh.
+  createEffect(open, isOpen => { if (!isOpen) anchorRect = undefined; });
   const selectedAccount = () => {
     const list = accountList(targetDeviceId());
     const id = r().options[ACCOUNT_OPTION];
@@ -110,7 +112,7 @@ export function ModelPill() {
   // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
   const summary = () => [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
   return (
-    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; else anchorRect = undefined; setOpen(next); }} placement="top-end" gutter={8}
+    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}
       getAnchorRect={anchor => anchorRect ??= anchor?.getBoundingClientRect()}>
       <Popover.Trigger
         class="cmp-model"
@@ -664,7 +666,7 @@ function ModelDetail(props: { row: Row }) {
         <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} aria-hidden="true" />
       </button>}</Show>
       <div class="cmp-detail-controls">
-        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
+        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
         <Show when={context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); apply({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>apply({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
       </div>
       <Settings resolved={resolved()} change={apply} />
