@@ -31,6 +31,8 @@ export function PreviewSlider(props: {
   // After release the chosen stop stays shown until the saved value arrives, so the thumb never flashes back to the old one.
   const [held, setHeld] = createSignal(false);
   let holdTimer = 0;
+  let keyTimer = 0;
+  let keying = false;
   const active = createMemo(() => dragging() || held() ? pointed() : props.selected);
   let previousIndex = initial.selected;
   const select = (index: number) => {
@@ -68,7 +70,7 @@ export function PreviewSlider(props: {
   };
   const wake = () => { if (!frame) frame = requestAnimationFrame(paint); };
   createEffect(() => ({ index: props.selected, count: props.labels.length }), ({ index, count }) => {
-    if (untrack(dragging) === false) {
+    if (untrack(dragging) === false && !keying) {
       clearTimeout(holdTimer);
       setHeld(false);
       target = stop(index, count);
@@ -118,7 +120,7 @@ export function PreviewSlider(props: {
     aria-label="Reasoning effort" aria-valuemin={0} aria-valuemax={Math.max(0, props.labels.length - 1)}
     aria-valuenow={active()} aria-valuetext={current()} data-dragging={dragging() ? "" : undefined}
     data-edge={props.labels.length > 1 ? (active() === 0 ? "min" : active() === props.labels.length - 1 ? "max" : undefined) : undefined}
-    onPointerDown={e => { if (e.button !== 0) return; e.preventDefault(); root.focus({ preventScroll: true }); root.setPointerCapture(e.pointerId); clearTimeout(holdTimer); setHeld(false); setDragging(true); pick(e.clientX); }}
+    onPointerDown={e => { if (e.button !== 0) return; e.preventDefault(); root.focus({ preventScroll: true }); root.setPointerCapture(e.pointerId); clearTimeout(holdTimer); clearTimeout(keyTimer); keying = false; setHeld(false); setDragging(true); pick(e.clientX); }}
     onPointerMove={e => { if (dragging()) pick(e.clientX); }}
     onPointerUp={() => release(true)} onPointerCancel={() => release(false)} onLostPointerCapture={() => release(false)}
     onKeyDown={e => {
@@ -128,7 +130,11 @@ export function PreviewSlider(props: {
       e.preventDefault(); e.stopPropagation();
       const index = Math.max(0, Math.min(end, next));
       target = stop(index, props.labels.length); select(index);
-      if (index !== props.selected) hold(index);
+      // Holding a key repeats fast, so keys preview and one save follows a short pause.
+      clearTimeout(holdTimer); clearTimeout(keyTimer);
+      setHeld(true);
+      keying = true;
+      keyTimer = window.setTimeout(() => { keying = false; index !== props.selected ? hold(index) : setHeld(false); }, 250);
       wake();
     }}>
     <svg class="cmp-preview-filters" aria-hidden="true"><defs>

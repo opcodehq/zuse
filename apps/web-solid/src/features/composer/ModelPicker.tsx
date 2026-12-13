@@ -96,10 +96,6 @@ export function toggleFastMode() {
 
 export function ModelPill() {
   const r = createMemo(resolve);
-  // The pill's width follows the effort label, so the open picker keeps the rect it opened with instead of sliding.
-  let anchorRect: { x: number; y: number; width: number; height: number } | undefined;
-  // Closing by any path (button, shortcut, outside click) drops the rect, so the next opening measures afresh.
-  createEffect(open, isOpen => { if (!isOpen) anchorRect = undefined; });
   const selectedAccount = () => {
     const list = accountList(targetDeviceId());
     const id = r().options[ACCOUNT_OPTION];
@@ -112,8 +108,7 @@ export function ModelPill() {
   // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
   const summary = () => [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
   return (
-    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}
-      getAnchorRect={anchor => anchorRect ??= anchor?.getBoundingClientRect()}>
+    <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
       <Popover.Trigger
         class="cmp-model"
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
