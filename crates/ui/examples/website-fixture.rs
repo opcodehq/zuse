@@ -870,6 +870,7 @@ impl Scenario {
         let required = "<input type=checkbox required>";
         let checked = "<input type=checkbox checked>";
         let image = "<input type=image>";
+        let file = "<input type=FiLe>";
         let fixed = "<button type=text name=choice value=standard>Standard</button>";
         self.merchant.set_notice(fixed);
         let mut choice = self.request("continue", "fields");
@@ -882,6 +883,9 @@ impl Scenario {
             checked,
             image,
             "<input type=image name=send>",
+            file,
+            "<input type=file name=''>",
+            "<input type=file name=upload>",
             "<p>NZD 24</p>",
             "<p>24.95 eur</p>",
             payment_terms,
@@ -908,10 +912,13 @@ impl Scenario {
             assert_eq!(result.await.unwrap(), "unsupported");
             assert_eq!(posts.lock().unwrap().len(), 1);
         }
+        let history = "<p>Sign in to view your order history</p>";
+        let with_file = format!("{history}{file}");
         for (notice, outcome) in [
             (required, "unavailable"),
             (checked, "unavailable"),
             (image, "unavailable"),
+            (with_file.as_str(), "unavailable"),
             (fixed, "unavailable"),
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
@@ -925,8 +932,7 @@ impl Scenario {
             ),
             ("<p>Sign in to change your address.</p>", "changed"),
         ] {
-            self.merchant
-                .set_notice("<p>Sign in to view your order history</p>");
+            self.merchant.set_notice(history);
             let changed = self.open("shop.test", "continue", cx).await;
             self.type_in("website-field-0", "gardener", cx).await;
             self.type_in("website-field-1", "syntheticpass", cx).await;
@@ -1250,7 +1256,10 @@ impl Scenario {
             ("history", history_notice),
             ("records", "<p>ZIP 87292</p><input type=checkbox>"),
             ("statements", ""),
-            ("continue", "<p>Sign in to track your order.</p>"),
+            (
+                "continue",
+                "<p>Sign in to track your order.</p><input type=file disabled><input type=file name=upload disabled>",
+            ),
             (
                 "continue",
                 "<p>Sign in to view your past orders and charges.</p>",

@@ -836,7 +836,7 @@ impl Form {
             if matches!(ty.as_str(), "button" | "reset") {
                 continue;
             }
-            if ty == "image" || (button && ty != "submit") {
+            if matches!(ty.as_str(), "image" | "file") || (button && ty != "submit") {
                 return None;
             }
             if ty == "checkbox" {
