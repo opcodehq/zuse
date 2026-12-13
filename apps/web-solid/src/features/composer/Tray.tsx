@@ -353,10 +353,10 @@ function AttachmentsRow() {
             // A rejected or unreadable image falls back to the file chip, which can show the error.
             const [broken, setBroken] = createSignal(false);
             const preview = () => (item.error || broken() ? undefined : item.preview);
-            const details = () => <AttachmentDetails name={item.name} size={item.size} status={item.error ? "Upload failed" : state() === "uploading" ? "Uploading…" : undefined} />;
+            const details = () => <AttachmentDetails name={item.name} size={item.size} status={state() === "uploading" ? "Uploading…" : undefined} />;
             return (
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
-                <Show when={preview()} fallback={<AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}><span class="cmp-attachment-icon"><Show when={state() === "uploading"} fallback={<Icon name={item.error ? "alert-circle" : "document"} size={20} />}><Spinner label="Uploading" /></Show></span>{details()}</AttachmentFile>}>
+                <Show when={preview()} fallback={<AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}><span class="cmp-attachment-icon" title={item.error}><Show when={state() === "uploading"} fallback={<Icon name={item.error ? "alert-circle" : "document"} size={20} />}><Spinner label="Uploading" /></Show></span>{details()}</AttachmentFile>}>
                   {(src) => (
                     <button type="button" class="cmp-thumb-open" aria-label={`Preview ${item.name}`} onClick={() => setLightbox({ src: src(), name: item.name })}>
                       <span class="cmp-attachment-image"><img src={src()} alt="" onError={() => setBroken(true)} /><Show when={state() === "uploading"}><span class="cmp-thumb-overlay"><Spinner label="Uploading" /></span></Show></span>{details()}

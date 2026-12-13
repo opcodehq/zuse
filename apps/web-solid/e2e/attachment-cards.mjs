@@ -1,5 +1,5 @@
 // Sent attachment cards against a disposable profile and scripted agent.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { buildApp, openBrowser, repo, startEngine } from './harness.mjs';
@@ -16,6 +16,9 @@ const fixtures = [
   ['archlinux.iso.sha256sum', 'Checksum fixture'],
   ['picture.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')],
 ];
+const oversized = join(scratch, '11-big-33MB.bin');
+writeFileSync(oversized, '');
+truncateSync(oversized, 33 * 1024 * 1024);
 const paths = fixtures.map(([name, bytes]) => { const path = join(scratch, name); writeFileSync(path, bytes); return path; });
 const engine = await startEngine({ assets: process.env.ZUSE_ASSETS ?? buildApp(), env: { HOME: home } });
 writeComposerAgent(agentPath(engine.root));
@@ -36,6 +39,15 @@ try {
   await page.waitFor(`document.querySelector('.cmp-model')?.textContent.includes('Sonnet')`);
   const doc = await page.call('DOM.getDocument', {});
   const input = await page.call('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '.cmp-root input[type=file]' });
+  await page.call('DOM.setFileInputFiles', { nodeId: input.result.nodeId, files: [oversized] });
+  await page.waitFor(`document.querySelector('.cmp-thumb[data-state=error]') !== null`);
+  assert.equal(await E(`document.querySelector('.cmp-thumb .attachment-meta').textContent`), '33 MB · BIN');
+  assert.equal(await E(`document.querySelector('.cmp-thumb').offsetHeight`), 64, 'a rejected BIN file keeps the compact card height');
+  assert.ok(await E(`document.querySelector('.cmp-thumb .cmp-attachment-icon').title.includes('32 MB')`), 'the warning icon explains the limit');
+  assert.ok(await E(`document.querySelector('.cmp-thumb').getAttribute('aria-label').includes('32 MB')`), 'the error remains accessible');
+  if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'oversized-attachment.png'));
+  await E(`document.querySelector('.cmp-thumb-remove').click(); true`);
+  await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 0`);
   // Hold actual upload RPCs so status/type layout is checked before completion.
   await E(`(() => {
     window.__attachmentSend = WebSocket.prototype.send;
