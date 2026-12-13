@@ -4,6 +4,9 @@
 .attachment-preview-body { display: flex; flex-direction: column; gap: 12px; }
 .attachment-text { margin: 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: var(--text-sm); }
 .attachment-markdown { padding: 12px; overflow-wrap: anywhere; }
+.attachment-markdown summary { cursor: pointer; font-weight: 500; }
+.attachment-markdown details { margin-block: 0.5em; }
+.attachment-markdown details > :not(summary) { margin-inline-start: 1em; }
 .attachment-preview audio, .attachment-preview video { width: 100%; max-height: 65vh; }
 .attachment-pdf { height: 70vh; display: flex; min-height: 0; }
 .attachment-pdf .ws-pdf-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }

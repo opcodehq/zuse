@@ -46,7 +46,7 @@ try {
   const input = await page.call('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '.cmp-root input[type=file]' });
   for (const [name, content] of [
     ['colors.json', '{"hello": 42, "active": true}'],
-    ['format.md', 'Try <kbd>Enter</kbd> and H<sub>2</sub>O.<br>Next <b onclick="bad()">unsafe</b> <img src="invalid">'],
+    ['format.md', 'Try <kbd>Enter</kbd> and H<sub>2</sub>O.<br>Next <b onclick="bad()">unsafe</b> <img src="invalid">\n\n<details>\n<summary>Show **more**</summary>\n\n**Body**\n\n<details open><summary>Nested</summary>Inside</details>\n</details>'],
     ['source.html', '<script>window.__executed = true</script>'],
   ]) {
     const path = join(scratch, name);
@@ -57,6 +57,13 @@ try {
     if (name.endsWith('.md')) {
       await page.waitFor(`document.querySelector('.attachment-markdown kbd')?.textContent === 'Enter'`);
       assert.ok(await E(`document.querySelector('.attachment-markdown sub')?.textContent === '2' && !document.querySelector('.attachment-markdown :is(img,script,[onclick])')`));
+      await page.waitFor(`document.querySelector('.attachment-markdown summary strong')?.textContent === 'more'`);
+      assert.ok(await E(`!document.querySelector('.attachment-markdown details').open`));
+      await page.press('.attachment-markdown summary');
+      await page.waitFor(`!!document.querySelector('.attachment-markdown details[open] details[open]')`);
+      assert.ok(await E(`document.querySelector('.attachment-markdown details p strong')?.textContent === 'Body'`));
+      await page.press('.attachment-markdown summary');
+      assert.ok(await E(`!document.querySelector('.attachment-markdown details').open`));
     } else {
       await page.waitFor(`!!document.querySelector('.attachment-preview code span[style]')`);
       assert.equal(await E(`document.querySelector('.attachment-preview code').textContent`), content);
