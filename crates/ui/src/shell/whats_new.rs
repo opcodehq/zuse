@@ -3841,6 +3841,74 @@ fn running_turn_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Cloud updates prepare in the background while messages keep arriving.
+const BACKGROUND_UPDATES_WIDTH: f32 = 340.0;
+const BACKGROUND_UPDATES_HEIGHT: f32 = 144.0;
+const BACKGROUND_UPDATES_HEADER_HEIGHT: f32 = 30.0;
+const BACKGROUND_UPDATES_MESSAGE_HEIGHT: f32 = 54.0;
+const BACKGROUND_UPDATES_STATUS_HEIGHT: f32 = 38.0;
+
+fn background_updates_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let header = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .text_color(theme.text_strong)
+        .child(icon(icons::CLOUD).size(k.px(12.0)))
+        .child("Cloud computer");
+    let message = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_MESSAGE_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .px(k.px(10.0))
+                .py(k.px(8.0))
+                .rounded(k.px(8.0))
+                .bg(theme.pill_bg())
+                .text_size(k.px(11.0))
+                .text_color(theme.text_strong)
+                .child("Preparing updates in the background…"),
+        );
+    let status = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_STATUS_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.success)
+        .child(icon(icons::CHECK).size(k.px(11.0)))
+        .child("Your message was delivered");
+    let panel = scene_panel(theme, k, BACKGROUND_UPDATES_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(message)
+        .child(status);
+    div()
+        .w(k.px(BACKGROUND_UPDATES_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3909,6 +3977,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "background-updates" => (
+            background_updates_scene(theme, fit_scale(k, height, BACKGROUND_UPDATES_HEIGHT)),
             None,
         ),
         "running-turn" => (
@@ -4593,7 +4665,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 18] = [
+    const SCENES: [&str; 19] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4612,6 +4684,7 @@ mod tests {
         "local-logins",
         "every-workspace",
         "running-turn",
+        "background-updates",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4783,6 +4856,29 @@ mod tests {
                 + RUNNING_TURN_STATUS_HEIGHT
                 + 10.0
                 <= RUNNING_TURN_HEIGHT
+        );
+    }
+
+    #[test]
+    fn background_updates_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, BACKGROUND_UPDATES_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            BACKGROUND_UPDATES_HEIGHT,
+        )
+        .0;
+        assert!((BACKGROUND_UPDATES_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(BACKGROUND_UPDATES_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            BACKGROUND_UPDATES_HEADER_HEIGHT
+                + BACKGROUND_UPDATES_MESSAGE_HEIGHT
+                + BACKGROUND_UPDATES_STATUS_HEIGHT
+                + 10.0
+                <= BACKGROUND_UPDATES_HEIGHT
         );
     }
 }
