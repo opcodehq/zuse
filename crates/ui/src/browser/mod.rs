@@ -1,4 +1,7 @@
 //! Device-local browser tabs. GPUI owns chrome; the native host owns pages.
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
+use crate::settings::keybindings::{key_binding, parse_keystroke};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -76,14 +79,15 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
         !combo.is_empty()
             && !ShortcutId::ALL.iter().any(|id| {
                 Some(*id) != own
-                    && gpui::Keystroke::parse(&platform_combo(keymap.get(*id))).ok()
-                        == gpui::Keystroke::parse(&platform_combo(combo)).ok()
+                    && parse_keystroke(&platform_combo(keymap.get(*id))).ok()
+                        == parse_keystroke(&platform_combo(combo)).ok()
             })
     };
     macro_rules! bind {
         ($combo:literal, $action:ident) => {
             if available($combo, None) {
-                cx.bind_keys([gpui::KeyBinding::new(
+                cx.bind_keys([key_binding(
+                    cx,
                     &platform_combo($combo),
                     $action,
                     Some("Browser"),
@@ -106,9 +110,10 @@ pub(crate) fn bind_keys(cx: &mut App, keymap: &crate::settings::KeymapConfig) {
     }
     let reload = keymap.get(ShortcutId::BrowserReload);
     if available(reload, Some(ShortcutId::BrowserReload))
-        && gpui::Keystroke::parse(&platform_combo(reload)).is_ok()
+        && parse_keystroke(&platform_combo(reload)).is_ok()
     {
-        cx.bind_keys([gpui::KeyBinding::new(
+        cx.bind_keys([key_binding(
+            cx,
             &platform_combo(reload),
             Reload,
             Some("Browser"),
@@ -139,7 +144,7 @@ fn forwarded_shortcuts(keymap: &crate::settings::KeymapConfig) -> Vec<String> {
         .chain(native)
         .filter(|combo| !combo.is_empty())
         .map(|combo| platform_combo(&combo))
-        .filter(|combo| gpui::Keystroke::parse(combo).is_ok())
+        .filter(|combo| parse_keystroke(combo).is_ok())
         .collect()
 }
 

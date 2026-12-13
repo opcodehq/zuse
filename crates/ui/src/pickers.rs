@@ -4738,7 +4738,7 @@ impl Pickers {
                             }
                         });
                     } else if this.focus.contains_focused(window, cx) {
-                        window.blur();
+                        window.blur(#[cfg(feature = "gpui-fast")] cx);
                     }
                 }),
             )

@@ -117,22 +117,17 @@ impl UsageDashboard {
                 if cache.as_ref().is_none_or(|cached| cached.key != key) {
                     let image = raster(&key);
                     if let Some(previous) = cache.replace(Raster { key, image }) {
-                        ImageSource::Render(previous.image).evict(None, cx);
+                        cx.drop_image(previous.image, None);
                     }
                 }
                 (cache.as_ref().unwrap().image.clone(), width, height)
             },
             move |bounds, (image, width, height), window, _| {
-                let _ = window.paint_image(
-                    Bounds::new(
-                        bounds.origin + point(px(72.), px(10.)),
-                        size(px(width), px(height)),
-                    ),
-                    Corners::default(),
-                    image,
-                    0,
-                    false,
+                let image_bounds = Bounds::new(
+                    bounds.origin + point(px(72.), px(10.)),
+                    size(px(width), px(height)),
                 );
+                let _ = crate::assets::paint_image(window, image_bounds, Corners::default(), image);
                 if let Some(i) = marker {
                     let columns = (width / 2.).round().clamp(8., 520.);
                     let rows = (height / 2.).round().clamp(8., 200.);

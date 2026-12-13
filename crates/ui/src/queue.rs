@@ -8,6 +8,8 @@
 //! Editing moves the message into the composer while its leased row reserves
 //! its position.
 
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::tooltip::TooltipExt as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,

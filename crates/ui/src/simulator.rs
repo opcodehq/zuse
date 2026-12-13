@@ -1,4 +1,6 @@
 //! Simulator picker, setup requirements, and a bounded native image viewer.
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use crate::{state::EngineHandle, theme::Theme};

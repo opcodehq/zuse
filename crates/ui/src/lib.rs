@@ -12,6 +12,8 @@
 //! - [`shell`] — sidebar + main panel + right-pane scaffold + gate;
 //! - [`loaders`] — zuse pulse loader, gradient spinner, boot splash.
 
+#[cfg(feature = "gpui-fast")]
+mod gpui_compat;
 mod account_usage;
 pub mod app_menus;
 pub mod app_update;

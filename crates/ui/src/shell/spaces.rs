@@ -6514,7 +6514,7 @@ impl Shell {
         let shortcut = {
             let id = ShortcutId::NewProject;
             let combo = self.settings.keymap.get(id);
-            let valid = Keystroke::parse(&platform_combo(combo)).is_ok();
+            let valid = parse_keystroke(&platform_combo(combo)).is_ok();
             crate::settings::badge_combo(if valid { combo } else { id.default_combo() })
         };
         let can_add = !busy && listing.is_some();

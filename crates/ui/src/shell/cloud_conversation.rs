@@ -2965,7 +2965,7 @@ mod tests {
             )
         });
         let key = |name: &str| gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
+            keystroke: crate::settings::keybindings::parse_keystroke(name).unwrap(),
             is_held: false,
             prefer_character_input: false,
         };

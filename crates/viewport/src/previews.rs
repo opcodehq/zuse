@@ -11,6 +11,14 @@ use zuse_protocol::message_attachments::AttachmentBytes;
 const MAX_PREVIEWS: usize = 8;
 const MAX_PARALLEL: usize = 2;
 
+fn evict_preview(image: Arc<Image>, cx: &mut gpui::App) {
+    let source = ImageSource::Image(image);
+    #[cfg(not(feature = "gpui-fast"))]
+    source.evict(None, cx);
+    #[cfg(feature = "gpui-fast")]
+    source.remove_asset(cx);
+}
+
 pub(super) enum Preview {
     Loading {
         bytes: AttachmentBytes,
@@ -83,7 +91,7 @@ impl WorkspaceView {
         }
         for preview in std::mem::take(&mut self.previews).into_values() {
             if let Preview::Ready { image, .. } = preview {
-                ImageSource::Image(image).evict(None, cx);
+                evict_preview(image, cx);
             }
         }
     }
@@ -138,7 +146,7 @@ impl WorkspaceView {
                 .collect();
             for path in retired {
                 if let Some(Preview::Ready { image, .. }) = self.previews.remove(&path) {
-                    ImageSource::Image(image).evict(None, cx);
+                    evict_preview(image, cx);
                 }
             }
         }
@@ -182,7 +190,7 @@ impl WorkspaceView {
                 return;
             };
             if let Some(Preview::Ready { image, .. }) = self.previews.remove(&evict) {
-                ImageSource::Image(image).evict(None, cx);
+                evict_preview(image, cx);
             }
         }
         self.previews.insert(

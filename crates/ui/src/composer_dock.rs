@@ -684,6 +684,7 @@ impl Element for DockedComposer {
     }
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for DockedComposer {
     type Element = Self;
     fn into_element(self) -> Self {

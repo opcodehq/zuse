@@ -209,6 +209,7 @@ struct PreviewImage {
     declared: Option<gpui::Size<gpui::Pixels>>,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for PreviewImage {
     type Element = Self;
     fn into_element(self) -> Self {
