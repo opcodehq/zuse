@@ -1,5 +1,6 @@
 // The virtualized session list: Pinned, custom sections, then project, device or flat rows.
 // Every item has an exact height from the model, so nothing is measured.
+import { anchorShift, isChatItem } from "./anchor";
 import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
 import { sidebarVisible, view } from "@/core/view";
@@ -258,6 +259,19 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
     return list.map((item) => (item.kind === "spacer" ? { ...item, size: fill } : item));
   });
   const byKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
+  // Drop zones appear and leave with the drag. Scroll by the height they add above the dragged row,
+  // so the row stays under the pointer.
+  let shown = untrack(items);
+  let anchor: string | null = null;
+  createEffect(() => ({ list: items(), id: dragging() }), ({ list, id }) => {
+    const before = shown;
+    shown = list;
+    const target = id ?? anchor;
+    anchor = id;
+    const slab = props.scroller();
+    if (!target || !slab || before === list) return;
+    slab.scrollTop += anchorShift(before, list, isChatItem(target));
+  });
   const virtualizer = createVirtualizer({
     get count() {
       return items().length;
