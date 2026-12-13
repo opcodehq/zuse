@@ -3,36 +3,57 @@
 use super::*;
 
 impl TeamCard {
-    /// Opens `what` ("switcher", "create", "remove:<membership>", "leave",
-    /// "delete", "role-menu:<membership>"). For fixtures.
+    /// Opens `what`: "switcher", "create", "invite", "draft:<text>",
+    /// "send:<addresses>", "remove:<membership>", "leave", "delete",
+    /// "role-menu:<membership>", "welcome-joined", "welcome-created" or
+    /// "join:<invitation>". For fixtures.
     #[doc(hidden)]
     pub fn fixture_show(&mut self, what: &str, cx: &mut Context<Self>) {
-        match what.split_once(':').unwrap_or((what, "")) {
-            ("switcher", _) => {
+        let (what, arg) = what.split_once(':').unwrap_or((what, ""));
+        match what {
+            "switcher" => {
                 if !self.switcher_open {
                     self.toggle_switcher(cx)
                 }
             }
-            ("create", _) => self.open_create(cx),
-            ("remove", id) => self.preview_member(
-                "Remove this member? Their running work stops and they lose access.".into(),
-                json!({"membershipId": id, "role": null}),
-                cx,
-            ),
-            ("leave", _) => {
-                let id = self.data["membershipId"].clone();
-                self.preview_member(
-                    "Leave this workspace? Your running work stops and you lose access.".into(),
-                    json!({"membershipId": id, "role": null}),
-                    cx,
-                )
+            "create" => {
+                self.open_create(cx);
+                self.name
+                    .update(cx, |input, cx| input.set_value("Northwind Labs".into(), cx));
             }
-            ("delete", _) => self.admin_request(
-                methods::CLOUD_WORKSPACE_DELETION_REQUEST,
-                json!({"previewOnly":true,"idempotencyKey":"fixture-delete","reason":"Review deletion from workspace settings"}),
-                cx,
-            ),
-            ("role-menu", id) => self.menu = Some(format!("role:{id}")),
+            "invite" => self.open_invite(cx),
+            "draft" => {
+                self.invite.absorb(arg, false);
+                if !arg.ends_with(", ") {
+                    self.invite.chips.push("mae".into());
+                }
+            }
+            "send-quiet" => {
+                self.invite.absorb(arg, true);
+                self.send_invitations(cx);
+            }
+            "send" => {
+                self.open_invite(cx);
+                self.invite.absorb(arg, true);
+                self.send_invitations(cx);
+            }
+            "remove" => self.ask_remove(arg.into(), cx),
+            "leave" => self.ask_leave(cx),
+            "delete" => self.ask_delete(cx),
+            "role-menu" => self.menu = Some(format!("role:{arg}")),
+            "welcome-joined" | "welcome-created" => {
+                if let Some(org) = self.selected_org().map(str::to_owned) {
+                    let joined = what == "welcome-joined";
+                    self.welcome = Some(Welcome {
+                        workspace: org,
+                        name: self.current_name(),
+                        joined,
+                        role: if joined { "member" } else { "owner" }.into(),
+                        inviter: joined.then(|| "Grace Hopper".into()),
+                    });
+                }
+            }
+            "join" => self.respond_to_invitation(arg, true, cx),
             _ => {}
         }
         cx.notify();

@@ -20,9 +20,10 @@ impl Shell {
                         return;
                     }
                     if request.method == zuse_viewport::workspace_team::OPEN_SETUP {
-                        // A new workspace continues in onboarding, at its repositories.
+                        // A new workspace continues in onboarding: invite
+                        // the team, then connect its repositories.
                         this.onboarding.update(cx, |onboarding, cx| {
-                            onboarding.open_at(Some("repositories"), cx)
+                            onboarding.open_at(Some(zuse_viewport::workspace_team::SETUP_STEP), cx)
                         });
                         return;
                     }

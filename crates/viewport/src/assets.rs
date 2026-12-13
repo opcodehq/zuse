@@ -99,7 +99,8 @@ assets!(
     "dither-plug",
     "dither-send",
     "dither-sliders",
-    "dither-term"
+    "dither-term",
+    "logout-2"
 );
 
 pub(super) fn icon(name: &str) -> Svg {

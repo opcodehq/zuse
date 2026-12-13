@@ -56,6 +56,8 @@ pub const STATES: &[&str] = &[
     "onboarding-join",
     "onboarding-create",
     "onboarding-invite",
+    "onboarding-invite-sent",
+    "onboarding-joined",
 ];
 
 fn member(id: &str, name: &str, email: &str, role: &str) -> Value {
@@ -71,7 +73,7 @@ impl Script {
     fn org(&self) -> Option<&'static str> {
         match self.state.as_str() {
             "none" | "none-invited" | "unavailable" | "onboarding-join" | "onboarding-create"
-            | "switcher-legacy" | "join-error" => None,
+            | "switcher-legacy" | "join-error" | "onboarding-joined" => None,
             _ => Some(ACME),
         }
     }
@@ -85,13 +87,22 @@ impl Script {
     fn solo(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "solo" | "welcome-created" | "onboarding-invite" | "invite" | "invite-sent"
+            "solo"
+                | "welcome-created"
+                | "onboarding-invite"
+                | "onboarding-invite-sent"
+                | "invite"
+                | "invite-sent"
         )
     }
     fn invited(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "none-invited" | "switcher-invites" | "onboarding-join" | "join-error"
+            "none-invited"
+                | "switcher-invites"
+                | "onboarding-join"
+                | "join-error"
+                | "onboarding-joined"
         )
     }
     fn workspaces(&self) -> Value {
@@ -101,13 +112,22 @@ impl Script {
         }
         if !matches!(
             self.state.as_str(),
-            "none" | "none-invited" | "unavailable" | "onboarding-join" | "onboarding-create"
+            "none"
+                | "none-invited"
+                | "unavailable"
+                | "onboarding-join"
+                | "onboarding-create"
                 | "join-error"
+                | "onboarding-joined"
         ) {
-            rows.push(json!({"id": ACME, "name": "Acme Robotics", "role": self.role(),
-                "membershipId": "m-ada", "memberCount": if self.solo() { 1 } else { 4 }}));
-            rows.push(json!({"id": "org-side", "name": "Weekend Projects", "role": "owner",
-                "membershipId": "m-side", "memberCount": 1}));
+            rows.push(
+                json!({"id": ACME, "name": "Acme Robotics", "role": self.role(),
+                "membershipId": "m-ada"}),
+            );
+            rows.push(
+                json!({"id": "org-side", "name": "Weekend Projects", "role": "owner",
+                "membershipId": "m-side"}),
+            );
         }
         json!({"workspaces": rows, "available": self.state != "unavailable"})
     }
@@ -116,25 +136,38 @@ impl Script {
         let mut invitations = vec![];
         if !self.solo() {
             members.push(member("m-grace", "Grace Hopper", "grace@acme.dev", "admin"));
-            members.push(member("m-linus", "Linus Park", "linus@acme.dev", "developer"));
+            members.push(member(
+                "m-linus",
+                "Linus Park",
+                "linus@acme.dev",
+                "developer",
+            ));
             members.push(member("m-mae", "", "mae.jemison@acme.dev", "member"));
-            invitations.push(json!({"id":"inv-alan","email":"alan@acme.dev","state":"pending",
-                "expiresAt":"2026-12-20T12:00:00Z"}));
-            invitations.push(json!({"id":"inv-old","email":"kat@acme.dev","state":"expired",
-                "expiresAt":"2026-12-01T12:00:00Z"}));
+            invitations.push(
+                json!({"id":"inv-alan","email":"alan@acme.dev","state":"pending",
+                "expiresAt":"2026-12-20T12:00:00Z"}),
+            );
+            invitations.push(
+                json!({"id":"inv-old","email":"kat@acme.dev","state":"expired",
+                "expiresAt":"2026-12-01T12:00:00Z"}),
+            );
         }
         if self.state == "invite-sent" {
-            invitations.push(json!({"id":"inv-new-1","email":"grace@acme.dev","state":"pending",
-                "expiresAt":"2026-12-20T12:00:00Z"}));
-            invitations.push(json!({"id":"inv-new-2","email":"linus@acme.dev","state":"pending",
-                "expiresAt":"2026-12-20T12:00:00Z"}));
+            invitations.push(
+                json!({"id":"inv-new-1","email":"grace@acme.dev","state":"pending",
+                "expiresAt":"2026-12-20T12:00:00Z"}),
+            );
+            invitations.push(
+                json!({"id":"inv-new-2","email":"linus@acme.dev","state":"pending",
+                "expiresAt":"2026-12-20T12:00:00Z"}),
+            );
         }
         let admin = matches!(self.role(), "owner" | "admin");
         json!({
             "billingRequired": false,
             "role": self.role(),
             "membershipId": "m-ada",
-            "members": if admin || self.role() == "member" { json!(members) } else { json!([]) },
+            "members": if admin { json!(members) } else { json!([]) },
             "invitations": if admin { json!(invitations) } else { json!([]) },
             "resources": if admin && !self.solo() { json!([{"resourceId":"vm-1","state":"ready",
                 "createdAt": 1_765_000_000_000_i64, "providerCostMicros": 4_120_000}]) } else { json!([]) },
@@ -157,19 +190,20 @@ impl Script {
         if self.state == "loading" {
             return None;
         }
-        let bound = |data: Value| {
-            Ok(json!({"accountId": ACCOUNT, "organizationId": self.org(), "data": data}))
-        };
+        // Answers for whichever workspace the card is in now.
+        let org = params["expectedOrganizationId"].clone();
+        let bound =
+            |data: Value| Ok(json!({"accountId": ACCOUNT, "organizationId": org, "data": data}));
         Some(match method {
-            methods::CLOUD_WORKSPACE_LIST if self.state == "error" => Err(
-                "Cloud service is unavailable. Try again.".into(),
-            ),
+            methods::CLOUD_WORKSPACE_LIST if self.state == "error" => {
+                Err("Cloud service is unavailable. Try again.".into())
+            }
             methods::CLOUD_WORKSPACE_LIST => bound(self.workspaces()),
             methods::CLOUD_WORKSPACE_TEAM => bound(self.team()),
             methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED => bound(self.received()),
-            methods::CLOUD_WORKSPACE_INVITATION_ACCEPT if self.state == "join-error" => Err(
-                "This invitation is no longer available. Refresh invitations.".into(),
-            ),
+            methods::CLOUD_WORKSPACE_INVITATION_ACCEPT if self.state == "join-error" => {
+                Err("This invitation is no longer available. Refresh invitations.".into())
+            }
             methods::CLOUD_WORKSPACE_INVITATION_ACCEPT => bound(json!({
                 "invitationId": params["invitationId"],
                 "workspace": {"id": ACME, "name": "Acme Robotics", "role": "member", "membershipId": "m-ada"}
@@ -317,26 +351,29 @@ fn build(state: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtu
         state: state.clone(),
     });
     let replies = script.clone();
-    cx.subscribe(&team, move |_, team, request: &workspace_team::Request, cx| {
-        if request.id == 0 {
-            return;
-        }
-        let Some(reply) = replies.reply(request.method, &request.params) else {
-            return;
-        };
-        let id = request.id;
-        let select = (request.method == methods::SELECT_ORG)
-            .then(|| request.params["organizationId"].as_str().map(str::to_owned))
-            .flatten();
-        team.update(cx, |card, cx| {
-            card.receive(id, reply, cx);
-            // The host answers a selection by moving the account into it.
-            if let Some(org) = select {
-                let org = (org != "personal").then_some(org);
-                card.set_owner(Some((ACCOUNT.into(), org)), cx);
+    cx.subscribe(
+        &team,
+        move |_, team, request: &workspace_team::Request, cx| {
+            if request.id == 0 {
+                return;
             }
-        });
-    })
+            let Some(reply) = replies.reply(request.method, &request.params) else {
+                return;
+            };
+            let id = request.id;
+            let select = (request.method == methods::SELECT_ORG)
+                .then(|| request.params["organizationId"].as_str().map(str::to_owned))
+                .flatten();
+            team.update(cx, |card, cx| {
+                card.receive(id, reply, cx);
+                // The host answers a selection by moving the account into it.
+                if let Some(org) = select {
+                    let org = (org != "personal").then_some(org);
+                    card.set_owner(Some((ACCOUNT.into(), org)), cx);
+                }
+            });
+        },
+    )
     .detach();
     let onboarding_state = state.starts_with("onboarding-") || state == "join-error";
     team.update(cx, |card, cx| {
@@ -379,8 +416,30 @@ fn stage(fixture: &Fixture, cx: &mut App) {
         "welcome-created" => show("welcome-created", cx),
         "join-error" => show("join:rinv-north", cx),
         "onboarding-create" => {}
-        "onboarding-invite" => show("onboarding-invite", cx),
         _ => {}
+    }
+    if let Some(onboarding) = &fixture.onboarding {
+        match state {
+            "onboarding-invite" | "onboarding-invite-sent" => {
+                show("welcome-created", cx);
+                onboarding.update(cx, |view, cx| {
+                    view.open_at(Some(workspace_team::SETUP_STEP), cx)
+                })
+            }
+            "onboarding-joined" => {
+                onboarding.update(cx, |view, cx| view.fixture_join("rinv-north", cx))
+            }
+            _ => {}
+        }
+    }
+    if state == "onboarding-invite" {
+        show("draft:grace@acme.dev, linus@acme.dev, ", cx);
+    }
+    if state == "onboarding-invite-sent" {
+        show(
+            "send-quiet:grace@acme.dev, linus@acme.dev, mae@acme.dev",
+            cx,
+        );
     }
     if state == "invite" {
         show("draft:grace@acme.dev, linus@acme.dev, mae", cx);

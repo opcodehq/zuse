@@ -69,6 +69,7 @@ fn every_step_but_naming_the_workspace_can_be_skipped() {
         desktop: true,
         signed_in: true,
         has_workspace: true,
+        can_invite: Some(true),
     };
     let mut flow = Flow::default();
     flow.sync(&facts);
@@ -89,6 +90,64 @@ fn every_step_but_naming_the_workspace_can_be_skipped() {
             Step::FirstTask,
         ]
     );
+}
+
+#[::core::prelude::v1::test]
+fn naming_a_workspace_asks_to_invite_the_team_next() {
+    let mut flow = Flow::default();
+    let mut facts = desktop();
+    facts.signed_in = true;
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::Workspace);
+    flow.creating();
+    // The workspace is selected before its role is known: the invite step
+    // waits for it instead of walking past.
+    facts.has_workspace = true;
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::Invite);
+    facts.can_invite = Some(true);
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::Invite);
+    assert!(Step::Invite.skippable());
+    flow.skip(&facts);
+    assert_eq!(flow.current(), Step::LocalAgents);
+    // Back returns to inviting, never to naming.
+    flow.back(&facts);
+    assert_eq!(flow.current(), Step::Invite);
+}
+
+#[::core::prelude::v1::test]
+fn an_account_that_already_has_a_workspace_is_not_asked_to_invite() {
+    let mut flow = Flow::default();
+    let facts = Facts {
+        desktop: true,
+        signed_in: true,
+        has_workspace: true,
+        can_invite: Some(true),
+    };
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::LocalAgents);
+    assert!(!flow.steps(&facts).contains(&Step::Invite));
+}
+
+#[::core::prelude::v1::test]
+fn a_workspace_made_from_the_switcher_invites_then_connects_github() {
+    let mut flow = Flow::default();
+    let mut facts = desktop();
+    facts.signed_in = true;
+    facts.has_workspace = true;
+    flow.sync(&facts);
+    flow.open_at(Step::Invite);
+    assert_eq!(flow.current(), Step::Invite);
+    flow.advance(&facts);
+    // This computer's agents were set up the first time round.
+    assert_eq!(flow.current(), Step::Repositories);
+    // Someone who can't invite walks straight past.
+    let mut flow = Flow::default();
+    facts.can_invite = Some(false);
+    flow.open_at(Step::Invite);
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::Repositories);
 }
 
 #[::core::prelude::v1::test]

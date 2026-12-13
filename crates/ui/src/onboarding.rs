@@ -270,7 +270,9 @@ impl FirstRun {
         self.recorded = Some(step);
         let step = match step {
             Step::SignIn => OnboardingStep::SignIn,
-            Step::Workspace => OnboardingStep::Workspace,
+            // Inviting the team is part of setting up the workspace; the
+            // analytics catalog has no step of its own for it.
+            Step::Workspace | Step::Invite => OnboardingStep::Workspace,
             Step::LocalAgents => OnboardingStep::Agents,
             Step::Repositories => OnboardingStep::Repositories,
             Step::CloudAgents => OnboardingStep::CloudAgents,
