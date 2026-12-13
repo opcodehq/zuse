@@ -562,10 +562,16 @@ impl NativeGithub {
             )
             .await?;
         }
-        if let Some(draft) = draft
-            .as_ref()
-            .filter(|d| d.kind.is_feedback() && !d.bot && events::mentions_zuse(&d.body))
-            && let [number] = numbers.as_slice()
+        if let Some(draft) = draft.as_ref().filter(|d| {
+            d.kind.is_feedback()
+                && !d.bot
+                && events::mentions_zuse(&d.body)
+                && super::mentions::trusted(if event == "pull_request_review" {
+                    &value["review"]
+                } else {
+                    &value["comment"]
+                })
+        }) && let [number] = numbers.as_slice()
         {
             self.record_mention(
                 tx,
@@ -671,7 +677,7 @@ impl NativeGithub {
             ClaimSource::Created
         };
         let at = now();
-        sqlx::query(r#"INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,head_ref,head_sha,base_ref,workspace_id,updated_at)
+        let claimed = sqlx::query(r#"INSERT INTO zuse_rust_pull_request_owners(account_id,repository_id,number,installation_id,repository,actor_id,chat_key,claimed_by,claimed_at,url,title,state,draft,head_ref,head_sha,base_ref,workspace_id,updated_at)
             SELECT DISTINCT ON (w.account_id) w.account_id,$1,$2,$3,$4,COALESCE(w.request_config->>'rustActorId',w.account_id),'chat:'||w.initial_session_id,$5,$6,$7,$8,'open',$9,$10,$11,$12,w.workspace_id,$6
             FROM api_cloud_workspaces w
             JOIN api_cloud_projects p ON p.project_id=w.project_id AND p.account_id=w.account_id
@@ -679,14 +685,26 @@ impl NativeGithub {
             WHERE w.branch=$10 AND w.desired_state NOT IN ('archived','deleted')
               AND lower(regexp_replace(regexp_replace(p.repository_url,'\.git$',''),'^https://github\.com/',''))=lower($4)
             ORDER BY w.account_id, w.last_activity_at DESC
-            ON CONFLICT(account_id,repository_id,number) DO NOTHING"#)
+            ON CONFLICT(account_id,repository_id,number) DO NOTHING
+            RETURNING workspace_id"#)
             .bind(repository_id).bind(number).bind(installation_id).bind(repository)
             .bind(source.as_str()).bind(at).bind(url)
             .bind(events::clip(pr["title"].as_str().unwrap_or(""), 500))
             .bind(pr["draft"] == true).bind(head_ref)
             .bind(pr["head"]["sha"].as_str().filter(|s| s.len() <= 64))
             .bind(pr["base"]["ref"].as_str().filter(|r| r.len() <= 255))
-            .execute(&mut **tx).await?;
+            .fetch_all(&mut **tx).await?;
+        let workspaces: Vec<String> = claimed
+            .iter()
+            .filter_map(|row| row.try_get("workspace_id").ok())
+            .collect();
+        // A chat started from `@zuse` on an issue reports its pull request there.
+        if !workspaces.is_empty() && self.mention_schema().await? {
+            sqlx::query("INSERT INTO zuse_rust_github_replies(reply_id,installation_id,repository,number,kind,body,next_at,created_at) SELECT 'comment:opened:'||t.repository_id||':'||t.number||':'||$4,$3,$5,t.number,'comment',$6,$7,$7 FROM zuse_rust_github_threads t WHERE t.workspace_id=ANY($1) AND t.repository_id=$2 AND t.number<>$4 ON CONFLICT DO NOTHING")
+                .bind(&workspaces).bind(repository_id).bind(installation_id).bind(number)
+                .bind(repository).bind(format!("Opened #{number} for this.")).bind(at)
+                .execute(&mut **tx).await?;
+        }
         Ok(())
     }
 
