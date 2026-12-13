@@ -3,6 +3,9 @@
 //! archive entries are never extracted.
 //! A page on another machine (a cloud computer) is served from memory, its
 //! assets read through the workspace file service, never from this disk.
+mod archive;
+mod presentation;
+
 use gpui::AppContext;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
@@ -42,6 +45,7 @@ pub(super) fn supported(path: &str) -> bool {
             | "aac"
             | "flac"
             | "zip"
+            | "pptx"
     )
 }
 pub(crate) struct WebPreview {
@@ -319,6 +323,12 @@ fn serve_source(
         .unwrap()
         .pop_if_empty()
         .extend(relative);
+    // Navigate to an HTML player, not a top-level media resource. WebKit
+    // otherwise reports the plug-in takeover as a failed page navigation.
+    let media = mime(Path::new(url.path()));
+    if media.starts_with("video/") || media.starts_with("audio/") {
+        url.set_query(Some("player"));
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::spawn(move || {
@@ -451,41 +461,29 @@ fn respond_file(
     len: u64,
     content_type: &str,
 ) {
-    if file_path
+    let extension = file_path
         .extension()
-        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("zip"))
-    {
-        let body = match zip::ZipArchive::new(file) {
-            Ok(mut archive) => {
-                let mut rows = String::new();
-                for i in 0..archive.len().min(10000) {
-                    if rows.len() > 2 * 1024 * 1024 {
-                        break;
-                    }
-                    if let Ok(entry) = archive.by_index_raw(i) {
-                        rows.push_str(&format!(
-                            "<tr><td>{}</td><td>{}</td></tr>",
-                            escape(entry.name()),
-                            if entry.is_dir() {
-                                "Folder".into()
-                            } else {
-                                file_size(entry.size())
-                            }
-                        ));
-                    }
-                }
-                format!(
-                    "<!doctype html><meta charset=utf-8><style>:root{{color-scheme:light dark}}body{{font:13px system-ui;margin:0}}h2{{padding:16px;margin:0;font-size:15px}}table{{border-collapse:collapse;width:100%}}td,th{{padding:9px 16px;text-align:left;border-bottom:1px solid #8883;overflow-wrap:anywhere}}th{{position:sticky;top:0;background:Canvas;font-size:12px;color:GrayText}}td:last-child,th:last-child{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}tr:hover{{background:#8881}}</style><h2>Archive · {} entries</h2><table><thead><tr><th>Path</th><th>Size</th></tr></thead>{rows}</table>{}",
-                    archive.len(),
-                    if rows.matches("<tr>").count() < archive.len() {
-                        "<p>Showing a partial listing.</p>"
-                    } else {
-                        ""
-                    }
-                )
-            }
-            Err(_) => "This ZIP could not be opened. Check that the archive is complete.".into(),
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let player = request
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|url| url.ends_with("?player"));
+    let page = if extension.eq_ignore_ascii_case("zip") {
+        Some(archive::render(&mut file))
+    } else if extension.eq_ignore_ascii_case("pptx") {
+        Some(presentation::render(&mut file))
+    } else if player && (content_type.starts_with("video/") || content_type.starts_with("audio/")) {
+        let tag = if content_type.starts_with("video/") {
+            "video"
+        } else {
+            "audio"
         };
+        Some(include_str!("web_preview/player.html").replace("$media", tag))
+    } else {
+        None
+    };
+    if let Some(body) = page {
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: zuse_preview_{token}=1; Path=/; HttpOnly; SameSite=Strict\r\n\r\n{}",
@@ -766,6 +764,9 @@ mod tests {
         )
         .unwrap();
         let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.query(), Some("player"));
+        let player = get(&address, &format!("{}?player", url.path()), "");
+        assert!(player.contains("<video controls"));
         let response = get(&address, url.path(), "Range: bytes=1-3\r\n");
         assert!(response.starts_with("HTTP/1.1 206"));
         assert!(response.contains("Content-Type: video/mp4"));

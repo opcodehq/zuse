@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Archive</title>
+<style>
+:root {color-scheme:dark; --bg:#161616; --fg:#ececec; --muted:#a0a0a0; --hover:#ffffff0c; --line:#ffffff14; --panel:#212121}
+@media (prefers-color-scheme:light) { :root {color-scheme:light; --bg:white; --fg:#212121; --muted:#707070; --hover:#00000008; --line:#00000014; --panel:#fafafa} }
+* {box-sizing:border-box}
+body {margin:0 auto; padding:0 22px 24px; max-width:960px; background:var(--bg); color:var(--fg); font:13px system-ui,sans-serif}
+button,input {color:inherit; font:inherit; background:none; border:0; padding:0; min-width:0}
+button {cursor:pointer; border-radius:7px}
+button:hover {background:var(--hover)}
+:focus-visible {outline:2px solid #609ee6}
+header,nav,label,button,.head {display:flex; align-items:center; gap:10px}
+header {position:sticky; top:0; background:var(--bg); padding:18px 0 14px; justify-content:space-between; z-index:1}
+nav {min-width:0; overflow:auto; gap:2px; scrollbar-width:none}
+nav button {flex-shrink:0; padding:6px; font-weight:550; max-width:210px}
+nav button:not(:last-child),label,small,.head,#notice,#empty {color:var(--muted)}
+label {width:min(40%,190px); flex-shrink:0; padding:7px 10px; border-radius:8px; background:var(--hover); border:1px solid var(--line); gap:7px}
+input {width:100%; outline:0!important; font-size:12px}
+label:focus-within {border-color:#609ee6}
+svg {width:17px; height:17px; flex:none; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
+.head {font-size:12px; padding:9px 12px; border-bottom:1px solid var(--line); margin-bottom:4px}
+span {overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.head span,main span {flex:1}
+main button {width:100%; text-align:left; padding:12px; gap:12px}
+main svg {width:20px; height:20px}
+small {font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap}
+#empty {text-align:center; padding:48px 0}
+#notice {font-size:12px; text-align:center}
+dialog {color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:0; width:min(92%,760px); overflow:hidden; box-shadow:0 16px 56px #0004}
+dialog::backdrop {background:#0008}
+dialog .head {margin:0; padding:10px 16px}
+dialog span {font-size:13px; color:var(--fg)}
+dialog button {padding:5px}
+img {display:block; width:100%; object-fit:contain; max-height:70vh}
+pre {margin:0; max-height:68vh; overflow:auto; padding:20px; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 monospace}
+dialog p {padding:16px; text-align:center; line-height:1.8; overflow-wrap:anywhere}
+@media(max-width:480px){body{padding:0 10px}.type{display:none}}
+.type {width:110px}
+.size {width:82px; text-align:right}
+</style>
+<header>
+  <nav aria-label="Archive path"></nav>
+  <label><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" placeholder="Search archive" aria-label="Search archive"></label>
+</header>
+<div class="head"><span>Name &nbsp;·&nbsp; <small id="count"></small></span><div class="type">Kind</div><div class="size">Size</div></div>
+<main></main>
+<div id="empty" hidden></div>
+<p id="notice">$notice</p>
+<dialog aria-label="File preview"><div class="head"><span></span><small></small><button aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div><section></section></dialog>
+<ul hidden>$entries</ul>
+<script>
+const $ = selector => document.querySelector(selector);
+const files = [...document.querySelectorAll('li')];
+const search = $('input'), modal = $('dialog'), content = $('section');
+let folder = '';
+const types = [
+  ['Folder','#73adf6','M2 7V5q0-1 1-1h6l2 2h10q1 0 1 1v12q0 1-1 1H3q-1 0-1-1Z M2 9h20'],
+  ['Image','#ba8bec','M3 4h18v16H3z M3 17l5-6 4 4 3-3 6 6 M15 8h1','jpg jpeg png webp gif svg bmp'],
+  ['Video','#e397c7','M3 5h18v14H3z M10 9l5 3-5 3Z','mp4 mov webm avi mkv'],
+  ['PDF','#ee7575','M5 3h10l4 4v14H5z M14 3v5h5 M8 16l3-5 2 4 3-1','pdf'],
+  ['Presentation','#f09858','M2 4h20 M4 4v12h16V4 M12 16v5 M8 21h8 M8 12V9 M12 12V7 M16 12v-2','ppt pptx key odp'],
+  ['Text','#92b5b5','M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','txt md log'],
+  ['File','#999','M5 3h10l4 4v14H5z M14 3v5h5']
+];
+function icon([,color,d]) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('viewBox','0 0 24 24'); svg.style.color = color;
+  path.setAttribute('d',d); svg.append(path);
+  if (d === types[0][2]) path.setAttribute('fill',color+'44');
+  return svg;
+}
+function node(tag,text,cls='') {
+  const el=document.createElement(tag); el.textContent=text; el.className=cls; return el;
+}
+function breadcrumb(name,path) {
+  const button=node('button','');
+  if (!path) button.append(icon([null,'currentColor','M3 4h18v4H3z M5 8v12h14V8 M10 12h4']));
+  button.append(node('span',name)); button.onclick=()=>openFolder(path); $('nav').append(button);
+}
+function openFolder(path) {
+  folder=path; search.value=''; $('nav').replaceChildren(); breadcrumb('Archive','');
+  let prefix='';
+  for (const name of path.split('/').filter(Boolean)) {
+    prefix+=name+'/'; $('nav').append('›'); breadcrumb(name,prefix);
+  }
+  $('nav').scrollLeft=$('nav').scrollWidth; render();
+}
+function inspect(file) {
+  const {path,size,packed}=file.dataset;
+  $('dialog span').textContent=path; $('dialog small').textContent=size;
+  const details=()=>content.replaceChildren(node('p',`No inline preview · ${packed} compressed`));
+  if(file.firstElementChild) content.replaceChildren(node('pre',file.textContent));
+  else if(file.textContent) {
+    const img=new Image(); img.alt=path; img.onerror=details; img.src=file.textContent; content.replaceChildren(img);
+  } else details();
+  modal.showModal();
+}
+$('dialog button').onclick=()=>modal.close();
+modal.onclick=e=>{if(e.target===modal) modal.close()};
+modal.onclose=()=>content.replaceChildren();
+const order=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+function render() {
+  const query=search.value.trim().toLowerCase(), dirs=new Set(), rows=[];
+  for (const file of files) {
+    const path=file.dataset.path;
+    if(query ? !path.toLowerCase().includes(query) : !path.startsWith(folder)) continue;
+    const name=query ? path : path.slice(folder.length);
+    if(!name) continue;
+    const slash=name.indexOf('/');
+    if(query ? name.endsWith('/') : slash>=0) dirs.add(query ? name.slice(0,-1) : name.slice(0,slash));
+    else rows.push({name,file});
+  }
+  const items=[...dirs].sort(order.compare).map(name=>({name}));
+  items.push(...rows.sort((a,b)=>order.compare(a.name,b.name)));
+  $('main').replaceChildren(); window.scrollTo(0,0);
+  $('#count').textContent=`${items.length} ${items.length===1?'item':'items'}`;
+  $('#empty').hidden=items.length || $('#notice').textContent;
+  $('#empty').textContent=query?'No matches':'This folder is empty';
+  for(const {name,file} of items) {
+    const ext=name.split('.').pop().toLowerCase();
+    const type=!file ? types[0] : types.find(t=>t[3]?.split(' ').includes(ext)) || types[types.length-1];
+    const button=node('button',''); button.title=file ? file.dataset.path : name;
+    button.append(icon(type),node('span',name || '/'),node('small',type[0],'type'),node('small',file ? file.dataset.size : '—','size'));
+    button.onclick=()=>file ? inspect(file) : openFolder((query?'':folder)+name+'/');
+    $('main').append(button);
+  }
+}
+search.oninput=render; openFolder('');
+</script>

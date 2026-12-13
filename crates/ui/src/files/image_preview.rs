@@ -1,10 +1,14 @@
 //! Read-only images and paginated PDFs, loaded from the owning device.
 use super::client::{FilesRequestContext, WorkspaceFilesClient};
 use crate::{
+    icons,
     image_media::{MediaImage, decode_file_preview_image as decode_image, release_media},
     theme::Theme,
 };
-use gpui::{Bounds, Context, FocusHandle, Pixels, Render, Task, Window, div, prelude::*, px};
+use gpui::{
+    Bounds, Context, FocusHandle, MouseButton, Pixels, Point, Render, Task, Window, div,
+    prelude::*, px,
+};
 use std::{sync::Arc, time::Duration};
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
@@ -74,7 +78,10 @@ pub(super) struct ImagePreview {
     error: Option<String>,
     suspended: bool,
     bounds: Bounds<Pixels>,
-    viewer: crate::image_viewer::ImageView,
+    scale: Option<f32>,
+    pan: Point<Pixels>,
+    drag: Option<Point<Pixels>>,
+    pinch: Option<f32>,
     pdf: Option<Arc<Vec<u8>>>,
     page: usize,
     pages: usize,
@@ -100,7 +107,10 @@ impl ImagePreview {
             error: None,
             suspended: false,
             bounds: Bounds::default(),
-            viewer: Default::default(),
+            scale: None,
+            pan: Default::default(),
+            drag: None,
+            pinch: None,
             pdf: None,
             page: 0,
             pages: 0,
@@ -110,11 +120,166 @@ impl ImagePreview {
     }
 
     fn release(&mut self, cx: &mut gpui::App) {
-        self.viewer.reset();
+        self.fit();
         release_media(
             self.source.take().into_iter().chain(self.display.take()),
             cx,
         );
+    }
+
+    fn fit(&mut self) {
+        self.scale = None;
+        self.pan = Default::default();
+        self.drag = None;
+        self.pinch = None;
+    }
+
+    fn scale_limits(&self, source: &MediaImage) -> (f32, f32, f32) {
+        let fit = (f32::from(self.bounds.size.width).max(1.) / source.width)
+            .min(f32::from(self.bounds.size.height).max(1.) / source.height)
+            .min(1.);
+        let max = (131072. / source.width.max(source.height)).clamp(fit, 32.);
+        (fit.min(0.01), fit, max)
+    }
+
+    // Buttons, pinch and Ctrl+scroll use the same scale and anchor math.
+    fn zoom(&mut self, factor: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(source) = &self.source else { return };
+        if !factor.is_finite() {
+            return;
+        }
+        let (min, fit, max) = self.scale_limits(source);
+        let old = self.scale.unwrap_or(fit);
+        let new = (old * factor).clamp(min, max);
+        let offset = anchor - self.bounds.center();
+        self.pan = offset - (offset - self.pan) * (new / old);
+        self.scale = Some(new);
+        cx.notify();
+    }
+
+    fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.checked_add_signed(delta)
+            && page < self.pages
+            && self.task.is_none()
+        {
+            self.page = page;
+            self.load_page(cx);
+        }
+    }
+
+    fn controls(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let button = |id, label, enabled: bool| {
+            super::toolbar_button(id, label)
+                .size(px(26.))
+                .when(!enabled, |el| el.opacity(0.3).cursor_default())
+        };
+        let icon = |glyph| icons::icon(glyph).size(px(14.)).text_color(theme.text);
+        let divider = || {
+            div()
+                .mx(px(5.))
+                .w(px(1.))
+                .h(px(14.))
+                .bg(theme.border_strong)
+        };
+        let ready = self.source.is_some();
+        let (min, fit, max) = self
+            .source
+            .as_ref()
+            .map(|source| self.scale_limits(source))
+            .unwrap_or((1., 1., 1.));
+        let scale = self.scale.unwrap_or(fit);
+        let page_button = |id, label, glyph, delta: isize| {
+            let enabled = ready
+                && self
+                    .page
+                    .checked_add_signed(delta)
+                    .is_some_and(|page| page < self.pages);
+            button(id, label, enabled)
+                .child(icon(glyph))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.turn_page(delta, cx);
+                    }))
+                })
+        };
+        let zoom_button = |id, label, factor, enabled| {
+            button(id, label, enabled).when(enabled, |el| {
+                el.on_click(cx.listener(move |view, _, window, cx| {
+                    view.focus.focus(window, cx);
+                    view.zoom(factor, view.bounds.center(), cx);
+                }))
+            })
+        };
+        div().flex_none().py(px(10.)).flex().justify_center().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(1.))
+                .p(px(3.))
+                .rounded(px(11.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_raised)
+                .text_color(theme.text)
+                .text_size(px(12.))
+                .when(self.pages > 1, |bar| {
+                    bar.child(page_button(
+                        "pdf-previous",
+                        "Previous page",
+                        icons::ALT_ARROW_LEFT,
+                        -1,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .px(px(4.))
+                            .child((self.page + 1).to_string())
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("/ {}", self.pages)),
+                            ),
+                    )
+                    .child(page_button(
+                        "pdf-next",
+                        "Next page",
+                        icons::ALT_ARROW_RIGHT,
+                        1,
+                    ))
+                    .child(divider())
+                })
+                .child(
+                    zoom_button("image-zoom-out", "Zoom out", 0.8, scale > min)
+                        .child(div().w(px(10.)).h(px(1.5)).rounded_full().bg(theme.text)),
+                )
+                .when(
+                    self.bounds.size.width > px(275.) || self.pages <= 1,
+                    |bar| {
+                        bar.child(div().w(px(46.)).flex().justify_center().child(if ready {
+                            format!("{:.0}%", scale * 100.)
+                        } else {
+                            "–".to_owned()
+                        }))
+                    },
+                )
+                .child(
+                    zoom_button("image-zoom-in", "Zoom in", 1.25, scale < max)
+                        .child(icon(icons::PLUS)),
+                )
+                .child(divider())
+                .child(
+                    button("image-fit", "Fit to window", ready)
+                        .child(icon(icons::EXPAND_ARROWS))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.focus.focus(window, cx);
+                            view.fit();
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
@@ -273,14 +438,103 @@ impl Render for ImagePreview {
                     release_media([old], cx);
                 }
             }
-            root = root.child(self.viewer.render(
-                display.image,
-                gpui::size(px(source.width), px(source.height)),
-                None,
-                None,
-                window,
-                cx,
-            ));
+            let scale = self.scale.unwrap_or_else(|| self.scale_limits(&source).1);
+            let width = px(source.width * scale);
+            let height = px(source.height * scale);
+            let x = (self.bounds.size.width - width) / 2.;
+            let y = (self.bounds.size.height - height) / 2.;
+            let dx = (-x).max(px(0.));
+            let dy = (-y).max(px(0.));
+            self.pan.x = self.pan.x.clamp(-dx, dx);
+            self.pan.y = self.pan.y.clamp(-dy, dy);
+            root = root
+                .when(dx > px(0.) || dy > px(0.), |el| el.cursor_grab())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                        view.focus.focus(window, cx);
+                        view.drag = Some(event.position - view.pan);
+                        window.prevent_default();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                    if event.dragging()
+                        && let Some(start) = view.drag
+                    {
+                        view.pan = event.position - start;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, _| view.drag = None),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, _| view.drag = None),
+                )
+                .on_scroll_wheel(cx.listener(
+                    move |view, event: &gpui::ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(px(40.));
+                        if event.modifiers.control {
+                            view.zoom(
+                                (f32::from(delta.y) * 0.0025).clamp(-2., 2.).exp(),
+                                event.position,
+                                cx,
+                            );
+                        } else if dx > px(0.) || dy > px(0.) {
+                            view.pan = view.pan + delta;
+                            cx.notify();
+                        } else {
+                            return;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    },
+                ))
+                .on_pinch(cx.listener(|view, event: &gpui::PinchEvent, window, cx| {
+                    if event.phase == gpui::TouchPhase::Ended {
+                        view.pinch = None;
+                    } else {
+                        let old = if event.phase == gpui::TouchPhase::Started {
+                            1.
+                        } else {
+                            view.pinch.unwrap_or(1.)
+                        };
+                        let new = (old + event.delta).max(0.001);
+                        view.pinch = Some(new);
+                        view.zoom(new / old, event.position, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers != gpui::Modifiers::default() {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "left" | "pageup" if view.pages > 1 => view.turn_page(-1, cx),
+                        "right" | "pagedown" if view.pages > 1 => view.turn_page(1, cx),
+                        "-" => view.zoom(0.8, view.bounds.center(), cx),
+                        "=" | "+" => view.zoom(1.25, view.bounds.center(), cx),
+                        "0" => {
+                            view.fit();
+                            cx.notify();
+                        }
+                        _ => return,
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .child(
+                    gpui::img(display.image)
+                        .absolute()
+                        .left(x + self.pan.x)
+                        .top(y + self.pan.y)
+                        .w(width)
+                        .h(height)
+                        .object_fit(gpui::ObjectFit::Contain),
+                );
         } else if let Some(error) = self.error.clone() {
             // A missing image (or one whose computer went away) offers a
             // retry instead of a dead end.
@@ -323,72 +577,10 @@ impl Render for ImagePreview {
             .min_h_0()
             .flex()
             .flex_col()
-            .when(is_pdf(&self.path), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .p(px(8.0))
-                        .child(
-                            super::toolbar_button("pdf-previous", "Previous")
-                                .w(px(76.0))
-                                .child("Previous")
-                                .when(self.page > 0 && self.task.is_none(), |el| {
-                                    el.on_click(cx.listener(|view, _, _, cx| {
-                                        if view.page > 0 && view.task.is_none() {
-                                            view.page -= 1;
-                                            view.load_page(cx);
-                                        }
-                                    }))
-                                }),
-                        )
-                        .child(if self.pages == 0 {
-                            "PDF".to_string()
-                        } else {
-                            format!("Page {} of {}", self.page + 1, self.pages)
-                        })
-                        .child(
-                            super::toolbar_button("pdf-next", "Next")
-                                .w(px(60.0))
-                                .child("Next")
-                                .when(self.page + 1 < self.pages && self.task.is_none(), |el| {
-                                    el.on_click(cx.listener(|view, _, _, cx| {
-                                        if view.page + 1 < view.pages && view.task.is_none() {
-                                            view.page += 1;
-                                            view.load_page(cx);
-                                        }
-                                    }))
-                                }),
-                        ),
-                )
-            })
             .child(root.flex_1())
-            .when(self.source.is_some() && !is_pdf(&self.path), |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(12.0))
-                        .py(px(4.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .when(self.bounds.size.width > px(300.0), |bar| {
-                            bar.child("Pinch or Ctrl + scroll to zoom · Drag to pan")
-                        })
-                        .child(
-                            super::toolbar_button("image-fit", "Reset zoom and center image")
-                                .w(px(40.0))
-                                .child("Fit")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.viewer.reset();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .when(
+                self.source.is_some() || (self.pages > 1 && self.task.is_some()),
+                |el| el.child(self.controls(theme, cx)),
+            )
     }
 }
