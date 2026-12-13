@@ -1680,7 +1680,10 @@ async fn main() -> Result<()> {
                         Ok(0) => {}
                         Ok(expired) => tracing::warn!(expired, "Runtime or CLI updates timed out"),
                         Err(error) => {
-                            tracing::warn!(code = error.code, "Runtime or CLI update expiry deferred")
+                            tracing::warn!(
+                                code = error.code,
+                                "Runtime or CLI update expiry deferred"
+                            )
                         }
                     }
                     runtime_update_expiry_at =
