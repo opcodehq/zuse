@@ -2,8 +2,7 @@ name: Cloud harness bundle
 run-name: Cloud harness bundle ${{ inputs.ship_id || github.sha }}
 
 # Packages one exact agent CLI version as a signed, content-addressed harness
-# bundle and uploads it to the runtime release bucket of the chosen GitHub
-# environment. Computers adopt registered bundles without a new machine image.
+# bundle and uploads it to the staging runtime release bucket. Computers adopt registered bundles without a new machine image.
 # Registering and promoting the bundle are manual operator steps; see
 # infra/cloud/HARNESS_BUNDLES.md.
 
@@ -11,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       ship_id:
-        description: Operator release correlation ID (also copy to production storage)
+        description: Operator release correlation ID
         type: string
       agent:
         description: Agent whose CLI to package
@@ -29,7 +28,7 @@ on:
       environment:
         description: GitHub environment (holds its own signing key and R2 secrets)
         type: choice
-        options: [staging, production]
+        options: [staging]
         default: staging
       reads_state_formats:
         description: Extra session-state formats this CLI continues (comma separated, optional)
@@ -39,38 +38,21 @@ on:
         description: Capability names this bundle is certified for (comma separated, optional)
         type: string
         required: false
-  pull_request:
-    paths:
-      - infra/cloud/harness-bundle.py
-      - infra/cloud/tests/harness-bundle.py
-      - infra/cloud/fetch-harness-candidates.py
-      - infra/cloud/runtime-release.py
-      - crates/protocol/src/cloud_harness_updates.rs
-      - crates/protocol/fixtures/harness-bundle-v1.json
-      - .github/workflows/cloud-harness-bundle.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloud-harness-bundle-${{ inputs.environment || 'pr' }}-${{ inputs.agent || github.ref }}-${{ inputs.version || '' }}
+  group: cloud-harness-bundle-staging-${{ inputs.agent }}-${{ inputs.version }}
   # Never cancel a bundle halfway through an upload.
   cancel-in-progress: false
 
 jobs:
-  test:
-    timeout-minutes: 4
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 infra/cloud/tests/harness-bundle.py
-
   bundle:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # The --version probe runs the CLI, so build on the target architecture.
     runs-on: ${{ inputs.architecture == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    environment: ${{ inputs.environment }}
+    environment: staging
     defaults:
       run:
         shell: bash

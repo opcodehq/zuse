@@ -192,11 +192,14 @@ poll (every 10 min) ─▶ verify signature, agent, adapter, state format (befor
 - **Side by side.** Each version lives under its own digest. Adoption only
   changes which path *new* harness processes start from: Claude, Codex and
   Grok harnesses resolve their executable through the store at every spawn
-  (`with_executable_source`), so a running process keeps its exact file and is
-  never killed or replaced.
+  (`with_executable_source`), so a running turn keeps its exact file. Idle retained CLI processes are
+  retired at adoption so subsequent turns resolve the adopted executable.
 - **Boundary.** A staged bundle is adopted when no turn is running and every
-  leased command has an acknowledged outcome, or at process start (before any
-  harness process exists). Nothing downloads at start.
+  leased command has an acknowledged outcome, with no runnable queued message
+  or pending send. A five-second server lease and the engine's atomic idle
+  fence retain messages arriving during adoption. A turn explicitly deferred
+  because it needs this pending CLI remains durable until adoption releases it.
+  Checks and downloads run in the background, including at process start.
 - **Compatibility.** The computer re-checks adapter contract and session-state
   format before download and again at adoption. Agents whose current CLI is
   unknown (no harness release in the image and no bundle yet) are not polled

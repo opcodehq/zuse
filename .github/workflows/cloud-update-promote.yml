@@ -23,7 +23,22 @@ concurrency:
   group: cloud-update-promote-${{ inputs.kind }}
   cancel-in-progress: false
 jobs:
+  approval-policy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require production reviewers before requesting promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/environments/production" > production-environment.json
+          python3 infra/cloud/promote.py --check-approval production-environment.json
   promote:
+    needs: approval-policy
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production

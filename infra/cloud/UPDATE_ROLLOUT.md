@@ -44,7 +44,9 @@ v1 CLI writers; do not use it for a format transition without updating the tests
   and `state=canary`. After checking the canary fleet, dispatch `kind`, `sha256` and
   `state=stable`. Stable promotion uses the registered canary release and does
   not depend on a retained build artifact. The production GitHub environment must have required
-  reviewers and the `ZUSE_CLOUD_RELEASE_DATABASE_URL` operator secret; protect
+  reviewers and the `ZUSE_CLOUD_RELEASE_DATABASE_URL` operator secret. The
+  workflow checks this policy before entering production and fails closed if
+  reviewers are missing; protect
   it to main. Every production promotion requires that approval. Stable requires
   an existing canary registry row. The job uploads the identical signed bytes,
   and never starts, stops or wakes a computer.
@@ -60,12 +62,23 @@ machines and patches a recognized, protected helper layout. No root patch on
 Prized, custom provider connections or unknown layouts. An old runtime must
 already support polling to bootstrap. Gateway connection and message admission
 never await update checks or downloads. Staged runtime swaps use the existing
-idle boundary and bound the root-helper wait to five seconds.
+idle boundary. Copying, signature checks and probes finish before that boundary;
+the commit helper has a two-second bound, followed by at most 750 ms for its
+installed report. A five-second server lease retains messages through commit
+and reconnect; the local execution fence excludes active, queued and pending sends.
 
-A worker sweep every five minutes expires attempts after 30 minutes, including
-sleep. Refreshing the URL does not extend the attempt. Timeouts are retryable,
+A worker sweep every five minutes expires attempts after 30 minutes without progress, including
+sleep. Downloaded bytes and the staged/swapped milestones advance that deadline;
+refreshing the URL does not. Historical attempt IDs remain valid for late reports
+and each explicit failure counts once, even after a retry was offered. Timeouts are retryable,
 not counted as bad releases. Two explicit failures suppress that digest. The
 existing Update computer action is available for blocked sends, not an automatic
 recreation. A replacement must report its own bindings before the picker can
-trust CLI-dependent models. Run `python3 infra/cloud/tests/update-rollout.py`
+trust CLI-dependent models. With no reported binding, support is unknown and
+models remain offered; a running CLI rejection has a typed desktop error. An
+initial turn requiring a pending Codex update stays durable and shows “Updating
+Codex on this computer…” until adoption automatically releases that same turn.
+The combined background status request is shared by both pollers on wake, with
+a two-second timeout remembered until the next wake. Launcher backfill failures
+use backoff and appear with progress/deadline fields in the fleet SQL. Run `python3 infra/cloud/tests/update-rollout.py`
 for offline orchestration tests (not a real promotion).

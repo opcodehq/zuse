@@ -12,6 +12,14 @@ spec.loader.exec_module(promotion)
 
 
 class Promotion(unittest.TestCase):
+    def test_unprotected_production_environment_cannot_promote(self):
+        for env in ({},{'protection_rules':[]},{'protection_rules':[{'type':'required_reviewers','reviewers':[]}]}):
+            with self.assertRaisesRegex(ValueError,'reviewer approval'):
+                promotion.require_approval(env)
+
+    def test_configured_production_reviewers_allow_approval_request(self):
+        promotion.require_approval({'protection_rules':[{'type':'required_reviewers','reviewers':[{'type':'User','reviewer':{'id':1}}]}]})
+
     def attempt(self, *, branch='main', target='canary', current=None, digest=None, transition_ok=True):
         sha = 'a' * 64
         self.commands = []
