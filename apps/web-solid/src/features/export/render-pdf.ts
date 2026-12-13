@@ -35,15 +35,26 @@ const HEADING_SIZE = [18, 15, 13, 12, 11, 10];
 
 const safeHref = (href: string) => /^(https?:|mailto:)/i.test(href);
 
-const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+const BASIC_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+
+let decoder: HTMLTextAreaElement | undefined;
+
+/** One reference, `&copy;` or `&#169;`, as the character it names, or the text itself when it names none. */
+function decodeReference(reference: string): string {
+  // A browser knows every HTML name. A textarea reads references without running markup.
+  if (typeof document !== "undefined") {
+    decoder ??= document.createElement("textarea");
+    decoder.innerHTML = reference;
+    return decoder.value;
+  }
+  const body = reference.slice(1, -1);
+  if (body[0] !== "#") return BASIC_ENTITIES[body] ?? reference;
+  const code = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : Number(body.slice(1));
+  return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : reference;
+}
 
 /** Prose as the reader sees it: marked leaves `&amp;` and `&#39;` in a text token for the HTML renderer to pass on. */
-export const decodeEntities = (text: string) =>
-  text.replace(/&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|([a-z]+));/g, (all, dec?: string, hex?: string, name?: string) => {
-    const code = dec ? Number(dec) : hex ? parseInt(hex, 16) : undefined;
-    if (code === undefined) return NAMED_ENTITIES[name!] ?? all;
-    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : all;
-  });
+export const decodeEntities = (text: string) => text.replace(/&(?:#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/g, decodeReference);
 
 function inline(tokens: Token[] | undefined, style: Node = {}): Node[] {
   const out: Node[] = [];

@@ -74,7 +74,7 @@ try {
   const input = await page.call("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector: ".cmp-root input[type=file]" });
   await page.call("DOM.setFileInputFiles", { nodeId: input.result.nodeId, files: [picture] });
   await page.waitFor(`document.querySelector('.cmp-thumb[data-state=ready]') !== null`);
-  await page.type("What is in the picture? 说明书\n\n```ts\nlet answer = 42;\n```");
+  await page.type("What is in the picture &copy; &amp; 说明书\n\n```ts\nlet answer = 42;\n```");
   await page.key("Enter", "Enter", 13);
   await page.waitFor(`window.__zuse.view.selectedChatId && window.__zuse.state.transcript?.messages.some((m) => m.role === "assistant" && m.status === "complete")`, 30000);
   const chatId = await E(`window.__zuse.view.selectedChatId`);
@@ -84,7 +84,7 @@ try {
   assert.match(markdown.name, /^.+-\d{4}-\d\d-\d\d\.md$/);
   const md = Buffer.from(markdown.bytes).toString("utf8");
   assert.match(md, /^# \S/);
-  assert.match(md, /What is in the picture\? 说明书/);
+  assert.match(md, /What is in the picture &copy; &amp; 说明书/, "Markdown keeps the text as typed");
   assert.ok(md.includes("```ts\nlet answer = 42;\n```"), "a code block stays a code block");
   assert.match(md, /Fixture reply\./);
   assert.match(md, /^- picture\.png$/m, "a lone markdown file names the attachment");

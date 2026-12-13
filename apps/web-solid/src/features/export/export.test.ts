@@ -539,4 +539,16 @@ describe("compact form", () => {
   test("Markdown folds the turn once", () => {
     assert.equal((renderMarkdown(turn).match(/<details>/g) ?? []).length, 3);
   });
+
+  test("the PDF asks the browser for the names it knows, and keeps text that names nothing", () => {
+    const names: Record<string, string> = { "&copy;": "\u00a9", "&hearts;": "\u2665" };
+    const area = { value: "", set innerHTML(reference: string) { this.value = names[reference] ?? reference; } };
+    const saved = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { createElement: () => area };
+    try {
+      assert.equal(decodeEntities("&copy; 2026 &hearts; &nope; AT&T a&para=1"), "\u00a9 2026 \u2665 &nope; AT&T a&para=1");
+    } finally {
+      (globalThis as { document?: unknown }).document = saved;
+    }
+  });
 });
