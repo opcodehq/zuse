@@ -2126,10 +2126,14 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
-            self.vanished_chats
-                .extend(self.chats.iter().map(|chat| chat.id.clone()));
-            self.vanished_chats
-                .retain(|id| !chats.iter().any(|chat| &chat.id == id));
+            let live: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
+            self.vanished_chats.retain(|id| !live.contains(id.as_str()));
+            self.vanished_chats.extend(
+                self.chats
+                    .iter()
+                    .filter(|chat| !live.contains(chat.id.as_str()))
+                    .map(|chat| chat.id.clone()),
+            );
             self.pending_sends
                 .retain(|id, _| !self.vanished_chats.contains(id));
             self.pending_send_tasks
@@ -5225,13 +5229,20 @@ impl AppState {
                 methods::WATCH_WORKSPACE_CONTENT_ACCESS,
                 AppState::apply_workspace_content_access,
             ),
-            spawn_watch(
+            spawn_list_watch(
                 cx,
                 handle.clone(),
                 methods::WATCH_SESSIONS,
+                |row: &Session| &row.chat_id,
                 AppState::apply_sessions,
             ),
-            spawn_chats_watch(cx, handle.clone()),
+            spawn_list_watch(
+                cx,
+                handle.clone(),
+                methods::WATCH_CHATS,
+                |row: &Chat| &row.id,
+                AppState::apply_chats,
+            ),
             spawn_watch(
                 cx,
                 handle.clone(),
@@ -5840,10 +5851,16 @@ fn spawn_deferred_engine_watch(
     }))
 }
 
-/// Chats watch. Boot selection is the shell's job (it lands on the first
-/// restored open tab, device-local state this entity can't see); this task
-/// only pumps frames.
-fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()> {
+/// Keep wire order separate from the sorted/optimistic UI projection. Decode
+/// only changed rows and clone the typed snapshot off the UI thread. Await
+/// each frame to preserve ordering and bound work per stream.
+fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
+    cx: &mut Context<AppState>,
+    handle: EngineHandle,
+    method: &'static str,
+    key: fn(&T) -> &str,
+    apply: fn(&mut AppState, Vec<T>) -> bool,
+) -> Task<()> {
     cx.spawn(async move |this, cx| {
         // Resubscribe loop (same contract as the transcript watch): a daemon
         // restart or RPC drop ends the stream, and a bare return here froze
@@ -5856,12 +5873,12 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             }
             let mut rx = match handle
                 .client()
-                .subscribe_scoped(methods::WATCH_CHATS, serde_json::json!({"delta":true}))
+                .subscribe_scoped(method, serde_json::json!({"delta":true}))
                 .await
             {
                 Ok(rx) => rx,
                 Err(err) => {
-                    tracing::debug!(error = %err, "chats watch unavailable; retrying");
+                    tracing::debug!(method, error = %err, "list watch unavailable; retrying");
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
@@ -5873,18 +5890,21 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             };
             let mut retained = Vec::new();
             while let Some(value) = rx.recv().await {
-                if let Err(error) = zuse_protocol::list_delta::apply(&mut retained, &value, "id") {
-                    tracing::warn!(error, "chat list delta desync; resubscribing");
-                    break;
-                }
-                let parsed: Vec<Chat> =
-                    match serde_json::from_value(serde_json::Value::Array(retained.clone())) {
-                        Ok(parsed) => parsed,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "dropping malformed chats frame");
-                            continue;
-                        }
-                    };
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        zuse_protocol::list_delta::apply_typed(&mut retained, &value, key)?;
+                        Ok::<_, &'static str>((retained.clone(), retained))
+                    })
+                    .await;
+                let (parsed, next) = match decoded {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        tracing::warn!(method, error, "list delta desync; resubscribing");
+                        break;
+                    }
+                };
+                retained = next;
                 backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     if state.workspace_content_revoked
@@ -5896,16 +5916,18 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     }
                     // Identical re-published lists skip the re-sort fan-out:
                     // watch reconciliation and a whole-shell re-render.
-                    let changed = state.apply_chats(parsed);
-                    if let Some(id) = state.initial_cloud_chat.clone() {
-                        if state.chats.iter().any(|chat| chat.id == id) {
+                    let changed = apply(state, parsed);
+                    if method == methods::WATCH_CHATS {
+                        if let Some(id) = state.initial_cloud_chat.clone()
+                            && state.chats.iter().any(|chat| chat.id == id)
+                        {
                             state.initial_cloud_chat = None;
                             state.select_chat(Some(id), cx);
                         }
+                        state.reconcile_configuration_watch(cx);
                     }
-                    state.reconcile_configuration_watch(cx);
                     let linked = state.apply_pending_deep_link(cx);
-                    if changed {
+                    if changed && method == methods::WATCH_CHATS {
                         state.reconcile_change_request_watches(cx);
                     }
                     if changed || linked {
@@ -5916,7 +5938,7 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     return;
                 }
             }
-            tracing::debug!("chats stream ended; resubscribing");
+            tracing::debug!(method, "list stream ended; resubscribing");
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
@@ -6097,11 +6119,8 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
     apply: fn(&mut AppState, T) -> bool,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        // Resubscribe loop: these are the standing Sessions/Devices/Spaces
-        // watches — a daemon restart ended the stream and a bare return froze
-        // them for the rest of the app's life (remote Working dots staled out
-        // to nothing after 45s, and Idle/Completed transitions from other
-        // devices never arrived again — "the session never completes").
+        // Keep standing snapshot watches alive across daemon restarts.
+        // Sessions and chats use spawn_list_watch for keyed updates.
         let mut backoff = WatchBackoff::default();
         loop {
             if method != methods::CLOUD_ACCOUNT_STATUS
@@ -6109,17 +6128,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             {
                 return;
             }
-            let delta = method == methods::WATCH_SESSIONS;
             let mut rx = match handle
                 .client()
-                .subscribe_scoped(
-                    method,
-                    if delta {
-                        serde_json::json!({"delta":true})
-                    } else {
-                        serde_json::json!({})
-                    },
-                )
+                .subscribe_scoped(method, serde_json::json!({}))
                 .await
             {
                 Ok(rx) => rx,
@@ -6134,19 +6145,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     continue;
                 }
             };
-            let mut retained = Vec::new();
             while let Some(value) = rx.recv().await {
-                let value = if delta {
-                    if let Err(error) =
-                        zuse_protocol::list_delta::apply(&mut retained, &value, "chatId")
-                    {
-                        tracing::warn!(error, "session list delta desync; resubscribing");
-                        break;
-                    }
-                    serde_json::Value::Array(retained.clone())
-                } else {
-                    value
-                };
                 let parsed: T = match serde_json::from_value(value) {
                     Ok(parsed) => parsed,
                     Err(err) => {
@@ -6165,8 +6164,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     if state.workspace_content_revoked
                         && matches!(
                             method,
-                            methods::WATCH_SESSIONS
-                                | methods::WATCH_SPACES
+                            methods::WATCH_SPACES
                                 | methods::WATCH_DEVICES
                                 | methods::WATCH_SIDEBAR_PREFERENCES
                         )
