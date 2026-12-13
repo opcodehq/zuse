@@ -20,12 +20,13 @@ execFileSync("git", ["add", "."], { cwd: project });
 execFileSync("git", ["commit", "-qm", "init"], { cwd: project, env: gitEnv });
 const image = join(scratch, "shot.png");
 const pdf = join(scratch, "LK-300使用说明.pdf");
-// A real one-page PDF, including byte offsets, so the preview must render it.
+// A real two-page PDF, including byte offsets, so the preview must render it.
 const objects = [
   "<< /Type /Catalog /Pages 2 0 R >>",
-  "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
   "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>",
   "<< /Length 0 >>\nstream\n\nendstream",
+  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents 4 0 R >>",
 ];
 let pdfText = "%PDF-1.4\n";
 const offsets = [0];
@@ -34,7 +35,7 @@ for (const [index, object] of objects.entries()) {
   pdfText += `${index + 1} 0 obj\n${object}\nendobj\n`;
 }
 const xref = Buffer.byteLength(pdfText);
-pdfText += `xref\n0 5\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+pdfText += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 writeFileSync(pdf, pdfText);
 writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
 const big = join(scratch, "big.png");
@@ -155,7 +156,10 @@ try {
     await setFiles([pdf]);
     await page.waitFor(`document.querySelector('.cmp-thumb[data-state=ready]') !== null`);
     await page.press('button[aria-label="Open LK-300使用说明.pdf"]');
-    await page.waitFor(`document.querySelector('.attachment-pdf canvas')?.getAttribute('aria-label') === 'PDF page 1 of 1'`);
+    await page.waitFor(`!!document.querySelector('.attachment-pdf canvas[aria-label="PDF page 1 of 2"]')`);
+    await E(`(() => { const area = document.querySelector('.attachment-pdf .ws-pdf-page'); area.scrollTop = area.scrollHeight; return true; })()`);
+    await page.waitFor(`!!document.querySelector('.attachment-pdf canvas[aria-label="PDF page 2 of 2"]')`);
+    expect(await E(`document.querySelector('.attachment-pdf .ws-pdf-page').scrollTop > 0`), 'scrolling reveals the second PDF page');
     await pick('[role=dialog] button', 'Close');
     await page.press('button[aria-label="Remove LK-300使用说明.pdf"]');
   });
@@ -391,7 +395,7 @@ try {
     await shot('sent-attachment-cards');
     await verifyAttachmentDownloads();
     await page.press('.t-attachments button[aria-label="Open LK-300使用说明.pdf"]');
-    await page.waitFor(`document.querySelector('.attachment-pdf canvas')?.getAttribute('aria-label') === 'PDF page 1 of 1'`);
+    await page.waitFor(`!!document.querySelector('.attachment-pdf canvas[aria-label="PDF page 1 of 2"]')`);
     await pick('[role=dialog] button', 'Close');
   });
 

@@ -7,9 +7,9 @@
 .attachment-preview audio, .attachment-preview video { width: 100%; max-height: 65vh; }
 .attachment-pdf { height: 70vh; display: flex; min-height: 0; }
 .attachment-pdf .ws-pdf-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.attachment-pdf .ws-pdf-toolbar { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px; }
+.attachment-pdf .ws-pdf-page > [data-page] + [data-page] { margin-top: 12px; }
 .attachment-pdf .ws-pdf-page { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
-.attachment-pdf canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.attachment-pdf .ws-pdf-page canvas { display: block; width: 100%; height: 100%; }
 .cmp-file-open { display: flex; align-items: center; gap: 6px; min-width: 0; border: 0; padding: 0; background: none; color: inherit; font: inherit; }
 .cmp-file-open:not(:disabled), .t-file-pill:not(:disabled) { cursor: pointer; }
 .cmp-file-open:not(:disabled):hover, .t-file-pill:not(:disabled):hover { color: var(--accent); }
