@@ -1,10 +1,379 @@
 //! Shared ordered-dither fills: the button texture, the usage meter and charts.
 use gpui::{Hsla, IntoElement, Styled, point, px, size};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 /// One dither cell, in logical pixels.
 const DITHER_CELL: f32 = 2.0;
+const MAX_CACHED_TILES: usize = 64;
+const MAX_CACHED_TILE_DIM: u32 = 2048;
+
+struct CachedTile {
+    image: Arc<gpui::RenderImage>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct DitherTileCache {
+    entries: HashMap<u64, CachedTile>,
+    tick: u64,
+}
+
+impl gpui::Global for DitherTileCache {}
+
+impl DitherTileCache {
+    fn get_hit(&mut self, key: u64) -> Option<Arc<gpui::RenderImage>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        self.entries.get_mut(&key).map(|entry| {
+            entry.last_used = tick;
+            entry.image.clone()
+        })
+    }
+
+    fn insert(&mut self, key: u64, image: Arc<gpui::RenderImage>) -> Vec<Arc<gpui::RenderImage>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let mut evicted = Vec::new();
+        if let Some(prev) = self.entries.insert(
+            key,
+            CachedTile {
+                image,
+                last_used: tick,
+            },
+        ) {
+            evicted.push(prev.image);
+        }
+        while self.entries.len() > MAX_CACHED_TILES {
+            let Some(&oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k)
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                evicted.push(removed.image);
+            }
+        }
+        evicted
+    }
+}
+
+fn cached_tile(
+    key: u64,
+    build: impl FnOnce() -> Arc<gpui::RenderImage>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> Arc<gpui::RenderImage> {
+    if let Some(hit) = cx.default_global::<DitherTileCache>().get_hit(key) {
+        return hit;
+    }
+    let image = build();
+    let evicted = cx
+        .default_global::<DitherTileCache>()
+        .insert(key, image.clone());
+    for old in evicted {
+        cx.drop_image(old, Some(window));
+    }
+    image
+}
+
+#[inline]
+fn f32_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+fn hash_hsla(hasher: &mut impl Hasher, color: Hsla) {
+    f32_bits(color.h).hash(hasher);
+    f32_bits(color.s).hash(hasher);
+    f32_bits(color.l).hash(hasher);
+    f32_bits(color.a).hash(hasher);
+}
+
+fn hsla_to_bgra(color: Hsla) -> [u8; 4] {
+    let rgba = gpui::Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(rgba.b), byte(rgba.g), byte(rgba.r), byte(rgba.a)]
+}
+
+fn fill_rect_bgra(
+    buf: &mut [u8],
+    stride_w: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    bgra: [u8; 4],
+) {
+    let x1 = x1.min(stride_w);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        let row_start = (y * stride_w + x0) * 4;
+        for x in 0..(x1 - x0) {
+            let i = row_start + x * 4;
+            buf[i..i + 4].copy_from_slice(&bgra);
+        }
+    }
+}
+
+fn bgra_to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Arc<gpui::RenderImage> {
+    let buffer = image::RgbaImage::from_raw(width.max(1), height.max(1), bgra)
+        .expect("buffer length matches dimensions");
+    Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]))
+}
+
+fn device_dims(width: f32, height: f32, scale: f32) -> Option<(u32, u32)> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let scale = scale.max(1.0);
+    let raw_w = (width * scale).round().max(1.0);
+    let raw_h = (height * scale).round().max(1.0);
+    let fit = (MAX_CACHED_TILE_DIM as f32 / raw_w.max(raw_h)).min(1.0);
+    let dev_w = (raw_w * fit).round().max(1.0) as u32;
+    let dev_h = (raw_h * fit).round().max(1.0) as u32;
+    Some((dev_w, dev_h))
+}
+
+fn rasterize_fill_color(
+    width: f32,
+    height: f32,
+    dev_w: u32,
+    dev_h: u32,
+    color: Hsla,
+    radius: f32,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; dev_w as usize * dev_h as usize * 4];
+    let columns = (width / DITHER_CELL).round().max(4.0) as usize;
+    let rows = (height / DITHER_CELL).round().max(4.0) as usize;
+    let cell_w = width / columns as f32;
+    let cell_h = height / rows as f32;
+    let sx = dev_w as f32 / columns as f32;
+    let sy = dev_h as f32 / rows as f32;
+    for y in 0..rows {
+        let py0 = (y as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        let py1 = ((y + 1) as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        for x in 0..columns {
+            // Skip cells whose centre falls outside the rounded rect.
+            let cx = (x as f32 + 0.5) * cell_w;
+            let cy = (y as f32 + 0.5) * cell_h;
+            let dx = (radius - cx).max(cx - (width - radius)).max(0.0);
+            let dy = (radius - cy).max(cy - (height - radius)).max(0.0);
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            // The outer ring of cells draws the key's soft frame.
+            let edge = x == 0 || y == 0 || x + 1 == columns || y + 1 == rows;
+            let alpha = if edge { 0.5 } else { dither_cell(x, y, rows).1 };
+            let px0 = (x as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            let px1 = ((x + 1) as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            fill_rect_bgra(
+                &mut buf,
+                dev_w as usize,
+                px0,
+                py0,
+                px1,
+                py1,
+                hsla_to_bgra(color.opacity(alpha)),
+            );
+        }
+    }
+    buf
+}
+
+fn rasterize_meter(
+    columns: usize,
+    rows: usize,
+    cell_px: u32,
+    fraction: f32,
+    on: Hsla,
+    off: Hsla,
+) -> Vec<u8> {
+    let dev_w = columns * cell_px as usize;
+    let dev_h = rows * cell_px as usize;
+    let mut buf = vec![0u8; dev_w * dev_h * 4];
+    let lit = lit_columns(fraction, columns);
+    let on_bgra = hsla_to_bgra(on);
+    let faint_bgra = hsla_to_bgra(on.opacity(0.25));
+    let off_bgra = hsla_to_bgra(off);
+    let step = cell_px as usize;
+    for y in 0..rows {
+        for x in 0..columns {
+            let bgra = match meter_cell(x, y, lit) {
+                MeterCell::On => on_bgra,
+                MeterCell::Faint => faint_bgra,
+                MeterCell::Track => off_bgra,
+                MeterCell::Empty => continue,
+            };
+            fill_rect_bgra(
+                &mut buf,
+                dev_w,
+                x * step,
+                y * step,
+                (x + 1) * step,
+                (y + 1) * step,
+                bgra,
+            );
+        }
+    }
+    buf
+}
+
+fn rasterize_stack(
+    columns: usize,
+    rows: usize,
+    cell_px: u32,
+    segments: &[(f32, Hsla)],
+    off: Hsla,
+) -> Vec<u8> {
+    let dev_w = columns * cell_px as usize;
+    let dev_h = rows * cell_px as usize;
+    let mut buf = vec![0u8; dev_w * dev_h * 4];
+    let step = cell_px as usize;
+    let fractions: Vec<f32> = segments.iter().map(|(fraction, _)| *fraction).collect();
+    let mut start = 0;
+    for ((at, span), (_, on)) in stack_spans(&fractions, columns).into_iter().zip(segments) {
+        start = at + span;
+        if span == 0 {
+            continue;
+        }
+        let on_bgra = hsla_to_bgra(*on);
+        let faint_bgra = hsla_to_bgra(on.opacity(0.25));
+        let run = span.saturating_sub(1).max(1);
+        for y in 0..rows {
+            for x in 0..run {
+                let bgra = match meter_cell(x, y, run) {
+                    MeterCell::On => on_bgra,
+                    MeterCell::Faint => faint_bgra,
+                    _ => continue,
+                };
+                let gx = at + x;
+                fill_rect_bgra(
+                    &mut buf,
+                    dev_w,
+                    gx * step,
+                    y * step,
+                    (gx + 1) * step,
+                    (y + 1) * step,
+                    bgra,
+                );
+            }
+        }
+    }
+    let off_bgra = hsla_to_bgra(off);
+    for y in 0..rows {
+        for x in start..columns {
+            if meter_cell(x, y, 0) == MeterCell::Track {
+                fill_rect_bgra(
+                    &mut buf,
+                    dev_w,
+                    x * step,
+                    y * step,
+                    (x + 1) * step,
+                    (y + 1) * step,
+                    off_bgra,
+                );
+            }
+        }
+    }
+    buf
+}
+
+fn rasterize_ramp(
+    width: f32,
+    height: f32,
+    dev_w: u32,
+    dev_h: u32,
+    color: Hsla,
+    radius: f32,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; dev_w as usize * dev_h as usize * 4];
+    let columns = (width / DITHER_CELL).round().max(1.0) as usize;
+    let rows = (height / DITHER_CELL).round().max(1.0) as usize;
+    let cell_w = width / columns as f32;
+    let cell_h = height / rows as f32;
+    let sx = dev_w as f32 / columns as f32;
+    let sy = dev_h as f32 / rows as f32;
+    let solid_bgra = hsla_to_bgra(color);
+    let dim_bgra = hsla_to_bgra(color.opacity(0.18));
+    for y in 0..rows {
+        let py0 = (y as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        let py1 = ((y + 1) as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        for x in 0..columns {
+            let cx = (x as f32 + 0.5) * cell_w;
+            let cy = (y as f32 + 0.5) * cell_h;
+            if !inside_rounded(cx, cy, width, height, radius) {
+                continue;
+            }
+            let t = (x as f32 + 1.0) / columns as f32;
+            let density = ramp_density(t);
+            let bgra = if density > threshold(x, y) {
+                solid_bgra
+            } else {
+                dim_bgra
+            };
+            let px0 = (x as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            let px1 = ((x + 1) as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            fill_rect_bgra(&mut buf, dev_w as usize, px0, py0, px1, py1, bgra);
+        }
+    }
+    buf
+}
+
+fn rasterize_corner(
+    width: f32,
+    height: f32,
+    dev_w: u32,
+    dev_h: u32,
+    color: Hsla,
+    radius: f32,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; dev_w as usize * dev_h as usize * 4];
+    let columns = (width / DITHER_CELL).round().max(1.0) as usize;
+    let rows = (height / DITHER_CELL).round().max(1.0) as usize;
+    let cell_w = width / columns as f32;
+    let cell_h = height / rows as f32;
+    let sx = dev_w as f32 / columns as f32;
+    let sy = dev_h as f32 / rows as f32;
+    for y in 0..rows {
+        let py0 = (y as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        let py1 = ((y + 1) as f32 * sy).round().clamp(0.0, dev_h as f32) as usize;
+        for x in 0..columns {
+            let cx = (x as f32 + 0.5) * cell_w;
+            let cy = (y as f32 + 0.5) * cell_h;
+            // Only the top-right corner is rounded inside the card.
+            let dx = (cx - (width - radius)).max(0.0);
+            let dy = (radius - cy).max(0.0);
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            let fx = cx / width;
+            let fy = 1.0 - cy / height;
+            let density = (fx * fx * 0.75 + fy * 0.25) * fx * fy.sqrt() * 0.9;
+            if density <= threshold(x, y) {
+                continue;
+            }
+            let px0 = (x as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            let px1 = ((x + 1) as f32 * sx).round().clamp(0.0, dev_w as f32) as usize;
+            fill_rect_bgra(
+                &mut buf,
+                dev_w as usize,
+                px0,
+                py0,
+                px1,
+                py1,
+                hsla_to_bgra(color.opacity(0.25 + 0.5 * density)),
+            );
+        }
+    }
+    buf
+}
 const BAYER_4: [f32; 16] = [
     0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
 ];
@@ -42,36 +411,35 @@ pub fn fill(rgb: [u8; 3], radius: f32) -> impl IntoElement {
 pub fn fill_color(color: Hsla, radius: f32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            let columns = (width / DITHER_CELL).round().max(4.0) as usize;
-            let rows = (height / DITHER_CELL).round().max(4.0) as usize;
-            let cell_w = width / columns as f32;
-            let cell_h = height / rows as f32;
-            for y in 0..rows {
-                for x in 0..columns {
-                    // Skip cells whose centre falls outside the rounded rect.
-                    let cx = (x as f32 + 0.5) * cell_w;
-                    let cy = (y as f32 + 0.5) * cell_h;
-                    let dx = (radius - cx).max(cx - (width - radius)).max(0.0);
-                    let dy = (radius - cy).max(cy - (height - radius)).max(0.0);
-                    if dx * dx + dy * dy > radius * radius {
-                        continue;
-                    }
-                    // The outer ring of cells draws the key's soft frame.
-                    let edge = x == 0 || y == 0 || x + 1 == columns || y + 1 == rows;
-                    let alpha = if edge { 0.5 } else { dither_cell(x, y, rows).1 };
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(
-                            bounds.origin
-                                + gpui::point(px(x as f32 * cell_w), px(y as f32 * cell_h)),
-                            gpui::size(px(cell_w), px(cell_h)),
-                        ),
-                        color.opacity(alpha),
-                    ));
-                }
-            }
+            let scale = window.scale_factor();
+            let Some((dev_w, dev_h)) = device_dims(width, height, scale) else {
+                return;
+            };
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            0u8.hash(&mut hasher);
+            f32_bits(width).hash(&mut hasher);
+            f32_bits(height).hash(&mut hasher);
+            dev_w.hash(&mut hasher);
+            dev_h.hash(&mut hasher);
+            hash_hsla(&mut hasher, color);
+            f32_bits(radius).hash(&mut hasher);
+            let key = hasher.finish();
+            let image = cached_tile(
+                key,
+                || {
+                    bgra_to_render_image(
+                        dev_w,
+                        dev_h,
+                        rasterize_fill_color(width, height, dev_w, dev_h, color, radius),
+                    )
+                },
+                window,
+                cx,
+            );
+            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
         },
     )
     .absolute()
@@ -121,28 +489,48 @@ pub fn meter(fraction: f32, on: Hsla, off: Hsla) -> impl IntoElement {
     const CELL: f32 = 2.0;
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let scale = window.scale_factor().max(1.0);
             let snap = |value: gpui::Pixels| px((f32::from(value) * scale).round() / scale);
             let origin = point(snap(bounds.origin.x), snap(bounds.origin.y));
             let columns = (f32::from(bounds.size.width) / CELL) as usize;
             let rows = (f32::from(bounds.size.height) / CELL) as usize;
-            let lit = lit_columns(fraction, columns);
-            for y in 0..rows {
-                for x in 0..columns {
-                    let color = match meter_cell(x, y, lit) {
-                        MeterCell::On => on,
-                        MeterCell::Faint => on.opacity(0.25),
-                        MeterCell::Track => off,
-                        MeterCell::Empty => continue,
-                    };
-                    let at = point(px(x as f32 * CELL), px(y as f32 * CELL));
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(origin + at, size(px(CELL), px(CELL))),
-                        color,
-                    ));
-                }
+            if columns == 0 || rows == 0 {
+                return;
             }
+            let raw_cell_px = (CELL * scale).round().max(1.0);
+            let max_cells = columns.max(rows).max(1) as f32;
+            let cell_px = raw_cell_px
+                .min((MAX_CACHED_TILE_DIM as f32 / max_cells).floor())
+                .max(1.0) as u32;
+            let dev_w = columns as u32 * cell_px;
+            let dev_h = rows as u32 * cell_px;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            1u8.hash(&mut hasher);
+            columns.hash(&mut hasher);
+            rows.hash(&mut hasher);
+            cell_px.hash(&mut hasher);
+            f32_bits(fraction).hash(&mut hasher);
+            hash_hsla(&mut hasher, on);
+            hash_hsla(&mut hasher, off);
+            let key = hasher.finish();
+            let image = cached_tile(
+                key,
+                || {
+                    bgra_to_render_image(
+                        dev_w,
+                        dev_h,
+                        rasterize_meter(columns, rows, cell_px, fraction, on, off),
+                    )
+                },
+                window,
+                cx,
+            );
+            let paint_bounds = gpui::Bounds::new(
+                origin,
+                size(px(columns as f32 * CELL), px(rows as f32 * CELL)),
+            );
+            let _ = window.paint_image(paint_bounds, gpui::Corners::default(), image, 0, false);
         },
     )
     .absolute()
@@ -178,45 +566,51 @@ pub fn stack(segments: Vec<(f32, Hsla)>, off: Hsla) -> impl IntoElement {
     const CELL: f32 = 2.0;
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let scale = window.scale_factor().max(1.0);
             let snap = |value: gpui::Pixels| px((f32::from(value) * scale).round() / scale);
             let origin = point(snap(bounds.origin.x), snap(bounds.origin.y));
             let columns = (f32::from(bounds.size.width) / CELL) as usize;
             let rows = (f32::from(bounds.size.height) / CELL) as usize;
-            let mut paint = |x: usize, y: usize, color: Hsla| {
-                let at = point(px(x as f32 * CELL), px(y as f32 * CELL));
-                window.paint_quad(gpui::fill(
-                    gpui::Bounds::new(origin + at, size(px(CELL), px(CELL))),
-                    color,
-                ));
-            };
-            let fractions: Vec<f32> = segments.iter().map(|(fraction, _)| *fraction).collect();
-            let mut start = 0;
-            for ((at, span), (_, on)) in stack_spans(&fractions, columns).into_iter().zip(&segments)
-            {
-                start = at + span;
-                if span == 0 {
-                    continue;
-                }
-                let run = span.saturating_sub(1).max(1);
-                for y in 0..rows {
-                    for x in 0..run {
-                        match meter_cell(x, y, run) {
-                            MeterCell::On => paint(at + x, y, *on),
-                            MeterCell::Faint => paint(at + x, y, on.opacity(0.25)),
-                            _ => {}
-                        }
-                    }
-                }
+            if columns == 0 || rows == 0 {
+                return;
             }
-            for y in 0..rows {
-                for x in start..columns {
-                    if meter_cell(x, y, 0) == MeterCell::Track {
-                        paint(x, y, off);
-                    }
-                }
+            let raw_cell_px = (CELL * scale).round().max(1.0);
+            let max_cells = columns.max(rows).max(1) as f32;
+            let cell_px = raw_cell_px
+                .min((MAX_CACHED_TILE_DIM as f32 / max_cells).floor())
+                .max(1.0) as u32;
+            let dev_w = columns as u32 * cell_px;
+            let dev_h = rows as u32 * cell_px;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            2u8.hash(&mut hasher);
+            columns.hash(&mut hasher);
+            rows.hash(&mut hasher);
+            cell_px.hash(&mut hasher);
+            segments.len().hash(&mut hasher);
+            for &(fraction, on) in &segments {
+                f32_bits(fraction).hash(&mut hasher);
+                hash_hsla(&mut hasher, on);
             }
+            hash_hsla(&mut hasher, off);
+            let key = hasher.finish();
+            let image = cached_tile(
+                key,
+                || {
+                    bgra_to_render_image(
+                        dev_w,
+                        dev_h,
+                        rasterize_stack(columns, rows, cell_px, &segments, off),
+                    )
+                },
+                window,
+                cx,
+            );
+            let paint_bounds = gpui::Bounds::new(
+                origin,
+                size(px(columns as f32 * CELL), px(rows as f32 * CELL)),
+            );
+            let _ = window.paint_image(paint_bounds, gpui::Corners::default(), image, 0, false);
         },
     )
     .absolute()
@@ -243,36 +637,38 @@ pub fn ramp_density(t: f32) -> f32 {
 pub fn ramp(color: Hsla, radius: f32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
             if width < 1.0 || height < 1.0 {
                 return;
             }
-            let columns = (width / DITHER_CELL).round().max(1.0) as usize;
-            let rows = (height / DITHER_CELL).round().max(1.0) as usize;
-            let cell_w = width / columns as f32;
-            let cell_h = height / rows as f32;
-            for y in 0..rows {
-                for x in 0..columns {
-                    let cx = (x as f32 + 0.5) * cell_w;
-                    let cy = (y as f32 + 0.5) * cell_h;
-                    if !inside_rounded(cx, cy, width, height, radius) {
-                        continue;
-                    }
-                    let t = (x as f32 + 1.0) / columns as f32;
-                    let density = ramp_density(t);
-                    let alpha = if density > threshold(x, y) { 1.0 } else { 0.18 };
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(
-                            bounds.origin
-                                + gpui::point(px(x as f32 * cell_w), px(y as f32 * cell_h)),
-                            gpui::size(px(cell_w), px(cell_h)),
-                        ),
-                        color.opacity(alpha),
-                    ));
-                }
-            }
+            let scale = window.scale_factor();
+            let Some((dev_w, dev_h)) = device_dims(width, height, scale) else {
+                return;
+            };
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            3u8.hash(&mut hasher);
+            f32_bits(width).hash(&mut hasher);
+            f32_bits(height).hash(&mut hasher);
+            dev_w.hash(&mut hasher);
+            dev_h.hash(&mut hasher);
+            hash_hsla(&mut hasher, color);
+            f32_bits(radius).hash(&mut hasher);
+            let key = hasher.finish();
+            let image = cached_tile(
+                key,
+                || {
+                    bgra_to_render_image(
+                        dev_w,
+                        dev_h,
+                        rasterize_ramp(width, height, dev_w, dev_h, color, radius),
+                    )
+                },
+                window,
+                cx,
+            );
+            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
         },
     )
     .absolute()
@@ -285,42 +681,38 @@ pub fn ramp(color: Hsla, radius: f32) -> impl IntoElement {
 pub fn corner(color: Hsla, radius: f32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
             if width < 1.0 || height < 1.0 {
                 return;
             }
-            let columns = (width / DITHER_CELL).round().max(1.0) as usize;
-            let rows = (height / DITHER_CELL).round().max(1.0) as usize;
-            let cell_w = width / columns as f32;
-            let cell_h = height / rows as f32;
-            for y in 0..rows {
-                for x in 0..columns {
-                    let cx = (x as f32 + 0.5) * cell_w;
-                    let cy = (y as f32 + 0.5) * cell_h;
-                    // Only the top-right corner is rounded inside the card.
-                    let dx = (cx - (width - radius)).max(0.0);
-                    let dy = (radius - cy).max(0.0);
-                    if dx * dx + dy * dy > radius * radius {
-                        continue;
-                    }
-                    let fx = cx / width;
-                    let fy = 1.0 - cy / height;
-                    let density = (fx * fx * 0.75 + fy * 0.25) * fx * fy.sqrt() * 0.9;
-                    if density <= threshold(x, y) {
-                        continue;
-                    }
-                    window.paint_quad(gpui::fill(
-                        gpui::Bounds::new(
-                            bounds.origin
-                                + gpui::point(px(x as f32 * cell_w), px(y as f32 * cell_h)),
-                            gpui::size(px(cell_w), px(cell_h)),
-                        ),
-                        color.opacity(0.25 + 0.5 * density),
-                    ));
-                }
-            }
+            let scale = window.scale_factor();
+            let Some((dev_w, dev_h)) = device_dims(width, height, scale) else {
+                return;
+            };
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            4u8.hash(&mut hasher);
+            f32_bits(width).hash(&mut hasher);
+            f32_bits(height).hash(&mut hasher);
+            dev_w.hash(&mut hasher);
+            dev_h.hash(&mut hasher);
+            hash_hsla(&mut hasher, color);
+            f32_bits(radius).hash(&mut hasher);
+            let key = hasher.finish();
+            let image = cached_tile(
+                key,
+                || {
+                    bgra_to_render_image(
+                        dev_w,
+                        dev_h,
+                        rasterize_corner(width, height, dev_w, dev_h, color, radius),
+                    )
+                },
+                window,
+                cx,
+            );
+            let _ = window.paint_image(bounds, gpui::Corners::default(), image, 0, false);
         },
     )
     .absolute()
@@ -1035,4 +1427,69 @@ pub fn raster_canvas(
     )
     .absolute()
     .inset_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rasterized_fill_meter_and_ramp_match_cell_predicates() {
+        let on = gpui::rgb(0x89ca21).into();
+        let off = gpui::rgba(0xffffff1a).into();
+
+        // Fill color: corner outside radius stays transparent; center interior matches dither_cell.
+        let fill = rasterize_fill_color(40.0, 20.0, 40, 20, on, 8.0);
+        assert_eq!(&fill[0..4], &[0, 0, 0, 0]);
+        let rows = (20.0 / DITHER_CELL).round().max(4.0) as usize;
+        let expected_alpha = (dither_cell(5, 5, rows).1 * 255.0).round() as u8;
+        let center_idx = (11 * 40 + 11) * 4;
+        assert_eq!(fill[center_idx + 3], expected_alpha);
+
+        // Meter: cell (0,0) is lit On, past-lit cells match MeterCell::Track/Empty.
+        let meter_buf = rasterize_meter(10, 2, 2, 0.5, on, off);
+        let on_bgra = hsla_to_bgra(on);
+        let off_bgra = hsla_to_bgra(off);
+        assert_eq!(&meter_buf[0..4], &on_bgra);
+        let lit = lit_columns(0.5, 10);
+        assert_eq!(lit, 5);
+        for x in lit..10 {
+            let idx = x * 2 * 4;
+            match meter_cell(x, 0, lit) {
+                MeterCell::Track => assert_eq!(&meter_buf[idx..idx + 4], &off_bgra),
+                MeterCell::Empty => assert_eq!(&meter_buf[idx..idx + 4], &[0, 0, 0, 0]),
+                _ => unreachable!(),
+            }
+        }
+
+        // Ramp: interior cells match ramp_density > threshold predicate.
+        let ramp_buf = rasterize_ramp(40.0, 12.0, 40, 12, on, 0.0);
+        let cols = (40.0 / DITHER_CELL).round().max(1.0) as usize;
+        let t = 10.0 / cols as f32;
+        let expected_a = if ramp_density(t) > threshold(9, 2) {
+            255
+        } else {
+            (0.18 * 255.0_f32).round() as u8
+        };
+        let px_idx = (4 * 40 + 18) * 4;
+        assert_eq!(ramp_buf[px_idx + 3], expected_a);
+    }
+
+    #[test]
+    fn dither_tile_cache_lru_caps_entries_and_returns_evicted_images() {
+        let mut cache = DitherTileCache::default();
+        let img = || bgra_to_render_image(2, 2, vec![0; 16]);
+        for key in 1..=(MAX_CACHED_TILES as u64 + 10) {
+            let evicted = cache.insert(key, img());
+            if key <= MAX_CACHED_TILES as u64 {
+                assert!(evicted.is_empty());
+            } else {
+                assert_eq!(evicted.len(), 1);
+            }
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_TILES);
+        // Oldest keys 1..=10 were evicted; 11..=(MAX+10) remain.
+        assert!(cache.get_hit(1).is_none());
+        assert!(cache.get_hit(11).is_some());
+    }
 }

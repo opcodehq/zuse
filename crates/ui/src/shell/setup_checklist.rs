@@ -107,7 +107,7 @@ impl Shell {
         if !state.spaces_synced || !state.chats_synced || state.cloud_sidebar_loading() {
             return;
         }
-        let has_project = !state.spaces.is_empty() || !state.cloud_sidebar_projects(cx).is_empty();
+        let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
         let enrolled = self.settings.setup_checklists.get(&profile).copied();
         if enrolled == Some(true) || (enrolled.is_none() && has_project) {
             self.setup_cloud = None;
@@ -243,8 +243,8 @@ impl Shell {
         if !state.spaces_synced || !state.chats_synced || state.cloud_sidebar_loading() {
             return None;
         }
-        let has_project = !state.spaces.is_empty() || !state.cloud_sidebar_projects(cx).is_empty();
-        let has_chat = !state.chats.is_empty() || !state.cloud_sidebar_workspaces(cx).is_empty();
+        let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
+        let has_chat = !state.chats.is_empty() || state.has_cloud_sidebar_workspaces(cx);
         let enrolled = self.settings.setup_checklists.get(&profile).copied();
         if enrolled == Some(true) || (enrolled.is_none() && has_project) {
             return None;

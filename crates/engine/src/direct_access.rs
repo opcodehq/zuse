@@ -599,6 +599,8 @@ struct Shared {
     state: Mutex<State>,
     /// Devices on the tailnet asking to connect.
     requests: std::sync::Mutex<Vec<requests::Request>>,
+    /// Live stream of waiting pair requests pushed to subscribed UI clients.
+    waiting_tx: watch::Sender<Vec<requests::Waiting>>,
     /// Requests this host sent to other computers.
     outgoing: std::sync::Mutex<std::collections::HashMap<String, requests::Outgoing>>,
 }
@@ -644,6 +646,7 @@ impl Owner {
             app_assets: Default::default(),
             state: Mutex::new(state),
             requests: Default::default(),
+            waiting_tx: watch::channel(Vec::new()).0,
             outgoing: Default::default(),
         })))
     }
@@ -675,6 +678,11 @@ impl DirectAccess {
     pub fn set_other_routes(&self, other: OtherRoutes) {
         *self.0.other.lock().unwrap_or_else(|e| e.into_inner()) = other;
         self.0.refresh.notify_one();
+    }
+
+    pub fn watch_waiting_requests(&self) -> watch::Receiver<Vec<requests::Waiting>> {
+        self.publish_waiting_now();
+        self.0.waiting_tx.subscribe()
     }
     pub async fn status(&self) -> Status {
         if self.0.closed.is_cancelled() {

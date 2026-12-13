@@ -336,6 +336,10 @@ pub struct FilesSurface {
     git_status: Option<Entity<git_status::GitStatusSource>>,
     git_status_subscription: Option<Subscription>,
     watch_task: Option<Task<()>>,
+    /// Shell-driven visibility gate: detaches workspace file & git status
+    /// watches while hidden, keeping the loaded tree and open editors intact.
+    active: bool,
+    needs_refresh_on_show: bool,
     watch_sequence: Option<u64>,
     watch_error: Option<SharedString>,
     preview: FilePreviewState,
@@ -727,6 +731,8 @@ impl FilesSurface {
             git_status: None,
             git_status_subscription: None,
             watch_task: None,
+            active: true,
+            needs_refresh_on_show: false,
             watch_sequence: None,
             watch_error: None,
             preview: FilePreviewState::new(
@@ -1234,11 +1240,41 @@ impl FilesSurface {
         &self.state
     }
 
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if !active {
+            self.watch_task = None;
+            self.release_git_status();
+            self.needs_refresh_on_show = true;
+            return;
+        }
+        let needs_refresh = std::mem::take(&mut self.needs_refresh_on_show);
+        self.state_changed(cx);
+        self.ensure_watch(cx);
+        self.ensure_git_status(cx);
+        if needs_refresh
+            && self.started
+            && !self.presentation.is_editor()
+            && self.request_context.is_some()
+        {
+            self.refresh(cx);
+        } else if needs_refresh && self.presentation.is_editor() && !self.preview.has_active() {
+            self.ensure_loaded(cx);
+        }
+    }
+
     fn state_changed(&mut self, cx: &mut Context<Self>) {
         // A workspace switch retires this surface's files and git watches.
         if !self.profile_matches(cx) {
             self.preview.cancel_autosaves();
             self.release_git_status();
+            return;
+        }
+        if !self.active {
+            self.needs_refresh_on_show = true;
             return;
         }
         if self.sync_target(cx) {
@@ -1258,7 +1294,11 @@ impl FilesSurface {
         self.state = state.clone();
         self._observe = cx.observe(&state, |this: &mut Self, _, cx| this.state_changed(cx));
         self.computer_wake = Default::default();
-        self.ensure_loaded(cx);
+        if self.active {
+            self.ensure_loaded(cx);
+        } else {
+            self.needs_refresh_on_show = true;
+        }
         cx.notify();
     }
 

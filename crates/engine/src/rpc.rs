@@ -2709,6 +2709,7 @@ impl EngineRpc {
         if matches!(
             method,
             methods::LIST_PAIR_REQUESTS
+                | methods::WATCH_PAIR_REQUESTS
                 | methods::ANSWER_PAIR_REQUEST
                 | methods::DISCOVER_TAILNET_HOSTS
                 | methods::ASK_TAILNET_HOST
@@ -2735,6 +2736,9 @@ impl EngineRpc {
             }
             return match method {
                 methods::LIST_PAIR_REQUESTS => RpcReply::value(&access.waiting_requests()),
+                methods::WATCH_PAIR_REQUESTS => Ok(RpcReply::Stream(watch_stream(
+                    access.watch_waiting_requests(),
+                ))),
                 methods::ANSWER_PAIR_REQUEST => {
                     let answer: Answer = parse_params(params)?;
                     access

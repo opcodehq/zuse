@@ -385,7 +385,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn flush_computers(&mut self, cx: &mut Context<Self>) -> bool {
-        self.persist_computers(cx);
+        self.persist_computers_sync(cx);
         self.computers.saved.save = None;
         if let Some(bytes) = &self.computers.saved.data {
             if saved::write(&self.boot.data_dir, bytes).is_err() {
@@ -639,6 +639,10 @@ impl Shell {
         if !self.computers.saved.loaded || self.computers.saved.pending_snapshot.is_some() {
             return;
         }
+        let front = self.front_chat(cx);
+        if !self.computers.saved.snapshot_dirty && self.computers.saved.last_front == front {
+            return;
+        }
         self.computers.saved.pending_snapshot = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -647,8 +651,30 @@ impl Shell {
         }));
     }
 
+    fn persist_computers_sync(&mut self, cx: &mut Context<Self>) {
+        // Explicit removal and flush need synchronous encoded bytes right now.
+        self.computers.saved.pending_snapshot = None;
+        if !self.computers.saved.loaded {
+            return;
+        }
+        self.cache_computer_chats(cx);
+        let front = self
+            .front_chat(cx)
+            .or_else(|| self.computers.saved.front.clone());
+        self.computers.saved.snapshot_dirty = false;
+        self.computers.saved.last_front = front.clone();
+        let Some(bytes) = self.computers.encode(front, cx) else {
+            return;
+        };
+        let digest = Sha256::digest(&bytes).into();
+        if self.computers.saved.digest == Some(digest) {
+            return;
+        }
+        self.computers.saved.digest = Some(digest);
+        self.computers.saved.data = Some(bytes);
+    }
+
     pub(in crate::shell) fn persist_computers(&mut self, cx: &mut Context<Self>) {
-        // Explicit removal and flush also come here and need fresh state now.
         self.computers.saved.pending_snapshot = None;
         if !self.computers.saved.loaded {
             return;
@@ -658,15 +684,12 @@ impl Shell {
         let front = self
             .front_chat(cx)
             .or_else(|| self.computers.saved.front.clone());
-        let Some(bytes) = self.computers.encode(front, cx) else {
+        self.computers.saved.snapshot_dirty = false;
+        self.computers.saved.last_front = front.clone();
+        let Some(saved) = self.computers.build_saved(front, cx) else {
             return;
         };
-        let digest = Sha256::digest(&bytes).into();
-        if self.computers.saved.digest == Some(digest) {
-            return;
-        }
-        self.computers.saved.digest = Some(digest);
-        self.computers.saved.data = Some(bytes.clone());
+        let last_digest = self.computers.saved.digest;
         let root = self.boot.data_dir.clone();
         self.computers.saved.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -674,13 +697,32 @@ impl Shell {
                 .await;
             let outcome = cx
                 .background_executor()
-                .spawn(async move { saved::write(&root, &bytes) })
+                .spawn(async move {
+                    let Some(bytes) = saved.to_bytes() else {
+                        return anyhow::Ok(None);
+                    };
+                    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                    if last_digest == Some(digest) {
+                        return anyhow::Ok(None);
+                    }
+                    saved::write(&root, &bytes)?;
+                    anyhow::Ok(Some((digest, bytes)))
+                })
                 .await;
-            if outcome.is_err() {
-                let _ = this.update(cx, |shell, cx| {
-                    shell.computers.saved.digest = None;
-                    crate::toast::error(cx, "Computer connections could not be saved.");
-                });
+            match outcome {
+                Ok(Some((digest, bytes))) => {
+                    let _ = this.update(cx, |shell, _| {
+                        shell.computers.saved.digest = Some(digest);
+                        shell.computers.saved.data = Some(bytes);
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.computers.saved.digest = None;
+                        crate::toast::error(cx, "Computer connections could not be saved.");
+                    });
+                }
             }
         }));
     }

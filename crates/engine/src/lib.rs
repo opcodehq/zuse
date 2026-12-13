@@ -28,8 +28,13 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 6))
         .unwrap_or(4);
+    // Cap the blocking pool and retire idle threads quickly: Tokio's default
+    // limit (512) paired with 16 MiB stacks and macOS mimalloc thread arenas
+    // kept 140+ idle blocking threads and hundreds of MiB alive after boot.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .max_blocking_threads(32)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
         .build()

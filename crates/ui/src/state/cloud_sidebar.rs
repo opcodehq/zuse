@@ -318,15 +318,26 @@ impl CloudCatalogs {
             readers.push(reader);
         }
     }
-    /// A list of `part` for `scope`, asked for at `read`. Whichever computer
-    /// fetched it, the newest read wins: a list asked for before the one
-    /// already shown is dropped, so a slow or stale computer cannot bring
-    /// back an archived row or drop a created one. False when it was refused.
+    /// Same as [`Self::apply_checked`], discarding whether any displayed field changed.
+    #[cfg(test)]
     fn apply(&mut self, scope: &CloudSidebarScope, part: Part, value: &Value, read: Read) -> bool {
+        self.apply_checked(scope, part, value, read).0
+    }
+
+    /// A list of `part` for `scope`, asked for at `read`. Returns
+    /// `(accepted, changed)`: `accepted` is false when refused; `changed`
+    /// is true only when visible catalog state actually differs.
+    fn apply_checked(
+        &mut self,
+        scope: &CloudSidebarScope,
+        part: Part,
+        value: &Value,
+        read: Read,
+    ) -> (bool, bool) {
         let owner = scope.account.owner();
         let catalog = self.catalog_mut(scope);
         if catalog.denied_through.is_some_and(|denied| read <= denied) {
-            return false;
+            return (false, false);
         }
         let provisional = value["provisional"] == true;
         if provisional
@@ -335,13 +346,13 @@ impl CloudCatalogs {
                     .denied_through
                     .is_some_and(|denied| catalog.applied[part.index()] <= denied))
         {
-            return false;
+            return (false, false);
         }
         if read < catalog.applied[part.index()] {
-            return false;
+            return (false, false);
         }
         if provisional && value["cacheMiss"] == true {
-            return true;
+            return (true, false);
         }
         let rows = match part {
             Part::Projects => value["data"]["projects"]
@@ -350,14 +361,21 @@ impl CloudCatalogs {
             Part::Workspaces => value["workspaces"].as_array(),
         };
         let Some(rows) = rows else {
-            return false;
+            return (false, false);
         };
+        let prev_fresh = (
+            catalog.projects_fresh,
+            catalog.workspaces_fresh,
+            catalog.workspaces_loaded,
+        );
+        let prev_error = catalog.error.clone();
+        let mut data_changed = false;
         if !provisional {
             catalog.applied[part.index()] = read;
         }
         match part {
             Part::Projects => {
-                catalog.projects = rows
+                let next_projects: Vec<Value> = rows
                     .iter()
                     .cloned()
                     .map(|mut row| {
@@ -372,6 +390,10 @@ impl CloudCatalogs {
                         row
                     })
                     .collect();
+                if catalog.projects != next_projects {
+                    catalog.projects = next_projects;
+                    data_changed = true;
+                }
                 catalog.projects_fresh = !provisional;
             }
             Part::Workspaces => {
@@ -394,7 +416,10 @@ impl CloudCatalogs {
                     .collect();
                 catalog.changes.merge(&mut rows, !provisional);
                 rows.retain(|row| !catalog.revoked_through.contains_key(row.key()));
-                catalog.workspaces = rows;
+                if catalog.workspaces != rows {
+                    catalog.workspaces = rows;
+                    data_changed = true;
+                }
                 catalog.workspaces_fresh = !provisional;
                 if !provisional {
                     catalog.bump();
@@ -404,7 +429,15 @@ impl CloudCatalogs {
         if !provisional && catalog.projects_fresh && catalog.workspaces_fresh {
             catalog.error = None;
         }
-        true
+        let changed = data_changed
+            || prev_fresh
+                != (
+                    catalog.projects_fresh,
+                    catalog.workspaces_fresh,
+                    catalog.workspaces_loaded,
+                )
+            || prev_error != catalog.error;
+        (true, changed)
     }
     /// For a refusal, the cutoff is the latest read issued when it arrived.
     /// A pending refusal may be applied later, after its origin is known.
@@ -708,6 +741,31 @@ impl AppState {
             .map(|catalog| catalog.projects.clone())
             .unwrap_or_default()
     }
+    pub(crate) fn cloud_sidebar_projects_slice<'a>(&self, cx: &'a App) -> &'a [Value] {
+        self.cloud_catalog(cx)
+            .map(|catalog| catalog.projects.as_slice())
+            .unwrap_or(&[])
+    }
+    pub(crate) fn has_cloud_sidebar_projects(&self, cx: &App) -> bool {
+        self.cloud_catalog(cx)
+            .is_some_and(|catalog| !catalog.projects.is_empty())
+    }
+    pub(crate) fn has_cloud_sidebar_workspaces(&self, cx: &App) -> bool {
+        self.cloud_catalog(cx)
+            .is_some_and(|catalog| catalog.workspaces.iter().any(|row| !archived_row(row)))
+    }
+    pub(crate) fn cloud_sidebar_workspace_project<'a>(
+        &self,
+        workspace: &str,
+        cx: &'a App,
+    ) -> Option<&'a Value> {
+        let catalog = self.cloud_catalog(cx)?;
+        let project_id = catalog.workspace(workspace)?["projectId"].as_str()?;
+        catalog
+            .projects
+            .iter()
+            .find(|project| project["projectId"].as_str() == Some(project_id))
+    }
     pub(crate) fn cloud_sidebar_workspaces(&self, cx: &App) -> Vec<Value> {
         self.cloud_catalog(cx)
             .map(Catalog::workspaces)
@@ -901,6 +959,7 @@ impl AppState {
             self.cloud_feed.pending_revocations.extend(revoked);
         }
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn apply_sidebar_part(
         &mut self,
         part: Part,
@@ -908,14 +967,23 @@ impl AppState {
         read: Read,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.apply_sidebar_part_checked(part, value, read, cx).0
+    }
+    fn apply_sidebar_part_checked(
+        &mut self,
+        part: Part,
+        value: &Value,
+        read: Read,
+        cx: &mut Context<Self>,
+    ) -> (bool, bool) {
         let Some(account) = self.cloud_account.as_ref().and_then(Scope::from_value) else {
-            return false;
+            return (false, false);
         };
         if !account.accepts(value) {
-            return false;
+            return (false, false);
         }
         let Some(origin) = value["apiOrigin"].as_str().filter(|v| !v.is_empty()) else {
-            return false;
+            return (false, false);
         };
         if self
             .cloud_feed
@@ -923,7 +991,7 @@ impl AppState {
             .as_deref()
             .is_some_and(|expected| expected != origin)
         {
-            return false;
+            return (false, false);
         }
         // A saved list from another API must not replace the fresh catalog
         // this computer shows.
@@ -937,7 +1005,7 @@ impl AppState {
                 .cloud_catalog(cx)
                 .is_some_and(|c| c.projects_fresh || c.workspaces_fresh)
         {
-            return false;
+            return (false, false);
         }
         self.cloud_feed.origin = Some(origin.into());
         let scope = CloudSidebarScope {
@@ -958,11 +1026,12 @@ impl AppState {
             if revoked {
                 catalogs.revoke(&scope, pending_revocations);
             }
-            let applied = catalogs.apply(&scope, part, value, read);
-            if applied || revoked || pending_denials.iter().any(Option::is_some) {
+            let (accepted, changed) = catalogs.apply_checked(&scope, part, value, read);
+            let notified = changed || revoked || pending_denials.iter().any(Option::is_some);
+            if notified {
                 cx.notify();
             }
-            applied
+            (accepted, notified)
         })
     }
     // Compatibility reducer for fixture/seed callers; the live pump uses independent parts.
@@ -1090,13 +1159,19 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                     let mut load_projects = true;
                     let mut retry_seconds = 2;
                     loop {
-                        let Ok(read) = this.update(cx, |state, cx| {
+                        let Ok((read, noisy_load)) = this.update(cx, |state, cx| {
+                            let noisy = state.cloud_feed.loading
+                                || state
+                                    .cloud_catalog(cx)
+                                    .is_none_or(|c| c.stale() || c.error.is_some());
                             let read = state.begin_cloud_sidebar_read(cx);
-                            if scope.matches(state) {
+                            if scope.matches(state) && !state.cloud_feed.loading {
                                 state.cloud_feed.loading = true;
-                                cx.notify();
+                                if noisy {
+                                    cx.notify();
+                                }
                             }
-                            read
+                            (read, noisy)
                         }) else { return; };
                         let mut reads = futures::stream::FuturesUnordered::new();
                         for part in [Part::Projects, Part::Workspaces] {
@@ -1120,8 +1195,10 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                         loop {
                             if reads.is_empty() && revalidate.is_none() {
                                 if this.update(cx, |state, cx| {
-                                    state.cloud_feed.loading = false;
-                                    cx.notify();
+                                    let was_loading = std::mem::replace(&mut state.cloud_feed.loading, false);
+                                    if was_loading && noisy_load {
+                                        cx.notify();
+                                    }
                                 }).is_err() {
                                     return;
                                 }
@@ -1208,6 +1285,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         } else {
                                             None
                                         };
+                                        let has_error = error.is_some();
                                         if let Some(error) = error {
                                             let read = state.begin_cloud_sidebar_read(cx);
                                             state.sidebar_error(Part::Projects, &error, read, cx);
@@ -1218,7 +1296,9 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                                 state.sidebar_error(Part::Workspaces, &error, read, cx);
                                             }
                                         }
-                                        cx.notify();
+                                        if revoked.is_some() || has_error {
+                                            cx.notify();
+                                        }
                                     }).is_err() {
                                         return;
                                     }
@@ -1267,7 +1347,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         }
                                         match result {
                                             Ok(value) => {
-                                                if state.apply_sidebar_part(part, &value, read, cx) {
+                                                if state.apply_sidebar_part_checked(part, &value, read, cx).1 {
                                                     cx.notify();
                                                 }
                                             }

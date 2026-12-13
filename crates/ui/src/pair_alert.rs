@@ -7,7 +7,19 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use zuse_rpc::methods;
 
-const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_secs(2);
+const RECONNECT_MID: std::time::Duration = std::time::Duration::from_secs(5);
+const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+const FALLBACK_POLL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn next_reconnect_delay(current: std::time::Duration) -> std::time::Duration {
+    if current < RECONNECT_MID {
+        RECONNECT_MID
+    } else {
+        RECONNECT_MAX
+    }
+}
 
 #[derive(Default)]
 struct PairAlerts {
@@ -44,20 +56,55 @@ pub(crate) fn request_title(request: &Value) -> String {
 pub fn start(state: Entity<AppState>, cx: &mut App) {
     cx.set_global(PairAlerts::default());
     cx.spawn(async move |cx| {
+        let mut delay = RECONNECT_MIN;
         loop {
-            cx.background_executor().timer(POLL).await;
             let Some(engine) = cx.update(|cx| state.read(cx).engine().cloned()) else {
+                delay = RECONNECT_MIN;
+                cx.background_executor().timer(ENGINE_WAIT).await;
                 continue;
             };
-            // Older hosts have no such method; nothing to show.
-            let Ok(Value::Array(requests)) = engine
+            match engine
                 .client()
-                .call(methods::LIST_PAIR_REQUESTS, json!({}))
+                .subscribe_checked(methods::WATCH_PAIR_REQUESTS, json!({}))
                 .await
-            else {
-                continue;
-            };
-            let _ = cx.update(|cx| update(requests, cx));
+            {
+                Ok(mut stream) => {
+                    delay = RECONNECT_MIN;
+                    while let Some(value) = stream.recv().await {
+                        let Value::Array(requests) = value else {
+                            break;
+                        };
+                        cx.update(|cx| update(requests, cx));
+                    }
+                }
+                Err(zuse_rpc::RpcError::UnknownMethod(_)) => loop {
+                    // Older hosts lack WatchPairRequests; fall back to slow polling.
+                    match engine
+                        .client()
+                        .call(methods::LIST_PAIR_REQUESTS, json!({}))
+                        .await
+                    {
+                        Ok(Value::Array(requests)) => {
+                            cx.update(|cx| update(requests, cx));
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                    cx.background_executor().timer(FALLBACK_POLL).await;
+                    let same = cx.update(|cx| {
+                        state
+                            .read(cx)
+                            .engine()
+                            .is_some_and(|current| current.same_connection(&engine))
+                    });
+                    if !same {
+                        break;
+                    }
+                },
+                Err(_) => {}
+            }
+            cx.background_executor().timer(delay).await;
+            delay = next_reconnect_delay(delay);
         }
     })
     .detach();

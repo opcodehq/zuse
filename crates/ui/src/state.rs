@@ -1344,6 +1344,9 @@ pub struct AppState {
     watch_tasks: Vec<Task<()>>,
     /// Only listed remote computers enter this mode, never local or cloud tabs.
     pub(crate) sidebar_only: bool,
+    /// Side chats and attached cloud tabs follow a single conversation rather
+    /// than owning global catalog, desktop analytics, auth, or workspace-wide watches.
+    pub(crate) single_chat_only: bool,
     detail_tasks: Vec<Task<()>>,
     deferred_git: Option<Task<()>>,
     transcript_task: Option<Task<()>>,
@@ -1373,7 +1376,14 @@ pub(crate) struct TranscriptTextChanged {
     pub doc_id: String,
 }
 
+/// Context-window occupancy updates only rebuild the composer/usage ring for
+/// the affected conversation instead of forcing every AppState observer to redraw.
+pub(crate) struct ContextUsageChanged {
+    pub doc_id: String,
+}
+
 impl gpui::EventEmitter<TranscriptTextChanged> for AppState {}
+impl gpui::EventEmitter<ContextUsageChanged> for AppState {}
 impl gpui::EventEmitter<crate::links::GithubConfirmLink> for AppState {}
 impl gpui::EventEmitter<crate::links::PairDeepLink> for AppState {}
 
@@ -1391,9 +1401,18 @@ fn louder_indicator(a: ChatIndicator, b: ChatIndicator) -> ChatIndicator {
     if rank(b) > rank(a) { b } else { a }
 }
 
-fn is_text_append(frame: &TranscriptFrame) -> bool {
-    matches!(frame, TranscriptFrame::Delta { upsert, append, remove, .. }
-        if upsert.is_empty() && remove.is_empty() && !append.is_empty())
+fn frame_touches_shell_state(frame: &TranscriptFrame) -> bool {
+    match frame {
+        TranscriptFrame::Reset { .. } => true,
+        TranscriptFrame::Delta { upsert, .. } => upsert.iter().any(|entry| {
+            entry.entry.parts.iter().any(|part| {
+                matches!(
+                    part,
+                    zuse_doc::MessagePart::Input { .. } | zuse_doc::MessagePart::Error { .. }
+                )
+            })
+        }),
+    }
 }
 
 /// Each session's presence at `now` (the lease-dependent part of a frame).
@@ -1522,6 +1541,7 @@ impl AppState {
             connection_tasks: Vec::new(),
             watch_tasks: Vec::new(),
             sidebar_only: false,
+            single_chat_only: false,
             detail_tasks: Vec::new(),
             deferred_git: None,
             transcript_task: None,
@@ -2126,6 +2146,8 @@ impl AppState {
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
             changed = true;
+            let link_roots_changed =
+                !self.chats_synced || chat_link_roots_changed(&self.chats, &chats);
             let live: HashSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
             self.vanished_chats.retain(|id| !live.contains(id.as_str()));
             self.vanished_chats.extend(
@@ -2139,7 +2161,9 @@ impl AppState {
             self.pending_send_tasks
                 .retain(|id, _| !self.vanished_chats.contains(id));
             self.chats = chats;
-            self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            if link_roots_changed {
+                self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            }
             self.chats_synced = true;
             self.transcript_cache
                 .retain(|cached| self.chats.iter().any(|c| c.id == cached.chat_id));
@@ -2190,15 +2214,19 @@ impl AppState {
             || self.session_presence_presentation != presence;
         // Background work that ended out of sight reads as done, like a turn
         // that did. A row gone stale is a dead engine, not finished work.
+        let sessions_by_chat: HashMap<&str, &Session> = sessions
+            .iter()
+            .map(|session| (session.chat_id.as_str(), session))
+            .collect();
         for previous in &self.sessions {
             if zuse_protocol::view::background_work(Some(previous), now) == 0
                 || self.selected_chat.as_deref() == Some(previous.chat_id.as_str())
             {
                 continue;
             }
-            let settled = sessions
-                .iter()
-                .find(|session| session.chat_id == previous.chat_id)
+            let settled = sessions_by_chat
+                .get(previous.chat_id.as_str())
+                .copied()
                 .is_some_and(|session| {
                     now.signed_duration_since(session.updated_at)
                         .num_milliseconds()
@@ -2269,8 +2297,16 @@ impl AppState {
         let mut changed = false;
         if !self.spaces_synced || self.spaces != spaces {
             changed = true;
+            let link_roots_changed =
+                !self.spaces_synced
+                    || self.spaces.len() != spaces.len()
+                    || self.spaces.iter().zip(&spaces).any(|(a, b)| {
+                        a.id != b.id || a.device_id != b.device_id || a.path != b.path
+                    });
             self.spaces = spaces;
-            self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            if link_roots_changed {
+                self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
+            }
             self.spaces_synced = true;
         }
         self.heal_space_selection();
@@ -2398,6 +2434,11 @@ impl AppState {
     }
 
     fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_only || self.single_chat_only {
+            self.zapper_watches.clear();
+            self.zappers_watching_since = None;
+            return;
+        }
         let Some(handle) = self.engine.clone() else {
             return;
         };
@@ -2445,13 +2486,19 @@ impl AppState {
                         };
                         if this
                             .update(cx, |state, cx| {
-                                state.zappers.retain(|z| z.config.home_device_id != target);
-                                state.zappers.extend(zappers);
-                                state.zappers_loaded.insert(target.clone());
-                                state
-                                    .zappers
-                                    .sort_by(|a, b| a.config.name.cmp(&b.config.name));
-                                cx.notify();
+                                let mut next = state.zappers.clone();
+                                next.retain(|z| z.config.home_device_id != target);
+                                next.extend(zappers);
+                                next.sort_by(|a, b| a.config.name.cmp(&b.config.name));
+                                let loaded_changed = state.zappers_loaded.insert(target.clone());
+                                let list_changed = state.zappers != next;
+                                if list_changed {
+                                    zuse_viewport::zapper_avatar::remember_zappers(&next);
+                                    state.zappers = next;
+                                }
+                                if list_changed || loaded_changed {
+                                    cx.notify();
+                                }
                             })
                             .is_err()
                         {
@@ -2938,17 +2985,27 @@ impl AppState {
         frame: TranscriptFrame,
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptDesync> {
-        let text_doc = self
-            .selected_chat
-            .as_ref()
-            .filter(|id| {
-                is_text_append(&frame)
-                    && !self.pending_sends.contains_key(*id)
-                    && self.pending_echoes().is_empty()
-            })
-            .cloned();
+        let is_delta = matches!(&frame, TranscriptFrame::Delta { .. });
+        let touches_shell = frame_touches_shell_state(&frame);
+        let doc_id = self.selected_chat.clone();
+        let had_pending_send = doc_id
+            .as_deref()
+            .is_some_and(|id| self.pending_sends.contains_key(id));
+        let had_echoes = !self.pending_echoes().is_empty();
+        let before_queue = self.queue.clone();
+        let before_input = crate::composer::pending_input_request(&self.transcript);
+        let before_error = crate::composer::tray::latest_transcript_error(&self.transcript);
         let result = self.apply_transcript_frame(frame);
-        if let Some(doc_id) = text_doc.filter(|_| result.is_ok()) {
+        if result.is_ok()
+            && is_delta
+            && !touches_shell
+            && !had_pending_send
+            && !had_echoes
+            && self.queue == before_queue
+            && crate::composer::pending_input_request(&self.transcript) == before_input
+            && crate::composer::tray::latest_transcript_error(&self.transcript) == before_error
+            && let Some(doc_id) = doc_id
+        {
             cx.emit(TranscriptTextChanged { doc_id });
         } else {
             cx.notify();
@@ -2975,7 +3032,11 @@ impl AppState {
         }
         if self.context_usage != update.context_usage {
             self.context_usage = update.context_usage;
-            cx.notify();
+            if let Some(doc_id) = self.selected_chat.clone() {
+                cx.emit(ContextUsageChanged { doc_id });
+            } else {
+                cx.notify();
+            }
         }
         Ok(())
     }
@@ -4291,6 +4352,14 @@ impl AppState {
     pub(crate) fn start_desktop_delivery(&mut self, engine: EngineHandle, cx: &mut Context<Self>) {
         *self.desktop_epoch.lock().unwrap() = None;
         self.desktop_delivery = None;
+        self.desktop_events = None;
+        if self.sidebar_only
+            || self.single_chat_only
+            || self.computer_label.is_some()
+            || !crate::computers::is_this_computer(cx.entity_id(), cx)
+        {
+            return;
+        }
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<DesktopAnalyticsMessage>(64);
         self.desktop_events = Some(sender);
         self.desktop_delivery = Some(cx.spawn(async move |this, cx| {
@@ -4653,6 +4722,7 @@ impl AppState {
         state.devices = source.devices.clone();
         state.data_dir = source.data_dir.clone();
         state.auto_selected = true;
+        state.single_chat_only = true;
         state.note_created_chat(chat.clone());
         state.unsaved_side_chat = unsaved;
         if let Some(engine) = engine {
@@ -5049,6 +5119,8 @@ impl AppState {
         self.detail_tasks.clear();
         self.deferred_git = None;
         self.cloud_watches = None;
+        self.zapper_watches.clear();
+        self.zappers_watching_since = None;
         self.transcript_task = None;
         self.queue_task = None;
         self.change_request_tasks.clear();
@@ -5075,6 +5147,7 @@ impl AppState {
         session: String,
         cx: &mut Context<Self>,
     ) {
+        self.single_chat_only = true;
         self.attach_engine(handle, cx);
         self.select_chat(Some(session), cx);
         cx.notify();
@@ -5085,6 +5158,11 @@ impl AppState {
     /// desktop, a cloud computer) follows this computer's engine as it comes
     /// and goes, so cloud work never rides on a connection to another desktop.
     pub(crate) fn start_cloud_watches(&mut self, cx: &mut Context<Self>) {
+        if self.single_chat_only {
+            self.local_engine_observation = None;
+            self.cloud_watches = None;
+            return;
+        }
         let this_computer = crate::computers::is_this_computer(cx.entity_id(), cx);
         if !this_computer && self.local_engine_observation.is_none() {
             self.local_engine_observation =
@@ -5125,7 +5203,7 @@ impl AppState {
             methods::CLOUD_ACCOUNT_STATUS,
             AppState::apply_cloud_account,
         )];
-        if !self.sidebar_only {
+        if this_computer && !self.sidebar_only {
             tasks.push(cloud_sidebar::spawn(cx, engine.clone()));
             tasks.push(cloud_plan::spawn(cx, engine.clone()));
         }
@@ -5246,12 +5324,6 @@ impl AppState {
             spawn_watch(
                 cx,
                 handle.clone(),
-                methods::WATCH_SIDEBAR_PREFERENCES,
-                AppState::apply_sidebar_preferences,
-            ),
-            spawn_watch(
-                cx,
-                handle.clone(),
                 methods::WATCH_DEVICES,
                 AppState::apply_devices,
             ),
@@ -5261,15 +5333,25 @@ impl AppState {
                 methods::WATCH_SPACES,
                 AppState::apply_spaces,
             ),
-            // Auth frames parse tolerantly — engine and proto tags differ today.
-            spawn_watch(
-                cx,
-                handle.clone(),
-                methods::AUTH_STATUS,
-                AppState::apply_auth_value,
-            ),
             spawn_local_device_probe(cx, handle.clone()),
         ];
+        if !self.single_chat_only {
+            self.watch_tasks.extend([
+                spawn_watch(
+                    cx,
+                    handle.clone(),
+                    methods::WATCH_SIDEBAR_PREFERENCES,
+                    AppState::apply_sidebar_preferences,
+                ),
+                // Auth frames parse tolerantly — engine and proto tags differ today.
+                spawn_watch(
+                    cx,
+                    handle.clone(),
+                    methods::AUTH_STATUS,
+                    AppState::apply_auth_value,
+                ),
+            ]);
+        }
         self.rebuild_detail_watches(handle, cx);
     }
 
@@ -5284,6 +5366,7 @@ impl AppState {
             self.cloud_watches = None;
             self.clear_cloud_sidebar();
             self.start_cloud_watches(cx);
+            self.reconcile_zapper_watches(cx);
             self.rebuild_detail_watches(handle, cx);
             self.reconcile_configuration_watch(cx);
         }
@@ -5319,9 +5402,10 @@ impl AppState {
             methods::WATCH_TRANSFERS,
             AppState::apply_transfers,
         ));
-        if handle
-            .engine_info()
-            .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1)
+        if !self.single_chat_only
+            && handle
+                .engine_info()
+                .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1)
         {
             self.detail_tasks.push(spawn_watch(
                 cx,
@@ -5369,13 +5453,24 @@ impl AppState {
             return;
         };
         let local = self.local_device_id.clone();
-        let mut targets: HashSet<Option<String>> = self
-            .chats
-            .iter()
-            .filter(|chat| !chat.archived && local.as_deref() != Some(chat.device_id.as_str()))
-            .map(|chat| Some(chat.device_id.clone()))
-            .collect();
-        targets.insert(None);
+        let mut targets: HashSet<Option<String>> = HashSet::new();
+        if self.single_chat_only {
+            if let Some(chat) = self.selected_chat_row().filter(|chat| !chat.archived) {
+                let target = (local.as_deref() != Some(chat.device_id.as_str()))
+                    .then(|| chat.device_id.clone());
+                targets.insert(target);
+            }
+        } else {
+            targets.extend(
+                self.chats
+                    .iter()
+                    .filter(|chat| {
+                        !chat.archived && local.as_deref() != Some(chat.device_id.as_str())
+                    })
+                    .map(|chat| Some(chat.device_id.clone())),
+            );
+            targets.insert(None);
+        }
         self.diff_stat_tasks
             .retain(|target, _| targets.contains(target));
         for target in targets {
@@ -5398,9 +5493,19 @@ impl AppState {
         };
         // Watch even while the sidebar hides pull request badges: a merge
         // is what settles a thread. The badge is hidden where rows render.
-        let targets = desired_watch_targets(&self.chats, &self.spaces, |device| {
-            !self.change_requests.is_supported(device)
-        });
+        let targets = if self.single_chat_only {
+            self.selected_chat_row()
+                .map(|chat| {
+                    desired_watch_targets(std::slice::from_ref(chat), &self.spaces, |device| {
+                        !self.change_requests.is_supported(device)
+                    })
+                })
+                .unwrap_or_default()
+        } else {
+            desired_watch_targets(&self.chats, &self.spaces, |device| {
+                !self.change_requests.is_supported(device)
+            })
+        };
 
         self.change_request_tasks
             .retain(|target, _| targets.contains(target));
@@ -5682,6 +5787,9 @@ impl AppState {
                 self.start_chat_watches(chat_id, cx);
             }
         }
+        if self.single_chat_only {
+            self.reconcile_change_request_watches(cx);
+        }
         self.reconcile_configuration_watch(cx);
         cx.notify();
     }
@@ -5871,7 +5979,7 @@ fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
             if !handle.same_connection(&handle.current_connection()) {
                 return;
             }
-            let mut rx = match handle
+            let rx = match handle
                 .client()
                 .subscribe_scoped(method, serde_json::json!({"delta":true}))
                 .await
@@ -5888,22 +5996,42 @@ fn spawn_list_watch<T: DeserializeOwned + Clone + Send + 'static>(
                     continue;
                 }
             };
+            let mut rx = Some(rx);
             let mut retained = Vec::new();
-            while let Some(value) = rx.recv().await {
-                let decoded = cx
+            while let Some(mut stream) = rx.take() {
+                let (stream, outcome) = cx
                     .background_executor()
                     .spawn(async move {
-                        zuse_protocol::list_delta::apply_typed(&mut retained, &value, key)?;
-                        Ok::<_, &'static str>((retained.clone(), retained))
+                        let Some(first) = stream.recv().await else {
+                            return (stream, Ok(None));
+                        };
+                        let mut batch = Vec::with_capacity(1);
+                        batch.push(first);
+                        while batch.len() < 64 {
+                            match stream.try_recv() {
+                                Ok(next) => batch.push(next),
+                                Err(_) => break,
+                            }
+                        }
+                        for value in &batch {
+                            if let Err(error) =
+                                zuse_protocol::list_delta::apply_typed(&mut retained, value, key)
+                            {
+                                return (stream, Err(error));
+                            }
+                        }
+                        (stream, Ok(Some((retained.clone(), retained))))
                     })
                     .await;
-                let (parsed, next) = match decoded {
-                    Ok(rows) => rows,
+                let (parsed, next) = match outcome {
+                    Ok(Some(rows)) => rows,
+                    Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(method, error, "list delta desync; resubscribing");
                         break;
                     }
                 };
+                rx = Some(stream);
                 retained = next;
                 backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
@@ -6112,7 +6240,45 @@ fn spawn_change_request_watch(
     })
 }
 
-fn spawn_watch<T: DeserializeOwned + 'static>(
+fn chat_link_roots_changed(prev: &[Chat], next: &[Chat]) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    if prev.iter().zip(next).all(|(a, b)| {
+        a.id == b.id
+            && a.device_id == b.device_id
+            && a.cwd == b.cwd
+            && a.parent_chat_id == b.parent_chat_id
+    }) {
+        return false;
+    }
+    let prev_by_id: HashMap<&str, (&str, Option<&str>, Option<&str>)> = prev
+        .iter()
+        .map(|chat| {
+            (
+                chat.id.as_str(),
+                (
+                    chat.device_id.as_str(),
+                    chat.cwd.as_deref(),
+                    chat.parent_chat_id.as_deref(),
+                ),
+            )
+        })
+        .collect();
+    if prev_by_id.len() != next.len() {
+        return true;
+    }
+    next.iter().any(|chat| {
+        prev_by_id.get(chat.id.as_str())
+            != Some(&(
+                chat.device_id.as_str(),
+                chat.cwd.as_deref(),
+                chat.parent_chat_id.as_deref(),
+            ))
+    })
+}
+
+fn spawn_watch<T: DeserializeOwned + Send + 'static>(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
     method: &'static str,
@@ -6128,7 +6294,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             {
                 return;
             }
-            let mut rx = match handle
+            let rx = match handle
                 .client()
                 .subscribe_scoped(method, serde_json::json!({}))
                 .await
@@ -6145,11 +6311,30 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     continue;
                 }
             };
-            while let Some(value) = rx.recv().await {
-                let parsed: T = match serde_json::from_value(value) {
+            let mut rx = Some(rx);
+            while let Some(mut stream) = rx.take() {
+                let (stream, outcome) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let Some(mut value) = stream.recv().await else {
+                            return (stream, None);
+                        };
+                        while let Ok(newer) = stream.try_recv() {
+                            value = newer;
+                        }
+                        let parsed =
+                            serde_json::from_value::<T>(value).map_err(|err| err.to_string());
+                        (stream, Some(parsed))
+                    })
+                    .await;
+                let Some(outcome) = outcome else {
+                    break;
+                };
+                rx = Some(stream);
+                let parsed = match outcome {
                     Ok(parsed) => parsed,
-                    Err(err) => {
-                        tracing::warn!(method, error = %err, "dropping malformed watch frame");
+                    Err(error) => {
+                        tracing::warn!(method, %error, "dropping malformed watch frame");
                         continue;
                     }
                 };
@@ -6597,6 +6782,26 @@ fn spawn_queue_watch(
                             .engine()
                             .is_some_and(|engine| engine.same_connection(&handle))
                     {
+                        let revisions_changed = {
+                            let existing_count = state
+                                .cloud_queue_revisions
+                                .keys()
+                                .filter(|(chat, _)| chat == &chat_id)
+                                .count();
+                            existing_count != revisions.len()
+                                || revisions.iter().any(|(id, rev)| {
+                                    state
+                                        .cloud_queue_revisions
+                                        .get(&(chat_id.clone(), id.clone()))
+                                        != Some(rev)
+                                })
+                        };
+                        let prev_error = state.cloud_queue_error.clone();
+                        let prev_paused = state.queue_paused.clone();
+                        let prev_rev = state.transcript_revision;
+                        let had_pending = state.pending_sends.contains_key(&chat_id);
+                        let prev_queue = state.queue.clone();
+
                         state
                             .cloud_queue_revisions
                             .retain(|(chat, _), _| chat != &chat_id);
@@ -6611,7 +6816,16 @@ fn spawn_queue_watch(
                             state.set_queue_paused(&chat_id, paused);
                         }
                         state.apply_cloud_queue_read(frame.items, message_ids, frame.read_at);
-                        cx.notify();
+
+                        if revisions_changed
+                            || state.cloud_queue_error != prev_error
+                            || state.queue_paused != prev_paused
+                            || state.transcript_revision != prev_rev
+                            || state.pending_sends.contains_key(&chat_id) != had_pending
+                            || state.queue != prev_queue
+                        {
+                            cx.notify();
+                        }
                     }
                 });
                 if alive.is_err() {
@@ -6723,7 +6937,7 @@ fn spawn_subagent_watch(
                     }
                     if let Some(rows) = state.sub_transcripts.get_mut(&doc_id) {
                         let frame = update.frame;
-                        let text_only = is_text_append(&frame);
+                        let is_delta = matches!(&frame, TranscriptFrame::Delta { .. });
                         state.transcript_revision = state.transcript_revision.wrapping_add(1);
                         if let Err(err) = zuse_doc::apply_transcript_frame(rows, frame) {
                             tracing::warn!(%doc_id, error = %err, "resubscribing subagent watch");
@@ -6742,7 +6956,7 @@ fn spawn_subagent_watch(
                                 .transcript_baselines
                                 .insert(doc_id.clone(), Arc::new(baseline));
                         }
-                        if text_only && !desync {
+                        if is_delta && !desync {
                             cx.emit(TranscriptTextChanged {
                                 doc_id: doc_id.clone(),
                             });
@@ -7768,6 +7982,248 @@ mod tests {
         assert_eq!(Health::of(&state), Health::Connected);
         state.connection = ConnectionStatus::Connecting;
         assert_eq!(Health::of(&state), Health::Connecting);
+    }
+
+    #[gpui::test]
+    fn tool_delta_isolates_transcript_updates_while_input_and_error_notify(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+        struct Observer {
+            _obs: gpui::Subscription,
+            _text: gpui::Subscription,
+            _usage: gpui::Subscription,
+        }
+        let state = cx.new(|_| AppState::new());
+        let notifies = Rc::new(Cell::new(0usize));
+        let text_events = Rc::new(Cell::new(0usize));
+        let usage_events = Rc::new(Cell::new(0usize));
+        let _observer = cx.new(|cx| Observer {
+            _obs: cx.observe(&state, {
+                let notifies = notifies.clone();
+                move |_, _, _| notifies.set(notifies.get() + 1)
+            }),
+            _text: cx.subscribe(&state, {
+                let text_events = text_events.clone();
+                move |_, _, _: &TranscriptTextChanged, _| text_events.set(text_events.get() + 1)
+            }),
+            _usage: cx.subscribe(&state, {
+                let usage_events = usage_events.clone();
+                move |_, _, _: &ContextUsageChanged, _| usage_events.set(usage_events.get() + 1)
+            }),
+        });
+
+        let tool_part = |resolved: bool| zuse_doc::MessagePart::Tool {
+            id: "t1".into(),
+            call: zuse_protocol::ToolCall::Exec {
+                command: "echo hi".into(),
+            },
+            is_error: false,
+            resolved,
+            output: resolved.then(|| "hi\n".into()),
+            computer_label: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+        };
+        let entry = |parts: Vec<zuse_doc::MessagePart>| SessionMessageEntry {
+            id: "m1".into(),
+            role: zuse_doc::MessageRole::Assistant,
+            parts,
+            created_at: 1,
+            device_id: "dev".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        };
+
+        state.update(cx, |s, cx| {
+            s.selected_chat = Some("chat".into());
+            s.receive_transcript_frame(
+                TranscriptFrame::reset(&[entry(vec![tool_part(false)])]),
+                cx,
+            )
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(notifies.get(), 1);
+        assert_eq!(text_events.get(), 0);
+
+        // Tool update + context_usage update stay isolated from AppState::cx.notify().
+        state.update(cx, |s, cx| {
+            s.receive_transcript_update(
+                zuse_doc::TranscriptUpdate {
+                    frame: TranscriptFrame::Delta {
+                        upsert: vec![zuse_doc::TranscriptUpsert {
+                            after: None,
+                            entry: entry(vec![tool_part(true)]),
+                        }],
+                        append: Vec::new(),
+                        remove: Vec::new(),
+                        count: 1,
+                    },
+                    context_usage: Some(zuse_protocol::ContextUsage {
+                        tokens: Some(1200),
+                        window: Some(100_000),
+                    }),
+                    replay_baseline: None,
+                },
+                cx,
+            )
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(text_events.get(), 1);
+        assert_eq!(usage_events.get(), 1);
+        assert_eq!(notifies.get(), 1);
+
+        // Pending input requests and error parts still notify AppState observers.
+        let question = zuse_protocol::UserInputQuestion {
+            approval_prompt: None,
+            approval: None,
+            id: "q1".into(),
+            header: "Confirm".into(),
+            question: "Proceed?".into(),
+            options: vec!["Yes".into()],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+        };
+        state.update(cx, |s, cx| {
+            s.receive_transcript_frame(
+                TranscriptFrame::Delta {
+                    upsert: vec![zuse_doc::TranscriptUpsert {
+                        after: None,
+                        entry: entry(vec![
+                            tool_part(true),
+                            zuse_doc::MessagePart::Input {
+                                id: "i1".into(),
+                                request_id: "req1".into(),
+                                questions: vec![question],
+                                resolved: false,
+                            },
+                        ]),
+                    }],
+                    append: Vec::new(),
+                    remove: Vec::new(),
+                    count: 1,
+                },
+                cx,
+            )
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(notifies.get(), 2);
+
+        state.update(cx, |s, cx| {
+            s.receive_transcript_frame(
+                TranscriptFrame::Delta {
+                    upsert: vec![zuse_doc::TranscriptUpsert {
+                        after: None,
+                        entry: entry(vec![
+                            tool_part(true),
+                            zuse_doc::MessagePart::Error {
+                                id: "e1".into(),
+                                message: "boom".into(),
+                            },
+                        ]),
+                    }],
+                    append: Vec::new(),
+                    remove: Vec::new(),
+                    count: 1,
+                },
+                cx,
+            )
+            .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(notifies.get(), 3);
+    }
+
+    #[gpui::test]
+    fn single_chat_only_skips_global_and_background_watches(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, _requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let engine = EngineHandle::from_test_client(RpcClient::new(out, inbound));
+        let parent = cx.new(|_| {
+            let mut s = AppState::new();
+            s.engine = Some(engine);
+            let mut c1 = chat("c1", 0, None);
+            c1.device_id = "dev-1".into();
+            let mut c2 = chat("c2", 1, None);
+            c2.device_id = "dev-2".into();
+            s.chats = vec![c1, c2];
+            s
+        });
+        let side_chat = {
+            let mut c = chat("c1", 0, None);
+            c.device_id = "dev-1".into();
+            c
+        };
+        let side = cx.new(|cx| AppState::side_chat_state(&parent, side_chat, false, cx));
+        side.update(cx, |s, cx| {
+            assert!(s.single_chat_only);
+            assert!(s.cloud_watches.is_none());
+            assert!(s.desktop_delivery.is_none());
+            assert!(s.zapper_watches.is_empty());
+            assert_eq!(s.detail_tasks.len(), 2);
+            assert_eq!(s.watch_tasks.len(), 6);
+            s.reconcile_change_request_watches(cx);
+            assert_eq!(s.diff_stat_tasks.len(), 1);
+            assert!(s.diff_stat_tasks.contains_key(&Some("dev-1".to_string())));
+        });
+    }
+
+    #[test]
+    fn apply_chats_and_spaces_preserve_link_roots_revision_across_metadata_and_reorder_updates() {
+        let mut state = AppState::new();
+        let mut c1 = chat("c1", 0, None);
+        c1.cwd = Some("/repo/one".into());
+        let mut c2 = chat("c2", 1, None);
+        c2.cwd = Some("/repo/two".into());
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        let rev_after_initial_chats = state.link_roots_revision;
+        assert_eq!(rev_after_initial_chats, 1);
+
+        // Changing title / last_message_at (which also reorders chats) does NOT bump revision.
+        c1.title = Some("Renamed".into());
+        c1.last_message_at = Some(c2.created_at + chrono::Duration::seconds(30));
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_chats);
+
+        // Changing cwd DOES bump link_roots_revision.
+        c2.cwd = Some("/repo/two-moved".into());
+        assert!(state.apply_chats(vec![c1.clone(), c2.clone()]));
+        let rev_after_cwd = state.link_roots_revision;
+        assert_eq!(rev_after_cwd, rev_after_initial_chats + 1);
+
+        // Adding a chat DOES bump link_roots_revision.
+        let mut c3 = chat("c3", 2, None);
+        c3.cwd = Some("/repo/three".into());
+        assert!(state.apply_chats(vec![c1, c2, c3]));
+        assert_eq!(state.link_roots_revision, rev_after_cwd + 1);
+
+        // Spaces: toggling git_detected does NOT bump link_roots_revision; changing path DOES.
+        let mut s1 = space("s1", "dev", "/repo/one", 0);
+        assert!(state.apply_spaces(vec![s1.clone()]));
+        let rev_after_initial_space = state.link_roots_revision;
+        s1.git_detected = true;
+        assert!(state.apply_spaces(vec![s1.clone()]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_space);
+
+        s1.path = "/repo/one-relocated".into();
+        assert!(state.apply_spaces(vec![s1]));
+        assert_eq!(state.link_roots_revision, rev_after_initial_space + 1);
     }
 }
 

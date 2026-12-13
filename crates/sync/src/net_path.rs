@@ -14,12 +14,17 @@ pub fn spawn_path_monitor() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         #[cfg(target_os = "macos")]
-        imp::start();
+        {
+            if !imp::start() {
+                watch_addresses();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         watch_addresses();
     });
 }
 
-const ADDRESS_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+const ADDRESS_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn local_addresses() -> Vec<std::net::IpAddr> {
     let mut addresses: Vec<_> = if_addrs::get_if_addrs()
@@ -93,17 +98,28 @@ mod imp {
     /// monitor can only ever make us dial too much, never go silent.
     const NW_PATH_STATUS_UNSATISFIED: i32 = 2;
 
-    pub(super) fn start() {
+    pub(super) fn start() -> bool {
         unsafe {
             let monitor = nw_path_monitor_create();
             if monitor.is_null() {
                 tracing::warn!("net_path: NWPathMonitor unavailable");
-                return;
+                return false;
             }
-            let handler = RcBlock::new(|path: *mut c_void| {
+            let previous = std::sync::Mutex::new(super::local_addresses());
+            let handler = RcBlock::new(move |path: *mut c_void| {
                 let status = nw_path_get_status(path);
                 let online = status != NW_PATH_STATUS_UNSATISFIED;
                 crate::wake::set_path_online(online);
+                let current = super::local_addresses();
+                let changed = {
+                    let mut prev = previous.lock().unwrap_or_else(|e| e.into_inner());
+                    if *prev == current {
+                        false
+                    } else {
+                        *prev = current;
+                        true
+                    }
+                };
                 if online {
                     // Interface handovers (wifi→hotspot, VPN up/down) arrive
                     // as satisfied→satisfied updates. Old sockets are dead on
@@ -112,6 +128,9 @@ mod imp {
                     // arming, so a redundant kick costs nothing.
                     crate::wake::notify_online();
                 }
+                if changed {
+                    crate::wake::notify_network_changed();
+                }
             });
             let queue = dispatch_queue_create(c"zuse.net-path".as_ptr(), std::ptr::null_mut());
             nw_path_monitor_set_queue(monitor, queue);
@@ -119,6 +138,7 @@ mod imp {
             nw_path_monitor_start(monitor);
             // The monitor (and its handler copy) lives for the process.
             std::mem::forget(handler);
+            true
         }
     }
 }

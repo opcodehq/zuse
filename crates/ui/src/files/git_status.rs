@@ -280,7 +280,7 @@ impl FilesSurface {
     }
 
     pub(crate) fn ensure_git_status(&mut self, cx: &mut Context<Self>) {
-        if self.presentation.is_editor() {
+        if !self.active || self.presentation.is_editor() {
             return;
         }
         let Some(mut context) = self.request_context.clone() else {

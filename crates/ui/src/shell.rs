@@ -3836,6 +3836,7 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.computers.saved.snapshot_dirty = true;
         let local = self.own_rows();
         self.schedule_attention_wake(&local, cx);
         self.close_stale_snooze_dialog(&local, cx);
@@ -4143,14 +4144,25 @@ impl Shell {
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
+                let chats_by_id: std::collections::HashMap<&str, Option<&str>> =
+                    if state.sessions.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        state
+                            .chats
+                            .iter()
+                            .map(|c| (c.id.as_str(), c.title.as_deref()))
+                            .collect()
+                    };
                 let sessions: Vec<Ping> = state
                     .sessions
                     .iter()
                     .map(|s| {
                         let status = crate::sound::SessionNotificationState::new(s, now);
                         let send_pending = state.send_pending(&s.chat_id, now);
-                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
-                        let title = chat.and_then(|c| c.title.clone());
+                        let title = chats_by_id
+                            .get(s.chat_id.as_str())
+                            .and_then(|title| title.map(str::to_owned));
                         let gate = state.attention_alert_gate(&s.chat_id, now);
                         (s.chat_id.clone(), status, send_pending, title, gate)
                     })
@@ -13973,7 +13985,7 @@ impl ChatSurface {
         let _ = (text, border);
         let has_selection = self.source().read(cx).selected_chat.is_some();
         let has_spaces = !self.source().read(cx).spaces.is_empty()
-            || !self.source().read(cx).cloud_sidebar_projects(cx).is_empty();
+            || self.source().read(cx).has_cloud_sidebar_projects(cx);
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
@@ -14620,12 +14632,7 @@ impl ChatSurface {
             })
         };
         let lead = if streaming {
-            let pulse = motion::activity_pulse(cx.entity_id(), cx);
-            div()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(theme.text_muted)
-                .opacity(pulse.opacity(0.0, 0.35))
+            loaders::activity_dot(format!("{anim_key}-dot"), 6.0, theme.text_muted, 0.35)
                 .into_any_element()
         } else {
             crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
@@ -16389,7 +16396,8 @@ impl Render for Shell {
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
-        let simulator_active = matches!(self.route, Route::Chat) && self.right_pane_shown(cx);
+        let on_chat = matches!(self.route, Route::Chat);
+        let simulator_active = on_chat && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
         for (id, pane) in self.chat(cx).simulators.clone() {
             pane.update(cx, |pane, cx| {
@@ -16402,14 +16410,46 @@ impl Render for Shell {
         self.sync_desktop_panel(simulator_active && selected == RightSurface::Desktop, cx);
         let source_control_active = window.is_window_active();
         let active_review = self.active_main_diff(cx);
+        let zapper_panel_active = on_chat
+            && self.zapper_panel_on_right(cx)
+            && self.zapper_ui.panel_chat.is_some()
+            && self.zapper_ui.panel_chat.as_ref()
+                == self.front_source(cx).read(cx).selected_chat.as_ref();
+        let active_zapper_page = zapper_panel_active.then(|| self.zapper_ui.tabs.active().clone());
+        let active_zapper_diff = active_zapper_page.as_ref().and_then(|page| match page {
+            zuse_protocol::presentation::zapper_panel::ZapperPage::Diff(id) => Some(*id),
+            _ => None,
+        });
         for (id, changes) in self.chat(cx).diffs.clone() {
+            let visible = on_chat
+                && (active_review == Some(id)
+                    || (simulator_active && selected == RightSurface::Diff(id))
+                    || active_zapper_diff == Some(id));
             changes.update(cx, |changes, cx| {
-                changes.set_git_active(
-                    source_control_active
-                        && (active_review == Some(id)
-                            || (simulator_active && selected == RightSurface::Diff(id))),
-                    cx,
-                )
+                changes.set_active(visible, source_control_active && visible, cx)
+            });
+        }
+        let chat_prs = self
+            .chat(cx)
+            .chat_pull_requests
+            .iter()
+            .map(|(&id, pr)| (id, pr.page.clone()))
+            .collect::<Vec<_>>();
+        for (id, page) in chat_prs {
+            let visible = simulator_active && selected == RightSurface::PullRequest(id);
+            page.update(cx, |page, cx| {
+                page.set_active(source_control_active && visible, cx)
+            });
+        }
+        if let Some((url, page)) = self.zapper_ui.pull_request_page.clone() {
+            let visible = zapper_panel_active
+                && !self.zapper_editor_open(cx)
+                && active_zapper_page.as_ref()
+                    == Some(
+                        &zuse_protocol::presentation::zapper_panel::ZapperPage::PullRequest(url),
+                    );
+            page.update(cx, |page, cx| {
+                page.set_active(source_control_active && visible, cx)
             });
         }
         let active_pr = self.pull_request_pane.active_index();
@@ -16433,17 +16473,94 @@ impl Render for Shell {
         }
         self.bedtime_lock = None;
         let active_files_key = self.panel_key(cx);
-        let hidden_explorers = self
+        let explorers = self
             .chat(cx)
             .files
             .iter()
-            .filter(|(key, _)| {
-                key.as_str() != active_files_key || !matches!(self.route, Route::Chat)
-            })
-            .map(|(_, files)| files.clone())
+            .map(|(key, files)| (key.clone(), files.clone()))
             .collect::<Vec<_>>();
-        for files in hidden_explorers {
-            files.update(cx, |files, cx| files.suspend_tree_interactions(cx));
+        for (key, files) in explorers {
+            let active = on_chat
+                && key == active_files_key
+                && simulator_active
+                && selected == RightSurface::Files;
+            files.update(cx, |files, cx| {
+                files.set_active(active, cx);
+                if !active {
+                    files.suspend_tree_interactions(cx);
+                }
+            });
+        }
+        let active_main_file = self.active_main_file(cx);
+        let file_surfaces = self
+            .chat(cx)
+            .file_surfaces
+            .iter()
+            .map(|(&id, surface)| (id, surface.clone()))
+            .collect::<Vec<_>>();
+        for (id, surface) in file_surfaces {
+            let active = on_chat
+                && (active_main_file == Some(id)
+                    || (simulator_active && selected == RightSurface::File(id)));
+            surface.update(cx, |file, cx| file.set_active(active, cx));
+        }
+        let front_cloud_id = self.chat(cx).front.cloud().map(|c| c.entity_id());
+        let front_remote_key = self.chat(cx).remote_front().map(|(k, _)| k.to_owned());
+        let drawer_visible = on_chat && front_cloud_id.is_none() && self.terminal_open(cx);
+        let right_term_visible = simulator_active && matches!(selected, RightSurface::Terminal(_));
+        if let Some(terminal) = self.chat(cx).own_terminal.clone() {
+            let active = drawer_visible && front_remote_key.is_none();
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+        }
+        if let Some(terminal) = self.chat(cx).own_right_terminal.clone() {
+            let active =
+                front_cloud_id.is_none() && right_term_visible && front_remote_key.is_none();
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+        }
+        let remote_terminals = self
+            .chat(cx)
+            .remote
+            .iter()
+            .map(|(key, remote)| {
+                (
+                    key.clone(),
+                    remote.views.terminal.clone(),
+                    remote.views.right_terminal.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (key, drawer, right) in remote_terminals {
+            let is_front = front_remote_key.as_deref() == Some(key.as_str());
+            if let Some(terminal) = drawer {
+                let active = drawer_visible && is_front;
+                terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+            }
+            if let Some(terminal) = right {
+                let active = front_cloud_id.is_none() && right_term_visible && is_front;
+                terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+            }
+        }
+        let mut seen_cloud = std::collections::HashSet::new();
+        let cloud_terminals = self
+            .chat(cx)
+            .cloud_tabs
+            .conversations()
+            .iter()
+            .chain(self.chat(cx).cloud_activity.busy_conversations())
+            .chain(self.chat(cx).front.cloud().into_iter())
+            .filter_map(|conv| {
+                if !seen_cloud.insert(conv.entity_id()) {
+                    return None;
+                }
+                conv.read(cx)
+                    .terminal
+                    .clone()
+                    .map(|terminal| (conv.entity_id(), terminal))
+            })
+            .collect::<Vec<_>>();
+        for (id, terminal) in cloud_terminals {
+            let active = front_cloud_id == Some(id) && right_term_visible;
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
         }
         settings::wallpaper::preload(cx);
         self.sync_voice_stage(window, cx);

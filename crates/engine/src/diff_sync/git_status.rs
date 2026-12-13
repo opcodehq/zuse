@@ -83,12 +83,12 @@ pub(super) fn publish(
     entry: &CheckoutEntry,
     files: Vec<GitFileStatus>,
     complete: bool,
-) {
+) -> bool {
     // Hold the entries lock through publication so a removed checkout cannot
     // be resurrected by an in-flight capture.
     let entries = lock(&inner.entries);
     if !entries.contains_key(&entry.identity.id) {
-        return;
+        return false;
     }
     let mut hasher = Sha256::new();
     hasher.update(serde_json::to_vec(&files).expect("Git status serialization"));
@@ -114,7 +114,7 @@ pub(super) fn publish(
             statuses.sort_by(|a, b| a.checkout_id.cmp(&b.checkout_id));
         }
         true
-    });
+    })
 }
 
 #[cfg(test)]

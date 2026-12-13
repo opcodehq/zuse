@@ -24,6 +24,10 @@ pub(super) struct CloudActivity {
     teardown: Option<Subscription>,
 }
 impl CloudActivity {
+    pub(super) fn busy_conversations(&self) -> impl Iterator<Item = &Entity<CloudConversation>> {
+        self.busy.values()
+    }
+
     /// The account changed: another account's chats stop reporting.
     pub(super) fn clear(&mut self) {
         self.busy.clear();

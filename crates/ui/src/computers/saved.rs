@@ -178,7 +178,7 @@ impl Saved {
         saved
     }
 
-    fn to_bytes(&self) -> Option<Vec<u8>> {
+    pub(crate) fn to_bytes(&self) -> Option<Vec<u8>> {
         let mut computers = self
             .computers
             .iter()
@@ -378,6 +378,8 @@ pub(crate) struct Registry {
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) removing: std::collections::HashMap<String, Task<()>>,
     pub(crate) pending_snapshot: Option<Task<()>>,
+    pub(crate) snapshot_dirty: bool,
+    pub(crate) last_front: Option<ChatRef>,
     pub(crate) save: Option<Task<()>>,
     pub(crate) catalog: Option<Task<()>>,
     /// The chat and revision each computer last queued for its cache.
@@ -542,6 +544,7 @@ impl Computers {
             return Ok(());
         }
         self.saved.loaded = true;
+        self.saved.snapshot_dirty = true;
         let (saved, migration) = read_current(root)?;
         self.saved.migrated_aliases = migration.aliases;
         self.saved.saved_at = std::fs::metadata(root.join(FILE))
@@ -558,7 +561,7 @@ impl Computers {
     /// connected one with its snapshot. A computer that lost its connection keeps
     /// its snapshot; only [`Self::forget`] or an account removal drops it. `None`
     /// when there are too many to save. `front` is the window's chat in front.
-    pub(crate) fn encode(&self, front: Option<ChatRef>, cx: &App) -> Option<Vec<u8>> {
+    pub(crate) fn build_saved(&self, front: Option<ChatRef>, cx: &App) -> Option<Saved> {
         let local_engine = self.local_engine(cx);
         let mut computers = self.saved.pending.clone();
         for remote in &self.remote {
@@ -629,7 +632,7 @@ impl Computers {
         if computers.len() + self.saved.unknown.len() > 64 {
             return None;
         }
-        Saved {
+        Some(Saved {
             version: 1,
             // Builds before `front` read the computer in front from here.
             active: front
@@ -639,8 +642,11 @@ impl Computers {
             computers,
             front,
             unknown: self.saved.unknown.clone(),
-        }
-        .to_bytes()
+        })
+    }
+
+    pub(crate) fn encode(&self, front: Option<ChatRef>, cx: &App) -> Option<Vec<u8>> {
+        self.build_saved(front, cx)?.to_bytes()
     }
 
     /// What a saved computer shows until it reconnects: its snapshot, as of

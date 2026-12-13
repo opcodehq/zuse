@@ -533,12 +533,17 @@ impl Computers {
     /// Add another computer behind the rest. Returns its index.
     pub(crate) fn add(&mut self, remote: RemoteComputer) -> usize {
         self.remote.push(remote);
+        self.saved.snapshot_dirty = true;
         self.remote.len() - 1
     }
 
     /// Keep the other computers `keep` accepts.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut RemoteComputer) -> bool) {
+        let before = self.remote.len();
         self.remote.retain_mut(|remote| keep(remote));
+        if self.remote.len() != before {
+            self.saved.snapshot_dirty = true;
+        }
     }
 
     /// Several pairing links or routes can resolve to the same computer. Once a

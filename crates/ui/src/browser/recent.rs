@@ -3,6 +3,63 @@ use std::path::PathBuf;
 
 const LIMIT: usize = 12;
 
+enum DiskOp {
+    WriteAtomic { path: PathBuf, bytes: Vec<u8> },
+    WriteRaw { path: PathBuf, bytes: Vec<u8> },
+    Remove(PathBuf),
+}
+
+fn disk_worker() -> &'static std::sync::mpsc::Sender<DiskOp> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<DiskOp>> =
+        std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<DiskOp>();
+        let _ = std::thread::Builder::new()
+            .name("browser-recent-io".into())
+            .spawn(move || {
+                while let Ok(op) = rx.recv() {
+                    apply_disk_op(op);
+                }
+            });
+        tx
+    })
+}
+
+fn apply_disk_op(op: DiskOp) {
+    match op {
+        DiskOp::WriteAtomic { path, bytes } => {
+            let result = (|| -> std::io::Result<()> {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+                std::fs::write(&tmp, bytes)?;
+                if let Err(error) = std::fs::rename(&tmp, &path) {
+                    let _ = std::fs::remove_file(tmp);
+                    return Err(error);
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not save browser recent pages");
+            }
+        }
+        DiskOp::WriteRaw { path, bytes } => {
+            let result = path
+                .parent()
+                .map(std::fs::create_dir_all)
+                .transpose()
+                .and_then(|_| std::fs::write(path, bytes));
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not save browser favicon");
+            }
+        }
+        DiskOp::Remove(path) => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 pub(super) fn shared(root: PathBuf) -> std::rc::Rc<std::cell::RefCell<Recent>> {
     use std::{
         cell::RefCell,
@@ -109,7 +166,7 @@ impl Recent {
             if let Some(old) = self.visits.pop() {
                 self.icons.remove(&old.url);
                 if let Some(path) = self.icon_path(&old.url) {
-                    let _ = std::fs::remove_file(path);
+                    let _ = disk_worker().send(DiskOp::Remove(path));
                 }
             }
         }
@@ -136,11 +193,10 @@ impl Recent {
             return;
         }
         if let Some(path) = self.icon_path(url) {
-            let result = std::fs::create_dir_all(path.parent().unwrap())
-                .and_then(|_| std::fs::write(path, &bytes));
-            if let Err(error) = result {
-                tracing::warn!(%error, "could not save browser favicon");
-            }
+            let _ = disk_worker().send(DiskOp::WriteRaw {
+                path,
+                bytes: bytes.clone(),
+            });
         }
         self.icons.insert(
             url.to_string(),
@@ -151,7 +207,7 @@ impl Recent {
     pub fn remove(&mut self, url: &str) {
         self.icons.remove(url);
         if let Some(path) = self.icon_path(url) {
-            let _ = std::fs::remove_file(path);
+            let _ = disk_worker().send(DiskOp::Remove(path));
         }
         self.visits.retain(|entry| entry.url != url);
         self.save();
@@ -161,7 +217,7 @@ impl Recent {
         let urls: Vec<String> = self.visits.iter().map(|visit| visit.url.clone()).collect();
         for url in urls {
             if let Some(path) = self.icon_path(&url) {
-                let _ = std::fs::remove_file(path);
+                let _ = disk_worker().send(DiskOp::Remove(path));
             }
         }
         self.icons.clear();
@@ -173,19 +229,14 @@ impl Recent {
         let Some(path) = &self.path else {
             return;
         };
-        let result = (|| -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-            let bytes = serde_json::to_vec(&self.visits)?;
-            std::fs::write(&tmp, bytes)?;
-            if let Err(error) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(tmp);
-                return Err(error);
+        match serde_json::to_vec(&self.visits) {
+            Ok(bytes) => {
+                let _ = disk_worker().send(DiskOp::WriteAtomic {
+                    path: path.clone(),
+                    bytes,
+                });
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            tracing::warn!(%error, "could not save browser recent pages");
+            Err(error) => tracing::warn!(%error, "could not save browser recent pages"),
         }
     }
 }

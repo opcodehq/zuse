@@ -70,6 +70,10 @@ const STREAM_RESTARTS_ON_CHANGE: bool = cfg!(target_os = "macos");
 /// and unwatching either root would strip the other. Those backends get one
 /// watcher per installed root instead, exactly as before the hub.
 const SHARED_WATCHER: bool = cfg!(any(target_os = "macos", windows));
+/// Only backends that install one OS watch descriptor per subdirectory
+/// (inotify/kqueue) incur per-directory kernel/bookkeeping cost. macOS FSEvents
+/// and Windows `ReadDirectoryChangesW` register one recursive watch per root.
+pub(crate) const WATCH_USES_PER_DIR_LIMIT: bool = !SHARED_WATCHER;
 
 /// Maximum directories traversed before a checkout uses polling instead.
 pub const MAX_WATCH_DIRS: usize = 8_000;

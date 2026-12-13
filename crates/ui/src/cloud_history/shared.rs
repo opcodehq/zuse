@@ -195,8 +195,16 @@ impl Shared {
         self.revoked = true;
         self.calls.clear();
         self.picker = None;
-        self.drafts.purge();
-        self.preferences.purge();
+        self.drafts.deactivate();
+        self.preferences.deactivate();
+        let drafts = self.drafts.clone();
+        let preferences = self.preferences.clone();
+        cx.background_executor()
+            .spawn(async move {
+                drafts.purge();
+                preferences.purge();
+            })
+            .detach();
         cx.notify();
     }
     fn dispatch(&mut self, frame: Value, cx: &mut Context<Self>) {
@@ -680,6 +688,11 @@ impl DraftStore {
         })();
         result.unwrap_or_else(|error| json!({"deviceId":device,"error":error}))
     }
+    fn deactivate(&self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn purge(&self) {
         self.active
             .store(false, std::sync::atomic::Ordering::SeqCst);

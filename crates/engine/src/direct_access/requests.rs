@@ -51,7 +51,7 @@ pub(super) struct Outgoing {
     created: Instant,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiting {
     pub id: String,
@@ -141,6 +141,40 @@ impl DirectAccess {
     fn prune(requests: &mut Vec<Request>) {
         requests.retain(|request| request.created.elapsed() < REQUEST_LIFETIME);
     }
+
+    fn collect_waiting(requests: &[Request]) -> Vec<Waiting> {
+        requests
+            .iter()
+            .filter(|r| r.answer == Answer::Waiting)
+            .map(|r| Waiting {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                platform: r.platform.clone(),
+                address: r.peer.to_string(),
+                code: r.code.clone(),
+                account: r.account.clone(),
+                same_account: r.same_account,
+            })
+            .collect()
+    }
+
+    fn publish_waiting_locked(&self, requests: &[Request]) {
+        let next = Self::collect_waiting(requests);
+        self.0.waiting_tx.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+    }
+
+    pub(super) fn publish_waiting_now(&self) {
+        let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune(&mut requests);
+        self.publish_waiting_locked(&requests);
+    }
     /// The link an allowed device receives: the tailnet address it asked
     /// through first, then this host's other addresses.
     async fn link_for(&self, name: &str) -> Result<String, String> {
@@ -216,6 +250,7 @@ impl DirectAccess {
                 .count()
                 >= MAX_WAITING
             {
+                self.publish_waiting_locked(&requests);
                 return (
                     StatusCode::TOO_MANY_REQUESTS,
                     json!({"error": "Too many devices are waiting. Try again in a few minutes."}),
@@ -234,8 +269,20 @@ impl DirectAccess {
                 answer: Answer::Waiting,
             };
             requests.push(request.clone());
+            self.publish_waiting_locked(&requests);
             request
         };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let this = self.clone();
+            handle.spawn(async move {
+                tokio::select! {
+                    _ = this.0.closed.cancelled() => {}
+                    _ = tokio::time::sleep(REQUEST_LIFETIME + Duration::from_millis(50)) => {
+                        this.publish_waiting_now();
+                    }
+                }
+            });
+        }
         (
             StatusCode::ACCEPTED,
             json!({
@@ -258,17 +305,23 @@ impl DirectAccess {
         let Some(index) = requests.iter().position(|r| {
             r.id == id && r.peer == peer && bool::from(r.secret.as_bytes().ct_eq(secret.as_bytes()))
         }) else {
+            self.publish_waiting_locked(&requests);
             return (StatusCode::NOT_FOUND, json!({"status": "expired"}));
         };
         match requests[index].answer.clone() {
-            Answer::Waiting => (StatusCode::OK, json!({"status": "pending"})),
+            Answer::Waiting => {
+                self.publish_waiting_locked(&requests);
+                (StatusCode::OK, json!({"status": "pending"}))
+            }
             Answer::Denied => {
                 requests.remove(index);
+                self.publish_waiting_locked(&requests);
                 (StatusCode::OK, json!({"status": "denied"}))
             }
             Answer::Allowed(link) => {
                 // The link is a credential: hand it over once.
                 requests.remove(index);
+                self.publish_waiting_locked(&requests);
                 (StatusCode::OK, json!({"status": "approved", "link": link}))
             }
         }
@@ -277,49 +330,47 @@ impl DirectAccess {
     /// The asking device gave up; forget its request.
     pub(super) fn withdraw(&self, peer: IpAddr, id: &str, secret: &str) -> (StatusCode, Value) {
         let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune(&mut requests);
         requests.retain(|r| {
             !(r.id == id
                 && r.peer == peer
                 && bool::from(r.secret.as_bytes().ct_eq(secret.as_bytes())))
         });
+        self.publish_waiting_locked(&requests);
         (StatusCode::OK, json!({"status": "withdrawn"}))
     }
     /// Devices waiting for the owner to allow them.
     pub fn waiting_requests(&self) -> Vec<Waiting> {
         let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune(&mut requests);
-        requests
-            .iter()
-            .filter(|r| r.answer == Answer::Waiting)
-            .map(|r| Waiting {
-                id: r.id.clone(),
-                name: r.name.clone(),
-                platform: r.platform.clone(),
-                address: r.peer.to_string(),
-                code: r.code.clone(),
-                account: r.account.clone(),
-                same_account: r.same_account,
-            })
-            .collect()
+        self.publish_waiting_locked(&requests);
+        Self::collect_waiting(&requests)
     }
 
     pub async fn answer(&self, id: &str, allow: bool) -> Result<(), String> {
         let name = {
             let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
             Self::prune(&mut requests);
-            let request = requests
+            let Some(request) = requests
                 .iter_mut()
                 .find(|r| r.id == id && r.answer == Answer::Waiting)
-                .ok_or_else(|| "This request has expired.".to_owned())?;
+            else {
+                self.publish_waiting_locked(&requests);
+                return Err("This request has expired.".to_owned());
+            };
             if !allow {
                 request.answer = Answer::Denied;
+                self.publish_waiting_locked(&requests);
                 return Ok(());
             }
-            request.name.clone()
+            let name = request.name.clone();
+            self.publish_waiting_locked(&requests);
+            name
         };
         let link = self.link_for(&name).await?;
         let mut requests = self.0.requests.lock().unwrap_or_else(|e| e.into_inner());
-        match requests
+        Self::prune(&mut requests);
+        let result = match requests
             .iter_mut()
             .find(|r| r.id == id && r.answer == Answer::Waiting)
         {
@@ -328,7 +379,9 @@ impl DirectAccess {
                 Ok(())
             }
             None => Err("This request has expired.".into()),
-        }
+        };
+        self.publish_waiting_locked(&requests);
+        result
     }
 
     // ---- This host asking another computer ----
@@ -637,5 +690,40 @@ mod tests {
             second["secret"].as_str().unwrap(),
         );
         assert!(access.waiting_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn watch_waiting_requests_pushes_on_receive_answer_and_withdraw() {
+        let root = tempfile::tempdir().unwrap();
+        let (_owner, access) = host_with_tailnet(root.path());
+        offer(&access).await;
+        let mut rx = access.watch_waiting_requests();
+        assert!(rx.borrow().is_empty());
+
+        let phone: IpAddr = "100.64.1.9".parse().unwrap();
+        let (_, opened) = access
+            .receive_request(phone, json!({"name": "Phone", "platform": "ios"}))
+            .await;
+        rx.changed().await.unwrap();
+        assert_eq!(rx.borrow().len(), 1);
+        let id = opened["id"].as_str().unwrap().to_owned();
+        assert_eq!(rx.borrow()[0].id, id);
+
+        access.answer(&id, false).await.unwrap();
+        rx.changed().await.unwrap();
+        assert!(rx.borrow().is_empty());
+
+        let (_, second) = access
+            .receive_request(phone, json!({"name": "Phone"}))
+            .await;
+        rx.changed().await.unwrap();
+        assert_eq!(rx.borrow().len(), 1);
+        access.withdraw(
+            phone,
+            second["id"].as_str().unwrap(),
+            second["secret"].as_str().unwrap(),
+        );
+        rx.changed().await.unwrap();
+        assert!(rx.borrow().is_empty());
     }
 }

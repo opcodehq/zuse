@@ -964,7 +964,7 @@ impl Render for Panel {
         };
         footer = footer.child(target(
             key,
-            dither_key(key, label, self.unlocking || self.forgetting, &theme)
+            solid_key(key, label, self.unlocking || self.forgetting, &theme)
                 .when(!review, |button| {
                     button
                         .tab_index(0)

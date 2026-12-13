@@ -1427,23 +1427,33 @@ impl Composer {
             .as_ref()
             .map(|_| "Waiting for agent…")
     }
-    pub(crate) fn apply_cloud_response_activity(
+    pub(crate) fn needs_cloud_response_activity(&self) -> bool {
+        self.cloud.reupload.has_kept() || self.cloud.admitted_native.is_some()
+    }
+
+    pub(crate) fn apply_cloud_response_activity_from_state(
         &mut self,
-        messages: &[zuse_model::SessionMessageEntry],
+        state: &Entity<AppState>,
         cx: &mut Context<Self>,
     ) {
-        self.observe_cloud_reupload_transcript(messages);
-        if self
-            .cloud
-            .admitted_native
-            .as_ref()
-            .and_then(|pending| pending["messageId"].as_str())
-            .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
-        {
+        if !self.needs_cloud_response_activity() {
+            return;
+        }
+        let started = {
+            let messages = &state.read(cx).transcript;
+            self.observe_cloud_reupload_transcript(messages);
+            self.cloud
+                .admitted_native
+                .as_ref()
+                .and_then(|pending| pending["messageId"].as_str())
+                .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
+        };
+        if started {
             self.cloud.admitted_native = None;
             cx.notify();
         }
     }
+
     /// The server's command records arrived with the chat's history.
     pub(crate) fn apply_cloud_admissions(&mut self, admissions: &Value, cx: &mut Context<Self>) {
         if self.cloud.admissions != *admissions {

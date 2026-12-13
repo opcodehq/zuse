@@ -78,9 +78,10 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 /// more, up to [`WATCH_DEBOUNCE`], so a capture cannot run back to back.
 const WATCH_DEBOUNCE_MIN: Duration = Duration::from_millis(150);
 /// Slow repair pass: re-reconcile + re-sync every checkout.
-const REPAIR_INTERVAL: Duration = Duration::from_secs(120);
+const REPAIR_INTERVAL: Duration = Duration::from_secs(300);
 /// Keep edits visible when native watches fail or the worktree exceeds the budget.
 const UNWATCHED_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const UNWATCHED_POLL_MAX_INTERVAL: Duration = Duration::from_secs(30);
 /// How long an archived chat stays tracked after its last viewer leaves —
 /// flicking between chats must not tear down and rebuild (full capture) its
 /// checkout every time.
@@ -234,6 +235,9 @@ struct DiffSyncInner {
     /// one root must never interleave. File-system watchers and read-only
     /// captures may still run concurrently.
     discard_lock: tokio::sync::Mutex<()>,
+    /// Bounds concurrent blocking watcher registrations across checkouts on
+    /// startup bursts.
+    watch_setup_gate: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Default)]
@@ -383,6 +387,7 @@ impl CheckoutDiffSync {
                 interest_linger,
                 interest_changed: Arc::new(Notify::new()),
                 discard_lock: tokio::sync::Mutex::new(()),
+                watch_setup_gate: Arc::new(tokio::sync::Semaphore::new(4)),
             }),
         };
         let task = tokio::spawn(diff_sync_task(
@@ -665,7 +670,7 @@ impl CheckoutDiffSync {
             // Publish immediately instead of waiting for the watcher debounce.
             // The watcher kick remains useful if an external writer races this
             // operation after the final capture.
-            sync_entry(&inner, &entry).await;
+            let _ = sync_entry(&inner, &entry).await;
             let _ = entry.kick_tx.send(());
             result
         })
@@ -856,7 +861,8 @@ async fn reconcile(inner: &Arc<DiffSyncInner>, chats: Vec<Chat>, fresh: bool) {
 /// unreadable dirs as leaves. `.git` internal churn is real diff signal, so it
 /// counts toward the budget rather than being skipped.
 fn exceeds_watch_budget(root: &Path) -> bool {
-    crate::fs_watch::exceeds_watch_budget(root, MAX_WATCH_DIRS)
+    crate::fs_watch::WATCH_USES_PER_DIR_LIMIT
+        && crate::fs_watch::exceeds_watch_budget(root, MAX_WATCH_DIRS)
 }
 
 /// Which paths a checkout's entry live-watches.
@@ -920,12 +926,25 @@ fn add_entry(inner: &Arc<DiffSyncInner>, identity: CheckoutIdentity, chats: Vec<
     // occurring before attachment are covered by the initial sync; the hub's
     // rescan when each watch goes live closes the capture→attach gap.
     let weak = Arc::downgrade(&entry);
-    tokio::task::spawn_blocking(move || {
-        let Some(entry) = weak.upgrade() else {
-            return; // entry removed before watchers were ready
+    let gate = Arc::clone(&inner.watch_setup_gate);
+    let cancel = inner.cancel.clone();
+    tokio::spawn(async move {
+        let permit = tokio::select! {
+            _ = cancel.cancelled() => return,
+            permit = gate.acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
         };
-        let watchers = build_watchers(&FsWatchHub::global(), &entry.identity, &kick_tx);
-        *lock(&entry.watchers) = watchers;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let Some(entry) = weak.upgrade() else {
+                return; // entry removed before watchers were ready
+            };
+            let watchers = build_watchers(&FsWatchHub::global(), &entry.identity, &kick_tx);
+            *lock(&entry.watchers) = watchers;
+        })
+        .await;
     });
 }
 
@@ -943,10 +962,11 @@ fn build_watchers(
     let mut watchers = Vec::new();
     for target in watch_targets(identity) {
         let tx = kick_tx.clone();
+        let watch_root = target.clone();
         watchers.push(CheckoutWatch {
             path: target.clone(),
             handle: hub.watch(&target, notify::RecursiveMode::Recursive, move |event| {
-                if is_checkout_change(event) {
+                if is_checkout_change(&watch_root, event) {
                     let _ = tx.send(());
                 }
             }),
@@ -955,12 +975,88 @@ fn build_watchers(
     watchers
 }
 
+/// Whether a path event under `watch_root` belongs solely to ignored build,
+/// cache, or internal Git housekeeping files that cannot change the diff.
+fn is_ignored_watch_path(watch_root: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(watch_root).unwrap_or(path);
+    let components: Vec<&str> = rel
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    if components.iter().any(|part| {
+        matches!(
+            *part,
+            "node_modules"
+                | "target"
+                | ".next"
+                | ".nuxt"
+                | ".svelte-kit"
+                | ".turbo"
+                | ".cache"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".venv"
+                | "venv"
+                | ".parcel-cache"
+                | ".gradle"
+                | "DerivedData"
+                | ".DS_Store"
+        )
+    }) {
+        return true;
+    }
+
+    let watch_root_is_git = watch_root
+        .components()
+        .any(|component| matches!(component, Component::Normal(part) if part == ".git"));
+    let git_sub = if watch_root_is_git {
+        Some(components.as_slice())
+    } else {
+        components
+            .iter()
+            .position(|part| *part == ".git")
+            .map(|idx| &components[idx + 1..])
+    };
+    if let Some(git_sub) = git_sub {
+        if git_sub.is_empty() {
+            return false;
+        }
+        if git_sub.last().is_some_and(|last| last.ends_with(".lock")) {
+            return true;
+        }
+        let first = if git_sub.len() >= 3 && git_sub[0] == "worktrees" {
+            git_sub[2]
+        } else {
+            git_sub[0]
+        };
+        return matches!(
+            first,
+            "objects" | "logs" | "hooks" | "rr-cache" | "fsmonitor--daemon"
+        );
+    }
+    false
+}
+
 /// Whether a watch event can change the checkout's diff. Opens and reads are
 /// not changes — and the sync's own git runs open files under both watched
 /// roots, so kicking on them would re-sync every checkout forever. A write
 /// still arrives as a modify event before its close.
-fn is_checkout_change(event: &notify::Event) -> bool {
-    !matches!(event.kind, notify::EventKind::Access(_))
+fn is_checkout_change(watch_root: &Path, event: &notify::Event) -> bool {
+    if matches!(event.kind, notify::EventKind::Access(_)) {
+        return false;
+    }
+    if event.need_rescan() || event.paths.is_empty() {
+        return true;
+    }
+    event
+        .paths
+        .iter()
+        .any(|path| !is_ignored_watch_path(watch_root, path))
 }
 
 /// Per-checkout task: trailing-debounce fs kicks, then compute + publish. Runs
@@ -972,16 +1068,17 @@ async fn entry_task(
     cancel: CancellationToken,
 ) {
     let mut last_capture: Option<Duration> = None;
-    let mut poll = tokio::time::interval(UNWATCHED_POLL_INTERVAL);
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    poll.tick().await;
+    let mut poll_interval = UNWATCHED_POLL_INTERVAL;
+    let mut next_poll = tokio::time::Instant::now() + poll_interval;
     loop {
+        let mut from_poll = false;
         tokio::select! {
             _ = cancel.cancelled() => return,
             kick = kick_rx.recv() => {
                 if kick.is_none() {
                     return;
                 }
+                poll_interval = UNWATCHED_POLL_INTERVAL;
                 // Bound trailing debounce so continuous build activity cannot
                 // indefinitely postpone the initial snapshot or later updates.
                 if let Some(last_capture) = last_capture {
@@ -1000,11 +1097,14 @@ async fn entry_task(
                     }
                 }
             }
-            _ = poll.tick() => {
+            _ = tokio::time::sleep_until(next_poll) => {
                 let Some(entry) = entry.upgrade() else { return };
                 if !needs_polling(&entry.identity, &lock(&entry.watchers)) {
+                    poll_interval = UNWATCHED_POLL_INTERVAL;
+                    next_poll = tokio::time::Instant::now() + UNWATCHED_POLL_MAX_INTERVAL;
                     continue;
                 }
+                from_poll = true;
             }
         }
         let (Some(inner), Some(entry)) = (inner.upgrade(), entry.upgrade()) else {
@@ -1015,18 +1115,25 @@ async fn entry_task(
         // ticks and fs churn included. Reconcile re-kicks if chats return.
         if lock(&entry.orphaned_since).is_some() {
             entry.skipped_while_orphaned.store(true, Ordering::Release);
+            next_poll = tokio::time::Instant::now() + UNWATCHED_POLL_MAX_INTERVAL;
             continue;
         }
         // The upgraded Arc would let a sync outlive shutdown — race the token
         // so an in-flight sidecar POST is dropped, not completed.
         let started = Instant::now();
-        tokio::select! {
+        let changed = tokio::select! {
             _ = cancel.cancelled() => return,
-            _ = sync_entry(&inner, &entry) => {}
-        }
+            changed = sync_entry(&inner, &entry) => changed,
+        };
         last_capture = Some(started.elapsed());
-        // Give expensive captures a full idle interval before polling again.
-        poll.reset();
+        // Give expensive captures a full idle interval before polling again,
+        // and back off unchanged unwatched polls to limit background churn.
+        if from_poll && !changed {
+            poll_interval = (poll_interval * 2).min(UNWATCHED_POLL_MAX_INTERVAL);
+        } else {
+            poll_interval = UNWATCHED_POLL_INTERVAL;
+        }
+        next_poll = tokio::time::Instant::now() + poll_interval;
     }
 }
 
@@ -1034,7 +1141,8 @@ async fn entry_task(
 // Snapshot + publish
 // ---------------------------------------------------------------------------
 
-async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
+async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) -> bool {
+    let mut changed = false;
     // File badges must not wait for patch generation or untracked file reads.
     let status = capture_git(
         &entry.identity.root,
@@ -1051,7 +1159,7 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
     let status_available = status.is_ok();
     if let Ok(status) = &status {
         let (files, complete) = git_status::parse(&status.stdout, status.truncated);
-        git_status::publish(inner, entry, files, complete);
+        changed |= git_status::publish(inner, entry, files, complete);
     }
     let snapshot = match capture_scoped_diff_with_status(
         &inner.repos,
@@ -1068,17 +1176,17 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
             tracing::debug!(checkout = %entry.identity.root.display(), error = %err,
                 "diff-sync: capture failed");
             if !status_available {
-                git_status::publish(inner, entry, Vec::new(), false);
+                changed |= git_status::publish(inner, entry, Vec::new(), false);
             }
-            return;
+            return changed;
         }
     };
 
     if let Some((files, complete)) = &snapshot.git_status {
-        git_status::publish(inner, entry, files.clone(), *complete);
+        changed |= git_status::publish(inner, entry, files.clone(), *complete);
     }
     if lock(&entry.checksum).as_deref() == Some(snapshot.checksum.as_str()) {
-        return; // unchanged — publish nothing
+        return changed; // unchanged — publish nothing
     }
     *lock(&entry.checksum) = Some(snapshot.checksum.clone());
 
@@ -1097,10 +1205,11 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
     {
         let entries = lock(&inner.entries);
         if !entries.contains_key(&entry.identity.id) {
-            return; // closed while computing
+            return false; // closed while computing
         }
     }
     publish_watch_with(inner, Some(diff));
+    changed = true;
 
     // Latest-only sidecar to every syncing chat's session DO slot.
     let chats = lock(&entry.chats).clone();
@@ -1144,6 +1253,7 @@ async fn sync_entry(inner: &Arc<DiffSyncInner>, entry: &Arc<CheckoutEntry>) {
             }
         }
     }
+    changed
 }
 
 fn publish_diff_summary(inner: &DiffSyncInner, entry: &CheckoutEntry, capture: &DiffFiles) {
@@ -2382,11 +2492,65 @@ pub async fn capture_turn_diff(
 
 #[cfg(test)]
 mod watch_budget_tests {
-    use super::has_non_utf8_status_path;
+    use std::path::Path;
+
+    use notify::{Event, EventKind, event::Flag};
+
+    use super::{has_non_utf8_status_path, is_checkout_change, is_ignored_watch_path};
 
     #[test]
     fn non_utf8_status_paths_are_marked_unsafe_for_destructive_actions() {
         assert!(has_non_utf8_status_path(b"?? invalid-\xff.txt\0"));
         assert!(!has_non_utf8_status_path(b"?? valid.txt\0"));
+    }
+
+    #[test]
+    fn watch_path_filter_skips_build_caches_and_git_housekeeping_only() {
+        let root = Path::new("/repo");
+        for ignored in [
+            "/repo/node_modules/pkg/index.js",
+            "/repo/target/debug/zuse",
+            "/repo/.next/cache/chunk.js",
+            "/repo/.DS_Store",
+            "/repo/.git/index.lock",
+            "/repo/.git/objects/ab/cdef",
+            "/repo/.git/logs/HEAD",
+            "/repo/.git/worktrees/wt/index.lock",
+            "/repo/.git/worktrees/wt/logs/HEAD",
+        ] {
+            assert!(is_ignored_watch_path(root, Path::new(ignored)), "{ignored}");
+        }
+
+        let worktree_git = Path::new("/repo/.git/worktrees/wt");
+        for ignored in [
+            "/repo/.git/worktrees/wt/objects/12/34",
+            "/repo/.git/worktrees/wt/index.lock",
+        ] {
+            assert!(
+                is_ignored_watch_path(worktree_git, Path::new(ignored)),
+                "{ignored}"
+            );
+        }
+
+        for kept in [
+            "/repo/src/main.rs",
+            "/repo/.git",
+            "/repo/.git/HEAD",
+            "/repo/.git/index",
+            "/repo/.git/refs/heads/main",
+            "/repo/.git/packed-refs",
+            "/repo/.git/worktrees/wt/HEAD",
+        ] {
+            assert!(!is_ignored_watch_path(root, Path::new(kept)), "{kept}");
+        }
+
+        let nested_root = Path::new("/tmp/target/.cache/repo");
+        assert!(!is_ignored_watch_path(
+            nested_root,
+            Path::new("/tmp/target/.cache/repo/src/lib.rs")
+        ));
+
+        let rescan = Event::new(EventKind::Any).set_flag(Flag::Rescan);
+        assert!(is_checkout_change(root, &rescan));
     }
 }
