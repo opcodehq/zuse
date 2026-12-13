@@ -229,7 +229,9 @@ impl Onboarding {
                     team.can_invite(),
                 )
             }
-            None => (true, Some(false)),
+            // Without the workspace card yet, nothing is known about the
+            // role: the invite step waits rather than walking past.
+            None => (true, None),
         };
         Facts {
             desktop: self.desktop,
@@ -478,11 +480,11 @@ impl Onboarding {
                 } else if status.ready > 1 {
                     (
                         format!("Send {} invitations", status.ready),
-                        status.invalid == 0,
+                        status.can_send(),
                         None,
                     )
                 } else if status.ready == 1 {
-                    ("Send invitation".into(), status.invalid == 0, None)
+                    ("Send invitation".into(), status.can_send(), None)
                 } else {
                     ("Add an email to invite".into(), false, None)
                 }
@@ -752,7 +754,10 @@ impl Onboarding {
             }
         } else {
             let hint = team.read(cx).invite_hint(cx);
-            body = body.child(TeamCard::invite_composer(&team, cx)).child(hint);
+            body = body
+                .children(TeamCard::invite_results(&team, cx))
+                .child(TeamCard::invite_composer(&team, cx))
+                .child(hint);
         }
         body.when_some(error, |v, e| v.child(look::error(e)))
     }
@@ -999,14 +1004,19 @@ impl Onboarding {
                 ),
             },
             Step::Invite => {
-                let sent = self
+                let status = self
                     .team
                     .as_ref()
-                    .is_some_and(|t| t.read(cx).invite_status(cx).finished);
-                if sent {
+                    .map(|t| t.read(cx).invite_status(cx))
+                    .filter(|status| status.finished);
+                if let Some(status) = status {
                     (
-                        "Invitations sent".into(),
-                        "They'll get an email with a link to join. You can invite more any time from Settings → Workspace.",
+                        status.outcome_heading().into(),
+                        if status.sent > 0 {
+                            "They'll get an email with a link to join. You can invite more any time from Settings → Workspace."
+                        } else {
+                            "Nobody new was invited. Each address below says why."
+                        },
                     )
                 } else {
                     (

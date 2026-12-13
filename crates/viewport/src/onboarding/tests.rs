@@ -389,3 +389,16 @@ struct StartChatSeen {
     repository: bool,
     prompt: Option<String>,
 }
+
+#[gpui::test]
+fn setup_opened_before_the_workspace_card_arrives_waits_at_invite(cx: &mut TestAppContext) {
+    cx.update(crate::initialize);
+    let window = cx.add_window(|window, cx| Onboarding::new(true, window, cx));
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.facts(cx).can_invite, None);
+            view.open_at(Some(crate::workspace_team::SETUP_STEP), cx);
+            assert_eq!(view.step(), Step::Invite);
+        })
+        .unwrap();
+}

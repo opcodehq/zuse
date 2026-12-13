@@ -425,17 +425,17 @@ impl TeamCard {
     fn row_action(&mut self, action: Value, cx: &mut Context<Self>) {
         let email = action["email"].as_str().unwrap_or("them").to_owned();
         if let Some(id) = action["revoke"].as_str() {
-            self.pending_success = Some(format!("Cancelled the invitation to {email}."));
-            self.mutate(
+            self.mutate_saying(
                 methods::CLOUD_WORKSPACE_INVITE_REVOKE,
                 json!({"invitationId":id}),
+                format!("Cancelled the invitation to {email}."),
                 cx,
             );
         } else if let Some(id) = action["resend"].as_str() {
-            self.pending_success = Some(format!("Sent the invitation to {email} again."));
-            self.mutate(
+            self.mutate_saying(
                 methods::CLOUD_WORKSPACE_INVITE_RESEND,
                 json!({"invitationId":id}),
+                format!("Sent the invitation to {email} again."),
                 cx,
             );
         } else if let Some(cleanup) = action.get("cleanup") {
@@ -461,14 +461,6 @@ impl TeamCard {
                 body,
             });
         }
-    }
-
-    /// Re-sends an expired invitation as a new one.
-    fn invite_again(&mut self, email: String, cx: &mut Context<Self>) {
-        self.invite.results.clear();
-        self.invite.chips = vec![email];
-        self.send_invitations(cx);
-        self.pending_success = None;
     }
 
     fn members_section(&self, role: &str, cx: &mut Context<Self>) -> Div {

@@ -483,10 +483,14 @@ fn creating_from_settings_opens_setup_at_invite_and_from_onboarding_does_not(
             cx,
         );
         assert_eq!(card.welcome(), Some(("Acme".into(), false)));
-        // The new workspace's row carries the role, so inviting is known
-        // as soon as the host selects it.
-        card.owner = Some(("alice".into(), Some("acme".into())));
-        assert_eq!(card.can_invite(), Some(true));
+    });
+    // Setup waits for the host to switch, so invitations never reach the
+    // workspace the person was in before.
+    assert!(emitted(&seen, methods::SELECT_ORG));
+    assert!(!emitted(&seen, OPEN_SETUP));
+    act(cx, &window, |card, cx| {
+        card.set_owner(Some(("alice".into(), Some("acme".into()))), cx);
+        assert_eq!(card.welcome(), Some(("Acme".into(), false)));
     });
     assert!(emitted(&seen, OPEN_SETUP));
     assert_eq!(SETUP_STEP, crate::onboarding::Step::Invite.slug());
@@ -595,7 +599,249 @@ fn deleting_the_workspace_waits_for_its_name_to_be_typed(cx: &mut TestAppContext
         card.confirm_input
             .update(cx, |input, cx| input.set_value("Acme".into(), cx))
     });
-    act(cx, &window, |card, cx| card.confirm(cx));
+    act(cx, &window, |card, cx| {
+        card.confirm(cx);
+        // Once sent, the deletion can't be dismissed as if it were cancelled.
+        card.cancel_confirmation(cx);
+        assert!(card.confirmation.is_some());
+    });
     let (_, params) = last(&seen, methods::CLOUD_WORKSPACE_DELETION_REQUEST);
     assert_eq!(params["confirmWorkspaceId"], "team");
+}
+
+#[gpui::test]
+fn a_new_workspace_whose_switch_fails_never_opens_setup(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(cx, None, json!([]), Value::Null);
+    act(cx, &window, |card, cx| card.create_named("Acme".into(), cx));
+    let (create, _) = last(&seen, methods::CLOUD_WORKSPACE_CREATE);
+    act(cx, &window, |card, cx| {
+        card.receive(
+            create,
+            bound(
+                None,
+                json!({"workspace":{"id":"acme","name":"Acme","role":"owner"}}),
+            ),
+            cx,
+        )
+    });
+    let (select, _) = last(&seen, methods::SELECT_ORG);
+    act(cx, &window, |card, cx| {
+        card.receive(select, Err("Couldn't switch workspaces.".into()), cx);
+        // A later, unrelated switch into it doesn't start setup either.
+        card.set_owner(Some(("alice".into(), Some("acme".into()))), cx);
+    });
+    assert!(!emitted(&seen, OPEN_SETUP));
+}
+
+#[gpui::test]
+fn a_retired_onboarding_create_does_not_silence_the_next_one(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(cx, None, json!([]), Value::Null);
+    act(cx, &window, |card, cx| {
+        card.create_workspace("Quiet", cx);
+        assert!(card.quiet_request.is_some());
+        card.reconnect_owner(Some(("alice".into(), None)), cx);
+        assert!(card.quiet_request.is_none());
+        card.pending = None;
+        card.create_named("Loud".into(), cx);
+    });
+    let (create, _) = last(&seen, methods::CLOUD_WORKSPACE_CREATE);
+    act(cx, &window, |card, cx| {
+        card.receive(
+            create,
+            bound(
+                None,
+                json!({"workspace":{"id":"loud","name":"Loud","role":"owner"}}),
+            ),
+            cx,
+        );
+        card.set_owner(Some(("alice".into(), Some("loud".into()))), cx);
+    });
+    assert!(emitted(&seen, OPEN_SETUP));
+}
+
+#[gpui::test]
+fn workspaces_turning_off_mid_send_keeps_answers_and_unsent_addresses(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["one@example.test".into(), "two@example.test".into()];
+        card.send_invitations(cx);
+    });
+    let (first, _) = last(&seen, methods::CLOUD_WORKSPACE_INVITE);
+    act(cx, &window, |card, cx| {
+        card.receive(
+            first,
+            Err(zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE.into()),
+            cx,
+        );
+        assert!(matches!(
+            &card.invite.results[..],
+            [(email, invite::Outcome::Failed(_))] if email == "one@example.test"
+        ));
+        assert_eq!(card.invite.chips, vec!["two@example.test"]);
+        assert!(!card.invite_status(cx).finished);
+    });
+}
+
+#[gpui::test]
+fn an_interrupted_send_is_not_finished_and_can_resume(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["one@example.test".into(), "two@example.test".into()];
+        card.send_invitations(cx);
+    });
+    let (first, _) = last(&seen, methods::CLOUD_WORKSPACE_INVITE);
+    act(cx, &window, |card, cx| {
+        card.receive(first, bound(Some("team"), json!({})), cx);
+        card.reconnect_owner(Some(("alice".into(), Some("team".into()))), cx);
+        let status = card.invite_status(cx);
+        assert!(!status.finished && !status.sending);
+        assert_eq!(status.ready, 1);
+        assert_eq!(card.invite.chips, vec!["two@example.test"]);
+        assert_eq!(card.invite.results.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_typed_address_already_in_a_chip_counts_once(cx: &mut TestAppContext) {
+    let (window, _) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["ada@example.test".into()];
+        card.email.update(cx, |input, cx| {
+            input.set_value("ADA@example.test".into(), cx)
+        });
+    });
+    act(cx, &window, |card, cx| {
+        assert_eq!(card.invite_status(cx).ready, 1)
+    });
+}
+
+#[gpui::test]
+fn a_removed_member_can_be_invited_back(cx: &mut TestAppContext) {
+    let mut team = owner_team();
+    team["members"].as_array_mut().unwrap().push(json!(
+        {"id":"m-carol","displayName":"Carol","email":"carol@example.test","role":"member","status":"removed"}
+    ));
+    let (window, seen) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        team,
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["carol@example.test".into()];
+        card.send_invitations(cx);
+    });
+    let (_, params) = last(&seen, methods::CLOUD_WORKSPACE_INVITE);
+    assert_eq!(params["email"], "carol@example.test");
+}
+
+#[gpui::test]
+fn a_send_where_nothing_went_out_does_not_say_sent(cx: &mut TestAppContext) {
+    let (window, _) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["bob@example.test".into()];
+        card.send_invitations(cx);
+    });
+    act(cx, &window, |card, cx| {
+        let status = card.invite_status(cx);
+        assert!(status.finished);
+        assert_eq!(status.sent, 0);
+        assert_eq!(status.outcome_heading(), "No new invitations sent");
+    });
+}
+
+#[gpui::test]
+fn sending_waits_while_another_workspace_request_is_in_flight(cx: &mut TestAppContext) {
+    let (window, _) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["new@example.test".into()];
+        card.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+        let status = card.invite_status(cx);
+        assert!(status.busy && !status.can_send());
+        card.pending = None;
+        assert!(card.invite_status(cx).can_send());
+    });
+}
+
+#[gpui::test]
+fn inviting_again_leaves_the_composer_alone_and_shows_the_result(cx: &mut TestAppContext) {
+    let (window, seen) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.invite.chips = vec!["draft@example.test".into()];
+        card.email
+            .update(cx, |input, cx| input.set_value("typing@exa".into(), cx));
+    });
+    act(cx, &window, |card, cx| {
+        card.invite_again("old@example.test".into(), cx)
+    });
+    let (again, params) = last(&seen, methods::CLOUD_WORKSPACE_INVITE);
+    assert_eq!(params["email"], "old@example.test");
+    act(cx, &window, |card, cx| {
+        card.receive(again, bound(Some("team"), json!({})), cx);
+        assert!(card.invite.open);
+        assert_eq!(
+            card.invite.results,
+            vec![("old@example.test".into(), invite::Outcome::Sent)]
+        );
+        assert_eq!(card.invite.chips, vec!["draft@example.test"]);
+        assert_eq!(card.email.read(cx).value(cx), "typing@exa");
+    });
+}
+
+#[gpui::test]
+fn a_row_action_that_wasnt_sent_leaves_no_success_behind(cx: &mut TestAppContext) {
+    let (window, _) = loaded_card(
+        cx,
+        Some("team"),
+        json!([{"id":"team","name":"Acme","role":"owner"}]),
+        owner_team(),
+    );
+    act(cx, &window, |card, cx| {
+        card.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+        card.mutate_saying(
+            methods::CLOUD_WORKSPACE_INVITE_REVOKE,
+            json!({"invitationId":"i1"}),
+            "Cancelled.".into(),
+            cx,
+        );
+        assert!(card.pending_success.is_none());
+        card.pending = None;
+        card.mutate_saying(
+            methods::CLOUD_WORKSPACE_INVITE_REVOKE,
+            json!({"invitationId":"i1"}),
+            "Cancelled.".into(),
+            cx,
+        );
+        assert_eq!(card.pending_success.as_deref(), Some("Cancelled."));
+    });
 }

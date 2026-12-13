@@ -84,8 +84,8 @@ impl TeamCard {
     /// Joins from onboarding, which continues on its own afterwards.
     pub fn accept_invitation(&mut self, id: &str, cx: &mut Context<Self>) {
         self.respond_to_invitation(id, true, cx);
-        if matches!(self.pending, Some((_, Kind::AcceptInvitation))) {
-            self.create_quietly = true;
+        if let Some((id, Kind::AcceptInvitation)) = self.pending {
+            self.quiet_request = Some(id);
         }
     }
     /// Creates and selects a workspace named `name`, without opening setup.
@@ -96,10 +96,9 @@ impl TeamCard {
         let name = name.trim().to_owned();
         self.name
             .update(cx, |input, cx| input.set_value(name.clone(), cx));
-        self.create_quietly = true;
         self.create_named(name, cx);
-        if self.pending.is_none() {
-            self.create_quietly = false;
+        if let Some((id, Kind::Create)) = self.pending {
+            self.quiet_request = Some(id);
         }
     }
     /// The workspace just created or joined, and whether it was joined.

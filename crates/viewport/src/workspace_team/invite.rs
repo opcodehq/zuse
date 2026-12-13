@@ -38,8 +38,26 @@ pub struct InviteStatus {
     pub sending: bool,
     /// Invitations that went out in the last send.
     pub sent: usize,
-    /// Every address of the last send has an answer.
+    /// Every address of the last send has an answer and none is waiting
+    /// to be sent again.
     pub finished: bool,
+    /// Another workspace request is in flight, so sending waits.
+    pub busy: bool,
+}
+
+impl InviteStatus {
+    /// A send can start now.
+    pub fn can_send(&self) -> bool {
+        self.ready > 0 && self.invalid == 0 && !self.sending && !self.busy
+    }
+    /// The heading once a send has finished, true to what went out.
+    pub fn outcome_heading(&self) -> &'static str {
+        if self.sent > 0 {
+            "Invitations sent"
+        } else {
+            "No new invitations sent"
+        }
+    }
 }
 
 /// A person circle for an address, lettered from its name part.
@@ -153,7 +171,13 @@ impl TeamCard {
         let typed = typed.trim();
         let mut ready = self.invite.chips.iter().filter(|c| valid_email(c)).count();
         let mut invalid = self.invite.chips.len() - ready;
-        if !typed.is_empty() {
+        // A typed address already in a chip is sent once.
+        let duplicate = self
+            .invite
+            .chips
+            .iter()
+            .any(|chip| chip.eq_ignore_ascii_case(typed));
+        if !typed.is_empty() && !duplicate {
             if valid_email(typed) {
                 ready += 1;
             } else {
@@ -170,7 +194,10 @@ impl TeamCard {
                 .iter()
                 .filter(|(_, outcome)| *outcome == Outcome::Sent)
                 .count(),
-            finished: !self.invite.results.is_empty() && !self.invite.sending(),
+            finished: !self.invite.results.is_empty()
+                && !self.invite.sending()
+                && self.invite.chips.is_empty(),
+            busy: self.pending.is_some() && !self.invite.sending(),
         }
     }
 
@@ -192,6 +219,12 @@ impl TeamCard {
             .as_array()
             .into_iter()
             .flatten()
+            // Only people who are in now; a removed member can be invited back.
+            .filter(|member| {
+                member["status"]
+                    .as_str()
+                    .is_none_or(|status| status == "active")
+            })
             .filter_map(|member| member["email"].as_str().map(str::to_lowercase))
             .collect();
         self.invite.results.clear();
@@ -227,6 +260,20 @@ impl TeamCard {
         if self.selected_org().is_some() {
             self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
         }
+        cx.notify();
+    }
+
+    /// Invites `email` again on its own, leaving the composer's addresses
+    /// alone, and shows how it went in the invite dialog.
+    pub(super) fn invite_again(&mut self, email: String, cx: &mut Context<Self>) {
+        if self.invite.sending() || self.pending.is_some() {
+            return;
+        }
+        self.invite.results.clear();
+        self.invite.queue.push_back(email);
+        self.invite.open = true;
+        self.dialog_surface = Surface::Page;
+        self.send_next_invitation(cx);
         cx.notify();
     }
 
@@ -486,13 +533,15 @@ impl TeamCard {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(look::text())
                                     .child(if status.finished {
-                                        "Invitations sent".to_owned()
+                                        status.outcome_heading().to_owned()
                                     } else {
                                         format!("Invite people to {name}")
                                     }),
                             )
-                            .child(look::note(if status.finished {
+                            .child(look::note(if status.finished && status.sent > 0 {
                                 "They'll get an email with a link to join. Pending invitations show under Members until they accept."
+                            } else if status.finished {
+                                "Nobody new was invited. Each address below says why."
                             } else {
                                 "Teammates share this workspace's repositories, agents and billing. Their chats stay private until they share them."
                             })),
@@ -505,7 +554,11 @@ impl TeamCard {
         if status.finished || status.sending {
             card = card.children(self.results());
         } else {
-            card = card.child(self.composer(&view)).child(self.invite_hint(cx));
+            // Answers from a send that was cut short stay above what is left.
+            card = card
+                .children(self.results())
+                .child(self.composer(&view))
+                .child(self.invite_hint(cx));
             if self.data["billingRequired"] == false && self.role() == Some("owner") {
                 card = card.child(
                     div()
@@ -532,7 +585,7 @@ impl TeamCard {
                         .on_click(cx.listener(|this, _, _, cx| this.close_invite(cx))),
                 )
         } else {
-            let enabled = status.ready > 0 && status.invalid == 0 && !status.sending;
+            let enabled = status.can_send();
             let label = if status.sending {
                 "Sending…".to_owned()
             } else if status.ready > 1 {

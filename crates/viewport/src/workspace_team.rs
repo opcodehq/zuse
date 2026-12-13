@@ -134,9 +134,12 @@ pub struct TeamCard {
     /// The open confirmation has taken focus once.
     confirm_focused: bool,
     create_intent: Option<(String, String)>,
-    /// The workspace being created comes from onboarding, which continues
-    /// on its own instead of asking the host to open setup.
-    create_quietly: bool,
+    /// The create or join request onboarding sent, which continues on its
+    /// own instead of asking the host to open setup.
+    quiet_request: Option<u64>,
+    /// A workspace just created from the switcher: its setup opens once the
+    /// host has switched to it, so invitations never reach the old one.
+    setup_after_switch: Option<String>,
     /// What a pending revoke or resend says once it lands.
     pending_success: Option<String>,
     reset_inputs: bool,
@@ -203,7 +206,8 @@ impl TeamCard {
             dialog_focus: cx.focus_handle(),
             confirm_focused: false,
             create_intent: None,
-            create_quietly: false,
+            quiet_request: None,
+            setup_after_switch: None,
             pending_success: None,
             reset_inputs: false,
             switcher_open: false,
@@ -253,7 +257,17 @@ impl TeamCard {
                 && self.owner.as_ref().map(|(account, _)| account)
                     == owner.as_ref().map(|(account, _)| account)
         });
+        // Setup opens only in the workspace that was just created.
+        let setup = self.setup_after_switch.take().filter(|id| {
+            owner
+                .as_ref()
+                .and_then(|(_, org)| org.as_deref())
+                .is_some_and(|org| org == id)
+                && self.owner.as_ref().map(|(account, _)| account)
+                    == owner.as_ref().map(|(account, _)| account)
+        });
         self.owner = owner;
+        self.quiet_request = None;
         self.switcher_open = false;
         self.menu = None;
         self.administration.clear();
@@ -279,6 +293,13 @@ impl TeamCard {
         self.email
             .update(cx, |input, cx| input.set_value(String::new(), cx));
         self.refresh_workspace_settings(cx);
+        if setup.is_some() {
+            cx.emit(Request {
+                id: 0,
+                method: OPEN_SETUP,
+                params: Value::Null,
+            });
+        }
         cx.notify();
     }
     /// Reissue only the read admission after the host verifies its foreground.
@@ -294,6 +315,7 @@ impl TeamCard {
             return;
         }
         self.pending = None;
+        self.quiet_request = None;
         self.incoming.request = None;
         self.error = None;
         self.invite.interrupt();
@@ -553,7 +575,13 @@ impl TeamCard {
                 self.available = false;
                 self.create_open = false;
                 self.workspaces_loaded = true;
-                self.invite = Default::default();
+                if kind == Kind::Invite {
+                    // Keep what already went out; the rest waits as chips.
+                    self.invite.landed(Err(
+                        "Workspaces aren't available right now. Try again later.".into(),
+                    ));
+                    self.invite.interrupt();
+                }
                 cx.notify();
                 return;
             }
@@ -675,19 +703,31 @@ impl TeamCard {
                             .to_owned(),
                         inviter,
                     });
+                    let quiet = self.quiet_request.take() == Some(expected);
+                    let here = self.selected_id() == Some(id);
                     self.select_workspace(id.to_owned(), cx);
-                    let quiet = std::mem::take(&mut self.create_quietly);
-                    if !quiet {
+                    if quiet {
+                        // Onboarding continues on its own.
+                    } else if joined {
+                        // A joined workspace opens on its welcome.
                         cx.emit(Request {
                             id: 0,
-                            // A new workspace starts in its setup, at "Invite
-                            // your team"; a joined one opens on its welcome.
-                            method: if joined { OPEN_SETTINGS } else { OPEN_SETUP },
+                            method: OPEN_SETTINGS,
                             params: Value::Null,
                         });
+                    } else if here {
+                        cx.emit(Request {
+                            id: 0,
+                            method: OPEN_SETUP,
+                            params: Value::Null,
+                        });
+                    } else {
+                        // A new workspace starts in its setup, at "Invite
+                        // your team", once the switch to it lands.
+                        self.setup_after_switch = Some(id.to_owned());
                     }
                 } else {
-                    self.create_quietly = false;
+                    self.quiet_request = None;
                     self.error = Some("Refresh your workspaces and select the new one.".into());
                 }
             }
@@ -783,7 +823,8 @@ impl TeamCard {
     /// A request failed: say why in words, and keep what was being done.
     fn receive_error(&mut self, kind: Kind, error: String, cx: &mut Context<Self>) {
         match kind {
-            Kind::Create => self.create_quietly = false,
+            Kind::Create => self.quiet_request = None,
+            Kind::Select => self.setup_after_switch = None,
             Kind::Preview => {
                 self.member_preview = None;
                 self.confirmation = None;
@@ -794,7 +835,7 @@ impl TeamCard {
                 return;
             }
             Kind::AcceptInvitation | Kind::DeclineInvitation => {
-                self.create_quietly = false;
+                self.quiet_request = None;
                 self.error = Some(self.response_error(kind, &error));
                 return;
             }
@@ -851,6 +892,23 @@ impl TeamCard {
         }
         self.send(Kind::Mutation, method, params, cx);
     }
+    /// Runs a change without a confirmation, flashing `success` once it
+    /// lands. Nothing is remembered for a change that wasn't sent.
+    pub(super) fn mutate_saying(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        success: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.mutate(method, params, cx);
+        if matches!(self.pending, Some((_, Kind::Mutation))) {
+            self.pending_success = Some(success);
+        }
+    }
     /// Runs the confirmed change.
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(confirmation) = self.confirmation.clone() else {
@@ -864,7 +922,15 @@ impl TeamCard {
         self.mutate(confirmation.method, confirmation.body, cx);
     }
     fn cancel_confirmation(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.pending, Some((_, Kind::Mutation | Kind::Preview))) {
+        if matches!(
+            self.pending,
+            Some((
+                _,
+                Kind::Mutation
+                    | Kind::Preview
+                    | Kind::Admin(methods::CLOUD_WORKSPACE_DELETION_REQUEST)
+            ))
+        ) {
             return;
         }
         self.confirmation = None;
