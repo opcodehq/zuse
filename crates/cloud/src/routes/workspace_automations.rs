@@ -99,14 +99,6 @@ async fn save(
         return Err(ApiError::bad_request("invalid_automation"));
     }
     let at = now();
-    if !body.disable {
-        crate::billing::workspace_plan::require_plan(
-            &mut *pool(&s)?.acquire().await?,
-            &a.owner_id,
-            at,
-        )
-        .await?;
-    }
     if body.disable {
         a.require_workspace_administration()?;
         let mut tx = pool(&s)?.begin().await?;

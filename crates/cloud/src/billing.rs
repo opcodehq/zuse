@@ -7,7 +7,6 @@ pub mod schedule;
 mod settlement;
 mod storage;
 pub(crate) mod unsettled;
-pub(crate) mod workspace_plan;
 pub use exports::{ExportReport, MeterEvent, MeterExportConfig};
 pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};

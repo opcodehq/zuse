@@ -357,9 +357,6 @@ impl RuntimeControl {
         let command = command
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        if action == Action::Resume {
-            self.require_workspace_plan(&access.owner_id, now).await?;
-        }
         if !administrative {
             self.scope_admission(access).await?;
             self.scope_access(id, Some(&access.actor.account_id), true)

@@ -471,7 +471,6 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("invalid_allocation_retry"));
         }
-        self.require_workspace_plan(&access.owner_id, now).await?;
         self.scope_admission(access).await?;
         self.scope_access(id, Some(&access.actor.account_id), true)
             .await?;

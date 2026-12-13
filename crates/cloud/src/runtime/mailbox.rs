@@ -38,12 +38,6 @@ impl RuntimeControl {
         now: i64,
         slack: bool,
     ) -> Result<Value, ApiError> {
-        if !matches!(
-            command.kind.as_str(),
-            "zuse.session.interrupt" | "zuse.session.stop-background-task"
-        ) {
-            self.require_workspace_plan(&access.owner_id, now).await?;
-        }
         if command.workspace_id != id || !command.eligible() {
             return Err(ApiError::bad_request("cloud_command_not_eligible"));
         }
@@ -389,13 +383,7 @@ impl RuntimeControl {
         } else {
             String::new()
         };
-        let billing_required = crate::billing::workspace_plan::billing_required(
-            &mut *tx,
-            required(&row, "account_id")?,
-            now,
-        )
-        .await?;
-        let control_filter = if request.control_only || billing_required {
+        let control_filter = if request.control_only {
             " AND c.envelope->>'kind' IN ('zuse.session.interrupt','zuse.session.respond-input','zuse.session.stop-background-task')"
         } else {
             ""
