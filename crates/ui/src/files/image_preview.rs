@@ -6,12 +6,36 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    Bounds, Context, FocusHandle, MouseButton, Pixels, Point, Render, Task, Window, div,
-    prelude::*, px,
+    Bounds, Context, FocusHandle, MouseButton, Pixels, Point, Render, SharedString, Task, Window,
+    div, prelude::*, px,
 };
 use std::{sync::Arc, time::Duration};
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+/// Space kept around a fitted image or page, so its corners stay visible.
+const FIT_MARGIN: f32 = 16.0;
+
+/// Where the file is read from.
+#[derive(Clone)]
+enum Source {
+    Workspace(FilesRequestContext, WorkspaceFilesClient),
+    /// Already in memory, like a file inside an archive.
+    Embedded(Arc<Vec<u8>>),
+}
+
+/// The formats whose type cannot be recognised from their bytes.
+fn embedded_mime(path: &str) -> &'static str {
+    match path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("tga") => "image/x-tga",
+        _ => "",
+    }
+}
 
 fn preview_read_error(error: super::client::FilesClientError) -> String {
     use super::client::FilesClientError;
@@ -69,8 +93,7 @@ pub(super) fn supported(path: &str) -> bool {
 pub(super) struct ImagePreview {
     pub focus: FocusHandle,
     path: String,
-    context: FilesRequestContext,
-    client: WorkspaceFilesClient,
+    origin: Source,
     generation: u64,
     task: Option<Task<()>>,
     source: Option<MediaImage>,
@@ -94,12 +117,20 @@ impl ImagePreview {
         client: WorkspaceFilesClient,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::open(path, Source::Workspace(context, client), cx)
+    }
+
+    /// A file whose bytes are already here; `path` only names its format.
+    pub fn embedded(path: String, bytes: Arc<Vec<u8>>, cx: &mut Context<Self>) -> Self {
+        Self::open(path, Source::Embedded(bytes), cx)
+    }
+
+    fn open(path: String, origin: Source, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.release(cx)).detach();
         let mut view = Self {
             focus: cx.focus_handle(),
             path,
-            context,
-            client,
+            origin,
             generation: 0,
             task: None,
             source: None,
@@ -135,8 +166,9 @@ impl ImagePreview {
     }
 
     fn scale_limits(&self, source: &MediaImage) -> (f32, f32, f32) {
-        let fit = (f32::from(self.bounds.size.width).max(1.) / source.width)
-            .min(f32::from(self.bounds.size.height).max(1.) / source.height)
+        let room = |length: Pixels| (f32::from(length) - 2. * FIT_MARGIN).max(1.);
+        let fit = (room(self.bounds.size.width) / source.width)
+            .min(room(self.bounds.size.height) / source.height)
             .min(1.);
         let max = (131072. / source.width.max(source.height)).clamp(fit, 32.);
         (fit.min(0.01), fit, max)
@@ -167,20 +199,15 @@ impl ImagePreview {
         }
     }
 
-    fn controls(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn controls(&self, theme: &Theme, shown: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
         let button = |id, label, enabled: bool| {
             super::toolbar_button(id, label)
-                .size(px(26.))
+                .size(px(super::chrome::BUTTON))
+                .rounded_full()
                 .when(!enabled, |el| el.opacity(0.3).cursor_default())
         };
         let icon = |glyph| icons::icon(glyph).size(px(14.)).text_color(theme.text);
-        let divider = || {
-            div()
-                .mx(px(5.))
-                .w(px(1.))
-                .h(px(14.))
-                .bg(theme.border_strong)
-        };
+        let divider = || div().mx(px(5.)).w(px(1.)).h(px(14.)).bg(theme.border);
         let ready = self.source.is_some();
         let (min, fit, max) = self
             .source
@@ -211,17 +238,13 @@ impl ImagePreview {
                 }))
             })
         };
-        div().flex_none().py(px(10.)).flex().justify_center().child(
+        super::chrome::capsule(
+            theme,
+            shown,
             div()
                 .flex()
                 .items_center()
                 .gap(px(1.))
-                .p(px(3.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_raised)
-                .text_color(theme.text)
                 .text_size(px(12.))
                 .when(self.pages > 1, |bar| {
                     bar.child(page_button(
@@ -318,26 +341,27 @@ impl ImagePreview {
         self.error = None;
         let generation = self.generation;
         let path = self.path.clone();
-        let context = self.context.clone();
-        let client = self.client.clone();
+        let origin = self.origin.clone();
         let pdf = self.pdf.clone();
         let page = self.page;
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let load = async {
                 if is_pdf(&path) {
-                    let checkout = context
-                        .checkout_id
-                        .filter(|id| !id.is_empty() && !super::path_is_outside(&path));
-                    let bytes = match pdf {
-                        Some(bytes) => bytes,
-                        None => Arc::new(
-                            client
-                                .read_preview_file(path, checkout)
-                                .await
-                                .map_err(preview_read_error)?
-                                .1,
-                        ),
+                    let bytes = match (pdf, origin) {
+                        (Some(bytes), _) | (None, Source::Embedded(bytes)) => bytes,
+                        (None, Source::Workspace(context, client)) => {
+                            let checkout = context
+                                .checkout_id
+                                .filter(|id| !id.is_empty() && !super::path_is_outside(&path));
+                            Arc::new(
+                                client
+                                    .read_preview_file(path, checkout)
+                                    .await
+                                    .map_err(preview_read_error)?
+                                    .1,
+                            )
+                        }
                     };
                     executor
                         .spawn(async move {
@@ -350,10 +374,15 @@ impl ImagePreview {
                         })
                         .await
                 } else {
-                    let (mime, bytes) = client
-                        .read_preview_image(path)
-                        .await
-                        .map_err(preview_read_error)?;
+                    let (mime, bytes) = match origin {
+                        Source::Embedded(bytes) => {
+                            (embedded_mime(&path).to_owned(), bytes.as_ref().clone())
+                        }
+                        Source::Workspace(_, client) => client
+                            .read_preview_image(path)
+                            .await
+                            .map_err(preview_read_error)?,
+                    };
                     executor
                         .spawn(
                             async move { decode_image(&mime, bytes).map(|media| (media, None, 0)) },
@@ -533,6 +562,11 @@ impl Render for ImagePreview {
                         .top(y + self.pan.y)
                         .w(width)
                         .h(height)
+                        // Pages keep a crisper corner than photos, and an icon
+                        // a smaller one than either.
+                        .rounded(
+                            px(if self.pages > 0 { 4. } else { 12. }).min(width.min(height) * 0.08),
+                        )
                         .object_fit(gpui::ObjectFit::Contain),
                 );
         } else if let Some(error) = self.error.clone() {
@@ -572,15 +606,28 @@ impl Render for ImagePreview {
             .absolute()
             .inset_0(),
         );
+        let hover = SharedString::from(format!("media-preview-{}", cx.entity_id()));
+        let shown = crate::motion::hover_t(&hover);
         div()
+            .relative()
             .size_full()
             .min_h_0()
-            .flex()
-            .flex_col()
-            .child(root.flex_1())
+            .child(root)
+            .child(super::chrome::hover_area(hover))
             .when(
                 self.source.is_some() || (self.pages > 1 && self.task.is_some()),
-                |el| el.child(self.controls(theme, cx)),
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(px(super::chrome::INSET))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(self.controls(theme, shown, cx)),
+                    )
+                },
             )
     }
 }

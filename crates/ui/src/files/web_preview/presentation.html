@@ -3,9 +3,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
   * { box-sizing: border-box }
-  body { color-scheme: light dark; margin: 0; background: #f4f4f5; font: 13px system-ui; display: grid; height: 100vh; grid-template-rows: minmax(0,1fr) auto; justify-items: center }
+  body { color-scheme: light dark; margin: 0; background: #fff; font: 13px system-ui; display: grid; height: 100vh }
   main { width: 100%; display: grid; place-items: center; position: relative; overflow: hidden }
-  section { position: absolute; background: white; color: #19202c; transform-origin: center; overflow: hidden; box-shadow: 0 4px 22px #0002; font: 24px/1.22 Arial,sans-serif }
+  section { position: absolute; background: white; color: #19202c; transform-origin: center; overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px #0000000f, 0 4px 22px #0000001a; font: 24px/1.22 Arial,sans-serif }
   section > * { position: absolute; overflow: hidden; overflow-wrap: anywhere }
   div { padding: 4px 7px; display: flex; flex-direction: column }
   p { margin: 0 0 .2em; white-space: pre-wrap }
@@ -14,12 +14,13 @@
   .title { inset: 4% 5% 78%; font-size: 36px }
   .body { inset: 24% 5% 6% }
   article { text-align: center; color: #858585; padding: 20px; margin: auto }
-  nav { color: #242424; display: flex; align-items: center; padding: 3px; border: 1px solid #8883; background: #fff; border-radius: 10px; margin: 4px 0 12px; box-shadow: 0 2px 6px #0001 }
-  button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; background: none; border-radius: 6px; color: inherit }
+  nav { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); color: #242424; display: flex; align-items: center; height: 34px; padding: 3px; border: 1px solid #00000017; background: #ffffffe8; border-radius: 17px; box-shadow: 0 8px 24px -8px #0005; backdrop-filter: blur(16px); opacity: 0; transition: opacity .16s }
+  html:hover nav, nav:focus-within { opacity: 1 }
+  button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; background: none; border-radius: 13px; color: inherit }
   button:enabled:hover { background: #8882; cursor: pointer }
   button:disabled { opacity: .3 }
-  output { font-variant-numeric: tabular-nums; text-align: center; min-width: 64px; font-size: 12px }
-  @media (prefers-color-scheme:dark) { body { background: #101010 } nav { background: #242424; color: #ededed } }
+  output { font-variant-numeric: tabular-nums; text-align: center; min-width: 52px; font-size: 12px }
+  @media (prefers-color-scheme:dark) { body { background: #101010 } nav { background: #262626e8; border-color: #ffffff17; color: #ededed } }
 </style>
 <main><!--slides--></main>
 <nav aria-label="Slides">

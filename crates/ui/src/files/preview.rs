@@ -20,7 +20,7 @@ use zuse_protocol::{
 };
 
 use super::{
-    FileColumn, FilesCloseDisposition, FilesEvent, FilesSurface,
+    FileColumn, FilesCloseDisposition, FilesEvent, FilesSurface, chrome,
     client::{FilesRequestContext, WorkspaceFilesClient},
     document::{DocumentKey, DocumentPhase, FileDocument},
     toolbar_button,
@@ -504,6 +504,25 @@ pub(super) struct FileEditorTooltip {
     pub(super) text: SharedString,
 }
 
+/// Where a file's name and actions go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeaderPlacement {
+    /// A row above text, which nothing should cover.
+    Text,
+    /// A row above a native page, which cannot sit beneath capsules.
+    Page,
+    /// Over an image or PDF while the pointer is there.
+    Media,
+    /// Over an archive's listing, always.
+    Archive,
+}
+
+impl HeaderPlacement {
+    pub(super) fn floats(self) -> bool {
+        matches!(self, Self::Media | Self::Archive)
+    }
+}
+
 impl Render for FileEditorTooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::tooltip::chip(self.text.clone(), Theme::of(cx))
@@ -525,6 +544,9 @@ impl FilesSurface {
                 });
             }
             if let Some(view) = &document.image {
+                view.update(cx, |view, cx| view.suspend(cx));
+            }
+            if let Some(view) = &document.archive {
                 view.update(cx, |view, cx| view.suspend(cx));
             }
         }
@@ -549,6 +571,17 @@ impl FilesSurface {
             .and_then(|path| self.preview.documents.get(path))
             .filter(|d| d.show_markdown)
             .and_then(|d| d.markdown.clone())
+        {
+            let focus = view.read(cx).focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            return;
+        }
+        if let Some(view) = self
+            .preview
+            .active
+            .as_ref()
+            .and_then(|path| self.preview.documents.get(path))
+            .and_then(|d| d.archive.clone())
         {
             let focus = view.read(cx).focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -2378,9 +2411,68 @@ impl FilesSurface {
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(HeaderPlacement, AnyElement)> {
         let path = self.preview.active.clone()?;
-        Some(self.render_breadcrumb(&path, theme, cx))
+        let placement = self.header_placement(&path);
+        Some((
+            placement,
+            self.render_breadcrumb(&path, placement, theme, cx),
+        ))
+    }
+
+    pub(super) fn chrome_hover_key(&self) -> SharedString {
+        format!("file-chrome-{}-{:?}", self.chat_id, self.preview.active).into()
+    }
+
+    fn header_placement(&self, path: &str) -> HeaderPlacement {
+        let Some(document) = self.preview.documents.get(path) else {
+            return HeaderPlacement::Text;
+        };
+        if document.show_diff {
+            HeaderPlacement::Text
+        } else if super::web_preview::is_archive(path) {
+            if document.archive.is_some() {
+                HeaderPlacement::Archive
+            } else {
+                HeaderPlacement::Page
+            }
+        } else if document.image.is_some() {
+            HeaderPlacement::Media
+        } else if document.show_web && super::web_preview::supported(path) {
+            HeaderPlacement::Page
+        } else {
+            HeaderPlacement::Text
+        }
+    }
+
+    /// The listing for a ZIP, once its bytes can be read.
+    fn ensure_archive(
+        &mut self,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<super::archive_preview::ArchivePreview>> {
+        use super::archive_preview::{ArchivePreview, Source};
+        self.request_context.as_ref()?;
+        let local = self.system_open_path(path, cx);
+        let document = self.preview.documents.get_mut(path)?;
+        let source = match local {
+            Some(path) => Source::File(path),
+            None => Source::Memory(document.web_bytes.clone()?),
+        };
+        let version = document
+            .file
+            .as_ref()
+            .and_then(|file| file.content_hash.clone());
+        if let Some(view) = &document.archive
+            && view.update(cx, |view, _| view.serves(&source, version.as_deref()))
+        {
+            return Some(view.clone());
+        }
+        let view = cx.new(|cx| ArchivePreview::new(path, source, version, cx));
+        document.archive = Some(view.clone());
+        // The header was laid out before the listing existed.
+        cx.notify();
+        Some(view)
     }
 
     /// Where the system's default app can open `path`. Only a workspace on
@@ -2480,6 +2572,7 @@ impl FilesSurface {
     fn render_breadcrumb(
         &mut self,
         path: &str,
+        placement: HeaderPlacement,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2518,6 +2611,7 @@ impl FilesSurface {
             .documents
             .get(path)
             .is_some_and(|d| d.show_markdown);
+        let showing_web = self.preview.documents.get(path).is_some_and(|d| d.show_web);
         let reveal_path = path.to_string();
         let system_path = self.system_open_path(path, cx);
         let web_preview_available = self.web_preview_available(path, cx);
@@ -2565,16 +2659,16 @@ impl FilesSurface {
                     )),
                     _ => None,
                 });
-        let mut crumbs = div()
+        let text = placement == HeaderPlacement::Text;
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let crumbs = div()
             .id("files-breadcrumb-path")
             .min_w_0()
-            .flex_1()
             .truncate()
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_sm())
-            .text_color(theme.text_muted)
-            .child(path.to_string());
-        crumbs = crumbs
+            .text_color(if text { theme.text_muted } else { theme.text })
+            .child(if text { path } else { name }.to_string())
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| FileEditorTooltip {
                     text: tooltip_path.clone(),
@@ -2582,17 +2676,18 @@ impl FilesSurface {
                 .into()
             })
             .tooltip_show_delay(Duration::from_millis(350));
-        div()
-            .h(px(30.0))
-            .w_full()
+        let toolbar_button = |id, label| {
+            toolbar_button(id, label)
+                .size(px(chrome::BUTTON))
+                .rounded_full()
+        };
+        let menu_open = self.preview.open_in.menu.get().is_some();
+        let saving = save_status.is_some();
+        let actions = div()
             .flex_none()
-            .px(px(8.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(crumbs)
+            .gap(px(2.0))
             .when_some(download, |el, download| el.child(download))
             .when(
                 super::web_preview::is_html(path)
@@ -2604,31 +2699,44 @@ impl FilesSurface {
                         .is_some_and(|d| d.web_bytes.is_none()),
                 |el| {
                     el.child(
-                        toolbar_button("files-web-preview", "Toggle preview and source")
-                            .w(px(92.0))
-                            .text_size(px(11.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(d) = this
-                                    .preview
-                                    .active
-                                    .clone()
-                                    .and_then(|p| this.preview.documents.get_mut(&p))
-                                {
-                                    d.show_web = !d.show_web;
-                                    if !d.show_web {
-                                        if let Some(web) = d.web.take() {
-                                            web.browser.update(cx, |v, cx| {
-                                                v.set_presentation(
-                                                    crate::browser::model::Presentation::Hidden,
-                                                    cx,
-                                                )
-                                            });
-                                        }
+                        toolbar_button(
+                            "files-web-preview",
+                            if showing_web {
+                                "Show source"
+                            } else {
+                                "Show preview"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(d) = this
+                                .preview
+                                .active
+                                .clone()
+                                .and_then(|p| this.preview.documents.get_mut(&p))
+                            {
+                                d.show_web = !d.show_web;
+                                if !d.show_web {
+                                    if let Some(web) = d.web.take() {
+                                        web.browser.update(cx, |v, cx| {
+                                            v.set_presentation(
+                                                crate::browser::model::Presentation::Hidden,
+                                                cx,
+                                            )
+                                        });
                                     }
                                 }
-                                cx.notify();
-                            }))
-                            .child("Preview / Edit"),
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            icon(if showing_web {
+                                icons::FILE_CODE
+                            } else {
+                                icons::EYE
+                            })
+                            .size(px(crate::surface_chrome::ICON_SIZE))
+                            .text_color(theme.text_muted),
+                        ),
                     )
                 },
             )
@@ -2787,30 +2895,82 @@ impl FilesSurface {
             .when_some(system_path, |element, system_path| {
                 element.child(self.render_file_open_in(system_path, theme, cx))
             })
-            .child(
-                toolbar_button(
-                    "files-toggle-word-wrap",
-                    if self.preview.word_wrap() {
-                        "Disable word wrap"
-                    } else {
-                        "Enable word wrap"
-                    },
-                )
-                .when(self.preview.word_wrap(), |element| {
-                    element.bg(crate::theme::wash(0.1))
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_word_wrap(window, cx)))
-                .child(
-                    icon(icons::LIST)
-                        .size(px(crate::surface_chrome::ICON_SIZE))
-                        .text_color(if self.preview.word_wrap() {
-                            theme.text
+            .when(text, |el| {
+                el.child(
+                    toolbar_button(
+                        "files-toggle-word-wrap",
+                        if self.preview.word_wrap() {
+                            "Disable word wrap"
                         } else {
-                            theme.text_muted
-                        }),
-                ),
+                            "Enable word wrap"
+                        },
+                    )
+                    .when(self.preview.word_wrap(), |element| {
+                        element.bg(crate::theme::wash(0.1))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_word_wrap(window, cx)))
+                    .child(
+                        icon(icons::LIST)
+                            .size(px(crate::surface_chrome::ICON_SIZE))
+                            .text_color(if self.preview.word_wrap() {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            }),
+                    ),
+                )
+            });
+        let row = div().w_full().flex().items_center().gap(px(8.0));
+        if text {
+            return row
+                .h(px(34.0))
+                .flex_none()
+                .pl(px(12.0))
+                .pr(px(8.0))
+                .child(crumbs.flex_1())
+                .child(actions)
+                .into_any_element();
+        }
+        let shown = if placement == HeaderPlacement::Media && !menu_open && !saving {
+            crate::motion::hover_t(&self.chrome_hover_key())
+        } else {
+            1.0
+        };
+        let title = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .pl(px(8.0))
+            .pr(px(10.0))
+            .child(
+                crate::file_icons::icon(
+                    crate::file_icons::FileIconIdentity::file(name),
+                    theme.appearance,
+                )
+                .size(px(15.0)),
             )
-            .into_any_element()
+            .child(crumbs);
+        let row = row
+            // An archive names itself, along with the folder you are in.
+            .when(placement != HeaderPlacement::Archive, |el| {
+                el.child(chrome::capsule(theme, shown, title))
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .child(chrome::capsule(theme, shown, actions)),
+            );
+        if placement == HeaderPlacement::Page {
+            row.flex_none().p(px(8.0)).into_any_element()
+        } else {
+            row.absolute()
+                .top_0()
+                .left_0()
+                .p(px(chrome::INSET))
+                .into_any_element()
+        }
     }
 
     fn markdown_web_link_handler(cx: &Context<Self>) -> super::markdown_preview::WebLinkHandler {
@@ -2975,7 +3135,11 @@ impl FilesSurface {
                 .clone();
             return view.into_any_element();
         }
-        if super::web_preview::supported(path)
+        if super::web_preview::is_archive(path) {
+            if let Some(view) = self.ensure_archive(path, cx) {
+                return view.into_any_element();
+            }
+        } else if super::web_preview::supported(path)
             && self.preview.documents.get(path).is_some_and(|d| d.show_web)
         {
             // A file on this disk is served from it; an HTML page on the

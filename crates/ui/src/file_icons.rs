@@ -220,7 +220,9 @@ pub fn icon(identity: FileIconIdentity<'_>, appearance: Appearance) -> Img {
 /// tree set has only its generic page for it (`.toml`, `.java`, `.env`, …).
 fn file_icon_asset(identity: FileIconIdentity<'_>, appearance: Appearance) -> SharedString {
     let tree = zuse_icons::file_icon_path(identity.name);
-    if tree == TREE_GENERIC_FILE && has_specific_file_icon(identity.name) {
+    // The tree set draws an archive as a plain grey folder.
+    let vague = tree == TREE_GENERIC_FILE || tree == TREE_ARCHIVE;
+    if vague && has_specific_file_icon(identity.name) {
         asset_path(identity, appearance)
     } else {
         SharedString::from(tree)
@@ -229,6 +231,7 @@ fn file_icon_asset(identity: FileIconIdentity<'_>, appearance: Appearance) -> Sh
 
 /// The tree icon set's page for a file it has no identity for.
 const TREE_GENERIC_FILE: &str = "file-icons/tree/default.svg";
+const TREE_ARCHIVE: &str = "file-icons/tree/zip.svg";
 
 /// A file-theme icon rasterized for painting straight into a text layout,
 /// where no [`Img`] element can sit. Rasterized once per asset path.

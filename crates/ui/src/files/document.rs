@@ -46,6 +46,7 @@ pub(super) struct FileDocument {
     pub show_diff: bool,
     pub web: Option<super::web_preview::WebPreview>,
     pub show_web: bool,
+    pub archive: Option<Entity<super::archive_preview::ArchivePreview>>,
     /// A remote archive, media file or HTML page beyond the editor limit.
     pub web_bytes: Option<Arc<Vec<u8>>>,
     pub download: Option<Entity<super::download::FileDownload>>,
@@ -85,6 +86,7 @@ impl FileDocument {
             inline_diff: None,
             show_diff: false,
             web: None,
+            archive: None,
             web_bytes: None,
             show_web: super::web_preview::supported(&key.path),
             image: None,

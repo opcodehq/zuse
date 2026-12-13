@@ -332,6 +332,7 @@
 		"panda": { "iconPath": "./icons/files/panda.svg" },
 		"patch": { "iconPath": "./icons/files/patch.svg" },
 		"pdf": { "iconPath": "./icons/files/pdf.svg" },
+		"presentation": { "iconPath": "./icons/files/presentation.svg" },
 		"perl": { "iconPath": "./icons/files/perl.svg" },
 		"php": { "iconPath": "./icons/files/php.svg" },
 		"pkl": { "iconPath": "./icons/files/pkl.svg" },
@@ -439,6 +440,9 @@
 	},
 
 	"fileExtensions": {
+		"ppt": "presentation",
+		"pptx": "presentation",
+		"odp": "presentation",
 		"7z": "compressed",
 		"deb": "compressed",
 		"dmg": "compressed",

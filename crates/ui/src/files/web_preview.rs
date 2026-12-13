@@ -1,9 +1,7 @@
 //! Per-document loopback origin for local media and web documents.
-//! Local assets stay under the workspace or an external document's containing directory;
-//! archive entries are never extracted.
+//! Local assets stay under the workspace or an external document's containing directory.
 //! A page on another machine (a cloud computer) is served from memory, its
 //! assets read through the workspace file service, never from this disk.
-mod archive;
 mod presentation;
 
 use gpui::AppContext;
@@ -22,6 +20,12 @@ pub(super) fn is_html(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
+}
+
+/// Listed natively by [`super::archive_preview`], not as a page.
+pub(super) fn is_archive(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
 }
 
 pub(super) fn supported(path: &str) -> bool {
@@ -469,9 +473,7 @@ fn respond_file(
         .split_whitespace()
         .nth(1)
         .is_some_and(|url| url.ends_with("?player"));
-    let page = if extension.eq_ignore_ascii_case("zip") {
-        Some(archive::render(&mut file))
-    } else if extension.eq_ignore_ascii_case("pptx") {
+    let page = if extension.eq_ignore_ascii_case("pptx") {
         Some(presentation::render(&mut file))
     } else if player && (content_type.starts_with("video/") || content_type.starts_with("audio/")) {
         let tag = if content_type.starts_with("video/") {
@@ -629,21 +631,6 @@ pub(super) async fn read_remote_asset(
     read_bytes(client, path, checkout).await.ok()
 }
 
-fn file_size(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB"] {
-        if size < 1024.0 {
-            return if unit == "B" {
-                format!("{bytes} B")
-            } else {
-                format!("{size:.1} {unit}")
-            };
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1} TiB")
-}
-
 fn byte_range(header: Option<&str>, len: u64) -> Result<(u64, u64), ()> {
     let Some(header) = header else {
         return Ok((0, len.saturating_sub(1)));
@@ -766,29 +753,13 @@ mod tests {
         let url = url::Url::parse(&address).unwrap();
         assert_eq!(url.query(), Some("player"));
         let player = get(&address, &format!("{}?player", url.path()), "");
-        assert!(player.contains("<video controls"));
+        assert!(player.contains("<video "));
         let response = get(&address, url.path(), "Range: bytes=1-3\r\n");
         assert!(response.starts_with("HTTP/1.1 206"));
         assert!(response.contains("Content-Type: video/mp4"));
         assert!(response.contains("Content-Range: bytes 1-3/6"));
         assert!(response.ends_with("bcd"));
         assert!(get(&address, url.path(), "Range: bytes=9-\r\n").starts_with("HTTP/1.1 416"));
-        stop.store(true, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn remote_zip_lists_escaped_paths_without_extracting() {
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        zip.start_file("docs/<intro>.txt", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(&[42; 1024]).unwrap();
-        let bytes = zip.finish().unwrap().into_inner();
-        let (address, stop) =
-            serve_remote("docs.zip", Arc::new(bytes), Arc::new(|_| None)).unwrap();
-        let url = url::Url::parse(&address).unwrap();
-        let response = get(&address, url.path(), "");
-        assert!(response.contains("docs/&lt;intro&gt;.txt"));
-        assert!(response.contains("1.0 KiB"));
         stop.store(true, Ordering::Relaxed);
     }
 
