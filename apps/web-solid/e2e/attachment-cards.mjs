@@ -71,7 +71,7 @@ try {
   await E(`(() => { WebSocket.prototype.send = window.__attachmentSend; for (const [socket, data] of window.__heldAttachmentUploads) socket.send(data); return true; })()`);
   await page.waitFor(`document.querySelectorAll('.cmp-thumb[data-state=ready]').length === 6`);
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')`), 'staged file sizes are never truncated');
-  assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '0.2 MB')`));
+  assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '251 KB')`));
   await page.press('.cmp-input');
   await page.type('Check the attached files.');
   await page.key('Enter', 'Enter', 13);

@@ -6,6 +6,7 @@ import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
+import { attachmentSize } from "@/ui/attachmentName";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
@@ -72,7 +73,7 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
   const id = restored?.id ?? uuid();
   const image = file.type.startsWith("image/");
   const row: Attachment = { id, name: file.name || (image ? "image.png" : "file"), mime: file.type, size: file.size, file, preview: filePreviewUrl(file), savedAt: restored?.savedAt };
-  if (file.size > MAX_ATTACHMENT) row.error = "Attachments must be 32 MB or smaller.";
+  if (file.size > MAX_ATTACHMENT) row.error = `Attachments must be ${attachmentSize(MAX_ATTACHMENT)} or smaller.`;
   // The engine still holds the bytes, so the file is ready at once.
   if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
   addAttachment(key, row);

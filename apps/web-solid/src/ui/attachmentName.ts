@@ -1,3 +1,5 @@
+import prettyBytes from "pretty-bytes";
+
 export function attachmentName(name: string) {
   const compound = /\.(tar\.(?:gz|bz2|xz|zst))$/i.exec(name);
   const dot = compound ? name.length - compound[0].length : name.lastIndexOf(".");
@@ -6,10 +8,6 @@ export function attachmentName(name: string) {
 }
 
 export function attachmentSize(bytes: number) {
-  if (bytes < 100) return `${bytes} B`;
-  const kb = bytes / 1024;
-  const useMB = Math.round(kb) >= 100;
-  const value = useMB ? kb / 1024 : kb;
-  const tenths = Math.round(value * 10);
-  return `${tenths < 100 ? (tenths / 10).toFixed(1) : Math.round(value)} ${useMB ? "MB" : "KB"}`;
+  // Keep Zuse's compact KB/MB labels for binary sizes.
+  return prettyBytes(bytes, { binary: true }).replace(/iB$/, "B");
 }
