@@ -296,10 +296,25 @@ pub const AUTOMATION_RUNS: &str = "icons/automation-runs.svg";
 pub const AUTOMATION_EDIT: &str = "icons/automation-edit.svg";
 pub const AUTOMATION_SIDEBAR: &str = "icons/automation-sidebar.svg";
 
+// GPUI's SVG renderer requests these paths and resolves the fallback faces by family.
+const SVG_FONTS: &[(&str, &[u8])] = &[
+    (
+        "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
+        include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
+    ),
+    (
+        "fonts/lilex/Lilex-Regular.ttf",
+        include_bytes!("../assets/fonts/Lilex-Regular.ttf"),
+    ),
+];
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(&(_, bytes)) = SVG_FONTS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if let Some(bytes) = zuse_icons::load_plugin_icon(path).or_else(|| zuse_icons::load(path)) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -311,6 +326,11 @@ impl AssetSource for Assets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut assets = ControlAssets.list(path)?;
+        for &(name, _) in SVG_FONTS {
+            if name.starts_with(path) {
+                assets.push(name.into());
+            }
+        }
         assets.extend(crate::file_icons::Assets.list(path)?);
         assets.extend(
             zuse_icons::NAMES

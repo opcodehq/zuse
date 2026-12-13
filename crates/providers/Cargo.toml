@@ -42,6 +42,8 @@ tracing.workspace = true
 sha2.workspace = true
 semver = "1"
 zip.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+tar = { version = "0.4", default-features = false }
 rusqlite.workspace = true
 chrono.workspace = true
 

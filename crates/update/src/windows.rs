@@ -1,6 +1,5 @@
-//! Updates for Windows installs — the per-user installer
-//! (`dist/windows/zuse.iss`) and the portable zip. Both place
-//! `zuse-update.json` beside `zuse.exe`; source builds remain unmanaged.
+//! Windows updates: registered per-user installations use interactive Setup;
+//! explicit `zuse-update.json` feeds support standalone executable swaps.
 use std::io::Read;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -23,7 +22,82 @@ const BACKUP: &str = "zuse.exe.old";
 const INCOMING: &str = ".zuse-update-incoming.exe";
 /// The installer's uninstall entry (`AppId` in `dist/windows/zuse.iss`, plus
 /// Inno Setup's `_is1` suffix). Settings → Apps reads `DisplayVersion` here.
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}_is1";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F205C0E-713D-4D26-8F91-835151E78F9A}_is1";
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn setup_directory() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+    let mut path = vec![0u16; 32768];
+    let mut bytes = std::mem::size_of_val(path.as_slice()) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(UNINSTALL_KEY).as_ptr(),
+            wide("InstallLocation").as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            path.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let end = path.iter().position(|&c| c == 0)?;
+    let dir = PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));
+    dir.is_absolute().then_some(dir)
+}
+
+/// A portable copy or source build can coexist with a registered installation.
+pub fn is_setup_install() -> bool {
+    let Some(dir) = setup_directory() else {
+        return false;
+    };
+    let Ok(installed) = dir.join("zuse.exe").canonicalize() else {
+        return false;
+    };
+    std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .is_ok_and(|exe| exe == installed)
+}
+
+fn setup_artifact(manifest: &super::Manifest) -> anyhow::Result<String> {
+    let version = semver::Version::parse(&manifest.version)?;
+    let file = format!(
+        "zuse-{version}-windows-{}-setup.exe",
+        std::env::consts::ARCH
+    );
+    ensure!(
+        manifest.files.get(&file).is_some_and(|meta| {
+            meta.sha256
+                .as_ref()
+                .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        }),
+        "Windows updates require a SHA-256 checksum for {file}"
+    );
+    Ok(file)
+}
+
+/// Setup replaces the entire package, including this running CLI. Launch it
+/// interactively and exit rather than waiting with zuse.exe locked.
+pub async fn launch_setup(edge_url: &str, manifest: &super::Manifest) -> anyhow::Result<()> {
+    let file = setup_artifact(manifest)?;
+    let temp = tempfile::Builder::new().prefix("zuse-setup-").tempdir()?;
+    let installer = temp.path().join(&file);
+    super::download_release_file(edge_url, manifest, &file, &installer).await?;
+    std::process::Command::new(&installer)
+        .current_dir(temp.path())
+        .spawn()
+        .context("launching Zuse Setup")?;
+    let _ = temp.keep(); // Setup still needs its payload after the CLI exits.
+    Ok(())
+}
 
 #[derive(serde::Deserialize)]
 struct Config {
@@ -267,8 +341,8 @@ fn refresh_installer_version(version: &str) {
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW, RegSetValueExW,
     };
-    fn wide(value: &str) -> Vec<u16> {
-        value.encode_utf16().chain(std::iter::once(0)).collect()
+    if !is_setup_install() {
+        return;
     }
     let path = wide(UNINSTALL_KEY);
     let mut key: HKEY = std::ptr::null_mut();
@@ -306,6 +380,20 @@ fn remove_own_backup() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_requires_its_own_checksum() {
+        let mut manifest = super::super::Manifest {
+            version: "0.27.19".into(),
+            ..Default::default()
+        };
+        assert!(setup_artifact(&manifest).is_err());
+        let file = format!("zuse-0.27.19-windows-{}-setup.exe", std::env::consts::ARCH);
+        manifest.files.entry(file.clone()).or_default().sha256 = Some("bad".into());
+        assert!(setup_artifact(&manifest).is_err());
+        manifest.files.entry(file.clone()).or_default().sha256 = Some("ab".repeat(32));
+        assert_eq!(setup_artifact(&manifest).unwrap(), file);
+    }
 
     /// An open handle sharing read/write but NOT delete: `std::fs::copy` can
     /// still write through it, while the final rename (which needs delete

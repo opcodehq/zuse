@@ -1,4 +1,4 @@
-//! managed installs for acp agents distributed as prebuilt zip archives
+//! managed installs for acp agents distributed as prebuilt binaries or archives
 //! (the ACP registry's `binary` distribution), such as Google's Antigravity
 //! server.
 //!
@@ -222,11 +222,23 @@ async fn download_and_extract(
     dir: &Path,
     display_name: &str,
 ) -> Result<(), HarnessError> {
-    let archive = dir.join("download.zip");
-    download(source, &archive, display_name).await?;
-    extract_zip(&archive, dir).await?;
-    let _ = std::fs::remove_file(&archive);
     let entry = dir.join(source.entry);
+    if source.url.ends_with(".exe") {
+        download(source, &entry, display_name).await?;
+    } else {
+        let archive = dir.join("download.tmp");
+        download(source, &archive, display_name).await?;
+        if source.url.ends_with(".tar.gz") {
+            let input = archive.clone();
+            let output = entry.clone();
+            tokio::task::spawn_blocking(move || extract_tar_binary(&input, &output))
+                .await
+                .map_err(|error| HarnessError::Install(error.to_string()))??;
+        } else {
+            extract_zip(&archive, dir).await?;
+        }
+        std::fs::remove_file(archive)?;
+    }
     if !entry.is_file() {
         return Err(HarnessError::Install(format!(
             "the {display_name} archive ({}) has no {}",
@@ -234,6 +246,30 @@ async fn download_and_extract(
         )));
     }
     mark_executables(dir)?;
+    Ok(())
+}
+
+/// The CLI tarball contains one executable. Never unpack archive-controlled paths.
+fn extract_tar_binary(input: &Path, output: &Path) -> Result<(), HarnessError> {
+    use std::io::Read;
+    let gzip = flate2::read::GzDecoder::new(std::fs::File::open(input)?);
+    let mut archive = tar::Archive::new(gzip.take(MAX_EXTRACTED_BYTES));
+    let mut entries = archive.entries()?;
+    let mut file = entries
+        .next()
+        .transpose()?
+        .ok_or_else(|| HarnessError::Install("empty CLI archive".into()))?;
+    if !file.header().entry_type().is_file()
+        || Some(file.path()?.as_ref()) != output.file_name().map(Path::new)
+    {
+        return Err(HarnessError::Install("unexpected CLI archive entry".into()));
+    }
+    let mut dest = std::fs::File::create_new(output)?;
+    if std::io::copy(&mut file, &mut dest)? != file.size() || entries.next().is_some() {
+        return Err(HarnessError::Install(
+            "invalid single-binary CLI archive".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -524,6 +560,41 @@ mod tests {
                     None
                 );
             });
+    }
+
+    #[tokio::test]
+    async fn registry_cli_raw_and_tar_downloads() {
+        let bytes = b"test binary";
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        tar.append_data(&mut header, "antigravity", &bytes[..])
+            .unwrap();
+        let gzip = tar.into_inner().unwrap().finish().unwrap();
+        for (entry, suffix, payload) in [
+            ("cli_windows_x64.exe", ".exe", bytes.to_vec()),
+            ("antigravity", ".tar.gz", gzip),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let expected = format!("{:x}", Sha256::digest(&payload));
+            let url = serve(payload).await.replace(".zip", suffix);
+            let release = VerifiedRelease {
+                sha256: Some(&expected),
+                name: "test",
+                version: "1.5.29",
+                url: &url,
+                entry,
+                marker: "test",
+            };
+            download_and_extract(&Source::from(&release), dir.path(), "Test")
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(dir.path().join(entry)).unwrap(), bytes);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
     }
 
     /// answer every request with `body`, returning the url to fetch it.
