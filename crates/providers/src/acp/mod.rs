@@ -179,7 +179,7 @@ fn default_effort_values(
         ReasoningLevel::Medium => vec!["medium"],
         ReasoningLevel::High => vec!["high"],
         ReasoningLevel::XHigh => vec!["xhigh", "x-high", "high"],
-        ReasoningLevel::Max => vec!["max", "xhigh", "high"],
+        ReasoningLevel::Max | ReasoningLevel::Persistent => vec!["max", "xhigh", "high"],
         ReasoningLevel::Ultra | ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => {
             vec!["ultra", "max", "high"]
         }

@@ -134,6 +134,7 @@ fn reasoning_label(level: ReasoningLevel) -> &'static str {
         ReasoningLevel::XHigh => "Extra high",
         ReasoningLevel::Max => "Max",
         ReasoningLevel::Ultra => "Ultra",
+        ReasoningLevel::Persistent => "Persistent (24h)",
         ReasoningLevel::Ultracode => "Ultracode",
         ReasoningLevel::Ultrathink => "Ultrathink",
     }

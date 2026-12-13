@@ -55,7 +55,7 @@ pub(crate) fn to_effort(
         ReasoningLevel::Medium => "medium",
         ReasoningLevel::High => "high",
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode => "xhigh",
-        ReasoningLevel::Max | ReasoningLevel::Ultra => "max",
+        ReasoningLevel::Max | ReasoningLevel::Ultra | ReasoningLevel::Persistent => "max",
     };
     if base == "xhigh" && !model.is_some_and(supports_xhigh) {
         return Some("max");

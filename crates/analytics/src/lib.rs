@@ -465,6 +465,7 @@ fn sanitize_with_models(
                     "xhigh",
                     "max",
                     "ultra",
+                    "persistent",
                     "ultracode",
                     "ultrathink",
                 ]

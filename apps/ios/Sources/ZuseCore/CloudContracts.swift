@@ -121,7 +121,7 @@ public struct CloudAgentCatalog: Codable, Equatable, Sendable {
 extension ModelProvider {
   /// The model picker's catalog for a cloud launch: one provider per agent harness.
   public static func cloud(_ catalog: CloudAgentCatalog) -> [ModelProvider] {
-    let names = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode"]
+    let names = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "ultracode"]
     return catalog.providers.compactMap { agent in
       guard !agent.models.isEmpty else { return nil }
       let models = agent.models.map { model in
@@ -454,6 +454,7 @@ public enum CloudErrorText {
   static func reasoningLabel(_ level: String) -> String {
     switch level {
     case "xhigh": return "X-High"
+    case "persistent": return "Persistent (24h)"
     case "ultracode": return "Ultracode"
     default: return level.prefix(1).uppercased() + level.dropFirst()
     }

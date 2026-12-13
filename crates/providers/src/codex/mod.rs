@@ -564,6 +564,7 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
         "xhigh" => ReasoningLevel::XHigh,
         "max" => ReasoningLevel::Max,
         "ultra" => ReasoningLevel::Ultra,
+        "persistent" => ReasoningLevel::Persistent,
         "ultracode" => ReasoningLevel::Ultracode,
         "ultrathink" => ReasoningLevel::Ultrathink,
         _ => return None,
@@ -716,6 +717,9 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
                     .and_then(Value::as_str)
                     .or_else(|| effort.as_str())
                     .and_then(reasoning_level)
+                    .filter(|level| {
+                        *level != ReasoningLevel::Persistent || id == catalog::PERSISTENT_MODEL
+                    })
             })
             .collect();
         let options = model_service_tier(item).into_iter().collect();
@@ -842,7 +846,8 @@ impl Harness for CodexHarness {
             && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.model == next.model
-            && to_effort(live.reasoning) == to_effort(next.reasoning)
+            && to_effort(live.model.as_deref(), live.reasoning)
+                == to_effort(next.model.as_deref(), next.reasoning)
             && service_tier(live) == service_tier(next)
             && live.auto_approve == next.auto_approve
     }
@@ -860,7 +865,8 @@ impl Harness for CodexHarness {
             && live.plan == next.plan
             && live.auto_approve == next.auto_approve
             && (next.model.is_some() || live.model.is_none())
-            && (to_effort(next.reasoning).is_some() || to_effort(live.reasoning).is_none())
+            && (to_effort(next.model.as_deref(), next.reasoning).is_some()
+                || to_effort(live.model.as_deref(), live.reasoning).is_none())
             && (service_tier(next).is_some() || service_tier(live).is_none())
     }
 
@@ -1631,7 +1637,7 @@ async fn run_session(session: Session) {
         if let Some(model) = &live.model {
             p.insert("model".into(), Value::String(model.clone()));
         }
-        if let Some(effort) = to_effort(live.reasoning) {
+        if let Some(effort) = to_effort(live.model.as_deref(), live.reasoning) {
             p.insert("effort".into(), effort.into());
         }
         if let Some(tier) = service_tier(live) {
@@ -2918,6 +2924,26 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn persistent_effort_round_trips_only_when_advertised() {
+        let (models, _) = parse_model_list_page(&json!({"data": [
+            {"model":"gpt-6.3-astra", "supportedReasoningEfforts":[
+                "max", {"reasoningEffort":"persistent"}, "unknown"
+            ]},
+            {"model":"gpt-6.2-astra", "supportedReasoningEfforts":["max", "persistent"]}
+        ]}));
+        let levels = &models[0].0.reasoning_levels;
+        assert_eq!(levels, &[ReasoningLevel::Max, ReasoningLevel::Persistent]);
+        assert_eq!(models[1].0.reasoning_levels, [ReasoningLevel::Max]);
+        assert_eq!(json!(levels[1]), "persistent");
+        assert_eq!(
+            to_effort(Some(&models[0].0.id), Some(levels[1])),
+            Some("persistent")
+        );
+        assert_eq!(to_effort(Some(&models[1].0.id), Some(levels[1])), None);
+        assert_eq!(to_effort(None, Some(levels[1])), None);
+    }
 
     #[test]
     fn current_schema_and_legacy_visibility_are_compatible() {

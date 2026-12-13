@@ -1028,6 +1028,7 @@ pub(super) fn effort_stops(
             "ultra" => Some(6),
             "ultracode" => Some(7),
             "ultrathink" => Some(8),
+            "persistent" => Some(9),
             _ => None,
         }
     }
