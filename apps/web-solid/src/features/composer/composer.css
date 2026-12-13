@@ -153,6 +153,17 @@ button.cmp-pill-body { cursor: pointer; }
   display: grid; place-items: center;
 }
 .cmp-thumb-remove:is(:hover, :focus-visible) { background-color: var(--danger); color: white; }
+@media (max-width: 620px) {
+  .cmp-attachments {
+    flex-wrap: nowrap; align-items: center; max-height: none;
+    overflow-x: auto; overflow-y: hidden; padding: 12px 12px 14px;
+    scroll-padding-inline: 12px;
+  }
+  .cmp-thumb { min-height: 50px; padding: 4px 12px 4px 4px; }
+  .cmp-thumb-open, .cmp-thumb .cmp-file-open { gap: 5px; }
+  .cmp-upload-ring { left: 2px; }
+}
+
 
 /* Queue rows: crates/ui/src/queue.rs. */
 .cmp-queue { display: flex; flex-direction: column; }

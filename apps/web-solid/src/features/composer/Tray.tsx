@@ -384,10 +384,13 @@ function AttachmentsRow() {
                     <circle cx="22" cy="22" r="20" stroke="var(--accent)" pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - (item.progress ?? 0)} transform="rotate(-90 22 22)" />
                   </svg>
                 </Show>
-                <button type="button" class="cmp-thumb-remove" aria-label={`${state() === "uploading" ? "Cancel upload of" : "Remove"} ${item.name}`} onClick={() => {
-                  removeAttachment(key(), item.id);
-                  focusComposer();
-                }}>
+                <button
+                  type="button"
+                  class="cmp-thumb-remove"
+                  aria-label={`${state() === "uploading" ? "Cancel upload of" : "Remove"} ${item.name}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => removeAttachment(key(), item.id)}
+                >
                   <Icon name="close" size={14} />
                 </button>
               </div>

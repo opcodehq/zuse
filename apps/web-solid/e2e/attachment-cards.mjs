@@ -70,6 +70,19 @@ try {
     return tray.clientHeight <= 240 && tray.scrollTop > 0 &&
       tray.lastElementChild.getBoundingClientRect().bottom <= tray.getBoundingClientRect().bottom;
   })()`), 'a large batch scrolls within three rows');
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 360, height: 420, deviceScaleFactor: 1, mobile: true });
+  await page.waitFor(`getComputedStyle(document.querySelector('.cmp-attachments')).flexWrap === 'nowrap'`);
+  assert.ok(await E(`(() => {
+    const tray = document.querySelector('.cmp-attachments');
+    tray.scrollLeft = tray.scrollWidth;
+    return tray.clientHeight < 100 && tray.scrollLeft > 0 &&
+      tray.lastElementChild.getBoundingClientRect().right <= tray.getBoundingClientRect().right;
+  })()`), 'mobile tray scrolls in one compact row');
+  await E(`document.activeElement.blur(); true`);
+  await page.press('.cmp-thumb:last-child .cmp-thumb-remove');
+  await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 23`);
+  assert.ok(await E(`!document.activeElement.closest('.cmp-input')`), 'removing an attachment leaves the composer unfocused');
+  await page.call('Emulation.clearDeviceMetricsOverride');
   await E(`document.querySelectorAll('.cmp-thumb-remove').forEach(button => button.click()); true`);
   await page.waitFor(`!document.querySelector('.cmp-thumb')`);
   // Hold actual upload RPCs so status/type layout is checked before completion.
@@ -108,6 +121,10 @@ try {
   assert.ok(await iconFillsBox('.cmp-attachment-icon'), 'staged document icon fills the thumbnail');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].every(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis')`), 'staged file sizes are never truncated');
   assert.ok(await E(`[...document.querySelectorAll('.cmp-thumb .attachment-status')].some(e => e.textContent === '251 KB')`));
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 360, height: 420, deviceScaleFactor: 1, mobile: true });
+  await page.waitFor(`getComputedStyle(document.querySelector('.cmp-attachments')).flexWrap === 'nowrap'`);
+  if (process.env.ZUSE_SHOTS) await page.screenshot(join(process.env.ZUSE_SHOTS, 'mobile-attachment-tray.png'));
+  await page.call('Emulation.clearDeviceMetricsOverride');
   await page.press('.cmp-input');
   await page.type('Check the attached files.');
   await page.key('Enter', 'Enter', 13);
