@@ -282,7 +282,7 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
 async fn missing_bundles_are_permanent_failures_while_server_outages_are_retryable() {
     use axum::{Router, http::StatusCode};
     let fixture = fixture();
-    let store = std::sync::Arc::new(Harnesses::open(fixture.config));
+    let store = Harnesses::open(fixture.config);
     let updater = Updater::new(store).unwrap();
     for (status, expected) in [
         (StatusCode::NOT_FOUND, agent::ARTIFACT_UNAVAILABLE),
