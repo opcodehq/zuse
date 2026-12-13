@@ -66,6 +66,7 @@ pub mod task_commands;
 pub mod task_history;
 pub mod tool_output;
 pub mod transcript;
+mod update_attempts;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
@@ -163,6 +164,7 @@ pub struct RuntimeControl {
     pub(crate) user_image_inflight: std::sync::atomic::AtomicBool,
     pub(crate) user_image_control: crate::project_caches::user_images::worker::UserImageControl,
     task_command_schema_ready: tokio::sync::OnceCell<bool>,
+    update_swap_schema_ready: tokio::sync::OnceCell<bool>,
     command_admission_creation: bool,
     recreation_schema_ready: tokio::sync::OnceCell<bool>,
     fast_start_accounts: crate::access_policy::Accounts,
@@ -366,6 +368,7 @@ impl RuntimeControl {
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
             startup_schema: tokio::sync::OnceCell::new(),
             task_command_schema_ready: tokio::sync::OnceCell::new(),
+            update_swap_schema_ready: tokio::sync::OnceCell::new(),
             command_admission_creation: false,
             fast_start_accounts: Default::default(),
             pool,

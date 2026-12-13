@@ -469,6 +469,145 @@ def keep_previous(paths, current):
     finally: temporary.unlink(missing_ok=True)
 
 
+def rollback_source(paths, current):
+    """An unconfirmed disk commit must never become its own rollback copy."""
+    journal = load_journal(paths)
+    if (
+        not isinstance(journal, dict)
+        or journal.get('sha256') != current
+        or journal.get('phase') not in ('swapped', 'committed')
+    ):
+        return paths.installed, current
+    healthy = None
+    directory = None
+    try:
+        directory = open_task_directory(paths.data, paths)
+        healthy = read_task_json(directory, 'healthy.json', paths)
+    except (Failed, OSError):
+        pass
+    finally:
+        if directory is not None:
+            os.close(directory)
+    if (
+        isinstance(healthy, dict)
+        and healthy.get('sha256') == current
+        and healthy.get('updateId') == journal.get('updateId')
+    ):
+        return paths.installed, current
+    previous = journal.get('previousSha256')
+    if (
+        not isinstance(previous, str)
+        or not SHA.fullmatch(previous)
+        or sha256_path(paths.previous) != previous
+    ):
+        raise Failed('runtime_update_previous_missing')
+    return paths.previous, previous
+
+# Heavy work is done while the existing runtime keeps serving. Commit only
+# renames these protected, already-verified copies under the idle fence.
+def prepare(paths, sha, update):
+    if not SHA.fullmatch(sha) or not SAFE.fullmatch(update):
+        raise Failed('runtime_update_request_invalid')
+    held = lock(paths)
+    try:
+        root_directory(paths.runtime_root, paths, 0o755)
+        root_directory(paths.work, paths, 0o700)
+        work = Path(tempfile.mkdtemp(prefix='prepare-', dir=paths.work))
+        try:
+            previous_source, previous = rollback_source(paths, installed_sha(paths))
+            copy = stage_copy(paths, sha, update, work)
+            release = store_release(paths, sha, work, copy)
+            probe(release, sha, paths)
+            next_binary = paths.installed.parent / '.zuse-cloud-runtime.prepared'
+            next_previous = paths.runtime_root / '.previous.prepared'
+            for destination, source, digest in (
+                (next_binary, release, sha),
+                (next_previous, previous_source, previous),
+            ):
+                destination.unlink(missing_ok=True)
+                temporary = copy_path(
+                    source, destination.parent, destination.name + '.tmp', 0o555, paths
+                )
+                if sha256_path(temporary) != digest:
+                    raise Failed('runtime_update_install_failed')
+                os.replace(temporary, destination)
+                fsync_dir(destination.parent)
+            token = dict(
+                updateId=update,
+                sha256=sha,
+                previousSha256=previous,
+                installedIdentity=file_identity(paths.installed),
+                nextIdentity=file_identity(next_binary),
+                previousIdentity=file_identity(next_previous),
+            )
+            atomic_write(paths.state / 'prepared.json', canonical(token), 0o600)
+            return {'prepared': True, 'updateId': update}
+        finally:
+            for child in work.iterdir():
+                child.unlink(missing_ok=True)
+            work.rmdir()
+    finally:
+        os.close(held)
+
+
+def file_identity(path):
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_mode & 0o022:
+        raise Failed('runtime_update_layout_invalid')
+    return [meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_uid]
+
+
+def commit_prepared(paths, sha, update):
+    root_directory(paths.state, paths, 0o755)
+    held = os.open(
+        paths.state / '.lock',
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    try:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failed('runtime_update_busy') from None
+        prepared = paths.state / 'prepared.json'
+        meta = prepared.lstat()
+        if (
+            not stat.S_ISREG(meta.st_mode)
+            or meta.st_uid != paths.owner
+            or meta.st_mode & 0o022
+        ):
+            raise Failed('runtime_update_prepared_mismatch')
+        value = json.loads(prepared.read_bytes())
+        next_binary = paths.installed.parent / '.zuse-cloud-runtime.prepared'
+        next_previous = paths.runtime_root / '.previous.prepared'
+        if (
+            not isinstance(value, dict)
+            or value.get('updateId') != update
+            or value.get('sha256') != sha
+            or value.get('installedIdentity') != file_identity(paths.installed)
+            or value.get('nextIdentity') != file_identity(next_binary)
+            or value.get('previousIdentity') != file_identity(next_previous)
+        ):
+            raise Failed('runtime_update_prepared_mismatch')
+        journal = dict(
+            version=VERSION,
+            updateId=update,
+            sha256=sha,
+            previousSha256=value['previousSha256'],
+        )
+        # No copies, hashing, subprocesses or network after this point.
+        os.replace(next_previous, paths.previous)
+        save_journal(paths, journal, 'swapped')
+        os.replace(next_binary, paths.installed)
+        fsync_dir(paths.installed.parent)
+        save_journal(paths, journal, 'committed')
+        (paths.state / 'prepared.json').unlink(missing_ok=True)
+        return write_result(
+            paths, update, 'committed', sha, journal['previousSha256'], None
+        )
+    finally:
+        os.close(held)
+
 def install(paths, sha, update):
     """Verify, store and probe the staged release, then rename it into place.
 
@@ -577,14 +716,21 @@ def recover(paths):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in (['run'], ['recover']):
+    special=len(argv)==3 and argv[0] in ('prepare','commit')
+    if argv==['capabilities']:
+        print(json.dumps({'prepareVersion':1})); return 0
+    if not special and argv not in (['run'], ['recover']):
         print('usage: runtime-update.py run|recover', file=sys.stderr); return 2
     paths = Paths()
     if paths.owner == 0 and os.geteuid() != 0:
         print(json.dumps({'error': 'runtime_update_root_required'})); return 1
     os.umask(0o022)
     try:
-        result = run(paths) if argv == ['run'] else recover(paths)
+        if special:
+            if argv[0]=='prepare': os.nice(10)
+            result = prepare(paths,*argv[1:]) if argv[0]=='prepare' else commit_prepared(paths,*argv[1:])
+        else:
+            result = run(paths) if argv == ['run'] else recover(paths)
     except Exception as error:  # never leave without a result record
         code = str(error) if isinstance(error, Failed) else 'runtime_update_helper_failed'
         try:

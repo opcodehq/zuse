@@ -179,6 +179,9 @@ pub struct RuntimeAcknowledgment {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseRequest {
+    /// A newly exec'd runtime releases only the fence inherited from its predecessor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete_swap_token: Option<String>,
     pub storage_incarnation_id: String,
     /// Reserve a bounded admission lane for controls during asset preparation.
     #[serde(default)]
@@ -193,6 +196,9 @@ pub struct LeaseRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeasePage {
+    /// A bounded retry when a swap consumed a push before commands became runnable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_retry_after_ms: Option<u64>,
     pub leases: Vec<RuntimeLease>,
     pub nonterminal_count: i64,
     pub mailbox_revision: i64,

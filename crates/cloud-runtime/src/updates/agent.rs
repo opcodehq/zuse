@@ -25,18 +25,30 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// How long a `now` or sleep swap waits for the root helper's result.
-pub const ROOT_WAIT: Duration = Duration::from_secs(120);
+pub const ROOT_WAIT: Duration = Duration::from_secs(2);
 
 /// What the swap boundaries need to know about the engine.
 pub trait Activity: Send + Sync {
     /// A turn is working or waiting on the user.
     fn turn_active(&self) -> bool;
+    fn idle_hint(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
     /// No leased mailbox command lacks a delivered terminal ACK.
     fn mailbox_quiescent(&self) -> bool;
     fn quiescent(&self) -> bool {
         !self.turn_active() && self.mailbox_quiescent()
     }
+    fn try_swap(&self) -> Option<Box<dyn SwapBoundary>> {
+        self.quiescent()
+            .then(|| Box::new(IdleBoundary) as Box<dyn SwapBoundary>)
+    }
 }
+pub trait SwapBoundary: Send {
+    fn retire_idle_clis(&self, _agents: &[String]) {}
+}
+struct IdleBoundary;
+impl SwapBoundary for IdleBoundary {}
 
 /// Leased commands without an acknowledgment, or acknowledgments the server
 /// has not received, block a swap. Unreadable means busy.
@@ -46,7 +58,7 @@ pub fn mailbox_quiescent(database: &Path) -> bool {
     else {
         return false;
     };
-    let _ = db.busy_timeout(Duration::from_secs(2));
+    let _ = db.busy_timeout(Duration::ZERO);
     let table: rusqlite::Result<i64> = db.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='zuse_cloud_command_receipts'",
         [],
@@ -124,31 +136,42 @@ impl Updater {
     pub fn poll_now(&self) {
         self.poll.notify_one();
     }
-    /// After a memory resume: restart the first-turn clock and poll.
+    /// Memory resume already triggered a fresh poll via the wake generation.
+    /// Reset the grace clock for subsequent background downloads.
     pub fn woke(&self) {
         *self
             .woke
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-        self.poll_now();
+    }
+    pub fn authority(&self) -> Option<(Authority, CloudRuntimeBootstrap)> {
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(a, b)| (a.clone(), b.borrow().clone()))
     }
     pub fn ready(&self) -> Option<Ready> {
         self.ready.borrow().clone()
     }
-    /// A verified release is staged and still on disk. At a memory pause the
-    /// runtime then skips memory sleep so the next start swaps at cold boot.
-    pub fn staged_for_next_start(&self) -> bool {
-        self.ready()
-            .is_some_and(|ready| stage::load(&self.config, &ready.sha256).is_some())
+    pub fn run(
+        self: Arc<Self>,
+        authority: Authority,
+        boot: watch::Receiver<CloudRuntimeBootstrap>,
+        activity: Arc<dyn Activity>,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = ()> {
+        self.poll_loop(authority, boot, activity, cancel)
     }
 
-    pub async fn run(
+    async fn poll_loop(
         self: Arc<Self>,
         authority: Authority,
         boot: watch::Receiver<CloudRuntimeBootstrap>,
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) {
+        let mut checked = None;
         let nudges = zuse_rpc::cloud::runtime_update_poll_requests();
         *self
             .link
@@ -159,6 +182,12 @@ impl Updater {
             if cancel.is_cancelled() {
                 return;
             }
+            let generation = authority.update_wake.generation();
+            let before_work = checked != Some(generation);
+            if before_work {
+                // Never act on a pre-sleep offer until it is reconfirmed.
+                self.ready.send_replace(None);
+            }
             // Never poll with the credential a sleep left expired.
             if super::usable_credential(&boot, &cancel).await.is_none() {
                 return;
@@ -168,15 +197,26 @@ impl Updater {
             match authority.runtime_update(&current).await {
                 Ok(offer) => match offer.directive {
                     Some(directive) => {
-                        self.handle(&authority, &boot, activity.as_ref(), &cancel, directive)
-                            .await
+                        self.handle(
+                            &authority,
+                            &boot,
+                            activity.as_ref(),
+                            &cancel,
+                            directive,
+                            generation,
+                        )
+                        .await
                     }
                     None => self.withdrawn(),
                 },
                 // Older servers have no route; keep polling quietly.
-                Err(error) => tracing::debug!(%error, "runtime_update_poll_failed"),
+                Err(error) => tracing::warn!(%error, "runtime_update_poll_failed"),
+            }
+            if before_work {
+                checked = Some(generation);
             }
             tokio::select! {
+                _ = authority.update_wake.changed(generation) => {}
                 _ = cancel.cancelled() => return,
                 _ = self.poll.notified() => {}
                 _ = nudges.notified() => {}
@@ -192,6 +232,7 @@ impl Updater {
         activity: &dyn Activity,
         cancel: &CancellationToken,
         directive: UpdateDirective,
+        generation: u64,
     ) {
         let id = directive.update_id.clone();
         let release = directive.artifact.release.clone();
@@ -240,7 +281,20 @@ impl Updater {
         };
         if stage::load(&self.config, &release.sha256).is_some_and(|s| s.file.update_id == id) {
             ready.urgency = self.confirmed_urgency(directive.urgency);
-            self.ready.send_replace(Some(ready));
+            if let Some(staged) = stage::load(&self.config, &release.sha256) {
+                match self.prepare(staged).await {
+                    Ok(()) if generation == authority.update_wake.generation() => {
+                        self.ready.send_replace(Some(ready));
+                    }
+                    Err(code)
+                        if code != UNAVAILABLE
+                            && generation == authority.update_wake.generation() =>
+                    {
+                        self.refuse(authority, boot, &directive, code).await
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
         // The server targets another release: the staged one is stale.
@@ -248,6 +302,7 @@ impl Updater {
         if directive.urgency == Urgency::Background {
             tokio::select! {
                 _ = cancel.cancelled() => return,
+                _ = authority.update_wake.changed(generation) => return,
                 _ = self.background_gate(activity) => {}
             }
         }
@@ -258,12 +313,26 @@ impl Updater {
         }
         let downloaded = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download(&directive) => result,
+            result = self.download_until(&directive, authority.update_wake.changed(generation)) => result,
         };
+        if generation != authority.update_wake.generation() {
+            return;
+        }
         match downloaded {
-            Ok(_) => {
+            Ok(staged) => {
                 tracing::info!(update = %id, "Runtime update staged");
-                self.ready.send_replace(Some(ready));
+                match self.prepare(staged).await {
+                    Ok(()) if generation == authority.update_wake.generation() => {
+                        self.ready.send_replace(Some(ready));
+                    }
+                    Err(code)
+                        if code != UNAVAILABLE
+                            && generation == authority.update_wake.generation() =>
+                    {
+                        self.refuse(authority, boot, &directive, code).await
+                    }
+                    _ => {}
+                }
             }
             Err(code) => self.refuse(authority, boot, &directive, code).await,
         }
@@ -310,10 +379,87 @@ impl Updater {
         }
     }
 
+    async fn prepare(&self, staged: stage::Staged) -> Result<(), &'static str> {
+        let (config, own) = (self.config.clone(), self.running.clone());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let _ = std::thread::Builder::new()
+            .name("runtime-prepare".into())
+            .spawn(move || {
+                lower_priority();
+                let result = match &config.layout {
+                    Layout::Owned { journal } => {
+                        swap::prepare_owned(&config, journal, &staged, &own)
+                            .map_err(|_| super::PROBE_FAILED)
+                    }
+                    Layout::Root { .. } => {
+                        if !swap::root_command(
+                            &config,
+                            "capabilities",
+                            &staged,
+                            Duration::from_secs(2),
+                        )
+                        .unwrap_or(false)
+                        {
+                            Err(UNAVAILABLE)
+                        } else {
+                            match swap::root_command(
+                                &config,
+                                "prepare",
+                                &staged,
+                                Duration::from_secs(30),
+                            ) {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err(super::PROBE_FAILED),
+                                Err(_) => Err(UNAVAILABLE),
+                            }
+                        }
+                    }
+                    Layout::Unsupported => Err(UNAVAILABLE),
+                };
+                let _ = send.send(result);
+            });
+        receive.await.unwrap_or(Err(UNAVAILABLE))
+    }
+
+    async fn progress(
+        &self,
+        update_id: &str,
+        bytes: u64,
+        phase: zuse_protocol::cloud_runtime_updates::ProgressPhase,
+    ) {
+        let link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((authority, boot)) = link {
+            let current = boot.borrow().clone();
+            authority
+                .update_progress(
+                    &current,
+                    zuse_protocol::cloud_runtime_updates::UpdateProgress {
+                        component: "runtime".into(),
+                        update_id: update_id.into(),
+                        bytes_downloaded: bytes,
+                        phase,
+                    },
+                )
+                .await;
+        }
+    }
+
     /// Download, decompress and verify into `staged/<sha256>`. Errors are codes.
     pub async fn download(
         &self,
         directive: &UpdateDirective,
+    ) -> std::result::Result<stage::Staged, &'static str> {
+        self.download_until(directive, std::future::pending()).await
+    }
+
+    async fn download_until(
+        &self,
+        directive: &UpdateDirective,
+        wake: impl std::future::Future<Output = ()>,
     ) -> std::result::Result<stage::Staged, &'static str> {
         let artifact = &directive.artifact;
         let url = reqwest::Url::parse(&artifact.url).map_err(|_| ARTIFACT_INVALID)?;
@@ -331,30 +477,49 @@ impl Updater {
         let dir = stage::incoming(&self.config).map_err(|_| DOWNLOAD_FAILED)?;
         let result = async {
             let compressed = dir.join("artifact.zst");
-            let mut response = self
-                .download
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            if !response.status().is_success() {
-                return Err(DOWNLOAD_FAILED);
-            }
-            let mut file = tokio::fs::File::create(&compressed)
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            let mut total = 0u64;
-            while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
-                total += chunk.len() as u64;
-                if total > artifact.compressed_size_bytes {
-                    return Err(ARTIFACT_INVALID);
+            // Interrupt only the network transfer. Once verification has begun,
+            // join the worker before re-polling to avoid competing stage writers.
+            let transfer = async {
+                let mut response = self
+                    .download
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                if !response.status().is_success() {
+                    return Err(DOWNLOAD_FAILED);
                 }
-                file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
-            }
-            file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
-            drop(file);
-            if total != artifact.compressed_size_bytes {
-                return Err(DOWNLOAD_FAILED);
+                let mut file = tokio::fs::File::create(&compressed)
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                let mut total = 0u64;
+                let mut reported = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+                while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
+                    total += chunk.len() as u64;
+                    if total > artifact.compressed_size_bytes {
+                        return Err(ARTIFACT_INVALID);
+                    }
+                    file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                    if reported.elapsed() >= Duration::from_secs(5) {
+                        self.progress(
+                            &directive.update_id,
+                            total,
+                            zuse_protocol::cloud_runtime_updates::ProgressPhase::Downloading,
+                        )
+                        .await;
+                        reported = Instant::now();
+                    }
+                }
+                file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
+                drop(file);
+                if total != artifact.compressed_size_bytes {
+                    return Err(DOWNLOAD_FAILED);
+                }
+                Ok(())
+            };
+            tokio::select! {
+                _ = wake => return Err(DOWNLOAD_FAILED),
+                result = transfer => result?,
             }
             // A dedicated low-priority thread: a reused blocking-pool thread
             // would keep the lowered priority for unrelated work.
@@ -378,7 +543,15 @@ impl Updater {
                 })
                 .map_err(|_| DOWNLOAD_FAILED)?;
             match receiver.await.map_err(|_| DOWNLOAD_FAILED)? {
-                Ok(staged) => Ok(staged),
+                Ok(staged) => {
+                    self.progress(
+                        &directive.update_id,
+                        artifact.compressed_size_bytes,
+                        zuse_protocol::cloud_runtime_updates::ProgressPhase::Staged,
+                    )
+                    .await;
+                    Ok(staged)
+                }
                 Err(error) if error.to_string() == ARTIFACT_INVALID => Err(ARTIFACT_INVALID),
                 Err(_) => Err(DOWNLOAD_FAILED),
             }
@@ -394,7 +567,7 @@ impl Updater {
         loop {
             let ready = changes.borrow_and_update().clone();
             if let Some(ready) = ready {
-                if ready.urgency == Urgency::Now && activity.quiescent() {
+                if activity.quiescent() {
                     return ready;
                 }
             }
@@ -409,7 +582,11 @@ impl Updater {
     /// execution admission. Returns the binary to exec.
     pub async fn install(&self, cancel: &CancellationToken) -> Option<PathBuf> {
         let ready = self.ready()?;
-        let staged = stage::load(&self.config, &ready.sha256)?;
+        let Some(staged) = stage::load(&self.config, &ready.sha256) else {
+            self.ready.send_replace(None);
+            self.poll_now();
+            return None;
+        };
         let (config, running, token) = (self.config.clone(), self.running.clone(), cancel.clone());
         let installed = tokio::task::spawn_blocking(move || {
             swap::install(&config, &staged, &running, ROOT_WAIT, &|| {
@@ -437,6 +614,18 @@ impl Updater {
         }
     }
 
+    pub async fn exec_failed(&self) {
+        let Some(pending) = stage::read_pending(&self.config) else {
+            return;
+        };
+        let Some(staged) = stage::load(&self.config, &pending.sha256) else {
+            return;
+        };
+        let config = self.config.clone();
+        let _ = tokio::task::spawn_blocking(move || swap::rollback_exec(&config, &staged)).await;
+        self.poll_now();
+    }
+
     /// Tell the server the new binary is on disk before restarting into it,
     /// so a computer stopped before the new runtime commits still resumes
     /// against the file it has. One bounded attempt; never blocks the swap,
@@ -461,7 +650,7 @@ impl Updater {
         };
         let current = boot.borrow().clone();
         match tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_millis(750),
             authority.runtime_update_attestation(&current, &attestation),
         )
         .await

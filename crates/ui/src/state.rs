@@ -1261,6 +1261,8 @@ pub struct AppState {
     /// server reports it: `(chat id, code)`. A runtime update or Update
     /// computer shows as a status above the composer.
     pub(crate) cloud_queue_error: Option<(String, String)>,
+    /// A durable first turn can wait for its CLI without an ordinary queue row.
+    pub(crate) cloud_initial_turn_error: Option<(String, String)>,
     /// The queue the chat's host last reported; [`Self::queue`] adds the
     /// messages this app sent that it doesn't list yet.
     host_queue: Vec<zuse_doc::QueuedMessage>,
@@ -1505,6 +1507,7 @@ impl AppState {
             queue: Vec::new(),
             cloud_queue_revisions: HashMap::new(),
             cloud_queue_error: None,
+            cloud_initial_turn_error: None,
             host_queue: Vec::new(),
             host_queue_at: None,
             optimistic_queue: HashMap::new(),
@@ -3650,8 +3653,13 @@ impl AppState {
         self.queue_paused = Some((chat_id.to_owned(), paused));
     }
 
-    /// Why the selected cloud chat's queue waits, while it has rows.
+    /// A deferred initial turn remains visible even without ordinary queue rows.
     pub(crate) fn selected_cloud_queue_error(&self) -> Option<&str> {
+        if let Some((chat, code)) = &self.cloud_initial_turn_error {
+            if self.selected_chat.as_deref() == Some(chat.as_str()) {
+                return Some(code);
+            }
+        }
         let (chat, code) = self.cloud_queue_error.as_ref()?;
         (self.selected_chat.as_deref() == Some(chat.as_str()) && !self.queue.is_empty())
             .then_some(code.as_str())
@@ -6711,6 +6719,8 @@ fn spawn_queue_watch(
         /// A cloud queue's reason for waiting.
         #[serde(default, rename = "queueError")]
         queue_error: Option<String>,
+        #[serde(default, rename = "initialTurnError")]
+        initial_turn_error: Option<String>,
         /// Whether Stop holds the queue; absent from older hosts.
         #[serde(default)]
         paused: Option<bool>,
@@ -6812,6 +6822,8 @@ fn spawn_queue_watch(
                         }
                         state.cloud_queue_error =
                             frame.queue_error.map(|code| (chat_id.clone(), code));
+                        state.cloud_initial_turn_error =
+                            frame.initial_turn_error.map(|code| (chat_id.clone(), code));
                         if let Some(paused) = frame.paused {
                             state.set_queue_paused(&chat_id, paused);
                         }

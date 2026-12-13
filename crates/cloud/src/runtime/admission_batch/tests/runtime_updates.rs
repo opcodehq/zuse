@@ -67,8 +67,8 @@ async fn status(control: &RuntimeControl, pool: &PgPool, id: &str) -> u::UpdateS
     control.runtime_update_status(&row).await.unwrap()
 }
 
-/// REGRESSION GUARD for "Downloading forever": an in-flight update on an
-/// online computer that stops reporting resolves to a visible failure, not
+/// REGRESSION GUARD for "Downloading forever": an in-flight update on a
+/// paused computer that stops reporting resolves to a visible failure, not
 /// counted against the release, and the next poll starts a new attempt.
 /// Leaves the original attempt in flight again for the caller.
 async fn in_flight_deadline(
@@ -81,12 +81,24 @@ async fn in_flight_deadline(
 ) {
     use crate::runtime::runtime_updates::{IN_FLIGHT_DEADLINE_MS, TIMED_OUT};
     let saved: (String, String, String, i64) = sqlx::query_as("SELECT state,desired_state,runtime_state,updated_at FROM api_cloud_workspaces WHERE workspace_id=$1").bind(id).fetch_one(owner).await.unwrap();
-    let late = offered.max(saved.3) + IN_FLIGHT_DEADLINE_MS + 1;
+    let started: i64 = sqlx::query_scalar(
+        "SELECT offered_at FROM zuse_rust_runtime_updates WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .fetch_one(owner)
+    .await
+    .unwrap();
+    let late = started + IN_FLIGHT_DEADLINE_MS;
+    let refreshed = control
+        .runtime_update_offer(id, CREDENTIAL, offered + 600_000)
+        .await
+        .unwrap()
+        .directive
+        .unwrap();
+    assert_eq!(refreshed.update_id, update_id);
     // Asleep: it doesn't poll, and swaps a staged update on its next start.
     sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',runtime_state='offline' WHERE workspace_id=$1").bind(id).execute(owner).await.unwrap();
-    assert_eq!(control.expire_runtime_updates(late).await.unwrap(), 0);
-    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online' WHERE workspace_id=$1").bind(id).execute(owner).await.unwrap();
-    // Online but inside the deadline.
+    // Neither the URL refresh nor the sleep resets the deadline.
     assert_eq!(control.expire_runtime_updates(late - 2).await.unwrap(), 0);
     assert_eq!(
         status(control, pool, id).await.state,
@@ -104,6 +116,39 @@ async fn in_flight_deadline(
     .await
     .unwrap();
     assert_eq!(failures, 0, "a silent guest is not a bad release");
+    assert_eq!(control.expire_runtime_updates(late).await.unwrap(), 0);
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',runtime_state='online' WHERE workspace_id=$1").bind(id).execute(owner).await.unwrap();
+    // A late explicit failure still consumes exactly one failure after expiry.
+    let current = config(pool, id).await;
+    let serving = current["runtimeRelease"]["sha256"].as_str().unwrap();
+    for _ in 0..2 {
+        control
+            .runtime_update_attest(
+                id,
+                CREDENTIAL,
+                attestation(u::Outcome::Failed, Some(update_id.into()), serving, &[]),
+                late,
+            )
+            .await
+            .unwrap();
+    }
+    let failures: i32 = sqlx::query_scalar(
+        "SELECT failures FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .fetch_one(owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        failures, 1,
+        "late reports count once, including duplicate delivery"
+    );
+    // Isolate this expiry regression from the caller's failure-budget scenario.
+    sqlx::query("DELETE FROM zuse_rust_runtime_update_failures WHERE workspace_id=$1")
+        .bind(id)
+        .execute(owner)
+        .await
+        .unwrap();
     // The next poll is the retry: a new attempt.
     let retry = control
         .runtime_update_offer(id, CREDENTIAL, late + 1)
@@ -116,6 +161,11 @@ async fn in_flight_deadline(
         status(control, pool, id).await.state,
         u::UpdateState::Downloading
     );
+    sqlx::query("DELETE FROM zuse_rust_update_attempts WHERE workspace_id=$1")
+        .bind(id)
+        .execute(owner)
+        .await
+        .unwrap();
     sqlx::query("UPDATE zuse_rust_runtime_updates SET update_id=$2,urgency='now',state='downloading',error_code=NULL,attested_at=NULL WHERE workspace_id=$1").bind(id).bind(update_id).execute(owner).await.unwrap();
     sqlx::query("UPDATE api_cloud_workspaces SET state=$2,desired_state=$3,runtime_state=$4 WHERE workspace_id=$1").bind(id).bind(&saved.0).bind(&saved.1).bind(&saved.2).execute(owner).await.unwrap();
 }

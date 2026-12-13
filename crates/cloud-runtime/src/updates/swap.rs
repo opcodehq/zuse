@@ -223,6 +223,157 @@ pub fn owned_swap(
     Ok(Ok(()))
 }
 
+#[derive(Serialize, Deserialize)]
+struct Prepared {
+    update_id: String,
+    sha256: String,
+    previous_sha256: String,
+}
+/// All executable copies and probes run on the low-priority staging path.
+pub fn prepare_owned(
+    config: &Config,
+    journal: &Path,
+    staged: &stage::Staged,
+    own: &str,
+) -> Result<()> {
+    let next = next_path(&config.binary)?;
+    copy_executable(&staged.binary, &next)?;
+    verify::binary(&next, &staged.file.release)?;
+    ensure!(probe(&next, &staged.file.release.sha256), PROBE_FAILED);
+    super::private_directory(journal)?;
+    let previous = journal.join("previous.next");
+    copy_executable(&config.binary, &previous)?;
+    copy_executable(&config.binary, &journal.join("rollback.ready"))?;
+    ensure!(
+        super::sha256_file(&previous)? == own,
+        "runtime_update_previous_mismatch"
+    );
+    write_json(
+        &journal.join("prepared.json"),
+        &Prepared {
+            update_id: staged.file.update_id.clone(),
+            sha256: staged.file.release.sha256.clone(),
+            previous_sha256: own.into(),
+        },
+    )
+}
+fn commit_owned(
+    config: &Config,
+    journal: &Path,
+    staged: &stage::Staged,
+    own: &str,
+) -> Result<Option<PathBuf>> {
+    let prepared: Prepared = super::read_json(&journal.join("prepared.json"))
+        .ok_or_else(|| anyhow!("runtime_update_not_prepared"))?;
+    ensure!(
+        prepared.update_id == staged.file.update_id
+            && prepared.sha256 == staged.file.release.sha256
+            && prepared.previous_sha256 == own,
+        "runtime_update_prepared_mismatch"
+    );
+    stage::write_pending(
+        config,
+        &stage::Pending {
+            update_id: prepared.update_id.clone(),
+            sha256: prepared.sha256.clone(),
+            version: staged.file.release.version.clone(),
+            previous_sha256: own.into(),
+            requested_at: crate::now_ms(),
+        },
+    )?;
+    std::fs::rename(journal.join("previous.next"), journal.join("previous"))?;
+    let mut entry = Journal {
+        version: 1,
+        phase: Phase::Swapped,
+        update_id: prepared.update_id,
+        sha256: prepared.sha256,
+        previous_sha256: own.into(),
+        error_code: None,
+        updated_at: 0,
+    };
+    write_journal(journal, &mut entry)?;
+    std::fs::rename(next_path(&config.binary)?, &config.binary)?;
+    sync_parent(&config.binary)?;
+    Ok(Some(config.binary.clone()))
+}
+
+/// Root bases allow only this protected helper; prepare is unsupported on an
+/// old helper and leaves the serving binary untouched until launcher backfill.
+pub fn root_command(
+    config: &Config,
+    action: &str,
+    staged: &stage::Staged,
+    wait: Duration,
+) -> Result<bool> {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("sudo");
+    command
+        .args(["-n", "env"])
+        .arg(format!(
+            "ZUSE_RUNTIME_UPDATE_DATA_DIR={}",
+            config.root().display()
+        ))
+        .arg(format!(
+            "ZUSE_RUNTIME_UPDATE_INSTALLED={}",
+            config.binary.display()
+        ))
+        .args(["/usr/bin/python3", "-I", "-B", super::ROOT_HELPER, action])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    if matches!(action, "prepare" | "commit") {
+        command
+            .arg(&staged.file.release.sha256)
+            .arg(&staged.file.update_id);
+    }
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if started.elapsed() >= wait {
+            // Stop the root helper too, rather than leaving a late swap behind.
+            let _ = Command::new("sudo")
+                .args(["-n", "kill", "-KILL", "--"])
+                .arg(format!("-{}", child.id()))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!(SWAP_UNCONFIRMED));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub fn rollback_exec(config: &Config, staged: &stage::Staged) -> Result<()> {
+    match &config.layout {
+        Layout::Owned { journal } => {
+            let mut entry = read_journal(journal).ok_or_else(|| anyhow!(SWAP_FAILED))?;
+            std::fs::rename(journal.join("rollback.ready"), &config.binary)?;
+            sync_parent(&config.binary)?;
+            entry.phase = Phase::RolledBack;
+            entry.error_code = Some("runtime_update_exec_failed".into());
+            write_journal(journal, &mut entry)?;
+        }
+        Layout::Root { .. } => {
+            write_json(
+                &config.root().join("rollback.json"),
+                &serde_json::json!({"sha256":staged.file.release.sha256,"updateId":staged.file.update_id}),
+            )?;
+            ensure!(
+                root_command(config, "run", staged, Duration::from_secs(2))?,
+                SWAP_FAILED
+            );
+        }
+        Layout::Unsupported => {}
+    }
+    Ok(())
+}
+
 /// Restore `previous` over the binary and record `rolled-back`.
 fn rollback(config: &Config, journal: &Path, entry: &mut Journal) -> Result<PathBuf> {
     let previous = journal.join("previous");
@@ -576,15 +727,23 @@ pub fn install(
 ) -> Result<Option<PathBuf>> {
     match &config.layout {
         Layout::Unsupported => Ok(None),
-        Layout::Owned { journal } => Ok(match owned_swap(config, journal, staged, own)? {
-            Ok(()) => Some(config.binary.clone()),
-            Err(code) => {
-                tracing::warn!(code, "runtime_update_not_installed");
-                stage::discard(config, &staged.file.release.sha256);
-                None
-            }
-        }),
+        Layout::Owned { journal } => commit_owned(config, journal, staged, own),
         Layout::Root { .. } => {
+            if Path::new(super::ROOT_HELPER).is_file() {
+                stage::write_pending(
+                    config,
+                    &stage::Pending {
+                        update_id: staged.file.update_id.clone(),
+                        sha256: staged.file.release.sha256.clone(),
+                        version: staged.file.release.version.clone(),
+                        previous_sha256: own.into(),
+                        requested_at: crate::now_ms(),
+                    },
+                )?;
+                return Ok(
+                    root_command(config, "commit", staged, wait)?.then(|| config.binary.clone())
+                );
+            }
             request_root(config, staged, own)?;
             let pending = stage::read_pending(config)
                 .ok_or_else(|| anyhow!("runtime_update_pending_missing"))?;

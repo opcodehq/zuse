@@ -57,6 +57,28 @@ fn poll_valid(poll: &wire::HarnessPoll) -> bool {
         })
 }
 
+/// Only the most recent failed offer matters. Retirement or successful
+/// adoption clears the user-facing warning without erasing failure history.
+pub(super) async fn exhausted(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    agent: Option<&str>,
+) -> Result<Option<(String, String)>, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT u.update_id,COALESCE(f.error_code,'harness_update_retries_exhausted')
+         FROM zuse_rust_harness_updates u
+         JOIN zuse_rust_harness_update_failures f ON f.workspace_id=u.workspace_id AND f.sha256=u.target_sha256
+         JOIN zuse_rust_harness_bundles b ON b.sha256=u.target_sha256
+         WHERE u.workspace_id=$1 AND u.state='failed' AND f.failures >= $2 AND b.state<>'retired'
+           AND ($3::text IS NULL OR u.agent=$3) ORDER BY u.updated_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(registry::MAX_FAILURES)
+    .bind(agent)
+    .fetch_optional(conn)
+    .await?)
+}
+
 impl RuntimeControl {
     pub fn with_harness_bundles(mut self, config: HarnessBundleConfig) -> Self {
         self.harness_bundles = config;
@@ -107,6 +129,7 @@ impl RuntimeControl {
             .states(row["account_id"].as_str());
         let mut tx = self.pool.begin().await?;
         let mut targets = Vec::new();
+        let mut adoption_changed = false;
         for agent in &poll.agents {
             if let Some(binding) = &agent.current {
                 sqlx::query("INSERT INTO zuse_rust_harness_bindings(workspace_id,agent,sha256,version,state_format,reported_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,agent) DO UPDATE SET sha256=EXCLUDED.sha256,version=EXCLUDED.version,state_format=EXCLUDED.state_format,previous_sha256=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.previous_sha256 ELSE zuse_rust_harness_bindings.sha256 END,adopted_at=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.adopted_at END,reported_at=EXCLUDED.reported_at")
@@ -118,6 +141,17 @@ impl RuntimeControl {
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
+            }
+            // A lost adoption response (including a timeout during sleep)
+            // is repaired by the next binding report, not another download.
+            if let Some(sha) = agent.current.as_ref().and_then(|b| b.sha256.as_deref()) {
+                adoption_changed |= sqlx::query("UPDATE zuse_rust_harness_updates SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2 AND target_sha256=$3 AND state<>'adopted'")
+                    .bind(id)
+                    .bind(&agent.agent)
+                    .bind(sha)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?.rows_affected()>0;
             }
             let rows: Vec<registry::BundleRow> = sqlx::query_as(&format!(
                 "SELECT {} FROM zuse_rust_harness_bundles WHERE agent=$1 AND architecture=$2 AND (state=ANY($3) OR sha256=$4)",
@@ -179,7 +213,7 @@ impl RuntimeControl {
                     }
                     _ => uuid::Uuid::new_v4().to_string(),
                 };
-                sqlx::query("INSERT INTO zuse_rust_harness_updates(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'offered',NULL,$5,$5,$5) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,offered_at=EXCLUDED.offered_at,attested_at=NULL,updated_at=EXCLUDED.updated_at")
+                sqlx::query("INSERT INTO zuse_rust_harness_updates(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'offered',NULL,$5,$5,$5) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,offered_at=CASE WHEN zuse_rust_harness_updates.update_id=EXCLUDED.update_id THEN zuse_rust_harness_updates.offered_at ELSE EXCLUDED.offered_at END,attested_at=NULL,updated_at=EXCLUDED.updated_at")
                     .bind(id)
                     .bind(&target.signed.agent)
                     .bind(&update_id)
@@ -200,7 +234,15 @@ impl RuntimeControl {
                 });
             }
         }
+        Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
+        if adoption_changed {
+            Self::hint_update_mailbox_tx(&mut tx, id).await?;
+        }
         tx.commit().await?;
+        if adoption_changed {
+            let _ = self.mailbox_changes.send(());
+        }
+        self.notify_task_drain();
         Ok(wire::HarnessOffer { directives })
     }
 
@@ -234,9 +276,9 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("invalid_harness_attestation"));
         }
-        self.harness_runtime_row(id, credential, now).await?;
+        let row = self.harness_runtime_row(id, credential, now).await?;
         let mut tx = self.pool.begin().await?;
-        let prior: Option<(String, String, String)> = sqlx::query_as("SELECT update_id,target_sha256,state FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND agent=$2 FOR UPDATE")
+        let prior: Option<(String, String, String)> = sqlx::query_as("SELECT update_id,target_sha256,CASE WHEN state='failed' AND error_code='harness_update_timed_out' THEN 'offered' ELSE state END FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND agent=$2 FOR UPDATE")
             .bind(id)
             .bind(&attestation.agent)
             .fetch_optional(&mut *tx)
@@ -260,6 +302,34 @@ impl RuntimeControl {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or_else(|| ApiError::conflict("harness_bundle_unknown"))?;
+                if !super::update_attempts::may_pin(
+                    &mut tx,
+                    id,
+                    &attestation.agent,
+                    attestation.update_id.as_deref(),
+                    &attestation.sha256,
+                )
+                .await?
+                {
+                    super::update_attempts::outcome(
+                        &mut tx,
+                        id,
+                        &attestation.agent,
+                        attestation.update_id.as_deref(),
+                        "adopted",
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    return Ok(json!({"recorded":true}));
+                }
+                super::update_attempts::outcome(
+                    &mut tx,
+                    id,
+                    &attestation.agent,
+                    attestation.update_id.as_deref(),
+                    "adopted",
+                )
+                .await?;
                 sqlx::query("INSERT INTO zuse_rust_harness_bindings(workspace_id,agent,sha256,version,state_format,previous_sha256,adopted_at,reported_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7) ON CONFLICT(workspace_id,agent) DO UPDATE SET previous_sha256=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.previous_sha256 ELSE COALESCE(EXCLUDED.previous_sha256,zuse_rust_harness_bindings.sha256) END,adopted_at=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN COALESCE(zuse_rust_harness_bindings.adopted_at,EXCLUDED.adopted_at) ELSE EXCLUDED.adopted_at END,sha256=EXCLUDED.sha256,version=EXCLUDED.version,state_format=EXCLUDED.state_format,reported_at=EXCLUDED.reported_at")
                     .bind(id)
                     .bind(&attestation.agent)
@@ -280,29 +350,38 @@ impl RuntimeControl {
                 }
             }
             wire::HarnessOutcome::Failed => {
-                if current_attempt.is_some() {
-                    let code = attestation
-                        .error_code
-                        .clone()
-                        .unwrap_or_else(|| "harness_update_failed".into());
-                    sqlx::query("INSERT INTO zuse_rust_harness_update_failures(workspace_id,sha256,failures,error_code,updated_at) VALUES($1,$2,1,$3,$4) ON CONFLICT(workspace_id,sha256) DO UPDATE SET failures=zuse_rust_harness_update_failures.failures+1,error_code=EXCLUDED.error_code,updated_at=EXCLUDED.updated_at")
-                        .bind(id)
-                        .bind(&attestation.sha256)
-                        .bind(&code)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
+                let code = attestation
+                    .error_code
+                    .clone()
+                    .unwrap_or_else(|| "harness_update_failed".into());
+                let attempt = attestation
+                    .update_id
+                    .as_deref()
+                    .or_else(|| current_attempt.map(|a| a.0.as_str()));
+                if super::update_attempts::failure(
+                    &mut tx,
+                    id,
+                    &attestation.agent,
+                    attempt,
+                    &code,
+                    now,
+                )
+                .await?
+                .is_some()
+                    && prior
+                        .as_ref()
+                        .is_some_and(|a| Some(a.0.as_str()) == attempt)
+                {
                     sqlx::query("UPDATE zuse_rust_harness_updates SET state='failed',error_code=$3,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2")
-                        .bind(id)
-                        .bind(&attestation.agent)
-                        .bind(&code)
-                        .bind(now)
-                        .execute(&mut *tx)
-                        .await?;
+                        .bind(id).bind(&attestation.agent).bind(&code).bind(now).execute(&mut *tx).await?;
                 }
             }
         }
+        Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
+        Self::hint_update_mailbox_tx(&mut tx, id).await?;
         tx.commit().await?;
+        let _ = self.mailbox_changes.send(());
+        self.notify_task_drain();
         Ok(json!({"recorded": true}))
     }
 }

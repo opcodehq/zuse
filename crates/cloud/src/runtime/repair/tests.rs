@@ -693,6 +693,7 @@ async fn run_repair_fixture(real: bool, stage: &str) {
             "ws-bob",
             "runtime-fixture",
             &zuse_protocol::cloud_commands::LeaseRequest {
+                complete_swap_token: None,
                 control_only: false,
                 max_items: None,
                 storage_incarnation_id: "disk".into(),

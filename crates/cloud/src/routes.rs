@@ -800,6 +800,18 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 post(runtime_lifecycle).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
+                "/v1/cloud/workspaces/{id}/runtime/updates/swap",
+                post(computer_update_swap).layer(DefaultBodyLimit::max(1024)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/updates",
+                post(computer_updates).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/updates/progress",
+                post(computer_update_progress).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
                 "/v1/cloud/workspaces/{id}/runtime/update",
                 get(runtime_update_offer),
             )
@@ -2599,6 +2611,7 @@ async fn command_lease(
         };
         attach_command_authors(&state, &mut page).await;
         if !page.leases.is_empty()
+            || page.swap_retry_after_ms.is_some()
             || page.fence_required
             || request
                 .after_revision
@@ -4681,4 +4694,89 @@ mod http_compression_and_etag_tests {
             assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
         }
     }
+}
+
+async fn computer_updates(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(poll): Json<zuse_protocol::cloud_runtime_updates::UpdatePoll>,
+) -> Result<Json<zuse_protocol::cloud_runtime_updates::ComputerUpdates>, ApiError> {
+    let runtime = state
+        .runtime
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
+    let credential = runtime_bearer(&headers)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Some(verified) = poll.launcher_verified {
+        runtime
+            .report_launcher_verification(&id, credential, verified, now)
+            .await?;
+    }
+    let harness = match poll.harness {
+        Some(poll) => {
+            runtime
+                .harness_update_poll(&id, credential, poll, now)
+                .await?
+        }
+        None => Default::default(),
+    };
+    let offer = runtime.runtime_update_offer(&id, credential, now).await?;
+    Ok(Json(
+        zuse_protocol::cloud_runtime_updates::ComputerUpdates {
+            runtime: offer,
+            harness,
+        },
+    ))
+}
+async fn computer_update_progress(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(progress): Json<Vec<zuse_protocol::cloud_runtime_updates::UpdateProgress>>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = state
+        .runtime
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
+    Ok(Json(
+        runtime
+            .update_progress(
+                &id,
+                runtime_bearer(&headers)?,
+                progress,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+
+async fn computer_update_swap(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let runtime = state
+        .runtime
+        .as_ref()
+        .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
+    let credential = runtime_bearer(&headers)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Some(token) = body["release"].as_str() {
+        return Ok(Json(
+            runtime.end_update_swap(&id, credential, token, now).await?,
+        ));
+    }
+    let component = body["component"]
+        .as_str()
+        .ok_or_else(|| ApiError::bad_request("invalid_swap_component"))?;
+    Ok(Json(
+        serde_json::to_value(
+            runtime
+                .begin_update_swap(&id, credential, component, now)
+                .await?,
+        )
+        .map_err(|_| ApiError::unavailable("swap_serialization_failed"))?,
+    ))
 }

@@ -2,7 +2,7 @@
 //!
 //! Contract: `zuse_protocol::cloud_harness_updates`; operator flow:
 //! `infra/cloud/HARNESS_BUNDLES.md`. The runtime polls for signed harness
-//! bundles, downloads them in the background (never on the first-turn path),
+//! bundles, downloads them before serving and in the background,
 //! verifies and installs each version side by side under its digest, and
 //! adopts a staged bundle only at a quiescent boundary. Adoption changes the
 //! path *new* harness processes start from ([`Harnesses::executable`]); a
@@ -134,20 +134,6 @@ pub fn verify_bundle(
         ARTIFACT_INVALID
     );
     Ok(())
-}
-
-/// Never during the first turn after a wake: memory resumes record it here.
-static WOKE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-/// A memory resume happened: restart the first-turn grace for downloads.
-pub fn note_wake() {
-    *WOKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
-}
-pub(crate) fn last_wake() -> Option<std::time::Instant> {
-    *WOKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {

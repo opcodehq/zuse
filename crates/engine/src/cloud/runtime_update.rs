@@ -9,6 +9,12 @@ use zuse_protocol::cloud_runtime_updates::{
 /// waits for the update or offers Update computer.
 pub(super) fn rejection(code: &str) -> Option<&'static str> {
     match code {
+        zuse_protocol::cloud_runtime_updates::CODEX_UPDATING => {
+            Some(zuse_protocol::cloud_runtime_updates::CODEX_UPDATING)
+        }
+        zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED => {
+            Some(zuse_protocol::cloud_runtime_updates::CODEX_UPDATE_REQUIRED)
+        }
         RUNTIME_UPDATING => Some(RUNTIME_UPDATING),
         RUNTIME_UPDATE_UNAVAILABLE => Some(RUNTIME_UPDATE_UNAVAILABLE),
         _ => None,

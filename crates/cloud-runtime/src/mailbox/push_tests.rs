@@ -25,6 +25,7 @@ impl Executor for Admits {
 }
 #[derive(Default)]
 struct Server {
+    swap_blocked: std::sync::atomic::AtomicBool,
     queued: Mutex<Vec<RuntimeLease>>,
     waits: Mutex<Vec<u64>>,
 }
@@ -56,11 +57,17 @@ fn command(key: &CommandKey, id: &str) -> RuntimeLease {
 async fn lease(State(state): State<Arc<Server>>, Json(request): Json<Value>) -> Json<LeasePage> {
     let wait = request["waitMs"].as_u64().unwrap();
     state.waits.lock().unwrap().push(wait);
-    let next = state.queued.lock().unwrap().pop();
+    let blocked = state.swap_blocked.load(Ordering::SeqCst);
+    let next = if blocked {
+        None
+    } else {
+        state.queued.lock().unwrap().pop()
+    };
     if next.is_none() && wait > 0 {
         tokio::time::sleep(Duration::from_millis(wait / 100)).await;
     }
     Json(LeasePage {
+        swap_retry_after_ms: blocked.then_some(50),
         leases: next.into_iter().collect(),
         nonterminal_count: 0,
         mailbox_revision: 1,
@@ -76,6 +83,9 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
+    start_inner(canonical, push, false).await
+}
+async fn start_inner(canonical: bool, push: Arc<CommandPush>, stalled_update: bool) -> Fixture {
     let key_bytes = B64.encode([23; 32]);
     let server = Arc::new(Server::default());
     let executor = Arc::new(Admits::default());
@@ -97,7 +107,17 @@ async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
     .unwrap()
     .with_command_push(push);
     assert_eq!(mailbox.canonical, canonical);
+    let update_started = Arc::new(tokio::sync::Notify::new());
+    let notify = update_started.clone();
     let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/update",
+            axum::routing::get(move || async move {
+                notify.notify_one();
+                std::future::pending::<Json<zuse_protocol::cloud_runtime_updates::UpdateOffer>>()
+                    .await
+            }),
+        )
         .route(
             "/v1/cloud/workspaces/workspace/runtime/commands/lease",
             post(lease),
@@ -112,6 +132,38 @@ async fn start(canonical: bool, push: Arc<CommandPush>) -> Fixture {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let cancel = CancellationToken::new();
     let token = cancel.clone();
+    if stalled_update {
+        struct Idle;
+        impl crate::updates::Activity for Idle {
+            fn turn_active(&self) -> bool {
+                false
+            }
+            fn mailbox_quiescent(&self) -> bool {
+                true
+            }
+        }
+        let config = crate::updates::Config {
+            data: dir.path().join("data"),
+            binary: dir.path().join("runtime"),
+            layout: crate::updates::Layout::Owned {
+                journal: dir.path().join("journal"),
+            },
+            verifying_key: ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key(),
+            architecture: std::env::consts::ARCH.into(),
+        };
+        let updater = crate::updates::Updater::new(config, "a".repeat(64), vec![]).unwrap();
+        let (_, boot_receiver) = watch::channel(boot.clone());
+        authority.update_wake.wake();
+        tokio::spawn(updater.run(
+            authority.clone(),
+            boot_receiver,
+            Arc::new(Idle),
+            cancel.clone(),
+        ));
+        tokio::time::timeout(Duration::from_secs(1), update_started.notified())
+            .await
+            .unwrap();
+    }
     let (sender, receiver) = watch::channel(boot);
     let runtime = tokio::spawn(async move {
         let _sender = sender;
@@ -182,4 +234,59 @@ async fn pushed_runtime_leases_on_hints_and_drains(canonical: bool) {
 #[tokio::test]
 async fn concurrent_mailbox_leases_on_hints_and_drains_until_empty() {
     pushed_runtime_leases_on_hints_and_drains(true).await;
+}
+
+#[tokio::test]
+async fn first_command_after_wake_is_admitted_while_update_status_never_responds() {
+    let push = Arc::new(CommandPush::default());
+    let fixture = start_inner(true, push.clone(), true).await;
+    fixture
+        .server
+        .queued
+        .lock()
+        .unwrap()
+        .push(command(&fixture.key, "first-after-wake"));
+    push.received();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while fixture.executor.0.load(Ordering::SeqCst) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("an updater outage must add no admission wait");
+    fixture.cancel.cancel();
+    fixture.runtime.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn review_consumed_push_during_swap_does_not_wait_sixty_seconds() {
+    for canonical in [false, true] {
+        let push = Arc::new(CommandPush::default());
+        push.received();
+        let f = start(canonical, push.clone()).await;
+        until("startup", || f.server.requests() > 0).await;
+        f.server.swap_blocked.store(true, Ordering::SeqCst);
+        f.server
+            .queued
+            .lock()
+            .unwrap()
+            .push(command(&f.key, "during-swap"));
+        let before = f.server.requests();
+        push.hint();
+        until("empty fenced fetch", || f.server.requests() > before).await;
+        assert_eq!(f.executor.0.load(Ordering::SeqCst), 0);
+        let completed = tokio::time::Instant::now();
+        f.server.swap_blocked.store(false, Ordering::SeqCst);
+        // No second push: the fence metadata alone guarantees a short retry.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while f.executor.0.load(Ordering::SeqCst) != 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(completed.elapsed() < Duration::from_secs(2));
+        f.cancel.cancel();
+        f.runtime.await.unwrap().unwrap();
+    }
 }

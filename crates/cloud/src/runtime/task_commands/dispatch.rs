@@ -75,6 +75,64 @@ impl RuntimeControl {
 
         Ok(())
     }
+    /// Initial envelopes use the same CLI decision as later submits. Keeping
+    /// the existing durable envelope avoids a resend or a second message id.
+    pub(in crate::runtime) async fn task_cli_ready_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        envelope: Value,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        use zuse_protocol::cloud_runtime_updates::{
+            CODEX_UPDATE_REQUIRED, CODEX_UPDATING, RUNTIME_UPDATE_UNAVAILABLE,
+        };
+        if envelope["kind"] != "zuse.session.run" {
+            return Ok(true);
+        }
+        let id = required(row, "workspace_id")?;
+        let envelope: zuse_protocol::cloud_commands::CommandEnvelope =
+            serde_json::from_value(envelope).map_err(|_| error("cloud_task_command_invalid"))?;
+        let key = self
+            .master
+            .open_transcript_key(
+                required(row, "account_id")?,
+                id,
+                required(row, "wrapped_transcript_key")?,
+            )
+            .map_err(|_| error("cloud_command_key_unavailable"))?;
+        let key = zuse_cloud_runtime::mailbox::CommandKey::parse(&key)
+            .map_err(|_| error("cloud_command_key_unavailable"))?;
+        let payload: zuse_protocol::cloud_commands::CloudSessionCommand = serde_json::from_slice(
+            &key.decrypt(&envelope)
+                .map_err(|_| error("cloud_task_command_invalid"))?,
+        )
+        .map_err(|_| error("cloud_task_command_invalid"))?;
+        if let zuse_protocol::session_commands::SessionCommandPayload::Run { request, .. } =
+            payload.payload
+        {
+            if let (Some(harness), Some(model)) = (request.harness, request.model.as_deref()) {
+                match catalogs::cli::require_run(tx, id, harness, model).await {
+                    Ok(()) => {}
+                    Err(refused)
+                        if matches!(
+                            refused.code,
+                            CODEX_UPDATING | CODEX_UPDATE_REQUIRED | RUNTIME_UPDATE_UNAVAILABLE
+                        ) =>
+                    {
+                        sqlx::query("UPDATE zuse_rust_task_command_execution SET error_code=$3,updated_at=$4 WHERE workspace_id=$1 AND command_id=$2 AND state='queued'")
+                            .bind(id).bind(&envelope.command_id).bind(refused.code).bind(now).execute(&mut **tx).await?;
+                        return Ok(false);
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET error_code=NULL WHERE workspace_id=$1 AND command_id=$2 AND error_code=ANY($3)")
+            .bind(id).bind(&envelope.command_id).bind(&[CODEX_UPDATING,CODEX_UPDATE_REQUIRED,RUNTIME_UPDATE_UNAVAILABLE][..]).execute(&mut **tx).await?;
+        Ok(true)
+    }
+
     pub(in crate::runtime) async fn task_lease_dispatch_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,

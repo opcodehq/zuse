@@ -237,6 +237,39 @@ impl ChatRuntime {
         Ok(ParkedExecution { drain })
     }
 
+    /// An update never settles or cancels an active turn. This non-waiting
+    /// boundary closes execution atomically with pending execution permits.
+    fn update_busy(&self) -> bool {
+        self.runs.any_active() || self.runs.update_has_pending_work() || self.docs.has_queued_work()
+    }
+    pub fn try_park_idle(&self) -> Option<ParkedExecution> {
+        // Do not briefly close admission in front of a runnable follow-up:
+        // its turn-end drainer could otherwise lose admission and its wake.
+        if self.update_busy() {
+            return None;
+        }
+        let drain = self.runs.execution_admission().try_close_idle()?;
+        if self.update_busy() || self.docs.flush_all_checked().is_err() {
+            let _ = drain.reopen(self.runs.execution_admission());
+            self.docs.kick_drains();
+            return None;
+        }
+        Some(ParkedExecution { drain })
+    }
+    pub async fn idle_hint(&self) {
+        let admission = self.runs.execution_admission();
+        loop {
+            let generation = admission.idle_generation();
+            admission.idle_changed(generation).await;
+            if !self.update_busy() {
+                return;
+            }
+        }
+    }
+    pub fn retire_idle_for_cli_update(&self, agents: &[zuse_protocol::HarnessId]) {
+        self.runs.retire_idle_for_cli_update(agents);
+    }
+
     /// Reopen what [`Self::park`] closed and drain held work. Only after the
     /// authority renewed and the resume handshake passed.
     pub fn resume(&self, parked: ParkedExecution) -> Result<(), EngineError> {

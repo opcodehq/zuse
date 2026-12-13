@@ -15,8 +15,9 @@ fn sha(bytes: &[u8]) -> String {
 /// A deterministic bundle tar: `bin/<agent>` prints `version`, plus a notice.
 fn bundle_tar(agent: &str, version: &str, extra: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut builder = ::tar::Builder::new(Vec::new());
-    let script =
-        format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 2\necho '{version} (fixture)'\n");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = resume ]; then exec cat \"$2\"; fi\n[ \"$1\" = --version ] || exit 2\necho '{version} (fixture)'\n"
+    );
     let mut files: Vec<(String, Vec<u8>, u32)> = vec![
         ("LICENSE".into(), b"fixture".to_vec(), 0o444),
         (format!("bin/{agent}"), script.into_bytes(), 0o555),
@@ -168,4 +169,151 @@ fn artifacts_are_verified_before_anything_is_installed() {
     assert!(store::reports_version("claude 2.1.312 (x)", "2.1.312"));
     assert!(!store::reports_version("2.1.3120", "2.1.312"));
     assert!(!store::reports_version("12.1.312", "2.1.312"));
+}
+
+#[tokio::test]
+async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_boundary() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio_util::sync::CancellationToken;
+    struct Busy(AtomicBool);
+    impl crate::updates::Activity for Busy {
+        fn turn_active(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn mailbox_quiescent(&self) -> bool {
+            true
+        }
+    }
+    const IMAGE: &str = "codex-claude-grok-candidate-v1";
+    let mut f = fixture();
+    f.config.agents[1].image = Some(HarnessBinding {
+        sha256: None,
+        version: "0.166.0".into(),
+        state_format: IMAGE.into(),
+    });
+    let session = f.dir.path().join("session.jsonl");
+    let transcript = b"{\"session\":\"old-chat\",\"turn\":12}\n";
+    std::fs::write(&session, transcript).unwrap();
+    let store = Harnesses::open(f.config.clone());
+    let tar = bundle_tar("codex", "0.177.3", &[]);
+    let (incompatible, _) = signed("codex", "0.177.3", &tar, &[]);
+    assert_eq!(
+        store.compatible(&incompatible).unwrap_err().to_string(),
+        STATE_INCOMPATIBLE
+    );
+    let (bundle, signature) = signed("codex", "0.177.3", &tar, &[IMAGE]);
+    let compressed = zstd::encode_all(tar.as_slice(), 1).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let offer = wire::HarnessOffer {
+        directives: vec![wire::HarnessDirective {
+            update_id: "codex-1".into(),
+            artifact: wire::HarnessArtifact {
+                bundle,
+                signature,
+                url: format!("{origin}/bundle"),
+                compressed_size_bytes: compressed.len() as u64,
+                url_expires_at: crate::now_ms() + 60_000,
+            },
+        }],
+    };
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/updates/swap",
+            post(|| async {
+                Json(serde_json::json!({"token":"swap-test","expiresAt":crate::now_ms()+5000}))
+            }),
+        )
+        .route("/bundle", get(move || async move { compressed }))
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/harness-updates",
+            post(move || async move { Json(offer) }),
+        )
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/harness-updates/attestation",
+            post(|| async { Json(serde_json::json!({})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let authority = crate::Authority::new(&origin).unwrap();
+    let (_credentials, watched) = tokio::sync::watch::channel(serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":"test","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+600_000,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap());
+    let busy = Arc::new(Busy(AtomicBool::new(true)));
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(Updater::new(store.clone()).unwrap().run(
+        authority.clone(),
+        watched,
+        busy.clone(),
+        cancel.clone(),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !store.has_staged() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(store.has_staged());
+    assert_eq!(store.current("codex").unwrap().version, "0.166.0");
+    authority.update_wake.wake();
+    busy.0.store(false, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        // Adoption is local; the durable report completes asynchronously.
+        while store.current("codex").unwrap().version != "0.177.3"
+            || !store.pending_attestations().is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(store.current("codex").unwrap().version, "0.177.3");
+    assert!(store.pending_attestations().is_empty());
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
+    let reopened = Harnesses::open(f.config);
+    let output = std::process::Command::new(reopened.executable("codex").unwrap())
+        .arg("resume")
+        .arg(&session)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout.as_slice(), transcript);
+}
+
+#[tokio::test]
+async fn missing_bundles_are_permanent_failures_while_server_outages_are_retryable() {
+    use axum::{Router, http::StatusCode};
+    let fixture = fixture();
+    let store = Harnesses::open(fixture.config);
+    let updater = Updater::new(store).unwrap();
+    for (status, expected) in [
+        (StatusCode::NOT_FOUND, agent::ARTIFACT_UNAVAILABLE),
+        (StatusCode::GONE, agent::ARTIFACT_UNAVAILABLE),
+        (StatusCode::SERVICE_UNAVAILABLE, DOWNLOAD_FAILED),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/missing", listener.local_addr().unwrap());
+        let app = Router::new().fallback(move || async move { status });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (bundle, signature) = signed("codex", "0.177.3", b"missing", &[]);
+        let directive = wire::HarnessDirective {
+            update_id: "missing-release".into(),
+            artifact: wire::HarnessArtifact {
+                bundle,
+                signature,
+                url,
+                compressed_size_bytes: 1,
+                url_expires_at: crate::now_ms() + 60_000,
+            },
+        };
+        assert_eq!(updater.download(&directive).await.unwrap_err(), expected);
+        server.abort();
+    }
 }

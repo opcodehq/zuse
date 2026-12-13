@@ -153,6 +153,11 @@ pub(crate) fn latest_transcript_error(entries: &[SessionMessageEntry]) -> Option
 }
 
 pub(crate) fn provider_error_message<'a>(entry: &SessionMessageEntry, message: &'a str) -> &'a str {
+    if zuse_protocol::failure_class::FailureClass::classify(message)
+        == zuse_protocol::failure_class::FailureClass::CliModelUnsupported
+    {
+        return "This model needs a newer Codex on this computer. Update Codex or choose another model.";
+    }
     if message == "The agent refused to continue." && entry.parts.iter().any(|part| {
         matches!(part, MessagePart::Text { text, .. } if zuse_protocol::usage_limit::UsageLimitNotice::parse(text, entry.created_at).is_some())
     }) { "Limit reached" } else { message }

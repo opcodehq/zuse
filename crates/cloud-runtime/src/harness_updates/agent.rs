@@ -13,42 +13,61 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{cloud::CloudRuntimeBootstrap, cloud_harness_updates::HarnessDirective};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// Without a completed turn, a download waits this long after start or wake.
-pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
+pub const ARTIFACT_UNAVAILABLE: &str = "harness_update_artifact_unavailable";
 pub const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// How often a staged bundle checks for its boundary.
 pub const BOUNDARY_CHECK: Duration = Duration::from_secs(2);
 
 pub struct Updater {
     harnesses: Arc<Harnesses>,
-    started: Instant,
     download: reqwest::Client,
-    first_turn_grace: Duration,
+    link: std::sync::Mutex<Option<(Authority, watch::Receiver<CloudRuntimeBootstrap>)>>,
 }
 
 impl Updater {
     pub fn new(harnesses: Arc<Harnesses>) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             harnesses,
-            started: Instant::now(),
+            link: Default::default(),
             // Presigned object URL: never send the runtime credential, never follow.
             download: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(15 * 60))
                 .build()?,
-            first_turn_grace: FIRST_TURN_GRACE,
         }))
     }
 
-    pub async fn run(
+    pub fn run(
+        self: Arc<Self>,
+        authority: Authority,
+        boot: watch::Receiver<CloudRuntimeBootstrap>,
+        activity: Arc<dyn Activity>,
+        cancel: CancellationToken,
+    ) -> impl std::future::Future<Output = ()> {
+        *self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((authority.clone(), boot.clone()));
+        authority.report_harness_binding(self.harnesses.poll());
+        self.poll_loop(authority, boot, activity, cancel)
+    }
+
+    async fn poll_loop(
         self: Arc<Self>,
         authority: Authority,
         boot: watch::Receiver<CloudRuntimeBootstrap>,
         activity: Arc<dyn Activity>,
         cancel: CancellationToken,
     ) {
+        let mut checked = None;
         loop {
+            let generation = authority.update_wake.generation();
+            let before_work = checked != Some(generation);
+            if before_work {
+                self.harnesses.require_confirmation();
+            }
             if cancel.is_cancelled() {
                 return;
             }
@@ -59,32 +78,60 @@ impl Updater {
             {
                 return;
             }
-            self.cycle(&authority, &boot, activity.as_ref(), &cancel)
-                .await;
+            self.poll(&authority, &boot, &cancel, generation).await;
             // Adopt staged bundles at the first boundary before the next poll.
             let deadline = Instant::now() + POLL_INTERVAL;
+            let mut retry = crate::updates::retry::SwapRetry::default();
             while Instant::now() < deadline {
-                if self.harnesses.has_staged()
+                if cancel.is_cancelled() || authority.update_wake.generation() != generation {
+                    break;
+                }
+                if retry.ready()
+                    && self.harnesses.has_staged()
                     && activity.quiescent()
                     && boot.borrow().runtime_credential_expires_at > crate::now_ms()
                 {
-                    self.adopt(&authority, &boot).await;
+                    let current = boot.borrow().clone();
+                    if let Some(lease) = authority.begin_update_swap(&current, "harness").await {
+                        if lease.expires_at - crate::now_ms() > 1000 {
+                            if let Some(boundary) = activity.try_swap() {
+                                match self.harnesses.adopt_staged() {
+                                    Ok(adopted) => boundary.retire_idle_clis(&adopted),
+                                    Err(error) => {
+                                        tracing::warn!(%error,"harness_update_adoption_failed")
+                                    }
+                                }
+                                drop(boundary);
+                                authority.report_harness_binding(self.harnesses.poll());
+                            }
+                        }
+                        authority.end_update_swap(&current, &lease).await;
+                        self.harnesses.collect_garbage();
+                        self.attest(&authority, &boot).await;
+                    }
+                    if self.harnesses.has_staged() {
+                        retry.rejected();
+                    }
+                }
+                if checked != Some(generation) {
+                    checked = Some(generation);
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(BOUNDARY_CHECK) => {}
+                    _ = authority.update_wake.changed(generation) => break,
+                    _ = activity.idle_hint() => retry.idle_hint(),
+                    _ = tokio::time::sleep(if retry.ready(){BOUNDARY_CHECK}else{retry.delay()}) => {}
                 }
             }
         }
     }
 
-    /// One poll: deliver attestations, then handle each directive.
-    pub async fn cycle(
+    async fn poll(
         &self,
         authority: &Authority,
         boot: &watch::Receiver<CloudRuntimeBootstrap>,
-        activity: &dyn Activity,
         cancel: &CancellationToken,
+        generation: u64,
     ) {
         self.attest(authority, boot).await;
         let poll = self.harnesses.poll();
@@ -96,7 +143,7 @@ impl Updater {
             Ok(offer) => offer,
             // Older servers have no route; keep polling quietly.
             Err(error) => {
-                tracing::debug!(%error, "harness_update_poll_failed");
+                tracing::warn!(%error, "harness_update_poll_failed");
                 return;
             }
         };
@@ -104,10 +151,11 @@ impl Updater {
             tracing::warn!(%error, "harness_update_confirmation_failed");
         }
         for directive in offer.directives {
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled() || authority.update_wake.generation() != generation {
                 return;
             }
-            self.handle(activity, cancel, directive).await;
+            self.handle(cancel, directive, &authority.update_wake, generation)
+                .await;
         }
         self.attest(authority, boot).await;
     }
@@ -120,14 +168,16 @@ impl Updater {
         if let Err(error) = self.harnesses.adopt_staged() {
             tracing::warn!(%error, "harness_update_adoption_failed");
         }
+        authority.report_harness_binding(self.harnesses.poll());
         self.attest(authority, boot).await;
     }
 
     async fn handle(
         &self,
-        activity: &dyn Activity,
         cancel: &CancellationToken,
         directive: HarnessDirective,
+        wake: &crate::updates::wake::Wake,
+        generation: u64,
     ) {
         let artifact = &directive.artifact;
         let bundle = &artifact.bundle;
@@ -167,18 +217,17 @@ impl Updater {
             }
             return;
         }
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = self.background_gate(activity) => {}
-        }
         if artifact.url_expires_at <= crate::now_ms() + 5_000 {
             // The next poll brings a fresh URL.
             return;
         }
         let result = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = self.download(&directive) => result,
+            result = self.download_until(&directive, wake.changed(generation)) => result,
         };
+        if generation != wake.generation() {
+            return;
+        }
         match result {
             Ok(()) => {
                 tracing::info!(agent = %bundle.agent, version = %bundle.version, "Harness bundle staged")
@@ -195,24 +244,6 @@ impl Updater {
         }
     }
 
-    /// Never during the first turn after start or wake: wait until a turn
-    /// finished, or the computer stayed idle for the grace period.
-    async fn background_gate(&self, activity: &dyn Activity) {
-        let mut saw_turn = false;
-        loop {
-            let since = super::last_wake()
-                .filter(|w| *w > self.started)
-                .unwrap_or(self.started)
-                .elapsed();
-            if activity.turn_active() {
-                saw_turn = true;
-            } else if saw_turn || since >= self.first_turn_grace {
-                return;
-            }
-            tokio::time::sleep(BOUNDARY_CHECK).await;
-        }
-    }
-
     fn incoming(&self) -> anyhow::Result<PathBuf> {
         let root = self.harnesses.config().root.join("incoming");
         super::private_directory(&root)?;
@@ -221,8 +252,43 @@ impl Updater {
         Ok(dir)
     }
 
+    async fn progress(
+        &self,
+        directive: &HarnessDirective,
+        bytes: u64,
+        phase: zuse_protocol::cloud_runtime_updates::ProgressPhase,
+    ) {
+        let link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((authority, boot)) = link {
+            let current = boot.borrow().clone();
+            authority
+                .update_progress(
+                    &current,
+                    zuse_protocol::cloud_runtime_updates::UpdateProgress {
+                        component: directive.artifact.bundle.agent.clone(),
+                        update_id: directive.update_id.clone(),
+                        bytes_downloaded: bytes,
+                        phase,
+                    },
+                )
+                .await;
+        }
+    }
+
     /// Download, decompress, verify, extract and probe, then stage. Errors are codes.
     pub async fn download(&self, directive: &HarnessDirective) -> Result<(), &'static str> {
+        self.download_until(directive, std::future::pending()).await
+    }
+
+    async fn download_until(
+        &self,
+        directive: &HarnessDirective,
+        wake: impl std::future::Future<Output = ()>,
+    ) -> Result<(), &'static str> {
         let artifact = &directive.artifact;
         let url = reqwest::Url::parse(&artifact.url).map_err(|_| ARTIFACT_INVALID)?;
         let loopback = url.host_str().is_some_and(|h| {
@@ -239,30 +305,52 @@ impl Updater {
         let dir = self.incoming().map_err(|_| DOWNLOAD_FAILED)?;
         let result = async {
             let compressed = dir.join("bundle.tar.zst");
-            let mut response = self
-                .download
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            if !response.status().is_success() {
-                return Err(DOWNLOAD_FAILED);
-            }
-            let mut file = tokio::fs::File::create(&compressed)
-                .await
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            let mut total = 0u64;
-            while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
-                total += chunk.len() as u64;
-                if total > artifact.compressed_size_bytes {
-                    return Err(ARTIFACT_INVALID);
+            let transfer = async {
+                let mut response = self
+                    .download
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                // A missing published object is a release failure, not a
+                // transient transport outage. Attest it so two failures stop offers.
+                if matches!(response.status().as_u16(), 404 | 410) {
+                    return Err(ARTIFACT_UNAVAILABLE);
                 }
-                file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
-            }
-            file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
-            drop(file);
-            if total != artifact.compressed_size_bytes {
-                return Err(DOWNLOAD_FAILED);
+                if !response.status().is_success() {
+                    return Err(DOWNLOAD_FAILED);
+                }
+                let mut file = tokio::fs::File::create(&compressed)
+                    .await
+                    .map_err(|_| DOWNLOAD_FAILED)?;
+                let mut total = 0u64;
+                let mut reported = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+                while let Some(chunk) = response.chunk().await.map_err(|_| DOWNLOAD_FAILED)? {
+                    total += chunk.len() as u64;
+                    if total > artifact.compressed_size_bytes {
+                        return Err(ARTIFACT_INVALID);
+                    }
+                    file.write_all(&chunk).await.map_err(|_| DOWNLOAD_FAILED)?;
+                    if reported.elapsed() >= Duration::from_secs(5) {
+                        self.progress(
+                            directive,
+                            total,
+                            zuse_protocol::cloud_runtime_updates::ProgressPhase::Downloading,
+                        )
+                        .await;
+                        reported = Instant::now();
+                    }
+                }
+                file.sync_all().await.map_err(|_| DOWNLOAD_FAILED)?;
+                drop(file);
+                if total != artifact.compressed_size_bytes {
+                    return Err(DOWNLOAD_FAILED);
+                }
+                Ok(())
+            };
+            tokio::select! {
+                _ = wake => return Err(DOWNLOAD_FAILED),
+                result = transfer => result?,
             }
             // A dedicated low-priority thread, so verification never competes
             // with a turn and never lowers a shared blocking-pool thread.
@@ -283,7 +371,14 @@ impl Updater {
             receiver
                 .await
                 .map_err(|_| DOWNLOAD_FAILED)?
-                .map_err(|error| store::code_of(&error))
+                .map_err(|error| store::code_of(&error))?;
+            self.progress(
+                directive,
+                artifact.compressed_size_bytes,
+                zuse_protocol::cloud_runtime_updates::ProgressPhase::Staged,
+            )
+            .await;
+            Ok(())
         }
         .await;
         let _ = std::fs::remove_dir_all(&dir);

@@ -384,7 +384,26 @@ impl RuntimeControl {
                     .ok_or_else(missing)?;
             }
         }
-        let waiting_run = options.queue_while_waiting
+        // Codex deferrals are durable even for a sender without the generic
+        // runtime-wait flag. The desktop must never poll Current and resend.
+        let cli_wait = if !options.queue_while_waiting {
+            if let wire::Action::Submit {
+                payload: SessionCommandPayload::Run { request: run, .. },
+                ..
+            } = &request.action
+            {
+                if let (Some(harness), Some(model)) = (run.harness, run.model.as_deref()) {
+                    matches!(catalogs::cli::require_run(tx,id,harness,model).await,Err(error) if error.code==zuse_protocol::cloud_runtime_updates::CODEX_UPDATING)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let waiting_run = (options.queue_while_waiting || cli_wait)
             && matches!(
                 &request.action,
                 wire::Action::Submit {
@@ -460,7 +479,8 @@ impl RuntimeControl {
                             value
                         }
                         Err(refused)
-                            if refused.code == updates::RUNTIME_UPDATING
+                            if refused.code == updates::CODEX_UPDATING
+                                || refused.code == updates::RUNTIME_UPDATING
                                 || refused.code == updates::RUNTIME_UPDATE_UNAVAILABLE =>
                         {
                             attempt.rollback().await?;
@@ -620,6 +640,7 @@ impl RuntimeControl {
             .await?
             .ok_or_else(|| error(reason))?;
         acceptance["waitingFor"] = json!(reason);
+        acceptance["queuedItemId"] = json!(message_id);
         Ok(acceptance)
     }
     async fn save_task_action_tx(
@@ -759,13 +780,13 @@ impl RuntimeControl {
                     .await);
             }
             let catalog = policy.catalog_for(harness)?;
+            let selected = request
+                .model
+                .as_deref()
+                .ok_or_else(|| error("cloud_task_model_required"))?;
+            catalogs::cli::require_run(tx, id, *harness, selected).await?;
             let model = catalog
-                .resolve_model(
-                    request
-                        .model
-                        .as_deref()
-                        .ok_or_else(|| error("cloud_task_model_required"))?,
-                )
+                .resolve_model(selected)
                 .ok_or_else(|| error("cloud_task_model_not_installed"))?;
             if request
                 .reasoning

@@ -88,6 +88,15 @@ impl Harnesses {
         this.collect_garbage();
         this
     }
+    /// A paused guest can outlive an offer. Treat its staged bundles just
+    /// like those found on disk at cold boot, even if the wake poll fails.
+    pub(super) fn require_confirmation(&self) {
+        let staged = self.state().staged;
+        *self
+            .unconfirmed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = staged.into_keys().collect();
+    }
     /// Apply a server offer to bundles staged before this start: one the
     /// offer still names for its agent may be adopted; any other is dropped
     /// (pulled, or replaced by a newer target).
@@ -103,7 +112,9 @@ impl Harnesses {
             let staged = self.state().staged.get(&agent).cloned();
             let confirmed = staged.as_ref().is_some_and(|staged| {
                 offer.directives.iter().any(|d| {
-                    d.artifact.bundle.agent == agent && d.artifact.bundle.sha256 == staged.sha256
+                    d.update_id == staged.update_id
+                        && d.artifact.bundle.agent == agent
+                        && d.artifact.bundle.sha256 == staged.sha256
                 })
             });
             if !confirmed && staged.is_some() {
@@ -382,9 +393,6 @@ impl Harnesses {
                 }
                 (Ok(()), None) => unreachable!("checked bundles have a file"),
             }
-        }
-        if !adopted.is_empty() {
-            self.collect_garbage();
         }
         Ok(adopted)
     }
