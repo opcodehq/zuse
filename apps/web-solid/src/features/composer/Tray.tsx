@@ -388,7 +388,7 @@ function AttachmentsRow() {
                   type="button"
                   class="cmp-thumb-remove"
                   aria-label={`${state() === "uploading" ? "Cancel upload of" : "Remove"} ${item.name}`}
-                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerDown={(event) => { if (event.pointerType === "mouse") event.preventDefault(); }}
                   onClick={() => removeAttachment(key(), item.id)}
                 >
                   <Icon name="close" size={14} />

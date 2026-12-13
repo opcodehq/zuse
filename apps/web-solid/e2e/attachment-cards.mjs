@@ -82,6 +82,19 @@ try {
   await page.press('.cmp-thumb:last-child .cmp-thumb-remove');
   await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 23`);
   assert.ok(await E(`!document.activeElement.closest('.cmp-input')`), 'removing an attachment leaves the composer unfocused');
+  // Android Back can dismiss the keyboard while leaving the textarea focused.
+  await page.call('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await E(`document.querySelector('.cmp-input').focus(); true`);
+  await page.waitFor(`document.activeElement.matches('.cmp-input')`);
+  const point = await E(`(() => {
+    const rect = document.querySelector('.cmp-thumb:last-child .cmp-thumb-remove').getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+  await page.call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await page.call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitFor(`document.querySelectorAll('.cmp-thumb').length === 22`);
+  assert.ok(await E(`!document.activeElement.matches('.cmp-input')`), 'touch removal releases a still-focused composer');
+  await page.call('Emulation.setTouchEmulationEnabled', { enabled: false });
   await page.call('Emulation.clearDeviceMetricsOverride');
   await E(`document.querySelectorAll('.cmp-thumb-remove').forEach(button => button.click()); true`);
   await page.waitFor(`!document.querySelector('.cmp-thumb')`);
