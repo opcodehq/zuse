@@ -5,25 +5,24 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Only the isolated Fast workspace declares this feature, alongside its dependency swap.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gpui-fast"))'] }
-
 [features]
-simulator-fixture = ["gpui_platform/test-support", "gpui/bench"]
+default = ["gpui-fast"]
+gpui-fast = ["dep:gpui", "dep:gpui_platform", "gpui-base/gpui-fast", "gpui_tokio/gpui-fast", "zuse-viewport/gpui-fast"]
+zkit-renderer = ["dep:zkit_core", "dep:zkit_platform", "gpui-base/zkit-renderer", "gpui_tokio/zkit-renderer", "zuse-viewport/zkit-renderer"]
+simulator-fixture = ["zkit_platform?/test-support", "gpui_platform?/test-support", "zkit_core?/bench", "gpui?/bench"]
 voice-experimental = [] # Compatibility flag; native subscription voice uses Codex's packaged helper.
 project-palette-fixture = []
-compact-picker-fixture = ["gpui_platform/test-support", "gpui/bench"]
-image-links-fixture = ["appshots-fixture", "gpui/bench"]
+compact-picker-fixture = ["zkit_platform?/test-support", "gpui_platform?/test-support", "zkit_core?/bench", "gpui?/bench"]
+image-links-fixture = ["appshots-fixture", "zkit_core?/bench", "gpui?/bench"]
 
 # Native captures explicitly present the freshly drawn scene, including when
 # a nested Wayland compositor has stopped requesting idle frames.
-browser-fixture = ["gpui/bench"]
+browser-fixture = ["zkit_core?/bench", "gpui?/bench"]
 windows-render-fixture = []
-appshots-fixture = ["gpui_platform/test-support"]
-cloud-computer-fixture = ["appshots-fixture", "gpui/bench"]
-pull-request-fixture = ["gpui_platform/test-support"]
-resource-profile = ["gpui/bench", "gpui_platform/test-support"]
+appshots-fixture = ["zkit_platform?/test-support", "gpui_platform?/test-support"]
+cloud-computer-fixture = ["appshots-fixture", "zkit_core?/bench", "gpui?/bench"]
+pull-request-fixture = ["zkit_platform?/test-support", "gpui_platform?/test-support"]
+resource-profile = ["zkit_core?/bench", "gpui?/bench", "zkit_platform?/test-support", "gpui_platform?/test-support"]
 # The desktop release gate (`scripts/desktop-release-gate.sh`): the real
 # Shell and embedded engine signed in to staging. Unit-test builds only.
 release-gate = []
@@ -195,8 +194,10 @@ zuse-syntax.workspace = true
 zuse-theme.workspace = true
 zuse-visual.workspace = true
 zuse-visual-gpu.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
+zkit_core = { workspace = true, optional = true }
+zkit_platform = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 gpui_tokio.workspace = true
 tokio-util.workspace = true
 gpui-base.workspace = true

@@ -42,7 +42,7 @@ HOST_ARCHES = {"x86_64": "x86_64", "AMD64": "x86_64", "aarch64": "aarch64", "arm
 
 def toolkit_source():
     workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
-    revision = workspace["dependencies"]["gpui"]["rev"]
+    revision = workspace["dependencies"]["zkit_core"]["rev"]
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     candidates = [ROOT / "vendor/zkit", *cargo_home.glob("git/checkouts/zkit-*/*")]
     for candidate in candidates:

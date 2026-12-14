@@ -11,12 +11,15 @@ use zuse_protocol::message_attachments::AttachmentBytes;
 const MAX_PREVIEWS: usize = 8;
 const MAX_PARALLEL: usize = 2;
 
-fn evict_preview(image: Arc<Image>, cx: &mut gpui::App) {
-    let source = ImageSource::Image(image);
-    #[cfg(not(feature = "gpui-fast"))]
-    source.evict(None, cx);
+#[cfg(feature = "gpui-fast")]
+type PreviewImage = gpui::RenderImage;
+#[cfg(not(feature = "gpui-fast"))]
+type PreviewImage = Image;
+
+fn evict_preview(image: Arc<PreviewImage>, cx: &mut gpui::App) {
     #[cfg(feature = "gpui-fast")]
-    source.remove_asset(cx);
+    use crate::assets::ImageSourceExt;
+    ImageSource::from(image).evict(None, cx);
 }
 
 pub(super) enum Preview {
@@ -25,14 +28,14 @@ pub(super) enum Preview {
     },
     Decoding,
     Ready {
-        image: Arc<Image>,
+        image: Arc<PreviewImage>,
         width: u32,
         height: u32,
     },
     Error(String),
 }
 
-fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<Image>, u32, u32), String> {
+fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<PreviewImage>, u32, u32), String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| "Could not identify this image.")?;
@@ -66,15 +69,46 @@ fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<Image>, u32, u32), String> {
     decoded.apply_orientation(orientation);
     let image = decoded.thumbnail(1024, 768);
     let (width, height) = (image.width(), image.height());
+    #[cfg(feature = "gpui-fast")]
+    {
+        // Keep the exact atlas handle for eviction instead of round-tripping
+        // through PNG and Fast's private decoder. RenderImage expects BGRA.
+        let mut pixels = image.into_rgba8();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let render = gpui::RenderImage::new([image::Frame::new(pixels)]);
+        Ok((Arc::new(render), width, height))
+    }
+    #[cfg(not(feature = "gpui-fast"))]
+    {
+        let mut png = Cursor::new(Vec::new());
+        image
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|_| "Could not prepare image preview.")?;
+        Ok((
+            Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
+            width,
+            height,
+        ))
+    }
+}
+
+#[cfg(all(test, feature = "gpui-fast"))]
+#[test]
+fn fast_preview_preserves_bgra_and_atlas_identity() {
+    let pixel = image::Rgba([17u8, 42, 91, 128]);
     let mut png = Cursor::new(Vec::new());
-    image
+    image::RgbaImage::from_pixel(1024, 1, pixel)
         .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|_| "Could not prepare image preview.")?;
-    Ok((
-        Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
-        width,
-        height,
-    ))
+        .unwrap();
+    let (image, width, height) = thumbnail(png.into_inner()).unwrap();
+    assert_eq!((width, height), (1024, 1));
+    assert_eq!(&image.as_bytes(0).unwrap()[..4], &[91, 42, 17, 128]);
+    let ImageSource::Render(handle) = ImageSource::from(image.clone()) else {
+        panic!("eviction must not go through the encoded asset cache");
+    };
+    assert!(Arc::ptr_eq(&image, &handle));
 }
 
 impl WorkspaceView {

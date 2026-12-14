@@ -20,6 +20,24 @@ def cpu_seconds(value):
     return total + (int(days) * 86400 if days else 0)
 
 
+def graphics_counters(pids):
+    """Linux DRM per-client graphics engine time, deduplicating shared fds."""
+    counters = {}
+    for pid in pids:
+        for fd in Path(f"/proc/{pid}/fdinfo").glob("*"):
+            try:
+                fields = dict(line.split(":", 1) for line in fd.read_text().splitlines()
+                              if line.startswith("drm-") and ":" in line)
+                device = fields["drm-pdev"].strip()
+                client = fields["drm-client-id"].strip()
+                value, unit = fields["drm-engine-gfx"].split()
+                if unit == "ns":
+                    counters[f"{device}/{client}"] = int(value)
+            except (OSError, KeyError, ValueError):
+                continue
+    return counters
+
+
 def sample(root):
     rows = {}
     for line in subprocess.check_output(
@@ -55,6 +73,7 @@ def sample(root):
         "cpu_seconds": sum(rows[pid][2] for pid in live),
         "cpu_by_pid": {pid: rows[pid][2] for pid in live},
         "process_count": len(live),
+        "graphics_ns": graphics_counters(live) if platform.system() == "Linux" else {},
     }
 
 
@@ -75,7 +94,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zuse-idle-benchmark-") as profile:
         env = {key: value for key, value in os.environ.items() if not key.startswith("ZUSE_")}
         env.update(ZUSE_DATA_DIR=profile, ZUSE_IPC_PORT=str(port), ZUSE_WORKOS_CLIENT_ID="")
-        command = [str(binary)] + (["headless"] if args.mode == "headless" else [])
+        command = [str(binary)] + (["headless"] if args.mode == "headless" else ["app"])
         with tempfile.TemporaryFile() as log:
             started = time.monotonic()
             process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
@@ -107,6 +126,13 @@ def main():
                     previous_cpu = current["cpu_by_pid"]
                     samples.append(current)
                 elapsed = time.monotonic() - sampled_at
+                # Only compare the same DRM clients across the entire interval.
+                start = baseline["graphics_ns"]
+                end = samples[-1]["graphics_ns"]
+                gpu = None
+                if start and all(s["graphics_ns"].keys() == start.keys() for s in samples):
+                    if all(end[k] >= start[k] for k in start):
+                        gpu = sum(end[k] - start[k] for k in start) / 1e9 / elapsed * 100
                 result = {
                     "platform": platform.platform(),
                     "architecture": platform.machine(),
@@ -122,6 +148,7 @@ def main():
                     "pss_median_mib": statistics.median(s["pss_mib"] for s in samples)
                     if all(s["pss_mib"] is not None for s in samples) else None,
                     "cpu_percent_one_core": cpu_used / elapsed * 100,
+                    "drm_gfx_percent_one_engine": gpu,
                     "max_process_count": max(s["process_count"] for s in samples),
                     "scope": "Fresh profile, no chats, no running agents, no preview. RSS sums may count shared pages more than once. IPC readiness is not first frame. Sampled CPU may miss short-lived children; CPU is not battery power.",
                     "samples": samples,

@@ -2,6 +2,25 @@
 use gpui::{AssetSource, SharedString, Styled, Svg, svg};
 use std::borrow::Cow;
 
+/// Fast counterpart to Zkit's image eviction API.
+#[cfg(feature = "gpui-fast")]
+pub trait ImageSourceExt {
+    fn evict(&self, window: Option<&mut gpui::Window>, cx: &mut gpui::App);
+}
+
+#[cfg(feature = "gpui-fast")]
+impl ImageSourceExt for gpui::ImageSource {
+    fn evict(&self, window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
+        if let Self::Render(image) = self {
+            cx.drop_image(image.clone(), window);
+        } else {
+            // Fast has no public cache-only lookup. get_render_image and
+            // fetch_asset can start a new decode or resource load on a miss.
+            self.remove_asset(cx);
+        }
+    }
+}
+
 /// Draw a raster without cropping. Fast takes separate clip and image bounds.
 pub fn paint_image(
     window: &mut gpui::Window,

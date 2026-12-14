@@ -13,15 +13,15 @@ zuse-i18n.workspace = true
 zuse-remote.workspace = true
 base64 = "0.22"
 uuid = { workspace = true, features = ["js"] }
-zuse-viewport.workspace = true
 zuse-protocol.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
 futures.workspace = true
 serde_json.workspace = true
 web-time = "1.1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+zuse-viewport = { workspace = true, features = ["zkit-renderer"] }
+zkit_core.workspace = true
+zkit_platform.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
