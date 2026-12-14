@@ -105,6 +105,9 @@ pub struct RenderOptions {
     /// scroll state, keyed by the same element discriminator passed to
     /// [`render_block`]. `None` keeps non-chat Markdown surfaces unchanged.
     pub code: Option<HashMap<usize, CodeUi>>,
+    /// Centre paragraphs and headings, for a block written with HTML
+    /// `align="center"` ([`super::parser::TopBlock::centered`]).
+    pub centered: bool,
 }
 
 #[derive(Clone)]
@@ -409,6 +412,7 @@ impl RenderOptions {
             link: None,
             workspace_root: None,
             code: None,
+            centered: false,
         }
     }
 
@@ -518,6 +522,16 @@ pub fn render_tree(
         }))
         .children(tree.blocks.iter().enumerate().map(|(ix, top)| {
             let document = highlight(ix);
+            let centered;
+            let opts = if top.centered {
+                centered = RenderOptions {
+                    centered: true,
+                    ..opts.clone()
+                };
+                &centered
+            } else {
+                opts
+            };
             render_block(
                 &top.block,
                 ix,
@@ -2273,6 +2287,7 @@ fn text_element(
                     .flex_row()
                     .flex_wrap()
                     .items_center()
+                    .when(opts.centered, |row| row.justify_center())
                     .gap(px(6.0))
                     .children(elements)
                     .into_any_element()
@@ -2280,6 +2295,7 @@ fn text_element(
                 div()
                     .flex()
                     .flex_col()
+                    .when(opts.centered, |column| column.items_center())
                     .gap(px(8.0))
                     .children(elements)
                     .into_any_element()
@@ -2339,6 +2355,7 @@ fn text_element(
     div()
         .text_size(crate::typography::ui_rems(size))
         .line_height(crate::typography::ui_rems(line_height))
+        .when(opts.centered, |text| text.w_full().text_center())
         .child(content)
         .into_any_element()
 }

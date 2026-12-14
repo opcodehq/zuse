@@ -143,39 +143,59 @@ impl gpui::Asset for PrImageLoader {
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
         let client = cx.http_client();
         async move {
-            use futures::AsyncReadExt as _;
-            let _slot = pr_image_slots()
-                .acquire()
-                .await
-                .map_err(|_| SharedString::from("image loading stopped"))?;
-            let mut response = fetch_pr_image(client, source.as_ref())
-                .await
-                .map_err(SharedString::from)?;
-            if !response.status().is_success() {
-                return Err(format!("image request failed: {}", response.status()).into());
-            }
-            let content_type = response
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let mut bytes = Vec::new();
-            response
-                .body_mut()
-                .take(PR_IMAGE_MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|error| SharedString::from(error.to_string()))?;
-            if bytes.len() as u64 > PR_IMAGE_MAX_BYTES {
-                return Err("image is too large to preview".into());
-            }
-            let mime = pr_image_mime(content_type.as_deref(), &bytes);
+            let (mime, bytes) = fetch_web_image(client, source.as_ref()).await?;
             let animation = gif_animation(&bytes);
             let media =
                 crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)?;
             Ok(PrImage { media, animation })
         }
     }
+}
+
+/// A web image's type and bytes, fetched through the app's guarded client:
+/// HTTPS to public addresses only (redirects re-checked), at most
+/// [`PR_IMAGE_MAX_BYTES`], and at most four requests at once across the app.
+/// Decoding is left to the caller's bounded decoder.
+pub(crate) async fn fetch_web_image(
+    client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
+    source: &str,
+) -> Result<(&'static str, Vec<u8>), SharedString> {
+    use futures::AsyncReadExt as _;
+    let _slot = pr_image_slots()
+        .acquire()
+        .await
+        .map_err(|_| SharedString::from("image loading stopped"))?;
+    let mut response = fetch_pr_image(client, source)
+        .await
+        .map_err(SharedString::from)?;
+    if !response.status().is_success() {
+        return Err(format!("image request failed: {}", response.status()).into());
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .take(PR_IMAGE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| SharedString::from(error.to_string()))?;
+    if bytes.len() as u64 > PR_IMAGE_MAX_BYTES {
+        return Err("image is too large to preview".into());
+    }
+    Ok((pr_image_mime(content_type.as_deref(), &bytes), bytes))
+}
+
+/// The URL an absolute web image source loads from, when it may load at
+/// all: public HTTPS only, with GitHub file pages swapped for their raw file.
+pub(crate) fn web_image_url(source: &str) -> Option<url::Url> {
+    if source.starts_with('/') {
+        return None;
+    }
+    image_url(source, "")
 }
 
 /// GPUI's Img resolves percentage width + auto height to the source pixel height.
@@ -741,6 +761,29 @@ fn trusted_avatar_url(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_web_images_load_only_from_public_https() {
+        let loads = |source: &str| web_image_url(source).map(String::from);
+        assert_eq!(
+            loads("https://img.shields.io/badge/license-AGPL--3.0-555").as_deref(),
+            Some("https://img.shields.io/badge/license-AGPL--3.0-555")
+        );
+        assert_eq!(
+            loads("https://github.com/o/r/blob/main/a.png").as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/main/a.png")
+        );
+        for refused in [
+            "http://img.shields.io/badge/x",
+            "https://127.0.0.1/a.png",
+            "https://localhost/a.png",
+            "/relative/a.png",
+            "./a.png",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(loads(refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn avatar_urls_only_allow_github_avatar_hosts() {

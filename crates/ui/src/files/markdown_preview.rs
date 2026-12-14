@@ -22,6 +22,30 @@ use std::{
 use zuse_i18n::messages as msg;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+/// Tallest image drawn inline at its natural size, like a badge or icon.
+const BADGE_MAX_HEIGHT: f32 = 48.0;
+
+/// A loaded image small enough to flow with text when it declares no size.
+fn is_badge(image: &crate::image_media::MediaImage) -> bool {
+    image.height <= BADGE_MAX_HEIGHT && image.width <= 8.0 * BADGE_MAX_HEIGHT
+}
+
+fn is_web(source: &str) -> bool {
+    source.starts_with("https://") || source.starts_with("http://")
+}
+
+/// Where a document image's bytes come from.
+enum ImageJob {
+    /// A path in the workspace, read through the files client.
+    Workspace {
+        client: super::client::WorkspaceFilesClient,
+        checkout: String,
+        path: String,
+    },
+    /// A public HTTPS address.
+    Web(String),
+}
+
 const MAX_MEDIA_ENTRIES: usize = 32;
 const MAX_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PREVIEW_CONTENT_WIDTH: f32 = 900.0;
@@ -597,51 +621,76 @@ impl MarkdownPreview {
                 .filter_map(|source| self.images.remove(&source).and_then(Result::ok)),
             cx,
         );
-        let Some((client, checkout)) = self.media_client.clone() else {
-            for source in sources.into_iter().take(MAX_MEDIA_ENTRIES) {
-                self.images
-                    .entry(source)
-                    .or_insert_with(|| Err("Workspace image connection unavailable".into()));
+        let mut jobs = Vec::new();
+        for source in sources.into_iter().take(MAX_MEDIA_ENTRIES) {
+            if self.images.contains_key(&source) {
+                continue;
             }
-            return;
-        };
-        let jobs: Vec<_> = sources
-            .into_iter()
-            .take(MAX_MEDIA_ENTRIES)
-            .filter(|s| !self.images.contains_key(s))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|source| {
-                if source.starts_with("https://") || source.starts_with("http://") {
-                    return None;
+            let job = if is_web(&source) {
+                // Fetched the way pull request images are: public HTTPS only.
+                match crate::pull_request_media::web_image_url(&source) {
+                    Some(url) => ImageJob::Web(url.into()),
+                    None => {
+                        self.images
+                            .insert(source, Err("Only public HTTPS images load here".into()));
+                        continue;
+                    }
                 }
+            } else if let Some((client, checkout)) = &self.media_client {
                 match relative_target(&self.path, &source) {
-                    Some((path, _)) => Some((source, path)),
+                    Some((path, _)) => ImageJob::Workspace {
+                        client: client.clone(),
+                        checkout: checkout.clone(),
+                        path,
+                    },
                     None => {
                         self.images
                             .insert(source, Err("Image path is outside the workspace".into()));
-                        None
+                        continue;
                     }
                 }
-            })
-            .collect();
+            } else {
+                self.images
+                    .insert(source, Err("Workspace image connection unavailable".into()));
+                continue;
+            };
+            jobs.push((source, job));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let http = cx.http_client();
         let epoch = self.epoch;
         self.image_task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let mut results = stream::iter(jobs)
-                .map(|(source, path)| {
-                    let client = client.clone();
-                    let checkout = checkout.clone();
+                .map(|(source, job)| {
+                    let http = http.clone();
                     let executor = executor.clone();
                     async move {
-                        let read = Box::pin(client.read_image(path, checkout));
+                        let read = Box::pin(async move {
+                            match job {
+                                ImageJob::Workspace {
+                                    client,
+                                    checkout,
+                                    path,
+                                } => client
+                                    .read_image(path, checkout)
+                                    .await
+                                    .map_err(|error| error.to_string()),
+                                ImageJob::Web(url) => {
+                                    crate::pull_request_media::fetch_web_image(http, &url)
+                                        .await
+                                        .map(|(mime, bytes)| (mime.to_owned(), bytes))
+                                        .map_err(String::from)
+                                }
+                            }
+                        });
                         let deadline = Box::pin(executor.timer(Duration::from_secs(30)));
                         let response = match futures::future::select(read, deadline).await {
                             futures::future::Either::Left((result, _)) => result,
                             futures::future::Either::Right(_) => {
-                                Err(super::client::FilesClientError::Transport(
-                                    "Image preview timed out".into(),
-                                ))
+                                Err("Image preview timed out".to_owned())
                             }
                         };
                         let result = match response {
@@ -650,7 +699,7 @@ impl MarkdownPreview {
                                     async move { crate::image_media::decode_image(&mime, bytes) },
                                 )
                                 .await,
-                            Err(error) => Err(error.to_string()),
+                            Err(error) => Err(error),
                         };
                         (source, result)
                     }
@@ -1108,11 +1157,15 @@ impl MarkdownPreview {
                 let diagram_allowed = self.diagram_allowed.clone();
                 let inline_images = self.image_snapshot.clone();
                 opts.media = Some(render::MediaUi {
-                    // Unloaded web images draw as compact labels.
+                    // Badges flow like text: loaded ones at their natural
+                    // size, web ones still loading (or failed) as labels.
                     inline: Some(Rc::new(move |image| {
-                        (image.source.starts_with("https://")
-                            || image.source.starts_with("http://"))
-                            && !matches!(inline_images.get(&image.source), Some(Ok(_)))
+                        match inline_images.get(&image.source) {
+                            Some(Ok(loaded)) => {
+                                image.width.is_none() && image.height.is_none() && is_badge(loaded)
+                            }
+                            _ => is_web(&image.source),
+                        }
                     })),
                     diagram: Some(Rc::new(move |code, id, theme| {
                         let state = diagrams.get(code);
@@ -1170,35 +1223,88 @@ impl MarkdownPreview {
                             .or_else(|| images.get(&image.source));
                         match shown {
                             Some(Ok(loaded)) => {
-                                // HTML `width`/`height` cap the drawn size.
-                                let declared = image.width.map(|w| w as f32).or_else(|| {
-                                    image
-                                        .height
-                                        .map(|h| h as f32 * loaded.width / loaded.height)
-                                });
+                                // HTML `width`/`height` set the drawn size. The
+                                // box gets both sides explicitly: a percentage
+                                // width with an aspect ratio measured the row at
+                                // the picture's natural height, leaving a gap.
+                                let ratio = loaded.width / loaded.height.max(1.0);
+                                let declared = match (image.width, image.height) {
+                                    (Some(w), Some(h)) => Some((w as f32, h as f32)),
+                                    (Some(w), None) => Some((w as f32, w as f32 / ratio)),
+                                    (None, Some(h)) => Some((h as f32 * ratio, h as f32)),
+                                    (None, None) => {
+                                        is_badge(loaded).then_some((loaded.width, loaded.height))
+                                    }
+                                };
+                                let alt = if image.alt.is_empty() {
+                                    image.source.clone()
+                                } else {
+                                    image.alt.clone()
+                                };
+                                // A linked badge or icon is the link itself:
+                                // too small for a corner button or zooming.
+                                if let (Some((width, height)), Some(target)) =
+                                    (declared, image.link.clone())
+                                    && height <= BADGE_MAX_HEIGHT
+                                {
+                                    use gpui::StyledImage as _;
+                                    let link = image_link.clone();
+                                    return div()
+                                        .id(id)
+                                        .flex_none()
+                                        .w(px(width))
+                                        .h(px(height))
+                                        .max_w_full()
+                                        .cursor_pointer()
+                                        .role(gpui::Role::Link)
+                                        .aria_label(alt)
+                                        .child(
+                                            gpui::img(loaded.image.clone())
+                                                .size_full()
+                                                .object_fit(gpui::ObjectFit::Contain),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            render::activate_link(
+                                                render::LinkTarget::new(&target, &target),
+                                                render::LinkAction::Primary,
+                                                Some(&link),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                        .into_any_element();
+                                }
+                                let group: gpui::SharedString = format!("{id}-group").into();
                                 let mut el = div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .when_some(declared, |el, width| el.w_full().max_w(px(width)))
+                                    .relative()
+                                    .group(group.clone())
+                                    .when_some(declared, |el, (width, height)| {
+                                        el.flex_none().w(px(width)).h(px(height)).max_w_full()
+                                    })
+                                    .when(declared.is_none(), |el| el.w_full())
                                     .child(Self::media_element(
                                         loaded,
                                         id,
-                                        if image.alt.is_empty() {
-                                            image.source.clone()
-                                        } else {
-                                            image.alt.clone()
-                                        },
+                                        alt,
                                         None,
                                         image_owner.clone(),
                                     ));
                                 if let Some(target) = image.link.clone() {
+                                    // A linked image keeps its click for the
+                                    // enlarged view; the link sits in its corner
+                                    // on hover instead of a row of its own.
                                     let link = image_link.clone();
                                     el = el.child(
                                         super::toolbar_button(
                                             "markdown-image-link",
                                             "Open image link",
                                         )
+                                        .absolute()
+                                        .top(px(4.0))
+                                        .right(px(4.0))
+                                        .bg(theme.surface_card)
+                                        .opacity(0.0)
+                                        .group_hover(group.clone(), |style| style.opacity(1.0))
                                         .on_click(move |_, window, cx| {
                                             render::activate_link(
                                                 render::LinkTarget::new(&target, &target),
@@ -1219,12 +1325,10 @@ impl MarkdownPreview {
                             }
                             state => {
                                 let target = image.source.clone();
-                                let external =
-                                    target.starts_with("https://") || target.starts_with("http://");
-                                if external {
-                                    // Web images aren't fetched from a file
-                                    // preview: show a compact label that
-                                    // opens the image's link, or the image.
+                                if is_web(&target) {
+                                    // A web image still loading, or one that
+                                    // can't: a compact label that opens the
+                                    // image's link, or the image.
                                     let label = if image.alt.trim().is_empty() {
                                         target.clone()
                                     } else {
@@ -1283,6 +1387,7 @@ impl MarkdownPreview {
                     })),
                 });
                 opts.link = Some(link.clone());
+                opts.centered = top.centered;
                 opts.copy = Some(self.copy_ui_for(&opts.row_key, cx));
                 let group: gpui::SharedString = format!("{}-comment-{ix}", self.scope).into();
                 let comment_line = self.block_lines.get(ix).copied().filter(|_| {

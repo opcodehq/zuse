@@ -20,6 +20,10 @@ use super::parser::{self, Block, BlockTree, InlineRun};
 /// [`apply_image_hints`] moves them onto the image after parsing.
 const IMAGE_HINT: char = '\u{F8F2}';
 
+/// Opens a block written with `align="center"`. [`parse`] strips it and
+/// marks the block centred.
+const CENTER: char = '\u{F8F5}';
+
 /// State that spans the separate HTML events of one document: an inline
 /// `<a href>` and its `</a>` arrive as two events with Markdown between.
 #[derive(Default)]
@@ -255,6 +259,9 @@ impl TokenSink for HtmlSink {
                             let level = name[1..].parse::<usize>().unwrap_or(1);
                             out.push_str(&"#".repeat(level));
                             out.push(' ');
+                            if attr("align").eq_ignore_ascii_case("center") {
+                                out.push(CENTER);
+                            }
                         }
                     }
                     "ul" | "ol" => {
@@ -304,6 +311,12 @@ impl TokenSink for HtmlSink {
                     "hr" => {
                         push_break(&mut out);
                         out.push_str("---\n\n");
+                    }
+                    // Only a paragraph: a centred `<div>` wraps whole sections,
+                    // which stay in the reading column.
+                    "p" if start && attr("align").eq_ignore_ascii_case("center") => {
+                        push_break(&mut out);
+                        out.push(CENTER);
                     }
                     "p" | "div" | "br" | "table" | "blockquote" => push_break(&mut out),
                     _ => {}
@@ -446,6 +459,7 @@ pub fn parse(source: &str) -> BlockTree {
     for top in &mut tree.blocks {
         let top = Arc::make_mut(top);
         top.range = map.range(&top.range);
+        top.centered = take_center(&mut top.block);
         visit_runs(&mut top.block, &mut |runs| {
             for run in runs {
                 if let Some(task) = run.style.task.as_mut() {
@@ -456,6 +470,32 @@ pub fn parse(source: &str) -> BlockTree {
         });
     }
     tree
+}
+
+/// Strip the [`CENTER`] marker that opens a paragraph or heading, reporting
+/// whether it was there. Whitespace after it was HTML layout, not text.
+/// Markers anywhere else are dropped.
+fn take_center(block: &mut Block) -> bool {
+    let mut centered = false;
+    if let Block::Paragraph { runs } | Block::Heading { runs, .. } = block
+        && let Some(first) = runs.first_mut()
+        && first.style.image.is_none()
+        && let Some(rest) = first.text.strip_prefix(CENTER)
+    {
+        first.text = rest.trim_start().to_owned();
+        if first.text.is_empty() {
+            runs.remove(0);
+        }
+        centered = true;
+    }
+    visit_runs(block, &mut |runs| {
+        for run in runs {
+            if run.style.image.is_none() && run.text.contains(CENTER) {
+                run.text = run.text.replace(CENTER, "");
+            }
+        }
+    });
+    centered
 }
 
 /// Move the HTML hints written into an image title onto the image: display
@@ -569,6 +609,10 @@ mod tests {
             runs.last().unwrap().style.link.as_deref(),
             Some("https://docs.zuse.sh/start")
         );
+        // `align="center"` centres the header; Markdown after it doesn't.
+        let centered: Vec<bool> = tree.blocks.iter().map(|top| top.centered).collect();
+        assert_eq!(centered, [true, true, true, true, false]);
+        assert!(texts(&tree).iter().all(|text| !text.contains(CENTER)));
         // Each block cites where it starts in the original file.
         let heading = source.find("<h1").unwrap();
         assert_eq!(tree.blocks[1].range.start, heading);
@@ -656,6 +700,26 @@ mod tests {
         };
         let task = runs[0].style.task.as_ref().unwrap();
         assert_eq!(&source[task.range.clone()], "[ ]");
+    }
+
+    #[test]
+    fn only_aligned_paragraphs_and_headings_centre() {
+        let tree = parse(
+            "<p align=\"center\">  Centred</p>\n\n<p>Left</p>\n\n<h2 align=\"CENTER\">Title</h2>\n\n<div align=\"center\">Section</div>",
+        );
+        let shape: Vec<(String, bool)> = texts(&tree)
+            .into_iter()
+            .zip(tree.blocks.iter().map(|top| top.centered))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("Centred".to_owned(), true),
+                ("Left".to_owned(), false),
+                ("Title".to_owned(), true),
+                ("Section".to_owned(), false),
+            ]
+        );
     }
 
     #[test]

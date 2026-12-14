@@ -8385,6 +8385,7 @@ impl Transcript {
                     .map(SharedString::from)
             },
             code: Some(code),
+            centered: false,
         };
         let highlight = self.code_highlight_for(row_id, &tree, None, cx);
         let entity_id = cx.entity_id();
@@ -10691,6 +10692,7 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
                 let el = render::render_block(
@@ -10765,6 +10767,7 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 if seed_history && let Some(veil) = &veil {
                     if let Some(RowKind::LiveMarkdown { tree, block_ix }) = self
