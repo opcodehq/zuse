@@ -4,15 +4,17 @@
 //! `FIXTURE_OUT=<file.png>`.
 //!
 //! `FIXTURE_SURFACE` picks the surface: `onboarding` (the AI subscriptions
-//! step), `settings` (Cloud → Coding agents), `plugin-server` (Add MCP
-//! server) or `local` (adding a login for an agent on this computer, with
-//! `FIXTURE_STATE` `browser`, `paste` or `failed`). `FIXTURE_AGENT` picks the agent (`claude`, `codex`, `grok`,
+//! step), `settings` (Cloud → Coding agents), `local` (adding a login for an
+//! agent on this computer, with `FIXTURE_STATE` `browser`, `paste` or
+//! `failed`), `plugins-browse` (the plugin catalog connecting in place,
+//! `FIXTURE_STATE` `browse` or `key-error`) or `plugins-installed` (Settings →
+//! Plugins with a row waiting for its sign-in and the Add menu open).
+//! `FIXTURE_AGENT` picks the agent (`claude`, `codex`, `grok`,
 //! `antigravity`). `FIXTURE_STATE` picks the state:
 //! - agents: `requesting` (no answer yet), `code` (a device code), `expired`,
 //!   `error`, `mismatch` (a different account signed in), `success`,
 //!   `google` (Google's page is open and wants its code), `finishing`,
-//!   `api-key` (the API key form) or `token` (the agent's default form);
-//! - plugin server: `remote`, `bearer`, `header`, `local`, `error`, `busy`.
+//!   `api-key` (the API key form) or `token` (the agent's default form).
 //!
 //! `FIXTURE_THEME=light` uses the light theme; `FIXTURE_WIDTH` and
 //! `FIXTURE_HEIGHT` size the window.
@@ -30,13 +32,11 @@ use zuse_viewport::{
     cloud_repositories::{self, CloudPage, RepositoryPanel},
     onboarding::{LocalAgent, Onboarding},
     palette,
-    plugin_setup::{PluginSetup, SetupColors, SetupTarget},
 };
 
 const OWNER: &str = "fixture-owner";
 // The app's shell colours; `palette::rgb` maps them for the light theme.
 const BG: u32 = 0x151515;
-const RAISED: u32 = 0x191c1a;
 const TEXT: u32 = 0xe8e9e7;
 const MUTED: u32 = 0xa4a8a3;
 
@@ -189,31 +189,23 @@ fn build(window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
     let agent = std::env::var("FIXTURE_AGENT").unwrap_or_else(|_| "codex".into());
     let state = std::env::var("FIXTURE_STATE").unwrap_or_else(|_| "code".into());
     match surface.as_str() {
-        "plugin-server" => {
-            let colors = SetupColors {
-                text: palette::rgb(TEXT).into(),
-                muted: palette::rgb(MUTED).into(),
-                background: palette::rgb(RAISED).into(),
-                border: zuse_viewport::settings_style::card_border(),
-                danger: palette::rgb(0xf87171).into(),
-            };
-            let form = cx.new(|cx| {
-                let mut form = PluginSetup::new(
-                    "personal:fixture".into(),
-                    SetupTarget::Server,
-                    zuse_protocol::plugins::PluginReturnTo::Web,
-                    colors,
-                    window,
-                    cx,
-                );
-                form.workspace_name = Some("Acme Robotics".into());
-                form.fixture_state(&state, cx);
-                form
-            });
-            let page = cx.new(|_| Backdrop);
+        "plugins-browse" => {
+            let app = cx.new(|_| zuse_ui::state::AppState::new());
+            zuse_ui::settings::plugins::fixture_inline(app.clone(), &state, window, cx);
+            let page = zuse_ui::settings::plugins::PluginsPage::shared(app, cx);
             Fixture {
                 content: page.into(),
-                overlay: Some(form.into()),
+                overlay: None,
+            }
+        }
+        "plugins-installed" => {
+            let app = cx.new(|_| zuse_ui::state::AppState::new());
+            zuse_ui::settings::plugins::fixture_inline(app.clone(), "installed", window, cx);
+            let card = zuse_ui::settings::plugins::PluginsCard::shared(app, cx);
+            let page = cx.new(|_| Framed("Plugins", card.into()));
+            Fixture {
+                content: page.into(),
+                overlay: None,
             }
         }
         "local" => {
@@ -267,16 +259,37 @@ fn build(window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
     }
 }
 
-/// A quiet stand-in for the page behind the plugin dialog.
-struct Backdrop;
-impl Render for Backdrop {
+/// A settings surface the way Settings frames it: sidebar and a titled column.
+struct Framed(&'static str, gpui::AnyView);
+impl Render for Framed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p(px(48.)).child(
-            div()
-                .text_size(px(22.))
-                .text_color(palette::rgb(TEXT))
-                .child("Plugins"),
-        )
+        div()
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .w(px(240.))
+                    .h_full()
+                    .bg(zuse_viewport::settings_style::frame_bg()),
+            )
+            .child(
+                div().flex_1().h_full().child(
+                    div()
+                        .w(px(720.))
+                        .mx_auto()
+                        .pt(px(48.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .text_size(px(22.))
+                                .text_color(palette::rgb(TEXT))
+                                .child(self.0),
+                        )
+                        .child(self.1.clone()),
+                ),
+            )
     }
 }
 

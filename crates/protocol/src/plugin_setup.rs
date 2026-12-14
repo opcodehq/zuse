@@ -326,8 +326,6 @@ pub fn validate_local_url(
 const LOCAL_URL_INVALID: &str =
     "Enter an HTTP or HTTPS server URL without embedded credentials or a fragment.";
 
-/// The Local form starts from this editable stdio configuration.
-pub const LOCAL_CONFIG_TEMPLATE: &str = r#"{"command":"","args":[]}"#;
 pub const LOCAL_CONFIG_INVALID: &str = "Enter a valid stdio MCP configuration with one command, an args array, and optional env values.";
 
 /// A local stdio server form. Environment values may be secrets, so no Debug.

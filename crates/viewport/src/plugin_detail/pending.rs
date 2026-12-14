@@ -79,3 +79,59 @@ pub fn pending<T: 'static>(
         )
         .into_any_element()
 }
+
+/// A plugin row's pending sign-in, in place of its Connect: Reopen (the
+/// provider's page) and Cancel. The row says [`WAITING_DETAIL`] under the
+/// plugin's name.
+pub fn waiting_row<T: 'static>(
+    key: SharedString,
+    url: Option<&str>,
+    busy: bool,
+    muted: Hsla,
+    cx: &mut Context<T>,
+    cancel: impl Fn(&mut T, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Stateful<Div> {
+    let url = url
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_owned);
+    let link = |part: &'static str, title: &'static str| {
+        div()
+            .id(SharedString::from(format!("{key}-{part}")))
+            .role(Role::Button)
+            .aria_label(title)
+            .tab_index(0)
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .child(title)
+            .hover(move |d| d.bg(muted.opacity(0.16)))
+    };
+    div()
+        .id(key.clone())
+        .role(Role::Status)
+        .aria_label(WAITING_DETAIL)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .when_some(url, |d, url| {
+            d.child(link("reopen", "Reopen").on_click(move |_, _, cx| cx.open_url(&url)))
+        })
+        .child(
+            link("cancel", "Cancel")
+                .when(busy, |d| d.opacity(0.5))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !busy {
+                        cancel(this, window, cx)
+                    }
+                })),
+        )
+}
+
+/// What a waiting row says under the plugin's name.
+pub const WAITING_DETAIL: &str = "Waiting for sign-in…";

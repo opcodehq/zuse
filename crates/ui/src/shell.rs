@@ -16942,6 +16942,20 @@ impl Render for Shell {
                     this.open_plugins_page(cx)
                 }),
             )
+            .on_action(cx.listener(
+                |this, _: &settings::plugins::AskAgentToAddServer, _, cx| {
+                    // A fresh chat asks the agent; the server's card there
+                    // offers Connect.
+                    this.set_route(Route::Chat, cx);
+                    this.open_new_session(None, cx);
+                    stage_prompt(
+                        this.chat(cx).composer().clone(),
+                        settings::plugins::ADD_SERVER_PROMPT.into(),
+                        None,
+                        cx,
+                    );
+                },
+            ))
             .on_action(
                 cx.listener(|this, _: &settings::skills::OpenSkillsPage, _, cx| {
                     this.open_skills_page(cx)

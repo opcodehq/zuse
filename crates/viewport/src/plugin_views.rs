@@ -9,7 +9,42 @@ use crate::{
 use zuse_i18n::messages as msg;
 use zuse_protocol::plugins::PluginDefinition;
 
+/// The Plugins entry for servers that aren't in the catalog: the agent sets
+/// one up in chat and its card offers Connect.
+pub(crate) const ASK_AGENT_FOR_SERVER: &str = "Ask agent to add a server";
+
 impl WorkspaceView {
+    /// Start a chat whose composer asks the agent to add a server.
+    pub(super) fn ask_agent_for_server(&mut self, cx: &mut Context<Self>) {
+        if self.new_chat(cx) {
+            self.input.update(cx, |input, cx| {
+                input.set_value(crate::plugin_setup::ADD_SERVER_PROMPT.to_owned(), cx)
+            });
+        }
+        cx.notify();
+    }
+    /// The plugin whose sign-in page is open, waiting for the user.
+    fn attempt_plugin(&self) -> Option<String> {
+        self.plugin_state
+            .active_attempt()
+            .then(|| self.plugin_state.attempt["pluginId"].as_str().map(str::to_owned))
+            .flatten()
+    }
+    /// A row's "Waiting for sign-in…" with Reopen browser and Cancel.
+    fn waiting_for_sign_in(&self, key: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let busy = self.plugin_request.is_some();
+        crate::plugin_detail::waiting_row(
+            key.into(),
+            self.plugin_state.attempt["authorizationUrl"].as_str(),
+            busy,
+            rgb(MUTED).into(),
+            cx,
+            |this: &mut Self, _, cx| {
+                this.plugin_action(json!({"action":"cancel","tenantId":this.plugin_state.attempt_tenant(),"attemptId":this.plugin_state.attempt["id"]}));
+                cx.notify();
+            },
+        )
+    }
     pub(super) fn close_plugins_browse(&mut self) {
         self.plugin_setup = None;
         self.plugin_setup_events = None;
@@ -59,15 +94,11 @@ impl WorkspaceView {
             self.plugin_detail_menu
                 .connect_focus
                 .get_or_insert_with(|| cx.focus_handle());
-            self.plugin_detail = Some(definition.id.clone());
-            self.open_plugin_setup(
-                crate::plugin_setup::SetupTarget::Catalog(definition),
-                window,
-                cx,
-            );
+            // The key field opens in place: in the plugin's row, or on its page.
+            self.open_plugin_setup(definition, None, window, cx);
             if let Some(form) = &self.plugin_setup {
-                form.update(cx, |form, cx| {
-                    form.set_connection_label(name, window, cx);
+                form.update(cx, |form, _| {
+                    form.set_connection_label(name);
                     form.set_return_focus(self.plugin_detail_menu.connect_focus.clone());
                 });
             }
@@ -174,14 +205,9 @@ impl WorkspaceView {
                     .into_iter()
                     .find(|p| row["pluginId"] == p.id);
                 match definition {
+                    // The row expands in place with the key field.
                     Some(definition) if definition.api_key_header.is_some() => {
-                        self.plugin_detail = Some(definition.id.clone());
-                        self.open_plugin_setup_in(
-                            crate::plugin_setup::SetupTarget::Catalog(definition),
-                            Some(id.to_owned()),
-                            window,
-                            cx,
-                        );
+                        self.open_plugin_setup(definition, Some(id.to_owned()), window, cx);
                     }
                     _ => {
                         let return_to = if self.browser_local {
@@ -204,37 +230,26 @@ impl WorkspaceView {
         }
         cx.notify();
     }
-    fn plugin_has_status(&self, cx: &App) -> bool {
-        self.plugin_setup
-            .as_ref()
-            .is_some_and(|form| !form.read(cx).is_inline())
-            || (self.cloud_account["user"].is_object() && !self.plugin_state.can_add())
+    /// Whether anything shows above the list. `inline_attempt`: the list
+    /// shows the pending sign-in in its plugin's row instead.
+    fn plugin_has_status(&self, inline_attempt: bool) -> bool {
+        (self.cloud_account["user"].is_object() && !self.plugin_state.can_add())
             || self.plugin_state.notice.is_some()
             || self.cloud_account["error"].is_string()
             || self.cloud_account["login"]["url"].is_string()
             || self.plugin_state.confirmation.is_some()
             || self.plugin_detail_menu.share.is_some()
-            || self.plugin_state.active_attempt()
+            || (self.plugin_state.active_attempt() && !inline_attempt)
     }
-    fn plugin_status(&self, cx: &mut Context<Self>) -> Div {
-        let only_overlay = (self
-            .plugin_setup
-            .as_ref()
-            .is_some_and(|form| !form.read(cx).is_inline())
-            || self.plugin_state.confirmation.is_some()
+    fn plugin_status(&self, inline_attempt: bool, cx: &mut Context<Self>) -> Div {
+        let pending = self.plugin_state.active_attempt() && !inline_attempt;
+        let only_overlay = (self.plugin_state.confirmation.is_some()
             || self.plugin_detail_menu.share.is_some())
             && self.plugin_state.notice.is_none()
             && !self.cloud_account["error"].is_string()
             && !self.cloud_account["login"]["url"].is_string()
-            && !self.plugin_state.active_attempt();
+            && !pending;
         let mut view = column().gap_3().when(only_overlay, |view| view.absolute());
-        if let Some(form) = self
-            .plugin_setup
-            .as_ref()
-            .filter(|form| !form.read(cx).is_inline())
-        {
-            view = view.child(div().absolute().child(form.clone()));
-        }
         if let Some(notice) = &self.plugin_state.notice {
             view = view.child(
                 div()
@@ -281,7 +296,7 @@ impl WorkspaceView {
             dialog.update(cx, |dialog, cx| dialog.sync(busy, cx));
             view = view.child(div().absolute().child(dialog.clone()));
         }
-        if self.plugin_state.active_attempt() {
+        if pending {
             let id = self.plugin_state.attempt["pluginId"]
                 .as_str()
                 .unwrap_or_default();
@@ -346,23 +361,14 @@ impl WorkspaceView {
                             )
                             .when(self.cloud_account["user"].is_object(), |view| {
                                 view.child(
-                                    control(
-                                        "add-plugin-server",
-                                        tr(cx, msg::plugins::plugins_add_server),
-                                    )
-                                    .h(px(28.))
-                                    .justify_start()
-                                    .w_full()
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
+                                    control("add-plugin-server", ASK_AGENT_FOR_SERVER)
+                                        .h(px(28.))
+                                        .justify_start()
+                                        .w_full()
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.plugins_add_menu = false;
-                                            this.open_plugin_setup(
-                                                crate::plugin_setup::SetupTarget::Server,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
+                                            this.ask_agent_for_server(cx);
+                                        })),
                                 )
                             }),
                     )
@@ -400,6 +406,12 @@ impl WorkspaceView {
             .collect();
         let signed_in = self.cloud_account["user"].is_object();
         let busy = self.plugin_request.is_some();
+        let attempt = self.attempt_plugin();
+        let inline_attempt = attempt.as_ref().is_some_and(|plugin| {
+            connections
+                .iter()
+                .any(|connection| connection["pluginId"] == plugin.as_str())
+        });
         let mut view = column()
             .gap_4()
             .child(
@@ -438,8 +450,8 @@ impl WorkspaceView {
                             .child(self.plugin_add(cx)),
                     ),
             )
-            .when(self.plugin_has_status(cx), |view| {
-                view.child(self.plugin_status(cx))
+            .when(self.plugin_has_status(inline_attempt), |view| {
+                view.child(self.plugin_status(inline_attempt, cx))
             });
         if connections.is_empty() {
             view = view.child(
@@ -598,6 +610,18 @@ impl WorkspaceView {
                     trigger
                 });
                 let connect_id = id.clone();
+                let waiting = attempt
+                    .as_ref()
+                    .is_some_and(|plugin| connection["pluginId"] == plugin.as_str());
+                let form = self.plugin_setup.clone().filter(|form| {
+                    form.read(cx).workspace_plugin_id.as_deref() == Some(id.as_str())
+                });
+                let connect = connect && !waiting && form.is_none();
+                let detail = if waiting {
+                    crate::plugin_detail::WAITING_DETAIL.to_owned()
+                } else {
+                    detail
+                };
                 card=card.child(s::setting_row(index==0).items_center().flex_nowrap().gap_3()
                     .child(catalog::logo(definition.map(|p|p.domain.as_str()).unwrap_or_default(),&name,32.,s::frame_bg(),rgb(MUTED).into()))
                     .child(column().flex_1().min_w_0().gap(px(2.))
@@ -611,10 +635,14 @@ impl WorkspaceView {
                                 this.plugin_row_action(crate::plugin_share::RowAction::Connect, &connect_id, window, cx)
                             })))
                     })
+                    .when(waiting, |view| view.child(self.waiting_for_sign_in(format!("plugin-row-waiting-{index}"), cx)))
                     // Keep toggles aligned on rows without a menu.
                     .child(match menu { Some(menu) => menu.into_any_element(), None => div().size(px(28.)).flex_none().into_any_element() })
                     .child(s::toggle(("toggle-plugin",index),enabled,tr(cx, msg::native::enable_plugin)).tab_index(0)
                         .when(!can_manage,|view|view.opacity(0.5)).on_click(cx.listener(move|this,_,_,cx|if can_manage{this.plugin_action(json!({"action":"setEnabled","tenantId":tenant,"connectionId":id,"enabled":!enabled}));cx.notify();}))));
+                if let Some(form) = form {
+                    card = card.child(div().pl(px(60.)).pr(px(16.)).pb(px(4.)).child(form));
+                }
             }
             view = view.child(
                 s::frame()
@@ -629,6 +657,7 @@ impl WorkspaceView {
         title: &'static str,
         key: &'static str,
         items: Vec<PluginDefinition>,
+        has_form: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rows = items
@@ -638,7 +667,15 @@ impl WorkspaceView {
                 let id = definition.id.clone();
                 let connect = definition.clone();
                 let connected = catalog::connected(&self.plugin_state.snapshot, &id);
-                row()
+                let waiting = !connected && self.attempt_plugin().as_deref() == Some(id.as_str());
+                let mut shown = definition.clone();
+                if waiting {
+                    shown.description = crate::plugin_detail::WAITING_DETAIL.into();
+                }
+                let form = self
+                    .plugin_setup_for(&id, cx)
+                    .filter(|_| has_form);
+                let row = row()
                     .id((key, index))
                     .flex_1()
                     .min_w_0()
@@ -664,7 +701,7 @@ impl WorkspaceView {
                                 rgb(MUTED).into(),
                             ))
                             .child(catalog::title(
-                                &definition,
+                                &shown,
                                 rgb(TEXT).into(),
                                 rgb(MUTED).into(),
                                 s::frame_bg(),
@@ -675,7 +712,10 @@ impl WorkspaceView {
                                 cx.notify();
                             })),
                     )
-                    .child(
+                    .when(waiting, |view| {
+                        view.child(self.waiting_for_sign_in(format!("{key}-waiting-{index}"), cx))
+                    })
+                    .when(!waiting && form.is_none(), |view| view.child(
                         icon_button(
                             (SharedString::from(format!("{key}-connect")), index),
                             if connected { "check" } else { "plus" },
@@ -703,7 +743,13 @@ impl WorkspaceView {
                                 }
                             },
                         )),
-                    )
+                    ));
+                // A key plugin's row expands in place with its key field.
+                column()
+                    .child(row)
+                    .when_some(form, |view, form| {
+                        view.child(div().pl(px(16.)).pr(px(8.)).child(form))
+                    })
             })
             .collect::<Vec<_>>();
         let mut entries = rows.into_iter();
@@ -757,16 +803,25 @@ impl WorkspaceView {
             .px(px(if self.content_width < 800. { 16. } else { 32. }))
             .py(px(32.))
             .gap_5();
-        let status = self.plugin_has_status(cx).then(|| self.plugin_status(cx));
+        // The list shows a pending sign-in in its plugin's row.
+        let inline_attempt = detail.is_none()
+            && self.attempt_plugin().is_some_and(|plugin| {
+                listing
+                    .sections
+                    .iter()
+                    .any(|section| section.items.iter().any(|item| item.id == plugin))
+            });
+        let status = self
+            .plugin_has_status(inline_attempt)
+            .then(|| self.plugin_status(inline_attempt, cx));
         if let Some(definition) = detail {
+            let form = self.plugin_setup_for(&definition.id, cx);
             content = content.children(status).child(crate::plugin_detail::render(
                 &definition,
                 &self.plugin_state.snapshot,
                 self.plugin_request.is_some() || self.plugin_state.active_attempt(),
                 &mut self.plugin_detail_menu,
-                self.plugin_setup
-                    .clone()
-                    .filter(|form| form.read(cx).is_inline()),
+                form,
                 crate::plugin_setup::SetupColors {
                     text: rgb(TEXT).into(),
                     muted: rgb(MUTED).into(),
@@ -817,19 +872,10 @@ impl WorkspaceView {
                                 )
                                 .when(self.cloud_account["user"].is_object(), |view| {
                                     view.child(
-                                        s::button(
-                                            "browse-add-server",
-                                            tr(cx, msg::plugins::plugins_add_server),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.open_plugin_setup(
-                                                    crate::plugin_setup::SetupTarget::Server,
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
+                                        s::button("browse-add-server", ASK_AGENT_FOR_SERVER)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ask_agent_for_server(cx)
+                                            })),
                                     )
                                 })
                                 .child(
@@ -932,11 +978,20 @@ impl WorkspaceView {
                         }),
                 );
             } else {
+                // A plugin listed twice (Featured and All) opens its key field once.
+                let mut form_shown = false;
                 for section in listing.sections {
+                    let has_form = !form_shown
+                        && self.plugin_setup.as_ref().is_some_and(|form| {
+                            let id = form.read(cx).plugin_id();
+                            section.items.iter().any(|item| item.id == id)
+                        });
+                    form_shown |= has_form;
                     content = content.child(self.catalog_rows(
                         section.title,
                         section.key,
                         section.items,
+                        has_form,
                         cx,
                     ));
                 }

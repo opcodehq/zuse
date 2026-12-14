@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use zuse_engine::account::AccountStatus;
 use zuse_i18n::messages as msg;
 use zuse_rpc::methods;
-use zuse_viewport::plugin_setup::{PluginSetup, SetupColors, SetupEvent, SetupTarget};
+use zuse_viewport::plugin_setup::{PluginSetup, SetupColors, SetupEvent};
 
 #[path = "catalog_ui.rs"]
 pub(crate) mod catalog_ui;
@@ -23,13 +23,22 @@ gpui::actions!(
     zuse_plugins,
     [
         /// Show the plugin catalog page in the main area.
-        OpenPluginsPage
+        OpenPluginsPage,
+        /// Start a chat that asks the agent to add an MCP server; its card
+        /// in the chat offers Connect.
+        AskAgentToAddServer
     ]
 );
 
 /// The plugin Workspace (Personal / organization) picker. Organization
 /// features are hidden for now; the selection logic stays for their return.
 const SHOW_PLUGIN_WORKSPACES: bool = false;
+
+/// The Plugins entry for servers that aren't in the catalog.
+const ASK_AGENT_FOR_SERVER: &str = "Ask agent to add a server";
+/// The prompt [`AskAgentToAddServer`] starts a chat with; the user finishes
+/// the sentence with the server's URL or command.
+pub use zuse_viewport::plugin_setup::ADD_SERVER_PROMPT;
 
 pub struct PluginsCard {
     state: Entity<AppState>,
@@ -308,14 +317,12 @@ impl PluginsCard {
             }
         }));
     }
-    fn open_setup(&mut self, target: SetupTarget, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_setup_in(target, None, window, cx)
-    }
-    /// `workspace_plugin`: sign in for that workspace plugin (in the
-    /// snapshot's workspace) instead of adding a new connection.
-    fn open_setup_in(
+    /// Expand `plugin`'s key form in place. `workspace_plugin`: sign in for
+    /// that workspace plugin (in the snapshot's workspace) instead of adding
+    /// a new connection.
+    fn open_setup(
         &mut self,
-        target: SetupTarget,
+        plugin: zuse_protocol::plugins::PluginDefinition,
         workspace_plugin: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -350,18 +357,16 @@ impl PluginsCard {
             border: theme.border,
             danger: theme.danger,
         };
-        let name = zuse_viewport::plugin_share::tenant_name(&self.plugins.snapshot, &tenant);
         let form = cx.new(|cx| {
             let mut form = PluginSetup::new(
                 tenant,
-                target,
+                plugin,
                 zuse_protocol::plugins::PluginReturnTo::Desktop { port: 0 },
                 colors,
                 window,
                 cx,
             );
             form.workspace_plugin_id = workspace_plugin;
-            form.workspace_name = name;
             form
         });
         self.setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
@@ -792,11 +797,11 @@ impl PluginsCard {
             self.detail_menu
                 .connect_focus
                 .get_or_insert_with(|| cx.focus_handle());
-            self.browse_selected = Some(definition.id.clone());
-            self.open_setup(SetupTarget::Catalog(definition), window, cx);
+            // The key field opens in place: in the plugin's row, or on its page.
+            self.open_setup(definition, None, window, cx);
             if let Some(form) = &self.setup {
-                form.update(cx, |form, cx| {
-                    form.set_connection_label(label, window, cx);
+                form.update(cx, |form, _| {
+                    form.set_connection_label(label);
                     form.set_return_focus(self.detail_menu.connect_focus.clone());
                 });
             }
@@ -831,13 +836,50 @@ impl PluginsCard {
         );
     }
 
+    /// Servers outside the catalog: the agent sets one up in a chat and
+    /// its card there offers Connect.
     fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_menu_open = false;
         if self.signed_in() {
-            self.open_setup(SetupTarget::Server, window, cx);
+            window.dispatch_action(Box::new(AskAgentToAddServer), cx);
         } else {
             self.sign_in(cx);
         }
+    }
+    /// The key form open for `plugin_id`'s row, when there is one.
+    fn setup_for(&self, plugin_id: &str, cx: &App) -> Option<Entity<PluginSetup>> {
+        self.setup
+            .clone()
+            .filter(|form| form.read(cx).plugin_id() == plugin_id)
+    }
+    /// The plugin whose sign-in page is open, waiting for the user.
+    fn attempt_plugin(&self) -> Option<String> {
+        self.plugins
+            .active_attempt()
+            .then(|| self.plugins.attempt["pluginId"].as_str().map(str::to_owned))
+            .flatten()
+    }
+    /// A row's "Waiting for sign-in…" with Reopen and Cancel.
+    fn waiting_for_sign_in(
+        &self,
+        key: String,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        zuse_viewport::plugin_detail::waiting_row(
+            key.into(),
+            self.plugins.attempt["authorizationUrl"].as_str(),
+            self.busy,
+            theme.text_muted,
+            cx,
+            |this: &mut Self, _, cx| {
+                this.request(
+                    methods::PLUGINS,
+                    json!({"action":"cancel","tenantId":this.plugins.attempt_tenant(),"attemptId":this.plugins.attempt["id"]}),
+                    cx,
+                )
+            },
+        )
     }
 
     fn open_import(&mut self, cx: &mut Context<Self>) {
@@ -1132,7 +1174,7 @@ impl PluginsCard {
     /// account's device login, errors, the setup form, a removal to confirm
     /// and a hosted sign-in in flight.
     fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.render_status_except(theme, None, cx)
+        self.render_status_except(theme, None, false, cx)
     }
     /// Plugins connected on the previous plugin service that are not
     /// connected here yet, until each is reconnected or the list dismissed.
@@ -1248,11 +1290,14 @@ impl PluginsCard {
         }
     }
 
-    /// [`Self::render_status`] without an error the page already shows inline.
+    /// [`Self::render_status`] without an error the page already shows
+    /// inline. `inline_attempt`: the list shows the pending sign-in in its
+    /// plugin's row instead.
     fn render_status_except(
         &self,
         theme: &Theme,
         shown: Option<&str>,
+        inline_attempt: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut items: Vec<AnyElement> = Vec::new();
@@ -1321,9 +1366,6 @@ impl PluginsCard {
                     .into_any_element(),
             );
         }
-        if let Some(form) = self.setup.clone().filter(|form| !form.read(cx).is_inline()) {
-            items.push(div().absolute().child(form).into_any_element());
-        }
         if self.plugins.confirmation.is_some() {
             if let Some(dialog) = &self.detail_menu.removal {
                 dialog.update(cx, |dialog, cx| {
@@ -1341,7 +1383,7 @@ impl PluginsCard {
             dialog.update(cx, |dialog, cx| dialog.sync(busy, cx));
             items.push(div().absolute().child(dialog.clone()).into_any_element());
         }
-        if self.plugins.active_attempt() {
+        if self.plugins.active_attempt() && !inline_attempt {
             let id = self.plugins.attempt["pluginId"]
                 .as_str()
                 .unwrap_or_default();
@@ -1374,12 +1416,20 @@ impl PluginsCard {
         definition: zuse_protocol::plugins::PluginDefinition,
         section: &'static str,
         index: usize,
+        has_form: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let connected =
             zuse_viewport::plugin_catalog::connected(&self.plugins.snapshot, &definition.id);
+        let waiting =
+            !connected && self.attempt_plugin().as_deref() == Some(definition.id.as_str());
+        let mut shown = definition.clone();
+        if waiting {
+            shown.description = zuse_viewport::plugin_detail::WAITING_DETAIL.into();
+        }
+        let form = self.setup_for(&definition.id, cx).filter(|_| has_form);
         let selected = definition.id.clone();
-        div()
+        let row = div()
             .id((section, index))
             .flex_1()
             .min_w_0()
@@ -1408,7 +1458,7 @@ impl PluginsCard {
                         36.,
                     ))
                     .child(zuse_viewport::plugin_catalog::title(
-                        &definition,
+                        &shown,
                         theme.text,
                         theme.text_muted,
                         theme.settings_frame_bg(),
@@ -1419,7 +1469,10 @@ impl PluginsCard {
                         cx.notify();
                     })),
             )
-            .child(
+            .when(waiting, |row| {
+                row.child(self.waiting_for_sign_in(format!("{section}-waiting-{index}"), theme, cx))
+            })
+            .when(!waiting && form.is_none(), |row| row.child(
                 catalog_ui::icon_button(
                     theme,
                     (SharedString::from(format!("{section}-connect")), index),
@@ -1450,7 +1503,15 @@ impl PluginsCard {
                         this.connect(definition.clone(), window, cx);
                     }
                 })),
-            )
+            ));
+        // A key plugin's row expands in place with its key field.
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .when_some(form, |view, form| {
+                view.child(div().pl(px(16.)).pr(px(8.)).child(form))
+            })
             .into_any_element()
     }
 
@@ -1512,14 +1573,9 @@ impl PluginsCard {
                     .into_iter()
                     .find(|p| row["pluginId"] == p.id);
                 match definition {
+                    // The row expands in place with the key field.
                     Some(definition) if definition.api_key_header.is_some() => {
-                        self.browse_selected = Some(definition.id.clone());
-                        self.open_setup_in(
-                            SetupTarget::Catalog(definition),
-                            Some(id.to_owned()),
-                            window,
-                            cx,
-                        );
+                        self.open_setup(definition, Some(id.to_owned()), window, cx);
                     }
                     _ => self.request(
                         methods::PLUGINS,
@@ -1632,12 +1688,15 @@ impl PluginsCard {
         section: &'static str,
         items: Vec<zuse_protocol::plugins::PluginDefinition>,
         two_columns: bool,
+        has_form: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rows = items
             .into_iter()
             .enumerate()
-            .map(|(index, item)| self.render_browse_row(theme, item, section, index, cx))
+            .map(|(index, item)| {
+                self.render_browse_row(theme, item, section, index, has_form, cx)
+            })
             .collect::<Vec<_>>()
             .into_iter();
         let mut grid = div().flex().flex_col().gap(px(2.));
@@ -1700,6 +1759,7 @@ impl PluginsCard {
                 danger: theme.danger,
             };
             let status = self.render_status(&theme, cx);
+            let form = self.setup_for(&definition.id, cx);
             return div()
                 .id("plugins-page")
                 .size_full()
@@ -1721,7 +1781,7 @@ impl PluginsCard {
                             &self.plugins.snapshot,
                             self.busy || self.plugins.active_attempt(),
                             &mut self.detail_menu,
-                            self.setup.clone().filter(|form| form.read(cx).is_inline()),
+                            form,
                             colors,
                             cx,
                             Self::detail_action,
@@ -1741,6 +1801,14 @@ impl PluginsCard {
             self.browse_page,
         );
         let connected = self.connected_count();
+        // The list shows a pending sign-in in its plugin's row.
+        let inline_attempt = self.signed_in()
+            && self.attempt_plugin().is_some_and(|plugin| {
+                listing
+                    .sections
+                    .iter()
+                    .any(|section| section.items.iter().any(|item| item.id == plugin))
+            });
         let mut sections: Vec<AnyElement> = Vec::new();
         if !self.signed_in() {
             sections.push(self.render_sign_in_card(&theme, cx).into_any_element());
@@ -1771,13 +1839,22 @@ impl PluginsCard {
                     .into_any_element(),
             );
         } else {
+            // A plugin listed twice (Featured and All) opens its key field once.
+            let mut form_shown = false;
             for section in listing.sections {
+                let has_form = !form_shown
+                    && self.setup.as_ref().is_some_and(|form| {
+                        let id = form.read(cx).plugin_id();
+                        section.items.iter().any(|item| item.id == id)
+                    });
+                form_shown |= has_form;
                 sections.push(self.render_browse_section(
                     &theme,
                     section.title,
                     section.key,
                     section.items,
                     window.viewport_size().width >= px(1024.),
+                    has_form,
                     cx,
                 ));
             }
@@ -1828,7 +1905,7 @@ impl PluginsCard {
             .when(self.signed_in(), |view| {
                 view.child(
                     catalog_ui::secondary_button(&theme, "add-hosted-server")
-                        .child(tr(cx, msg::plugins::plugins_add_server))
+                        .child(ASK_AGENT_FOR_SERVER)
                         .when(!self.plugins.can_add() || self.busy, |v| v.opacity(0.5))
                         .on_click(cx.listener(|this, _, window, cx| this.add_server(window, cx))),
                 )
@@ -1848,7 +1925,7 @@ impl PluginsCard {
         let inline_error = (self.signed_in() && !self.plugins.snapshot["catalog"].is_array())
             .then(|| self.plugins.load_error.clone())
             .flatten();
-        let status = self.render_status_except(&theme, inline_error.as_deref(), cx);
+        let status = self.render_status_except(&theme, inline_error.as_deref(), inline_attempt, cx);
         div()
             .id("plugins-page")
             .size_full()
@@ -1903,6 +1980,7 @@ impl PluginsCard {
         let query = self.installed_search.read(cx).text().trim().to_lowercase();
         let connections = self.connections();
         let total = connections.len();
+        let attempt = self.attempt_plugin();
         let shown: Vec<Connection> = connections
             .into_iter()
             .filter(|connection| {
@@ -1912,6 +1990,12 @@ impl PluginsCard {
                         .contains(&query)
             })
             .collect();
+        // The list shows a pending sign-in in its plugin's row.
+        let inline_attempt = attempt.as_ref().is_some_and(|plugin| {
+            shown
+                .iter()
+                .any(|connection| connection.row["pluginId"] == plugin.as_str())
+        });
         let tabs = catalog_ui::segmented_tabs(
             theme,
             "plugins-settings-tab",
@@ -1935,7 +2019,7 @@ impl PluginsCard {
             popover::anchored_menu_below_end(
                 "plugins-add-menu",
                 popover::popover_card(&popup)
-                    .w(px(200.))
+                    .w(px(224.))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.add_menu_open = false;
                         this.add_menu_closed = Some(std::time::Instant::now());
@@ -1953,7 +2037,7 @@ impl PluginsCard {
                         })),
                     )
                     .child(
-                        row("plugins-add-server", crate::icons::PLUS, "Add MCP server").on_click(
+                        row("plugins-add-server", crate::icons::PLUS, ASK_AGENT_FOR_SERVER).on_click(
                             cx.listener(|this, _, window, cx| this.add_server(window, cx)),
                         ),
                     )
@@ -2156,7 +2240,19 @@ impl PluginsCard {
                         trigger
                     });
                     let quick_id = remove_id.clone();
-                    widgets::card_row(theme, index == 0)
+                    let waiting = attempt
+                        .as_ref()
+                        .is_some_and(|plugin| connection.row["pluginId"] == plugin.as_str());
+                    let form = self.setup.clone().filter(|form| {
+                        form.read(cx).workspace_plugin_id.as_deref() == Some(remove_id.as_str())
+                    });
+                    let connect = connect && !waiting && form.is_none();
+                    let description = if waiting {
+                        zuse_viewport::plugin_detail::WAITING_DETAIL.to_owned()
+                    } else {
+                        description
+                    };
+                    let row = widgets::card_row(theme, index == 0)
                         .id(("plugin-connection", index))
                         .group(group.clone())
                         .flex_nowrap()
@@ -2214,6 +2310,13 @@ impl PluginsCard {
                                 })),
                             )
                         })
+                        .when(waiting, |row| {
+                            row.child(self.waiting_for_sign_in(
+                                format!("plugin-row-waiting-{index}"),
+                                theme,
+                                cx,
+                            ))
+                        })
                         // Keep toggles aligned on rows without a menu.
                         .child(match menu {
                             Some(menu) => menu.into_any_element(),
@@ -2241,7 +2344,15 @@ impl PluginsCard {
                                     this.set_enabled(id.clone(), !enabled, cx)
                                 }
                             })),
-                        )
+                        );
+                    // A key plugin's row expands in place with its key field.
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(row)
+                        .when_some(form, |view, form| {
+                            view.child(div().pl(px(60.)).pr(px(16.)).pb(px(4.)).child(form))
+                        })
                         .into_any_element()
                 }))
                 .into_any_element()
@@ -2287,7 +2398,7 @@ impl PluginsCard {
                 },
             )))
         });
-        let status = self.render_status(theme, cx);
+        let status = self.render_status_except(theme, None, inline_attempt, cx);
         div()
             .flex()
             .flex_col()
@@ -2442,6 +2553,50 @@ impl Render for PluginsPage {
         self.card
             .update(cx, |card, cx| card.render_browse(&scroll, window, cx))
     }
+}
+
+/// Review fixtures for connecting in place: `browse` (Linear waiting for its
+/// sign-in page, Notion connected, a key plugin's row open on its key field),
+/// `key-error` (that row naming a bad key) or `installed` (Settings, a row
+/// waiting for its sign-in, the Add menu open).
+#[cfg(any(test, feature = "browser-fixture"))]
+pub fn fixture_inline(state: Entity<AppState>, variant: &str, window: &mut Window, cx: &mut App) {
+    fixture_seed(state.clone(), "", cx);
+    let card = PluginsCard::shared(state, cx);
+    card.update(cx, |card, cx| {
+        let mut catalog: Vec<Value> =
+            serde_json::from_str(include_str!("../../../protocol/src/plugin-catalog.json"))
+                .unwrap_or_default();
+        let weather = json!({"id":"weather","name":"Weatherstack",
+            "description":"Current weather, forecasts and history.","domain":"weatherstack.com",
+            "category":"Data","featured":true,"apiKeyHeader":"Authorization"});
+        catalog.insert(2, weather.clone());
+        card.plugins.snapshot["catalog"] = json!(catalog);
+        let waiting = if variant == "installed" {
+            card.add_menu_open = true;
+            "figma"
+        } else {
+            card.plugins.snapshot["connections"] = json!([
+                {"id":"c-notion","pluginId":"notion","label":"Notion","state":"connected","enabled":true},
+            ]);
+            if let Ok(definition) = serde_json::from_value(weather) {
+                card.connect(definition, window, cx);
+            }
+            if variant == "key-error"
+                && let Some(form) = &card.setup
+            {
+                form.update(cx, |form, cx| form.fixture_state("error", cx));
+            }
+            "linear"
+        };
+        let _ = card.plugins.begin(json!({"action":"connect","tenantId":"fixture",
+            "pluginId":waiting,"label":"Fixture","requestId":"fixture",
+            "returnTo":{"kind":"desktop","port":0}}));
+        let _ = card.plugins.apply(&json!({"kind":"attempt","id":"fixture-attempt",
+            "connectionId":"fixture","state":"pending","pluginId":waiting,
+            "authorizationUrl":"https://auth.example/authorize","expiresAt":4102444800000.0}));
+        cx.notify();
+    });
 }
 
 /// Review fixtures: `signedout`, `empty`, or (default) three connections.

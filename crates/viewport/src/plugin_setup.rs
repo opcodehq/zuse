@@ -1,54 +1,20 @@
-//! Shared ephemeral plugin setup form for both GPUI frontends.
-use crate::connect_dialog::{self as dialog, Kind};
+//! The inline key form for catalog plugins that sign in with an API key:
+//! the plugin's row (or its page) expands in place with the key field,
+//! Cancel and Connect. Shared by both GPUI frontends.
 use crate::localization::message as tr;
-use crate::onboarding::look;
 use gpui::{prelude::*, *};
-use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
+use gpui_base::input::{InputEditorStyle, InputEvent, InputState};
 use zuse_i18n::messages as msg;
 use zuse_protocol::{
-    plugin_setup::{LOCAL_CONFIG_TEMPLATE, LocalServerDraft, ServerAuth, ServerDraft, api_key},
+    plugin_setup::api_key,
     plugins::{PluginDefinition, PluginRequest, PluginReturnTo},
 };
 
-/// Single-line fields in the dialog.
-const FIELD_HEIGHT: f32 = 40.;
-/// The Remote/Local and authentication switches.
-const TABS_HEIGHT: f32 = 34.;
+/// What "Ask agent to add a server" starts a chat with: the user finishes
+/// the sentence with a URL or command, the agent sets the server up and its
+/// card in the chat offers Connect.
+pub const ADD_SERVER_PROMPT: &str = "Add this MCP server so I can connect it: ";
 
-/// Which workspace the server joins: its name, else "this workspace".
-fn adding_to(workspace: Option<&str>) -> String {
-    match workspace.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => format!("Adding to {name}."),
-        None => "Adding to this workspace.".into(),
-    }
-}
-
-/// A field's label.
-fn label(title: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(look::text())
-        .child(title.into())
-}
-
-/// The chosen option of a switch: raised above the track.
-fn tab_selected(tab: Stateful<Div>) -> Stateful<Div> {
-    let fill = crate::palette::tone(hsla(0., 0., 1., 0.09), look::surface());
-    tab.bg(fill).shadow(vec![BoxShadow {
-        color: hsla(0., 0., 0., 0.12),
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(2.),
-        spread_radius: px(0.),
-        inset: false,
-    }])
-}
-
-pub enum SetupTarget {
-    Catalog(PluginDefinition),
-    Server,
-}
 pub enum SetupEvent {
     Submit(PluginRequest),
     Cancel,
@@ -65,33 +31,23 @@ pub struct SetupColors {
 
 pub struct PluginSetup {
     tenant: String,
-    target: SetupTarget,
+    plugin: PluginDefinition,
     return_to: PluginReturnTo,
-    name: Entity<InputState>,
+    /// The new connection's name.
+    label: String,
     dialog_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     focus_on_mount: bool,
     focus_at_open: Option<FocusHandle>,
     cancel_focus: FocusHandle,
     submit_focus: FocusHandle,
-    auth_focus: [FocusHandle; 3],
-    url: Entity<InputState>,
-    header: Entity<InputState>,
     secret: Entity<InputState>,
-    auth: ServerAuth,
-    /// Personal workspaces may run a stdio server on this computer instead of a URL.
-    local: bool,
-    transport_focus: [FocusHandle; 2],
-    /// One pasted stdio server configuration in JSON.
-    config: Entity<TextareaState>,
     error: Option<&'static str>,
     menu: Option<crate::input::edit_menu::EditMenu>,
     pub busy: bool,
     pub colors: SetupColors,
     /// The workspace plugin a catalog connection reconnects or signs in for.
     pub workspace_plugin_id: Option<String>,
-    /// The name of the workspace the server is added to, when known.
-    pub workspace_name: Option<String>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -103,7 +59,7 @@ impl crate::input::edit_menu::Host for PluginSetup {
 impl PluginSetup {
     pub fn new(
         tenant: String,
-        target: SetupTarget,
+        plugin: PluginDefinition,
         return_to: PluginReturnTo,
         colors: SetupColors,
         window: &mut Window,
@@ -118,155 +74,83 @@ impl PluginSetup {
             ..Default::default()
         };
         let owner = cx.weak_entity();
-        let mut field = |placeholder: &str, masked: bool| {
-            cx.new(|cx| {
-                let mut input = InputState::new(window, cx)
-                    .placeholder(placeholder.to_owned())
-                    .masked(masked);
-                input.set_editor_style(style.clone());
-                input.on_context_menu(crate::input::edit_menu::handler(
-                    owner.clone(),
-                    input.focus_handle(cx),
-                ));
-                input
-            })
-        };
-        let name = field("Internal tools", false);
-        let url = field("https://mcp.example.com/mcp", false);
-        let header = field("X-API-Key", false);
-        let secret = field(
-            if matches!(target, SetupTarget::Catalog(_)) {
-                "Key for this account"
-            } else {
-                "API key"
-            },
-            true,
-        );
-        let config = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx)
-                .auto_grow(6, 14)
-                .submit_on_enter(false);
-            input.set_editor_style(style.clone());
+        let secret = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder("API key")
+                .masked(true);
+            input.set_editor_style(style);
             input.on_context_menu(crate::input::edit_menu::handler(
                 owner.clone(),
                 input.focus_handle(cx),
             ));
-            input.set_value(LOCAL_CONFIG_TEMPLATE, window, cx);
             input
         });
-        let mut subscriptions: Vec<Subscription> = [&name, &url, &header, &secret]
-            .into_iter()
-            .map(|input| {
-                cx.subscribe(input, |this, input, event: &InputEvent, cx| {
-                    match event {
-                        InputEvent::PressEnter { shift: false, .. } => {
-                            this.submit(cx);
-                            return;
-                        }
-                        InputEvent::ClipboardReadFailed => {
-                            this.error = Some(crate::input::CLIPBOARD_PASTE_ERROR);
-                        }
-                        InputEvent::ClipboardWriteFailed => {
-                            this.error = Some(crate::input::CLIPBOARD_COPY_ERROR);
-                        }
-                        InputEvent::Change => this.error = None,
-                        InputEvent::ClipboardWriteSucceeded
-                            if matches!(
-                                this.error,
-                                Some(
-                                    crate::input::CLIPBOARD_PASTE_ERROR
-                                        | crate::input::CLIPBOARD_COPY_ERROR
-                                )
-                            ) =>
-                        {
-                            this.error = None;
-                        }
-                        _ => {}
-                    }
-                    // Focus changes must repaint the editor's platform text handler.
-                    input.update(cx, |_, cx| cx.notify());
-                    cx.notify();
-                })
-            })
-            .collect();
-        subscriptions.push(
-            cx.subscribe(&config, |this, input, event: &InputEvent, cx| {
-                match event {
-                    InputEvent::Change => this.error = None,
-                    InputEvent::ClipboardReadFailed => {
-                        this.error = Some(crate::input::CLIPBOARD_PASTE_ERROR);
-                    }
-                    InputEvent::ClipboardWriteFailed => {
-                        this.error = Some(crate::input::CLIPBOARD_COPY_ERROR);
-                    }
-                    _ => {}
+        let subscription = cx.subscribe(&secret, |this, input, event: &InputEvent, cx| {
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => {
+                    this.submit(cx);
+                    return;
                 }
-                input.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            }),
-        );
-        if let SetupTarget::Catalog(plugin) = &target {
-            name.update(cx, |input, cx| {
-                input.set_value(plugin.name.clone(), window, cx)
-            });
-        }
+                InputEvent::ClipboardReadFailed => {
+                    this.error = Some(crate::input::CLIPBOARD_PASTE_ERROR);
+                }
+                InputEvent::ClipboardWriteFailed => {
+                    this.error = Some(crate::input::CLIPBOARD_COPY_ERROR);
+                }
+                InputEvent::Change => this.error = None,
+                InputEvent::ClipboardWriteSucceeded
+                    if matches!(
+                        this.error,
+                        Some(crate::input::CLIPBOARD_PASTE_ERROR | crate::input::CLIPBOARD_COPY_ERROR)
+                    ) =>
+                {
+                    this.error = None;
+                }
+                _ => {}
+            }
+            // Focus changes must repaint the editor's platform text handler.
+            input.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
         let return_focus = window.focused(cx);
         Self {
             tenant,
-            target,
+            label: plugin.name.clone(),
+            plugin,
             return_to,
-            name,
             dialog_focus: cx.focus_handle(),
             focus_at_open: return_focus.clone(),
             return_focus,
             focus_on_mount: true,
             cancel_focus: cx.focus_handle().tab_stop(true),
             submit_focus: cx.focus_handle().tab_stop(true),
-            auth_focus: std::array::from_fn(|_| cx.focus_handle()),
-            url,
-            header,
             secret,
-            auth: ServerAuth::Automatic,
-            local: false,
-            transport_focus: std::array::from_fn(|_| cx.focus_handle()),
-            config,
             error: None,
             menu: None,
             busy: false,
             workspace_plugin_id: None,
-            workspace_name: None,
             colors,
-            _inputs: subscriptions,
+            _inputs: vec![subscription],
         }
     }
-    pub fn set_connection_label(
-        &mut self,
-        label: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.name
-            .update(cx, |input, cx| input.set_value(label, window, cx));
+    /// The catalog plugin this form connects.
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin.id
     }
-    /// Puts the form in a review state: `bearer`, `header`, `local` or
-    /// `error`. For fixtures.
+    pub fn set_connection_label(&mut self, label: String) {
+        self.label = label;
+    }
+    /// Puts the form in a review state: `error` or `busy`. For fixtures.
     #[doc(hidden)]
     pub fn fixture_state(&mut self, state: &str, cx: &mut Context<Self>) {
         match state {
-            "bearer" => self.auth = ServerAuth::Bearer,
-            "header" => self.auth = ServerAuth::Header,
-            "local" => self.local = true,
             "error" => {
-                self.auth = ServerAuth::Bearer;
-                self.error = Some("Enter a server URL that starts with https://.");
+                self.error = Some("Enter an API key without line breaks or control characters.")
             }
             "busy" => self.busy = true,
             _ => {}
         }
         cx.notify();
-    }
-    pub fn is_inline(&self) -> bool {
-        matches!(self.target, SetupTarget::Catalog(_))
     }
     pub fn set_return_focus(&mut self, focus: Option<FocusHandle>) {
         if focus.is_some() {
@@ -424,58 +308,29 @@ impl PluginSetup {
             })
             .into_any_element()
     }
-    /// Local servers belong to Personal; organization workspaces only offer Remote.
-    fn offers_local(&self) -> bool {
-        matches!(self.target, SetupTarget::Server) && self.tenant.starts_with("personal:")
-    }
-    fn set_local(&mut self, local: bool, cx: &mut Context<Self>) {
-        if !self.busy && self.offers_local() {
-            self.local = local;
-            self.error = None;
-            cx.notify();
-        }
-    }
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let name = self.name.read(cx).value().to_string();
+        let label = self.label.trim();
         let secret = self.secret.read(cx).value().to_string();
-        let result = match &self.target {
-            SetupTarget::Server if self.local => LocalServerDraft {
-                name,
-                config: self.config.read(cx).value().to_string(),
-            }
-            .request(&self.tenant),
-            SetupTarget::Server => ServerDraft {
-                name,
-                url: self.url.read(cx).value().to_string(),
-                auth: self.auth,
-                header: self.header.read(cx).value().to_string(),
-                secret,
-            }
-            .request(&self.tenant, self.return_to.clone()),
-            SetupTarget::Catalog(plugin) => {
-                let name = name.trim();
-                if name.is_empty() || name.chars().count() > 60 {
-                    Err("Enter a connection name between 1 and 60 characters.")
-                } else {
-                    plugin
-                        .api_key_header
-                        .as_ref()
-                        .map(|header| api_key(header, &secret).map(|key| key.value))
-                        .transpose()
-                        .map(|api_key| PluginRequest::Connect {
-                            tenant_id: self.tenant.clone(),
-                            plugin_id: plugin.id.clone(),
-                            label: name.into(),
-                            request_id: uuid::Uuid::new_v4().to_string(),
-                            return_to: Some(self.return_to.clone()),
-                            api_key,
-                            workspace_plugin_id: self.workspace_plugin_id.clone(),
-                        })
-                }
-            }
+        let result = if label.is_empty() || label.chars().count() > 60 {
+            Err("Enter a connection name between 1 and 60 characters.")
+        } else {
+            self.plugin
+                .api_key_header
+                .as_ref()
+                .map(|header| api_key(header, &secret).map(|key| key.value))
+                .transpose()
+                .map(|api_key| PluginRequest::Connect {
+                    tenant_id: self.tenant.clone(),
+                    plugin_id: self.plugin.id.clone(),
+                    label: label.into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    return_to: Some(self.return_to.clone()),
+                    api_key,
+                    workspace_plugin_id: self.workspace_plugin_id.clone(),
+                })
         };
         match result {
             Ok(request) => {
@@ -493,432 +348,21 @@ impl Render for PluginSetup {
             self.focus_on_mount = false;
             let current = window.focused(cx);
             if !self.busy && (current.is_none() || current == self.focus_at_open) {
-                let field = if self.is_inline() {
-                    &self.secret
-                } else {
-                    &self.name
-                };
-                window.focus(&field.read(cx).focus_handle(cx), cx);
-                field.update(cx, |_, cx| cx.notify());
+                window.focus(&self.secret.read(cx).focus_handle(cx), cx);
+                self.secret.update(cx, |_, cx| cx.notify());
             }
         }
-        if self.is_inline() {
-            return self.inline(window, cx);
-        }
-        let viewport = window.viewport_size();
-        let server = matches!(self.target, SetupTarget::Server);
-        let local = server && self.local;
-        let needs_key = match &self.target {
-            SetupTarget::Catalog(p) => p.api_key_header.is_some(),
-            SetupTarget::Server => !local && self.auth != ServerAuth::Automatic,
-        };
-        let field = |title: &'static str, input: Entity<InputState>| {
-            let focus = input.read(cx).focus_handle(cx);
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(label(title))
-                .child(
-                    div()
-                        .id(title)
-                        .debug_selector(|| title.to_owned())
-                        .cursor_text()
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&focus, cx)
-                        })
-                        .border_1()
-                        .border_color(look::hairline())
-                        .bg(look::surface())
-                        .rounded(px(look::RADIUS))
-                        .h(px(FIELD_HEIGHT))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(13.))
-                        .child(input),
-                )
-        };
-        let area = |title: &'static str, input: Entity<TextareaState>| {
-            let focus = input.read(cx).focus_handle(cx);
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(label(title))
-                .child(
-                    div()
-                        .id(title)
-                        .debug_selector(|| title.to_owned())
-                        .cursor_text()
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            window.focus(&focus, cx)
-                        })
-                        .border_1()
-                        .border_color(look::hairline())
-                        .bg(look::surface())
-                        .rounded(px(look::RADIUS))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .font_family("Geist Mono")
-                        .text_size(px(12.))
-                        .child(input),
-                )
-        };
-        let mut body = dialog::body().gap(px(16.));
-        if self.offers_local() {
-            body =
-                body.child(
-                    div().flex().flex_col().child(
-                        div()
-                            .id("plugin-transport-tabs")
-                            .role(Role::TabList)
-                            .aria_label(tr(cx, msg::plugins::plugins_transport))
-                            .h(px(TABS_HEIGHT))
-                            .flex()
-                            .items_center()
-                            .p(px(3.))
-                            .gap(px(2.))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(look::hairline())
-                            .bg(crate::settings_style::frame_bg())
-                            .children(
-                                [
-                                    (false, "Remote", "Remote"),
-                                    (true, "Local", "Local command"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, (local, key, title))| {
-                                    let handles = self.transport_focus.clone();
-                                    let selected = self.local == local;
-                                    div()
-                                        .id(("plugin-transport", i))
-                                        .debug_selector(move || format!("plugin-transport-{key}"))
-                                        .role(Role::Tab)
-                                        .aria_label(title)
-                                        .aria_selected(selected)
-                                        .track_focus(
-                                            &self.transport_focus[i].clone().tab_stop(selected),
-                                        )
-                                        .tab_index(if selected { 0 } else { -1 })
-                                        .cursor_pointer()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .px(px(10.))
-                                        .rounded(px(6.))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if selected {
-                                            look::text()
-                                        } else {
-                                            look::muted()
-                                        })
-                                        .when(selected, tab_selected)
-                                        .child(title)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_local(local, cx)
-                                        }))
-                                        .on_key_down(cx.listener(
-                                            move |this, event: &KeyDownEvent, window, cx| {
-                                                let index = match event.keystroke.key.as_str() {
-                                                    "right" | "left" => 1 - i,
-                                                    "home" => 0,
-                                                    "end" => 1,
-                                                    _ => return,
-                                                };
-                                                if !this.busy {
-                                                    this.set_local(index == 1, cx);
-                                                    window.focus(&handles[index], cx);
-                                                }
-                                                cx.stop_propagation();
-                                            },
-                                        ))
-                                }),
-                            ),
-                    ),
-                );
-        }
-        body = body.child(field("Name", self.name.clone()));
-        if local {
-            body = body.child(
-                area("MCP configuration (JSON)", self.config.clone())
-                    .child(dialog::hint(tr(cx, msg::plugins::plugins_local_hint))),
-            );
-        } else if server {
-            body = body.child(field("Server URL", self.url.clone())).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(label(tr(cx, msg::plugins::plugins_add_server_auth)))
-                    .child(
-                        div()
-                            .id("plugin-auth-tabs")
-                            .role(Role::TabList)
-                            .aria_label(tr(cx, msg::plugins::plugins_add_server_auth))
-                            .h(px(TABS_HEIGHT))
-                            .flex()
-                            .items_center()
-                            .p(px(3.))
-                            .gap(px(2.))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(look::hairline())
-                            .bg(crate::settings_style::frame_bg())
-                            .children(
-                                [
-                                    (ServerAuth::Automatic, "Sign in or none"),
-                                    (ServerAuth::Bearer, "Bearer token"),
-                                    (ServerAuth::Header, "Custom header"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, (auth, title))| {
-                                    let handles = self.auth_focus.clone();
-                                    div()
-                                        .id(("plugin-auth", i))
-                                        .role(Role::Tab)
-                                        .aria_label(title)
-                                        .aria_selected(self.auth == auth)
-                                        .track_focus(
-                                            &self.auth_focus[i].clone().tab_stop(self.auth == auth),
-                                        )
-                                        .tab_index(if self.auth == auth { 0 } else { -1 })
-                                        .cursor_pointer()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .px(px(10.))
-                                        .rounded(px(6.))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if self.auth == auth {
-                                            look::text()
-                                        } else {
-                                            look::muted()
-                                        })
-                                        .when(self.auth == auth, tab_selected)
-                                        .child(title)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.busy {
-                                                this.auth = auth;
-                                                this.error = None;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .on_key_down(cx.listener(
-                                            move |this, event: &KeyDownEvent, window, cx| {
-                                                let index = match event.keystroke.key.as_str() {
-                                                    "right" => (i + 1) % 3,
-                                                    "left" => (i + 2) % 3,
-                                                    "home" => 0,
-                                                    "end" => 2,
-                                                    _ => return,
-                                                };
-                                                if !this.busy {
-                                                    this.auth = [
-                                                        ServerAuth::Automatic,
-                                                        ServerAuth::Bearer,
-                                                        ServerAuth::Header,
-                                                    ][index];
-                                                    this.error = None;
-                                                    window.focus(&handles[index], cx);
-                                                    cx.notify();
-                                                }
-                                                cx.stop_propagation();
-                                            },
-                                        ))
-                                }),
-                            ),
-                    )
-                    .when(self.auth == ServerAuth::Automatic, |d| {
-                        d.child(dialog::hint(tr(
-                            cx,
-                            msg::plugins::plugins_add_server_auth_auto_hint,
-                        )))
-                    }),
-            );
-        }
-        if server && !local && self.auth == ServerAuth::Header {
-            body = body.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field("Header name", self.header.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex_grow(1.5)
-                            .min_w_0()
-                            .child(field("Value", self.secret.clone())),
-                    ),
-            );
-        } else if needs_key {
-            body = body.child(field(
-                if server { "Token" } else { "API key" },
-                self.secret.clone(),
-            ));
-        }
-        if server && needs_key {
-            body = body.child(dialog::hint(tr(
-                cx,
-                msg::plugins::plugins_add_server_key_hint,
-            )));
-        }
-        body = body.when_some(self.error, |d, error| {
-            d.child(
-                div()
-                    .id("plugin-setup-error")
-                    .role(Role::Alert)
-                    .child(dialog::notice(dialog::Tone::Error, error, None)),
-            )
-        });
-        let title = if local {
-            "Add local MCP server".to_string()
-        } else if server {
-            crate::localization::text("plugins-plugins_add_server", cx)
-        } else {
-            "Connect plugin".to_string()
-        };
-        let subtitle = if server {
-            adding_to(self.workspace_name.as_deref())
-        } else {
-            String::new()
-        };
-        let submit = if self.busy {
-            "Working…"
-        } else if server {
-            "Add server"
-        } else {
-            "Connect"
-        };
-        let form = dialog::card("plugin-setup-form", title.clone())
-            .track_focus(&self.dialog_focus)
-            .tab_group()
-            .tab_stop(false)
-            .max_w(viewport.width - px(32.))
-            .max_h(viewport.height - px(32.))
-            .overflow_y_scroll()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        this.cancel(window, cx);
-                        cx.stop_propagation();
-                    }
-                    "tab" => {
-                        if event.keystroke.modifiers.shift {
-                            window.focus_prev(cx);
-                        } else {
-                            window.focus_next(cx);
-                        }
-                        if !this.dialog_focus.contains_focused(window, cx) {
-                            if event.keystroke.modifiers.shift {
-                                window.focus(&this.submit_focus, cx);
-                            } else if this.offers_local() {
-                                window.focus(&this.transport_focus[this.local as usize], cx);
-                            } else {
-                                window.focus(&this.name.read(cx).focus_handle(cx), cx);
-                            }
-                        }
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }))
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .child(dialog::header(
-                Some(
-                    dialog::mark_tile(
-                        crate::assets::icon(if local { "terminal" } else { "remote-server" })
-                            .size(px(18.))
-                            .text_color(look::text()),
-                    )
-                    .into_any_element(),
-                ),
-                title,
-                subtitle,
-                Some(
-                    dialog::close("close-plugin-setup")
-                        .aria_label(tr(cx, msg::common::close))
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
-                ),
-            ))
-            .child(body)
-            .when_some(self.menu.as_ref(), |d, menu| {
-                d.child(crate::input::edit_menu::render(menu, cx))
-            })
-            .child(dialog::footer(
-                None,
-                vec![
-                    dialog::button("cancel-plugin-setup", "Cancel", Kind::Quiet, !self.busy)
-                        .track_focus(&self.cancel_focus)
-                        .tab_index(0)
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.cancel(window, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .into_any_element(),
-                    dialog::button("submit-plugin-setup", submit, Kind::Primary, !self.busy)
-                        .track_focus(&self.submit_focus)
-                        .tab_index(0)
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.submit(cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .into_any_element(),
-                ],
-            ));
-        dialog::modal_dismissable(
-            "plugin-dialog-backdrop",
-            viewport,
-            form,
-            cx.listener(|this, _, window, cx| {
-                if !this.busy {
-                    this.cancel(window, cx);
-                }
-                cx.stop_propagation();
-            }),
-        )
+        self.inline(window, cx)
     }
 }
 
 impl crate::WorkspaceView {
+    /// Expand `plugin`'s key form in place. `workspace_plugin`: sign in for
+    /// that workspace plugin (in the snapshot's workspace) instead of adding
+    /// a new connection.
     pub(super) fn open_plugin_setup(
         &mut self,
-        target: SetupTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_plugin_setup_in(target, None, window, cx)
-    }
-    /// `workspace_plugin`: sign in for that workspace plugin (in the
-    /// snapshot's workspace) instead of adding a new connection.
-    pub(super) fn open_plugin_setup_in(
-        &mut self,
-        target: SetupTarget,
+        plugin: PluginDefinition,
         workspace_plugin: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -959,11 +403,9 @@ impl crate::WorkspaceView {
         } else {
             PluginReturnTo::Web
         };
-        let name = crate::plugin_share::tenant_name(&self.plugin_state.snapshot, &tenant);
         let form = cx.new(|cx| {
-            let mut form = PluginSetup::new(tenant, target, return_to, colors, window, cx);
+            let mut form = PluginSetup::new(tenant, plugin, return_to, colors, window, cx);
             form.workspace_plugin_id = workspace_plugin;
-            form.workspace_name = name;
             form
         });
         self.plugin_setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
@@ -994,44 +436,35 @@ impl crate::WorkspaceView {
         self.plugin_setup = Some(form);
         cx.notify();
     }
+    /// The key form open for `plugin_id`'s row, when there is one.
+    pub(super) fn plugin_setup_for(&self, plugin_id: &str, cx: &App) -> Option<Entity<PluginSetup>> {
+        self.plugin_setup
+            .clone()
+            .filter(|form| form.read(cx).plugin_id() == plugin_id)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_server_dialog_names_the_workspace_it_adds_to() {
-        assert_eq!(
-            super::adding_to(Some("Acme Robotics")),
-            "Adding to Acme Robotics."
-        );
-        assert_eq!(super::adding_to(Some("  ")), "Adding to this workspace.");
-        assert_eq!(super::adding_to(None), "Adding to this workspace.");
-        let snapshot =
-            serde_json::json!({"tenants":[{"id":"organization:acme","name":"Acme Robotics"}]});
-        assert_eq!(
-            crate::plugin_share::tenant_name(&snapshot, "organization:acme").as_deref(),
-            Some("Acme Robotics")
-        );
-        assert_eq!(
-            crate::plugin_share::tenant_name(&snapshot, "personal:me"),
-            None
-        );
-    }
     use super::*;
     use futures::channel::mpsc;
     use std::prelude::v1::test;
+    fn keyed() -> PluginDefinition {
+        PluginDefinition {
+            id: "keyed".into(),
+            name: "Keyed".into(),
+            description: String::new(),
+            domain: String::new(),
+            category: None,
+            featured: false,
+            custom: false,
+            url: None,
+            api_key_header: Some("Authorization".into()),
+            command: None,
+        }
+    }
     fn fixture(
         cx: &mut TestAppContext,
-    ) -> (
-        WindowHandle<crate::WorkspaceView>,
-        mpsc::UnboundedReceiver<serde_json::Value>,
-        mpsc::UnboundedSender<serde_json::Value>,
-    ) {
-        fixture_in(cx, "tenant")
-    }
-    fn fixture_in(
-        cx: &mut TestAppContext,
-        tenant: &str,
     ) -> (
         WindowHandle<crate::WorkspaceView>,
         mpsc::UnboundedReceiver<serde_json::Value>,
@@ -1056,8 +489,8 @@ mod tests {
                 view.connection_epoch = 1;
                 view.cloud_account = serde_json::json!({"user":{"id":"owner"}});
                 view.plugin_state.snapshot =
-                    serde_json::json!({"kind":"snapshot","tenantId":tenant,"canManage":true});
-                view.open_plugin_setup(SetupTarget::Server, window, cx);
+                    serde_json::json!({"kind":"snapshot","tenantId":"tenant","canManage":true});
+                view.open_plugin_setup(keyed(), None, window, cx);
             })
             .unwrap();
         (window, rx, events)
@@ -1069,14 +502,8 @@ mod tests {
     ) -> Entity<PluginSetup> {
         let form = view.plugin_setup.clone().unwrap();
         form.update(cx, |form, cx| {
-            form.name
-                .update(cx, |input, cx| input.set_value("Tools", window, cx));
-            form.url.update(cx, |input, cx| {
-                input.set_value("https://tools.example/mcp", window, cx)
-            });
             form.secret
                 .update(cx, |input, cx| input.set_value("fixture-key", window, cx));
-            form.auth = ServerAuth::Bearer;
         });
         form
     }
@@ -1085,6 +512,8 @@ mod tests {
         let (window, mut requests, _events) = fixture(cx);
         window
             .update(cx, |view, window, cx| {
+                assert!(view.plugin_setup_for("keyed", cx).is_some());
+                assert!(view.plugin_setup_for("other", cx).is_none());
                 let form = fill(view, window, cx);
                 form.update(cx, |form, cx| form.submit(cx));
             })
@@ -1106,7 +535,7 @@ mod tests {
         assert_eq!(writes.len(), 1);
         let params = &writes[0]["params"];
         assert_eq!(params["tenantId"], "tenant");
-        assert_eq!(params["apiKey"]["value"], "Bearer fixture-key");
+        assert_eq!(params["apiKey"], "Bearer fixture-key");
         assert_eq!(params["returnTo"]["kind"], "web");
     }
     #[gpui::test]

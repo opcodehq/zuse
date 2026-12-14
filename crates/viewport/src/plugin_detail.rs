@@ -945,4 +945,4 @@ pub fn add_glyph(colors: SetupColors) -> Div {
 }
 
 mod pending;
-pub use pending::pending;
+pub use pending::{WAITING_DETAIL, pending, waiting_row};
