@@ -2469,7 +2469,10 @@ impl AppState {
         {
             return;
         }
-        if self.cloud_zapper_watch.is_none() && self.zappers_enabled(cx) {
+        if self.cloud_zapper_watch.is_none()
+            && self.zappers_enabled(cx)
+            && crate::computers::is_this_computer(cx.entity_id(), cx)
+        {
             let engine = handle.clone();
             self.cloud_zapper_watch = Some(cx.spawn(async move |this, cx| {
                 let mut previous_scope = None;
