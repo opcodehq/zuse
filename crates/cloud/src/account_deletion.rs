@@ -116,6 +116,8 @@ pub(crate) const RECORDS: &[(&str, &str)] = &[
     ("zuse_cloud_phone_settings", "owner_id"),
     ("zuse_rust_pull_request_inbox", "account_id"),
     ("zuse_rust_pull_request_mentions", "account_id"),
+    ("zuse_rust_github_threads", "account_id"),
+    ("zuse_rust_github_threads", "actor_id"),
     ("zuse_rust_pull_request_owners", "account_id"),
     ("zuse_rust_github_operations", "actor_id"),
     ("zuse_rust_github_operations", "owner_id"),

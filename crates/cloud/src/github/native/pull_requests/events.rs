@@ -313,22 +313,22 @@ fn failed(conclusion: Option<&str>) -> bool {
     )
 }
 
-fn positive(value: &Value) -> Option<i64> {
+pub(crate) fn positive(value: &Value) -> Option<i64> {
     value.as_i64().filter(|n| *n > 0)
 }
 
-fn login(user: &Value) -> Option<String> {
+pub(crate) fn login(user: &Value) -> Option<String> {
     user["login"]
         .as_str()
         .filter(|l| !l.is_empty() && l.len() <= 100)
         .map(str::to_owned)
 }
 
-fn bot(user: &Value) -> bool {
+pub(crate) fn bot(user: &Value) -> bool {
     user["type"] == "Bot" || user["login"].as_str().is_some_and(|l| l.ends_with("[bot]"))
 }
 
-fn url(value: &Value) -> String {
+pub(crate) fn url(value: &Value) -> String {
     value
         .as_str()
         .filter(|u| u.starts_with("https://") && u.len() <= 512)
