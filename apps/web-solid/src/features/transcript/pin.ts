@@ -25,7 +25,9 @@ const SLACK_PX = 0.5;
  * the same and never unpins. Only a move down that ends within `REPIN_PX` of the end pins again; stopping one key step short does not.
  */
 export function nextPinned(pinned: boolean, step: ScrollStep): boolean {
-  if (step.top < step.prevTop && step.distance > step.prevDistance + SLACK_PX) return false;
+  // Past the end (a rubber band on Safari) the distance is negative. Coming back to the end is not a move away from it.
+  const before = Math.max(0, step.prevDistance);
+  if (step.top < step.prevTop && step.distance > before + SLACK_PX) return false;
   if (step.distance <= REPIN_PX) return step.top > step.prevTop ? true : pinned;
   return step.intent ? false : pinned;
 }
