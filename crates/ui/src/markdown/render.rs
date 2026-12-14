@@ -117,6 +117,10 @@ pub struct MediaUi {
     pub diagram: Option<Rc<dyn Fn(&str, SharedString, &Theme) -> DiagramView>>,
     /// `None` keeps inline images in their ordinary text rendering.
     pub image: Option<Rc<dyn Fn(&super::parser::InlineImage, SharedString, &Theme) -> AnyElement>>,
+    /// Images the surface draws as compact inline pieces (for example a
+    /// label standing in for a badge) beyond icons with a small declared
+    /// size, so a row of them wraps like text instead of stacking.
+    pub inline: Option<Rc<dyn Fn(&super::parser::InlineImage) -> bool>>,
 }
 
 /// How a Mermaid fence presents itself on the owning surface.
@@ -2216,9 +2220,11 @@ fn text_element(
         if runs.iter().any(|run| run.style.image.is_some()) {
             let mut elements = Vec::new();
             let mut start = 0;
+            // Layout whitespace between images is spacing, not text.
+            let has_text = |runs: &[InlineRun]| runs.iter().any(|run| !run.text.trim().is_empty());
             for (index, run) in runs.iter().enumerate() {
                 if let Some(image) = &run.style.image {
-                    if start < index {
+                    if start < index && has_text(&runs[start..index]) {
                         elements.push(text_element(
                             &runs[start..index],
                             size,
@@ -2238,7 +2244,7 @@ fn text_element(
                     start = index + 1;
                 }
             }
-            if start < runs.len() {
+            if start < runs.len() && has_text(&runs[start..]) {
                 elements.push(text_element(
                     &runs[start..],
                     size,
@@ -2252,12 +2258,14 @@ fn text_element(
             }
             // Icons and badges with a declared size flow with the text;
             // pictures stack.
+            let compact = opts.media.as_ref().and_then(|media| media.inline.as_ref());
             let inline = runs
                 .iter()
                 .filter_map(|run| run.style.image.as_ref())
                 .all(|image| {
-                    image.height.or(image.width).is_some_and(|side| side <= 48)
-                        && image.width.is_none_or(|width| width <= 160)
+                    (image.height.or(image.width).is_some_and(|side| side <= 48)
+                        && image.width.is_none_or(|width| width <= 160))
+                        || compact.is_some_and(|compact| compact(image))
                 });
             return if inline {
                 div()

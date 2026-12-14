@@ -8704,6 +8704,7 @@ impl Transcript {
         let owner = cx.weak_entity();
         let image_owner = owner.clone();
         let media = self.diagram_media.get_or_insert_with(|| render::MediaUi {
+            inline: None,
             image: Some(Rc::new(move |image, id, theme| {
                 let source = image.source.clone();
                 let owner = image_owner.clone();

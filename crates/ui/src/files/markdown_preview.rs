@@ -497,7 +497,7 @@ impl MarkdownPreview {
             let (tree, highlights, anchors, block_lines) = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut tree = parser::parse_full(&source);
+                    let mut tree = crate::markdown::html::parse(&source);
                     if outside {
                         for top in &mut tree.blocks {
                             strip_outside_links(&mut Arc::make_mut(top).block);
@@ -1106,7 +1106,14 @@ impl MarkdownPreview {
                 let source_visible = self.source_visible.clone();
                 let image_allowed = self.image_allowed.clone();
                 let diagram_allowed = self.diagram_allowed.clone();
+                let inline_images = self.image_snapshot.clone();
                 opts.media = Some(render::MediaUi {
+                    // Unloaded web images draw as compact labels.
+                    inline: Some(Rc::new(move |image| {
+                        (image.source.starts_with("https://")
+                            || image.source.starts_with("http://"))
+                            && !matches!(inline_images.get(&image.source), Some(Ok(_)))
+                    })),
                     diagram: Some(Rc::new(move |code, id, theme| {
                         let state = diagrams.get(code);
                         let allowed = diagram_allowed.contains(code);
@@ -1152,10 +1159,29 @@ impl MarkdownPreview {
                         })
                     })),
                     image: Some(Rc::new(move |image, id, theme| {
-                        match images.get(&image.source) {
+                        // A `<picture>`'s dark variant in dark appearances,
+                        // the default image until that one loads.
+                        let shown = image
+                            .dark_source
+                            .as_ref()
+                            .filter(|_| theme.appearance.is_dark())
+                            .and_then(|dark| images.get(dark))
+                            .filter(|state| state.is_ok())
+                            .or_else(|| images.get(&image.source));
+                        match shown {
                             Some(Ok(loaded)) => {
-                                let mut el = div().flex().flex_col().gap(px(4.0)).child(
-                                    Self::media_element(
+                                // HTML `width`/`height` cap the drawn size.
+                                let declared = image.width.map(|w| w as f32).or_else(|| {
+                                    image
+                                        .height
+                                        .map(|h| h as f32 * loaded.width / loaded.height)
+                                });
+                                let mut el = div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .when_some(declared, |el, width| el.w_full().max_w(px(width)))
+                                    .child(Self::media_element(
                                         loaded,
                                         id,
                                         if image.alt.is_empty() {
@@ -1165,8 +1191,7 @@ impl MarkdownPreview {
                                         },
                                         None,
                                         image_owner.clone(),
-                                    ),
-                                );
+                                    ));
                                 if let Some(target) = image.link.clone() {
                                     let link = image_link.clone();
                                     el = el.child(
@@ -1193,34 +1218,39 @@ impl MarkdownPreview {
                                 el.into_any_element()
                             }
                             state => {
-                                let text = if image.source.starts_with("https://")
-                                    || image.source.starts_with("http://")
-                                {
-                                    format!("{} — {}", image.alt, image.source)
-                                } else {
-                                    format!(
-                                        "{} — {}",
-                                        image.alt,
-                                        state
-                                            .and_then(|s| s.as_ref().err())
-                                            .map(String::as_str)
-                                            .unwrap_or(if image_allowed.contains(&image.source) {
-                                                "Loading image…"
-                                            } else {
-                                                "Document image preview limit reached"
-                                            })
-                                    )
-                                };
                                 let target = image.source.clone();
                                 let external =
                                     target.starts_with("https://") || target.starts_with("http://");
-                                div()
-                                    .id(id)
-                                    .text_color(theme.text_muted)
-                                    .child(text)
-                                    .when(external, |el| {
-                                        let link = image_link.clone();
-                                        el.cursor_pointer().on_click(move |_, window, cx| {
+                                if external {
+                                    // Web images aren't fetched from a file
+                                    // preview: show a compact label that
+                                    // opens the image's link, or the image.
+                                    let label = if image.alt.trim().is_empty() {
+                                        target.clone()
+                                    } else {
+                                        image.alt.clone()
+                                    };
+                                    let target = image.link.clone().unwrap_or(target);
+                                    let link = image_link.clone();
+                                    return div()
+                                        .id(id)
+                                        .flex_none()
+                                        .max_w_full()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.glass_hover())
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text_muted)
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .hover(|style| style.text_color(theme.text))
+                                        .role(gpui::Role::Link)
+                                        .aria_label(label.clone())
+                                        .child(label)
+                                        .on_click(move |_, window, cx| {
                                             render::activate_link(
                                                 render::LinkTarget::new(&target, &target),
                                                 render::LinkAction::Primary,
@@ -1229,7 +1259,24 @@ impl MarkdownPreview {
                                                 cx,
                                             );
                                         })
-                                    })
+                                        .into_any_element();
+                                }
+                                let text = format!(
+                                    "{} — {}",
+                                    image.alt,
+                                    state
+                                        .and_then(|s| s.as_ref().err())
+                                        .map(String::as_str)
+                                        .unwrap_or(if image_allowed.contains(&image.source) {
+                                            "Loading image…"
+                                        } else {
+                                            "Document image preview limit reached"
+                                        })
+                                );
+                                div()
+                                    .id(id)
+                                    .text_color(theme.text_muted)
+                                    .child(text)
                                     .into_any_element()
                             }
                         }
