@@ -5736,7 +5736,7 @@ impl Render for Changes {
                     .child(crate::loaders::working_mark(
                         format!("changes-preparing-{}", cx.entity_id()),
                         20.0,
-                        theme.text,
+                        theme.accent,
                     ))
                     .child(
                         div()
@@ -5798,7 +5798,7 @@ impl Render for Changes {
                             .child(crate::loaders::working_mark(
                                 format!("changes-parsing-{}", cx.entity_id()),
                                 20.0,
-                                theme.text,
+                                theme.accent,
                             ))
                             .into_any_element()
                     }

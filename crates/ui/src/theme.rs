@@ -785,10 +785,9 @@ impl TerminalColors {
 }
 
 impl Theme {
-    /// The green three-tone palette of the retro pixel loader that marks
-    /// work in progress (actions, working chats), whatever the accent.
+    /// Use the active accent's three tones for work in progress.
     pub fn loader_glyph(&self) -> GlyphPalette {
-        AccentColor::Green.tokens(self.appearance).glyph
+        self.glyph
     }
     // ---- numbers drive layout (px) ----
     /// Frost translucency over the blurred window background (macOS vibrancy

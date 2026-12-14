@@ -4041,7 +4041,7 @@ impl Render for GitHistory {
                 .child(crate::loaders::working_mark(
                     format!("history-loading-{}", cx.entity_id()),
                     20.0,
-                    theme.text,
+                    theme.accent,
                 ))
                 .child(
                     div()

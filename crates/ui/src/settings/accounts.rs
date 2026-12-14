@@ -1568,7 +1568,7 @@ impl AccountsPage {
                 .child(crate::loaders::working_mark(
                     format!("login-poll-{}", cx.entity_id()),
                     16.0,
-                    theme.text,
+                    theme.accent,
                 ))
                 .child(
                     div()

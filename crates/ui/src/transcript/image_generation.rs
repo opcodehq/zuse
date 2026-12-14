@@ -171,7 +171,7 @@ impl Transcript {
                         el.child(crate::loaders::working_mark(
                             format!("{row}-image-progress"),
                             16.0,
-                            theme.text_muted,
+                            theme.accent,
                         ))
                     }),
             );
