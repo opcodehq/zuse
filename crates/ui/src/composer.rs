@@ -15807,7 +15807,7 @@ mod tests {
             let state = cx.new(|_| AppState::new());
             Composer::new(state, cx)
         });
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(window.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         (dir, window)
     }
@@ -16008,7 +16008,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         handle
             .update(cx, |composer, window, cx| {
@@ -16020,7 +16020,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         handle
             .update(cx, |composer, window, cx| {
@@ -16042,7 +16042,7 @@ mod tests {
                     cx.notify();
                 })
                 .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
                 .unwrap();
             handle
                 .update(cx, |composer, window, cx| {
@@ -16166,7 +16166,7 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         (dir, handle)
     }
