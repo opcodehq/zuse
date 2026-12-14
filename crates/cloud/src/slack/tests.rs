@@ -1102,6 +1102,86 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
             .unwrap(),
         0
     );
+    // A worker report is associated with its creating coordinator turn, then
+    // persisted once even if report delivery restarts before deleting its row.
+    sqlx::raw_sql(include_str!("../../migrations/0094_zapper_threads.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,session_id text,message_id text,created_at bigint)").execute(&pool).await.unwrap();
+    let origin = format!(
+        "cloud-slack-{}-message",
+        hash(&format!("{}:{}", e.team, e.id))
+    );
+    sqlx::query(
+        "INSERT INTO zuse_rust_task_command_execution VALUES('ws-bob','coordinator',$1,$2)",
+    )
+    .bind(&origin)
+    .bind(now())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','team-bot','worker','Worker', $1)").bind(now()+1).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        queue_worker_reply(
+            &pool,
+            &slack.master,
+            "ws-alice",
+            "turn:completed",
+            "cloud-slack-report-message",
+            now(),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    let payload: String = sqlx::query_scalar(
+        "SELECT payload FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let report_id = format!("zapper-update-{}", hash("ws-alice:turn:completed"));
+    let report: Event = slack
+        .open(&job_context("T_WORKSPACE", &report_id), &payload)
+        .unwrap();
+    assert_eq!(report.thread, e.thread);
+    assert_eq!(
+        report.result_message.as_deref(),
+        Some("cloud-slack-report-message")
+    );
+    // A worker created by a non-Slack turn cannot post into a nearby Slack thread.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET message_id='desktop-message'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    queue_worker_reply(
+        &pool,
+        &slack.master,
+        "ws-alice",
+        "other:completed",
+        "other-message",
+        now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
     let mut reply = mention.clone();
     reply["event_id"] = json!("reply-event");
     reply["event"]["type"] = json!("message");
