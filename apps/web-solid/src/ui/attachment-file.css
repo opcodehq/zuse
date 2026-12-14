@@ -1,0 +1,32 @@
+.dialog:has(.attachment-pdf) { width: min(960px, calc(100vw - 32px)); }
+.dialog:has(.attachment-preview) { width: min(960px, calc(100vw - 32px)); }
+.attachment-preview { max-height: 70vh; overflow: auto; min-height: 100px; }
+.attachment-preview-body { display: flex; flex-direction: column; gap: 12px; }
+.attachment-text { margin: 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: var(--text-sm); }
+.attachment-markdown { padding: 12px; overflow-wrap: anywhere; }
+.attachment-markdown summary { cursor: pointer; font-weight: 500; }
+.attachment-markdown details { margin-block: 0.5em; }
+.attachment-markdown details > :not(summary) { margin-inline-start: 1em; }
+.attachment-preview audio, .attachment-preview video { width: 100%; max-height: 65vh; }
+.attachment-pdf { height: 70vh; display: flex; min-height: 0; }
+.attachment-pdf .ws-pdf-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.attachment-pdf .ws-pdf-page > [data-page] + [data-page] { margin-top: 12px; }
+.attachment-pdf .ws-pdf-page { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+.attachment-pdf .ws-pdf-page canvas { display: block; width: 100%; height: 100%; }
+.cmp-file-open { display: flex; align-items: center; gap: 6px; min-width: 0; border: 0; padding: 0; background: none; color: inherit; font: inherit; }
+.cmp-file-open:not(:disabled), .t-file-pill:not(:disabled) { cursor: pointer; }
+.cmp-file-open:not(:disabled):hover, .t-file-pill:not(:disabled):hover { color: var(--accent); }
+.attachment-file { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.attachment-download { display: inline-flex; align-items: center; flex-shrink: 0; }
+.attachment-download-error { max-width: 200px; color: var(--danger); font-size: var(--text-xs); }
+.attachment-details { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
+.attachment-name { display: block; width: 100%; overflow: hidden; white-space: nowrap; font-family: inherit; font-size: 12px; line-height: normal; }
+.attachment-meta { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; color: var(--text-muted); font-size: 12px; line-height: normal; }
+.attachment-status { flex-shrink: 0; white-space: nowrap; }
+.attachment-meta-separator { flex-shrink: 0; white-space: pre; }
+.attachment-type { flex-shrink: 0; max-width: 100%; overflow-wrap: anywhere; }
+.t-attachment-card { box-sizing: border-box; width: 192px; max-width: 100%; min-height: 64px; padding: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--t-ink-1); }
+.t-attachment-card > .t-file-pill, .t-attachment-card > .t-thumb { display: flex; align-items: center; align-self: stretch; gap: 8px; flex: 1; min-width: 0; width: auto; height: auto; padding: 0; border: 0; background: none; color: var(--text); text-align: left; }
+.attachment-card-icon { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; overflow: hidden; border-radius: 5px; color: var(--text-muted); }
+.attachment-type-icon, .attachment-card-icon img { width: 100%; height: 100%; object-fit: cover; }
+.t-attachment-card .attachment-download .icon-btn { width: 24px; height: 24px; padding: 0; }

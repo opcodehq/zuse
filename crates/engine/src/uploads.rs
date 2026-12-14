@@ -78,6 +78,7 @@ const READ_CHUNK_BYTES: u64 = 45_000;
 pub struct AttachmentChunk {
     pub name: String,
     pub mime_type: String,
+    pub size: u64,
     /// Base64 of this chunk's byte range.
     pub data: String,
     pub next_offset: u64,
@@ -324,9 +325,27 @@ impl Uploads {
         Ok(AttachmentChunk {
             name: file.name,
             mime_type: file.mime_type,
+            size,
             data: BASE64.encode(&buf),
             next_offset,
             done: next_offset >= size,
+        })
+    }
+
+    /// Metadata uses the same path jail as reads, without opening the file body.
+    pub fn read_metadata(
+        &self,
+        path: &str,
+        extra_roots: &[PathBuf],
+    ) -> Result<AttachmentChunk, EngineError> {
+        let file = self.inspect(path, extra_roots)?;
+        Ok(AttachmentChunk {
+            name: file.name,
+            mime_type: file.mime_type,
+            size: file.size,
+            data: String::new(),
+            next_offset: 0,
+            done: true,
         })
     }
 
@@ -547,17 +566,17 @@ fn next_free_seq(dir: &Path) -> Result<u64, EngineError> {
 }
 
 fn sanitize(file_name: &str) -> String {
-    let base = Path::new(file_name)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    // Treat separators from both platforms as path boundaries, even on Unix.
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
+            // Windows filename restrictions also make names portable to downloads.
+            // Bidi overrides/isolates can disguise the extension shown to a user.
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
                 '_'
+            } else {
+                c
             }
         })
         .collect();
@@ -565,14 +584,40 @@ fn sanitize(file_name: &str) -> String {
         .chars()
         .rev()
         .take(80)
+        // Leave room for the upload prefix within a 255-byte filename component.
+        .scan(0usize, |bytes, c| {
+            *bytes += c.len_utf8();
+            (*bytes <= 200).then_some(c)
+        })
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .collect();
+    let tail = tail.trim_matches([' ', '.']);
     if tail.is_empty() {
-        "upload".into()
+        return "upload".into();
+    }
+    let stem = tail
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    if reserved {
+        format!("_{tail}")
     } else {
-        tail
+        tail.into()
     }
 }
 
@@ -594,6 +639,54 @@ fn mime_by_ext(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filenames_are_portable_without_discarding_unicode() {
+        for (input, expected) in [
+            ("使用说明 (修订版) 😀.pdf", "使用说明 (修订版) 😀.pdf"),
+            ("cafe\u{301}.txt", "cafe\u{301}.txt"),
+            ("../../report.pdf", "report.pdf"),
+            (r"C:\Users\name\report.pdf", "report.pdf"),
+            ("a<b>:c\"d|e?f*.txt", "a_b__c_d_e_f_.txt"),
+            ("a\0\n\u{202e}.pdf", "a___.pdf"),
+            ("report.pdf. ", "report.pdf"),
+            ("CON.txt", "_CON.txt"),
+            ("lpt1.pdf", "_lpt1.pdf"),
+            ("COM¹.txt", "_COM¹.txt"),
+            ("...", "upload"),
+            ("", "upload"),
+        ] {
+            assert_eq!(sanitize(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn unicode_upload_names_survive_commit_and_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let name = "LK-300使用说明.pdf";
+        uploads
+            .append("unicode1", &BASE64.encode(b"%PDF-test"), Some(0))
+            .unwrap();
+        let path = uploads.commit("unicode1", name).unwrap();
+        let metadata = uploads.read_metadata(&path, &[]).unwrap();
+        assert_eq!(metadata.size, 9);
+        assert!(metadata.data.is_empty());
+        assert!(metadata.done);
+        assert!(uploads.read_metadata("/etc/passwd", &[]).is_err());
+        assert!(path.ends_with(name));
+        assert_eq!(
+            path,
+            uploads.pending_target("unicode1", name).to_string_lossy()
+        );
+        assert_eq!(
+            uploads.read_chunk(&path, 0, &[]).unwrap().data,
+            BASE64.encode(b"%PDF-test")
+        );
+        let long = sanitize(&format!("{}.pdf", "𐐀".repeat(100)));
+        assert!(long.len() <= 200);
+        assert!(long.ends_with(".pdf"));
+    }
 
     #[test]
     fn cloud_assets_verify_content_and_preserve_changed_destinations() {

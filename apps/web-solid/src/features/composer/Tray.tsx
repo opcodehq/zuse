@@ -5,16 +5,19 @@ import { navigate, view } from "@/core/view";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
+import { AttachmentFile, AttachmentIcon } from "@/ui/AttachmentFile";
+import { attachmentSize } from "@/ui/attachmentName";
+import { AttachmentDetails } from "@/ui/AttachmentDetails";
 import { Spinner, toast } from "@/ui/primitives";
 import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
+import { deviceOnline, draftSpace, resolve, selectedChat, targetDeviceId } from "./catalog";
 import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
 import { useUsageResume } from "./usageResume";
-import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
+import { MAX_ATTACHMENT, draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
 
@@ -317,7 +320,6 @@ function ProviderRows() {
   );
 }
 
-const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
 
@@ -343,33 +345,53 @@ function AttachmentsRow() {
     <>
     <Lightbox />
     <Show when={attachmentsFor(key()).length}>
+      <For each={[...new Set(attachmentsFor(key()).flatMap(item => item.error ? [item.error] : []))]}>
+        {(error) => <TrayPill role="alert" tone="danger" icon="alert-circle" title={error} />}
+      </For>
       <div class="cmp-attachments" role="list" aria-label="Attachments">
         <For each={attachmentsFor(key())}>
           {(item) => {
             const state = () => (item.error ? "error" : item.path ? "ready" : "uploading");
-            const label = () => `${item.name}, ${sizeText(item.size)}${item.error ? `, ${item.error}` : state() === "uploading" ? ", uploading" : ""}`;
+            const size = () => attachmentSize(item.size);
+            const status = () => {
+              if (item.size > MAX_ATTACHMENT && size() === attachmentSize(MAX_ATTACHMENT)) return `>${size()}`;
+            };
+            const label = () => `${item.name}, ${size()}${item.error ? `, ${item.error}` : state() === "uploading" ? ", uploading" : ""}`;
             // A rejected or unreadable image falls back to the file chip, which can show the error.
             const [broken, setBroken] = createSignal(false);
             const preview = () => (item.error || broken() ? undefined : item.preview);
+            const progressTitle = () => state() === "uploading" ? `Uploading ${item.progress ?? 0}%` : item.error;
+            const details = () => <AttachmentDetails name={item.name} size={item.size} status={status()} />;
             return (
               <div class={["cmp-thumb", { "cmp-thumb-file": !preview() }]}  data-state={state()} role="listitem" title={item.error ?? item.name} aria-label={label()}>
-                <Show when={preview()} fallback={<><Icon name="document" size={14} /><span class="cmp-truncate">{item.name}</span></>}>
+                <Show when={preview()} fallback={
+                  <AttachmentFile class="cmp-file-open" name={item.name} path={item.error ? undefined : item.path} device={targetDeviceId()} download={false}>
+                    <span class="cmp-attachment-icon" title={progressTitle()}><Show when={item.error} fallback={<AttachmentIcon name={item.name} />}><Icon name="alert-circle" style={{ width: "100%", height: "100%" }} /></Show></span>
+                    {details()}
+                  </AttachmentFile>
+                }>
                   {(src) => (
                     <button type="button" class="cmp-thumb-open" aria-label={`Preview ${item.name}`} onClick={() => setLightbox({ src: src(), name: item.name })}>
-                      <img src={src()} alt="" onError={() => setBroken(true)} />
+                      <span class="cmp-attachment-image" title={progressTitle()}><img src={src()} alt="" onError={() => setBroken(true)} /></span>
+                      {details()}
                     </button>
                   )}
                 </Show>
-                <Show when={state() === "uploading" && preview()}>
-                  <span class="cmp-thumb-overlay"><Spinner label="Uploading" /></span>
+                <Show when={state() === "uploading"}>
+                  <svg class="cmp-upload-ring" viewBox="0 0 44 44" role="progressbar" aria-label={`Uploading ${item.name}`} aria-valuenow={item.progress ?? 0}>
+                    <title>{`Uploading ${item.progress ?? 0}%`}</title>
+                    <circle cx="22" cy="22" r="20" stroke="var(--border)" />
+                    <circle cx="22" cy="22" r="20" stroke="var(--accent)" pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - (item.progress ?? 0)} transform="rotate(-90 22 22)" />
+                  </svg>
                 </Show>
-                <Show when={state() === "uploading" && !preview()}><Spinner label="Uploading" /></Show>
-                <Show when={state() === "error"}><Icon name="alert-circle" size={12} style={{ color: "var(--danger)" }} /></Show>
-                <button type="button" class="cmp-thumb-remove" aria-label={`Remove ${item.name}`} onClick={() => {
-                  removeAttachment(key(), item.id);
-                  focusComposer();
-                }}>
-                  <Icon name="close" size={10} />
+                <button
+                  type="button"
+                  class="cmp-thumb-remove"
+                  aria-label={`${state() === "uploading" ? "Cancel upload of" : "Remove"} ${item.name}`}
+                  onPointerDown={(event) => { if (event.pointerType === "mouse") event.preventDefault(); }}
+                  onClick={() => removeAttachment(key(), item.id)}
+                >
+                  <Icon name="close" size={14} />
                 </button>
               </div>
             );

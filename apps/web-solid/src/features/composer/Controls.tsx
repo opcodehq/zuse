@@ -47,7 +47,7 @@ export function AddMenu(props: { onAttach: () => void; disabled?: boolean }) {
         <DropdownMenu.Content class="cmp-popover cmp-menu" style={{ width: "260px" }} onCloseAutoFocus={closeFocus}>
           <DropdownMenu.Item class="cmp-menu-row" data-tall="true" onSelect={() => props.onAttach()}>
             <Icon name="plus" size={15} style={{ color: "var(--text-muted)" }} />
-            <span class="cmp-menu-text"><span class="cmp-menu-title">Attach images</span></span>
+            <span class="cmp-menu-text"><span class="cmp-menu-title">Attach files</span></span>
             <span class="cmp-menu-check" />
           </DropdownMenu.Item>
           <DropdownMenu.CheckboxItem

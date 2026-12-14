@@ -15300,6 +15300,7 @@ dependencies = [
  "deser-hjson",
  "flate2",
  "futures",
+ "image",
  "libc",
  "reqwest 0.12.28",
  "rusqlite",

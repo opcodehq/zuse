@@ -456,6 +456,8 @@ struct ReadAttachmentChunkParams {
     path: String,
     #[serde(default)]
     offset: u64,
+    #[serde(default)]
+    metadata_only: bool,
 }
 
 const _: () = assert!(zuse_protocol::VISUAL_MAX_BYTES == zuse_visual::MAX_SCRIPT_BYTES);
@@ -7048,7 +7050,11 @@ impl EngineRpc {
                 };
                 let uploads = self.uploads.clone();
                 let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&path, p.offset, &roots)
+                    if p.metadata_only {
+                        uploads.read_metadata(&path, &roots)
+                    } else {
+                        uploads.read_chunk(&path, p.offset, &roots)
+                    }
                 })
                 .await
                 .map_err(|err| RpcError::Failed(err.to_string()))?

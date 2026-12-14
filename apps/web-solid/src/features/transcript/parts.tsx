@@ -10,11 +10,15 @@ import { selectedZapper } from "@/features/zappers/state";
 import { activityLabel, zapperActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
+import { AttachmentFile, AttachmentIcon } from "@/ui/AttachmentFile";
+import { AttachmentDownload } from "@/ui/AttachmentDownload";
+import { AttachmentDetails } from "@/ui/AttachmentDetails";
+import { attachmentSizeFor, loadAttachmentInfo } from "@/ui/attachmentInfo";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
-import { agentBrand, agentLabel, fileBadgeName, fileIcon, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
+import { agentBrand, agentLabel, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
@@ -121,42 +125,39 @@ export function AgentSwitch(props: { from: AgentIdentity; to: AgentIdentity }) {
   );
 }
 
-/** Thumbnails and file pills above a user bubble, right-aligned. */
+/** Consistent attachment cards above a user bubble, right-aligned. */
 export function Attachments(props: { items: MessageAttachment[]; device: string | null }) {
   return (
     <div class="t-attachments">
       <For each={props.items}>
-        {(item) => (
-          <Show when={isImagePath(item.path)} fallback={<FilePill name={item.name} path={item.path} />}>
-            <ImageThumb path={item.path} name={item.name} device={props.device} />
+        {(item) => {
+          createEffect(() => [props.device, item.path], () => { void loadAttachmentInfo(props.device, item.path); });
+          const size = () => attachmentSizeFor(props.device, item.path);
+          return (
+          <Show when={isImagePath(item.path)} fallback={<AttachmentFile card class="t-file-pill" name={item.name} path={item.path} device={props.device}><span class="attachment-card-icon"><AttachmentIcon name={item.name} /></span><AttachmentDetails name={item.name} size={size()} /></AttachmentFile>}>
+            <ImageThumb path={item.path} name={item.name} device={props.device} size={size()} />
           </Show>
-        )}
+        ); }}
       </For>
     </div>
   );
 }
 
-function FilePill(props: { name: string; path: string }) {
-  return (
-    <span class="t-file-pill" title={props.path}>
-      <Icon name={fileIcon(props.name)} size={14} />
-      <span class="truncate">{props.name}</span>
-    </span>
-  );
-}
-
-function ImageThumb(props: { path: string; name: string; device: string | null }) {
+function ImageThumb(props: { path: string; name: string; device: string | null; size?: number }) {
   const [open, setOpen] = createSignal(false);
   let button!: HTMLButtonElement;
   createEffect(() => [props.device, props.path], () => { void (void loadImage(props.device, props.path)); });
   const image = () => imageState(props.device, props.path);
   return (
     <>
-      <button ref={button} type="button" class="t-thumb" aria-label={`Open ${props.name}`} title={props.name} onClick={() => setOpen(true)}>
+      <span class="attachment-file t-attachment-card"><button ref={button} type="button" class="t-thumb" aria-label={`Open ${props.name}`} title={props.name} onClick={() => setOpen(true)}>
+        <span class="attachment-card-icon">
         <Show when={image()?.status === "ready" && image()} fallback={<Icon name={image()?.status === "failed" ? "file-image" : "gallery"} size={16} />}>
           {(ready) => <img src={(ready() as { url: string }).url} alt="" />}
         </Show>
+        </span><AttachmentDetails name={props.name} size={props.size} />
       </button>
+      <AttachmentDownload name={props.name} path={props.path} device={props.device} /></span>
       <Lightbox open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.name} path={props.path} device={props.device} />
     </>
   );

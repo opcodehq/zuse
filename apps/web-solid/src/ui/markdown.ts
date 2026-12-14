@@ -50,3 +50,30 @@ provider.use(untrustedRenderer);
 export function providerMarkdownHtml(text: string): string {
   return purify(provider.parse(text, { async: false }) as string);
 }
+
+// Only attribute-free formatting tags are markup in attachment Markdown.
+// Keep the shared image policy and sanitize the complete result as usual.
+const attachment = new Marked({ gfm: true, breaks: true });
+attachment.use(untrustedRenderer);
+// Marked normally consumes a whole <details> block as raw HTML, including
+// its Markdown body. Consume just the disclosure tags and parse the body normally.
+attachment.use({ extensions: [{
+  name: "attachmentDisclosure",
+  level: "block",
+  tokenizer(src) {
+    const tag = /^ {0,3}(<details(?: open)?>|<\/details>|<summary>([\s\S]*?)<\/summary>)[ \t]*\n?/i.exec(src);
+    if (!tag) return;
+    return { type: "attachmentDisclosure", raw: tag[0], tag: tag[1], summary: tag[2] };
+  },
+  renderer(token) {
+    if (token.summary === undefined) return token.tag;
+    return `<summary>${attachment.parseInline(token.summary, { async: false })}</summary>`;
+  },
+}] });
+attachment.use({ renderer: {
+  html: token => /^<(?:\/details|(?:br|hr)\s*\/?|\/?(?:b|i|u|s|em|strong|del|sub|sup|kbd|mark|code|small))>$/i.test(token.text) ? token.text : false,
+} });
+
+export function attachmentMarkdownHtml(text: string): string {
+  return purify(attachment.parse(text, { async: false }) as string);
+}

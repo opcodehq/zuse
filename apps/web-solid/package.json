@@ -46,6 +46,7 @@
     "pdfjs-dist": "^6.5.438",
     "pdfmake": "^0.3.16",
     "posthog-js": "^1.449.2",
+    "pretty-bytes": "^7.2.0",
     "shiki": "^4.6.0",
     "solid-js": "^2.0.3"
   },

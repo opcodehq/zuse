@@ -85,7 +85,7 @@
 .t-bubble-toggle { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--text-muted); font-size: var(--text-sm); }
 .t-bubble-toggle:hover { color: var(--text); }
 
-.t-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; padding-bottom: 6px; }
+.t-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: stretch; gap: 6px; padding-bottom: 6px; }
 .t-file-pill {
   max-width: 100%; height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px;
   border-radius: 6px; border: 1px solid var(--border); background: var(--t-ink-1); color: var(--text-muted); font-size: var(--text-sm);

@@ -890,43 +890,30 @@ enum StdinMsg {
 /// path refs only.
 const MAX_INLINE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Media type for an inline image block — extension first, magic bytes as the
-/// fallback (pasted screenshots may carry odd names). Only the API-supported
-/// inline types map; anything else (svg/bmp/tiff/…) returns `None`.
-fn image_media_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str> {
-    let by_ext = match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => Some("image/png"),
-        Some("jpg" | "jpeg") => Some("image/jpeg"),
-        Some("gif") => Some("image/gif"),
-        Some("webp") => Some("image/webp"),
-        _ => None,
-    };
-    by_ext.or(match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => Some("image/webp"),
-        _ => None,
-    })
+/// Largest decoded pixel dimension accepted for an inline image. A small file
+/// can declare a huge canvas, so the decoder gets hard limits.
+const MAX_INLINE_IMAGE_DIMENSION: u32 = 8000;
+/// Cap on decoder allocations while validating one inline image.
+const MAX_INLINE_IMAGE_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Sniff the actual bytes before scheduling work. Most attachments are not images.
+fn inline_image_format(bytes: &[u8]) -> Option<image::ImageFormat> {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    image::guess_format(bytes)
+        .ok()
+        .filter(|format| matches!(format, Png | Jpeg | Gif | WebP))
+}
+
+/// Some decoders tolerate partial data (notably JPEG scans).
+fn decodes_inline(bytes: &[u8], format: image::ImageFormat) -> bool {
+    use image::{ImageReader, Limits};
+    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_INLINE_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_INLINE_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_INLINE_IMAGE_DECODE_BYTES);
+    reader.limits(limits);
+    reader.decode().is_ok()
 }
 
 /// Load `RunRequest::attachments` into inline image blocks, best-effort: an
@@ -947,12 +934,19 @@ async fn load_image_blocks(paths: &[String]) -> Vec<wire::ImageBlock> {
             tracing::debug!(target: "zuse_providers::claude", %path, "attachment over inline cap; path ref only");
             continue;
         }
-        let Some(media_type) = image_media_type(std::path::Path::new(path), &bytes) else {
-            tracing::debug!(target: "zuse_providers::claude", %path, "attachment not an inline-supported image; path ref only");
+        let Some(format) = inline_image_format(&bytes) else {
+            continue;
+        };
+        // Decode off the async worker before including the original bytes.
+        let Ok(Some(bytes)) =
+            tokio::task::spawn_blocking(move || decodes_inline(&bytes, format).then_some(bytes))
+                .await
+        else {
+            tracing::warn!(target: "zuse_providers::claude", %path, "image validation failed; path ref only");
             continue;
         };
         blocks.push(wire::ImageBlock {
-            media_type: media_type.to_string(),
+            media_type: format.to_mime_type().to_string(),
             data: base64::engine::general_purpose::STANDARD.encode(&bytes),
         });
     }
@@ -1776,6 +1770,68 @@ fn updated_input_with_answers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn encode_test_image(format: image::ImageFormat) -> Vec<u8> {
+        let img =
+            image::RgbImage::from_fn(32, 32, |x, y| image::Rgb([x as u8 * 8, y as u8 * 8, 99]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, format)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn invalid_attachment_does_not_block_other_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("valid.bin");
+        let bad = dir.path().join("broken.png");
+        let bytes = encode_test_image(image::ImageFormat::WebP);
+        std::fs::write(&good, &bytes).unwrap();
+        std::fs::write(&bad, &encode_test_image(image::ImageFormat::Png)[..88]).unwrap();
+        let blocks =
+            load_image_blocks(&[bad.display().to_string(), good.display().to_string()]).await;
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].media_type, "image/webp");
+    }
+
+    #[test]
+    fn only_decodable_images_are_inlined() {
+        fn validated_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+            let format = inline_image_format(bytes)?;
+            decodes_inline(bytes, format).then(|| format.to_mime_type())
+        }
+
+        for (format, media_type) in [
+            (image::ImageFormat::Png, "image/png"),
+            (image::ImageFormat::Jpeg, "image/jpeg"),
+            (image::ImageFormat::Gif, "image/gif"),
+        ] {
+            let bytes = encode_test_image(format);
+            assert_eq!(validated_image_media_type(&bytes), Some(media_type));
+            // The JPEG decoder pads a cut-off scan and still reports success,
+            // so only a cut inside the headers fails for JPEG.
+            let cuts: &[usize] = if format == image::ImageFormat::Jpeg {
+                &[8, 100]
+            } else {
+                &[8, bytes.len() / 2, bytes.len() - 16]
+            };
+            for &keep in cuts {
+                assert_eq!(
+                    validated_image_media_type(&bytes[..keep]),
+                    None,
+                    "{media_type} cut to {keep} bytes"
+                );
+            }
+        }
+        assert_eq!(validated_image_media_type(b"not an image"), None);
+        assert_eq!(validated_image_media_type(&[]), None);
+        // BMP decodes but the API does not accept it inline.
+        assert_eq!(
+            validated_image_media_type(&encode_test_image(image::ImageFormat::Bmp)),
+            None
+        );
+    }
 
     #[test]
     fn saved_tool_approval_keeps_the_complete_input_and_questions_have_no_grant() {

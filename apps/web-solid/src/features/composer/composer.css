@@ -112,13 +112,26 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex-shrink: 0; margin: 0 5px; }
 
 /* Staged attachments. */
-.cmp-attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
-.cmp-thumb {
-  position: relative; width: 40px; height: 40px; border-radius: 7px; overflow: hidden; flex-shrink: 0;
-  background: var(--cmp-muted); display: flex; align-items: center; justify-content: center; color: var(--text-muted);
+.cmp-attachments {
+  display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; box-sizing: border-box;
+  /* Three 64px rows plus gaps and padding. Keep the composer reachable on short screens. */
+  max-height: min(240px, 35dvh); overflow-y: auto; overscroll-behavior: contain;
 }
-.cmp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.cmp-thumb-open { width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; display: block; }
+@media (max-height: 720px) { .cmp-attachments { max-height: min(164px, 35dvh); } }
+.cmp-thumb {
+  box-sizing: border-box; position: relative; width: 192px; max-width: 100%; min-height: 64px; padding: 8px;
+  border: 1px solid var(--border); border-radius: 9px; flex-shrink: 0;
+  background: var(--cmp-muted); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr); align-items: center;
+}
+.cmp-thumb > .attachment-file { width: 100%; height: 100%; }
+.cmp-thumb-open, .cmp-thumb .cmp-file-open {
+  width: 100%; height: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit;
+  display: flex; align-items: center; gap: 8px; text-align: left; font: inherit;
+}
+.cmp-thumb-open { cursor: zoom-in; }
+.cmp-attachment-image, .cmp-attachment-icon { position: relative; display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0; border-radius: 5px; overflow: hidden; color: var(--text-muted); }
+.cmp-attachment-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cmp-filename { font-size: 12px; line-height: normal; }
 .cmp-lightbox-scrim { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.7); }
 .cmp-lightbox {
   position: fixed; inset: 0; z-index: 61; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
@@ -127,17 +140,30 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-lightbox img { max-width: 90vw; max-height: 85vh; object-fit: contain; border-radius: 8px; }
 .cmp-lightbox-name { max-width: 90vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgb(255 255 255 / 0.45); }
 .cmp-thumb[data-state="error"] { outline: 1px solid color-mix(in srgb, var(--danger) 70%, transparent); }
-.cmp-thumb-file { width: auto; max-width: 200px; padding: 0 8px 0 10px; gap: 6px; font-size: var(--text-xs); color: var(--text); }
-.cmp-thumb-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.45); }
-.cmp-thumb-remove {
-  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; border: 0; padding: 0;
-  background: rgb(0 0 0 / 0.65); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
-  opacity: 0; transition: opacity 120ms;
+.cmp-thumb[data-state="error"] .cmp-attachment-icon, .cmp-thumb[data-state="error"] .attachment-meta { color: var(--danger); }
+.cmp-thumb[data-state="uploading"] :is(.cmp-attachment-image, .cmp-attachment-icon) { border-radius: 50%; scale: .85; }
+.cmp-upload-ring {
+  position: absolute; left: 6px; top: 50%; translate: 0 -50%; width: 44px; height: 44px;
+  fill: none; stroke-width: 3; pointer-events: none;
 }
-/* Hidden by opacity, not display, so Tab still reaches it. */
-.cmp-thumb:hover .cmp-thumb-remove, .cmp-thumb-remove:focus-visible { opacity: 1; }
-@media (hover: none), (pointer: coarse) { .cmp-thumb-remove { opacity: 1; } }
-.cmp-thumb-file .cmp-thumb-remove { position: static; opacity: 1; background: transparent; color: var(--text-muted); }
+.cmp-thumb-remove {
+  position: absolute; top: -12px; right: -12px; width: 28px; height: 28px; padding: 0;
+  border: 4px solid transparent; background: var(--composer) padding-box; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted); cursor: pointer;
+  display: grid; place-items: center;
+}
+.cmp-thumb-remove:is(:hover, :focus-visible) { background-color: var(--danger); color: white; }
+@media (max-width: 620px) {
+  .cmp-attachments {
+    flex-wrap: nowrap; align-items: center; max-height: none;
+    overflow-x: auto; overflow-y: hidden; padding: 12px 12px 14px;
+    scroll-padding-inline: 12px;
+  }
+  .cmp-thumb { min-height: 50px; padding: 4px 12px 4px 4px; }
+  .cmp-thumb-open, .cmp-thumb .cmp-file-open { gap: 5px; }
+  .cmp-upload-ring { left: 2px; }
+}
+
 
 /* Queue rows: crates/ui/src/queue.rs. */
 .cmp-queue { display: flex; flex-direction: column; }
