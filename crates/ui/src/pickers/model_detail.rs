@@ -138,10 +138,9 @@ impl Pickers {
         if self.is_settings_model() {
             return None;
         }
-        self.model_rows(cx)
-            .get(self.active)
-            .filter(|row| !row.selected_only)
-            .cloned()
+        // A saved ID absent from the catalog can still have provider-level
+        // controls. Keep its own card rather than substituting a namesake.
+        self.model_rows(cx).get(self.active).cloned()
     }
 
     fn row_ladder(&self, row: &ModelRowData, cx: &App) -> Vec<ReasoningLevel> {

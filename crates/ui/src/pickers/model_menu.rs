@@ -1520,6 +1520,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn saved_model_keeps_its_card_and_provider_effort(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                let provider = HarnessId::ClaudeCode;
+                let saved = "claude-opus-5-5[1m]";
+                let mut agent = descriptor(provider, "Claude Code");
+                agent.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+                picker.config.harness = Some(provider);
+                picker.config.model = Some(saved.into());
+                picker.config.reasoning = Some(ReasoningLevel::High);
+                picker
+                    .defaults
+                    .remember_labels([(saved, "Opus 5.5")].into_iter());
+                picker.harnesses = Loadable::Ready(vec![agent]);
+                picker.models.insert(
+                    provider,
+                    Loadable::Ready(vec![bare_model("claude-opus-5-5", "Opus 5.5")]),
+                );
+                picker.catalog_rev += 1;
+                picker.open.open(PickerKind::HarnessModel);
+                picker.active = picker.selected_model_index(cx);
+                let detail = picker.model_detail(cx).unwrap();
+                assert!(detail.row.selected_only);
+                assert_eq!(detail.row.model.id, saved);
+                assert_eq!(detail.effort.unwrap().selected, 1);
+                assert_eq!(picker.chip_reasoning_label(cx).as_deref(), Some("High"));
+                picker.set_detail_effort(provider, saved, 0, cx);
+                assert_eq!(picker.selection(cx).model_id, Some(saved));
+                assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::Low));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn maker_tabs_share_navigation_rows_and_refresh_with_catalog(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {

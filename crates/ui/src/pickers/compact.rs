@@ -532,12 +532,9 @@ impl Pickers {
             return None;
         }
         let selection = self.selection(cx);
-        effort_stops(
-            selection.ladder(),
-            selection.reasoning(),
-            selection.model,
-            &selection.options(),
-        )
+        let levels = selection.picker_ladder();
+        let current = clamp_reasoning(selection.reasoning(), &levels);
+        effort_stops(levels, current, selection.model, &selection.options())
     }
 
     /// Option ids the compact card draws as its own controls, not rows.

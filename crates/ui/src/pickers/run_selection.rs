@@ -553,6 +553,29 @@ impl<'a> Selection<'a> {
         }
     }
 
+    /// Missing local IDs stay untouched on send. For the picker, use only
+    /// levels advertised by the current device, never a same-label model.
+    pub(super) fn picker_ladder(&self) -> Vec<ReasoningLevel> {
+        if self.model.is_some() {
+            return self.ladder();
+        }
+        let (Some(harness), Some(id)) = (self.harness, self.model_id) else {
+            return Vec::new();
+        };
+        if self.catalog.is_cloud()
+            || self.stale()
+            || id.starts_with("managed/")
+            || self.catalog.models_of(harness).is_none()
+        {
+            return Vec::new();
+        }
+        self.catalog
+            .fresh_harnesses()
+            .and_then(|list| list.iter().find(|d| d.id == harness))
+            .map(|d| d.reasoning_levels.clone())
+            .unwrap_or_default()
+    }
+
     /// The selected model's effort ladder, else its agent's.
     pub fn ladder(&self) -> Vec<ReasoningLevel> {
         let Some(model) = self.model else {
