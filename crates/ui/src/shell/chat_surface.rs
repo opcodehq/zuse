@@ -32,6 +32,11 @@ impl Shell {
             zapper_pages: self.zapper_ui.tabs.open_tabs().to_vec(),
             linked_prs: self.linked_pr_snapshot(),
             cloud_first_chat: self.cloud_first_chat.clone(),
+            base_computer: self
+                .cloud_billing_page
+                .as_ref()
+                .map(|page| page.read(cx).repository_panel().read(cx).base_computer())
+                .or_else(|| self.fixture_base_computer.clone()),
             recovery: Some(self.recovery.clone()),
             shortcut_focus: Some(self.shortcut_focus.clone()),
             pending_exit: self.pending_exit.is_some(),

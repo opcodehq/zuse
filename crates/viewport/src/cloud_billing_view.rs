@@ -112,6 +112,45 @@ pub struct Data<'a> {
     pub manage_limits: bool,
 }
 
+impl<'a> Data<'a> {
+    /// Just what the plan cards read: whether the workspace is subscribed,
+    /// the offered plans and whether a checkout is on its way.
+    pub fn plans(
+        subscribed: Option<bool>,
+        catalog: Option<&'a PlanCatalog>,
+        checking_out: bool,
+    ) -> Self {
+        Self {
+            subscribed,
+            pending: Pending {
+                subscription: checking_out,
+                ..Default::default()
+            },
+            summary: None,
+            catalog,
+            usage: &[],
+            credits: None,
+            credit_amount: 0,
+            error: None,
+            credit_error: None,
+            more: false,
+            history_open: false,
+            workspaces: &[],
+            personal: false,
+            workspace_name: None,
+            viewer: None,
+            members: &[],
+            scope: Default::default(),
+            split: Default::default(),
+            limits: None,
+            limit_member: None,
+            limit_menu: None,
+            limits_dirty: false,
+            manage_limits: false,
+        }
+    }
+}
+
 pub fn compute<T: 'static>(
     data: &Data<'_>,
     machines: &std::collections::BTreeMap<String, Machine>,

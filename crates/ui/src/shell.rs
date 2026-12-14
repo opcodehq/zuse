@@ -2211,6 +2211,9 @@ pub(super) struct ChatChrome {
     linked_prs: pull_request_links::LinkedPrSnapshot,
     /// The guide a first cloud chat shows, and the window's recovery card.
     cloud_first_chat: Option<settings_cloud::FirstCloudChat>,
+    /// The base computer as the Cloud panel last read it, for a setup
+    /// chat's guide.
+    base_computer: Option<zuse_viewport::cloud_repositories::BaseComputer>,
     recovery: Option<Entity<crate::recovery::RecoveryCard>>,
     shortcut_focus: Option<FocusHandle>,
     /// Whether the window waits on unsaved files before it closes.
@@ -2302,6 +2305,7 @@ impl ChatSurface {
             zapper_pages: Vec::new(),
             linked_prs: Default::default(),
             cloud_first_chat: None,
+            base_computer: None,
             recovery: None,
             shortcut_focus: None,
             pending_exit: false,
@@ -2612,6 +2616,12 @@ pub struct Shell {
     cloud_page_sub: Option<Subscription>,
     /// The first cloud chat onboarding opened, for its guide.
     cloud_first_chat: Option<settings_cloud::FirstCloudChat>,
+    /// The guided tour over the app, while it runs.
+    tour: Option<crate::tour::Tour>,
+    /// Onboarding opened the setup chat, so the tour starts there.
+    tour_setup_chat: bool,
+    /// A base computer for review fixtures without a Cloud panel.
+    fixture_base_computer: Option<zuse_viewport::cloud_repositories::BaseComputer>,
     /// The account was last seen signed in without a subscription, so the
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
@@ -3466,6 +3476,9 @@ impl Shell {
             cloud_billing_page: None,
             cloud_page_sub: None,
             cloud_first_chat: None,
+            tour: None,
+            tour_setup_chat: false,
+            fixture_base_computer: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
             setup_cloud: None,
@@ -7886,6 +7899,10 @@ impl Shell {
                                     this.settings.composer_send_behavior = *behavior;
                                 }
                                 ShortcutsEvent::QuitGestureChanged => this.pull_settings(cx),
+                                ShortcutsEvent::ReplayTour => {
+                                    this.start_tour(false, cx);
+                                    return;
+                                }
                                 ShortcutsEvent::AppshotsChanged {
                                     enabled,
                                     sound_enabled,
@@ -9643,13 +9660,15 @@ impl Shell {
             .child(
                 self.workspace_surface(cx).child(
                     div()
+                        .relative()
                         .h_full()
                         .pt(px(if self.workspace_gutter() > 0. {
                             36.
                         } else {
                             Theme::TITLEBAR_HEIGHT
                         }))
-                        .child(inner),
+                        .child(inner)
+                        .child(crate::tour::anchor(crate::tour::Anchor::Sidebar)),
                 ),
             )
             .into_any_element()
@@ -12868,12 +12887,20 @@ impl Shell {
             .gap(px(2.))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .child(self.sidebar_controls.clone()),
+                    .child(self.sidebar_controls.clone())
+                    .child(crate::tour::anchor(crate::tour::Anchor::Workspace)),
             )
             .when_some(update, |el, update| el.child(update))
-            .child(settings)
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(settings)
+                    .child(crate::tour::anchor(crate::tour::Anchor::Settings)),
+            )
             .into_any_element()
     }
 
@@ -17536,6 +17563,17 @@ impl Render for Shell {
         let root = if onboarding {
             self.attach_onboarding(window, cx);
             root.child(self.onboarding.clone())
+        } else if let Some(tour) = self
+            .tour
+            .clone()
+            .filter(|_| matches!(gate, GatePhase::Ready))
+        {
+            root.child(crate::tour::overlay(
+                &tour,
+                window,
+                cx,
+                |this, action, cx| this.tour_action(action, cx),
+            ))
         } else {
             root
         };

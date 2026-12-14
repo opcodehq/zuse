@@ -146,6 +146,7 @@ catalog!(PaletteAction {
     Settings,
     Theme,
     ArchiveThread,
+    Tour,
     Chat,
     File,
     Folder,
@@ -183,6 +184,8 @@ catalog!(OnboardingStep {
     Repositories,
     CloudAgents,
     Anywhere,
+    Plan,
+    BaseComputer,
     FirstTask
 });
 catalog!(OnboardingOutcome { Completed, Skipped });

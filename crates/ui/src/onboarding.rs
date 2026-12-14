@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_protocol::{HarnessId, methods};
 use zuse_viewport::{
-    cloud_repositories::{RepositoryPanel, StartChat},
+    cloud_repositories::{RepositoryPanel, StartChat, StartSetupChat},
     onboarding::{Event, LocalAgent, Onboarding, Step},
     slack_settings::SlackPanel,
     workspace_team::TeamCard,
@@ -26,6 +26,8 @@ pub enum Request {
     AddFolder,
     ConnectLinear,
     StartChat(StartChat),
+    /// Open the setup chat on the base computer the flow just paid for.
+    StartSetupChat(StartSetupChat),
     /// Onboarding closed; `pair_phone` opens Remote access next.
     Finished {
         pair_phone: bool,
@@ -203,6 +205,10 @@ impl FirstRun {
             cx.emit(Request::StartChat(start.clone()))
         })
         .detach();
+        cx.subscribe(&view, |_, _, start: &StartSetupChat, cx| {
+            cx.emit(Request::StartSetupChat(start.clone()))
+        })
+        .detach();
         self.view = Some(view.clone());
         if let Some(step) = self.open_at.take() {
             view.update(cx, |view, cx| view.open_at(step.as_deref(), cx));
@@ -292,6 +298,8 @@ impl FirstRun {
             Step::Repositories => OnboardingStep::Repositories,
             Step::CloudAgents => OnboardingStep::CloudAgents,
             Step::Anywhere => OnboardingStep::Anywhere,
+            Step::Plan => OnboardingStep::Plan,
+            Step::BaseComputer => OnboardingStep::BaseComputer,
             Step::FirstTask => OnboardingStep::FirstTask,
         };
         self.state.update(cx, |state, cx| {
@@ -468,6 +476,45 @@ mod tests {
     use ::core::prelude::v1::test;
     use gpui::{AppContext, TestAppContext};
     use serde_json::json;
+
+    #[gpui::test]
+    fn the_tour_after_onboarding_shows_once_per_computer(cx: &mut TestAppContext) {
+        use crate::tour::{self, Anchor, Tour};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            settings::init(Default::default(), dir.path(), cx);
+            assert!(tour::starts_after_onboarding(
+                settings::current(cx).tour_completed
+            ));
+            // Finishing or skipping the tour records it for this computer.
+            settings::update(settings::SavePolicy::Immediate, cx, |s| {
+                s.tour_completed = true
+            });
+            assert!(!tour::starts_after_onboarding(
+                settings::current(cx).tour_completed
+            ));
+        });
+        let saved = settings::UiSettings::load(dir.path());
+        assert!(saved.tour_completed);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["tourCompleted"], true);
+        // The cloud path starts at the setup chat it just opened.
+        let cloud = Tour::new(true);
+        assert_eq!(cloud.current().anchor, Anchor::SetupChat);
+        assert_eq!(cloud.len(), 6);
+        let mut local = Tour::new(false);
+        assert_eq!(local.current().anchor, Anchor::Sidebar);
+        assert_eq!(local.len(), 5);
+        local.back();
+        assert_eq!(local.index(), 0);
+        let mut done = false;
+        for _ in 0..local.len() {
+            done = local.next();
+        }
+        assert!(done && local.last());
+        assert_eq!(local.current().anchor, Anchor::Settings);
+    }
 
     #[gpui::test]
     fn completed_setup_is_not_reopened_on_first_run(cx: &mut TestAppContext) {

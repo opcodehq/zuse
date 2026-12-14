@@ -588,8 +588,9 @@ pub(super) fn plans_intro() -> Div {
     )
 }
 /// Cloud, Cloud Max and Enterprise side by side. While the $1 trial is
-/// offered it lives in the Cloud card.
-pub(super) fn plans_group<T: 'static>(
+/// offered it lives in the Cloud card. Billing and onboarding's Plan step
+/// both show it.
+pub fn plans_group<T: 'static>(
     data: &Data<'_>,
     cx: &mut Context<T>,
     act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,

@@ -17,6 +17,8 @@ use zuse_protocol::{
 mod agent_login_binding;
 mod agent_recovery;
 mod agents;
+mod base_computer;
+mod checkout;
 mod connections;
 mod environment;
 mod form;
@@ -30,6 +32,8 @@ mod plan;
 mod presentation;
 mod repository_palette;
 mod secrets;
+pub use base_computer::{BaseBuild, BaseComputer, setup_chat_prompt};
+pub use checkout::PlanCheckout;
 pub use image_status::ImageReadiness;
 pub use machine::StartSetupChat;
 /// What a running image build is doing, for cards outside Settings.
@@ -154,6 +158,16 @@ pub struct RepositoryPanel {
     plan_tier: Option<(plan::Tier, bool)>,
     plan_read: bool,
     plan_summary: Option<Value>,
+    /// Whether the entitlements read found an active Cloud plan.
+    plan_subscribed: Option<bool>,
+    /// The plans the server offers, from the entitlements read.
+    plan_catalog: Option<zuse_protocol::cloud_billing::plans::PlanCatalog>,
+    /// Onboarding's Plan step: checkout and the wait for the plan.
+    plan_checkout: checkout::PlanCheckout,
+    plan_checkout_key: Option<(&'static str, String)>,
+    plan_poll: Option<Task<()>>,
+    /// Onboarding asked for the base computer's first build.
+    base_requested: bool,
     page: CloudPage,
 }
 impl EventEmitter<Request> for RepositoryPanel {}
@@ -227,6 +241,12 @@ impl RepositoryPanel {
             plan_tier: None,
             plan_read: false,
             plan_summary: None,
+            plan_subscribed: None,
+            plan_catalog: None,
+            plan_checkout: Default::default(),
+            plan_checkout_key: None,
+            plan_poll: None,
+            base_requested: false,
             page: CloudPage::All,
         }
     }
@@ -275,6 +295,12 @@ impl RepositoryPanel {
         self.plan_tier = None;
         self.plan_read = false;
         self.plan_summary = None;
+        self.plan_subscribed = None;
+        self.plan_catalog = None;
+        self.plan_checkout = Default::default();
+        self.plan_checkout_key = None;
+        self.plan_poll = None;
+        self.base_requested = false;
         self.owner = owner;
         self.loaded = false;
         self.projects.clear();
@@ -369,13 +395,16 @@ impl RepositoryPanel {
     pub fn set_cloud_subscribed(&mut self, subscribed: Option<bool>, cx: &mut Context<Self>) {
         if self.host_subscribed != subscribed {
             self.host_subscribed = subscribed;
+            self.plan_arrived(cx);
             cx.notify();
         }
     }
     /// Subscribed when the host says so, or when this panel's own plan read
     /// has found a plan.
     fn cloud_subscribed(&self) -> bool {
-        self.host_subscribed == Some(true) || (self.plan_read && self.plan_tier.is_some())
+        self.host_subscribed == Some(true)
+            || self.plan_subscribed == Some(true)
+            || (self.plan_read && self.plan_tier.is_some())
     }
     pub(crate) fn plan_glance(&self) -> Option<plan::PlanGlance> {
         let (tier, trial) = self.plan_tier?;
@@ -391,6 +420,7 @@ impl RepositoryPanel {
         let Ok(value) = result else {
             if kind == "plan-entitlements" {
                 self.plan_read = true;
+                self.plan_subscribed = self.plan_subscribed.or(Some(false));
             }
             return;
         };
@@ -401,8 +431,16 @@ impl RepositoryPanel {
         }
         if kind == "plan-entitlements" {
             self.plan_read = true;
-            self.plan_tier =
-                plan::tier_from_entitlements(&value["data"], chrono::Utc::now().timestamp_millis());
+            let now = chrono::Utc::now().timestamp_millis();
+            self.plan_tier = plan::tier_from_entitlements(&value["data"], now);
+            self.plan_subscribed = Some(
+                self.plan_tier.is_some()
+                    || zuse_model::cloud_billing::cloud_subscribed(&value["data"], now)
+                        == Some(true),
+            );
+            if let Ok(catalog) = serde_json::from_value(value["data"]["catalog"].clone()) {
+                self.plan_catalog = Some(catalog);
+            }
         } else {
             self.plan_summary = Some(value["data"].clone());
         }
@@ -431,8 +469,22 @@ impl RepositoryPanel {
             self.receive_connections(pending.kind, result, cx);
             return;
         }
+        if pending.kind == "plan-checkout" {
+            let result = result.and_then(|value| {
+                if value["accountId"].as_str() != Some(pending.owner.0.as_str())
+                    || value["organizationId"].as_str() != pending.owner.1.as_deref()
+                {
+                    Err("Your account changed. Refresh to continue.".into())
+                } else {
+                    Ok(value)
+                }
+            });
+            self.receive_plan_checkout(result, cx);
+            return;
+        }
         if pending.kind.starts_with("plan-") {
             self.receive_plan(pending.kind, result, &pending.owner);
+            self.plan_arrived(cx);
             cx.notify();
             return;
         }

@@ -128,6 +128,18 @@ fn main() -> anyhow::Result<()> {
                 Some(Err(_)) => shell.show_whats_new(cx),
                 None => {}
             }
+            // ZUSE_SIDEBAR_TOUR=<step>[,cloud] shows a step of the guided tour;
+            // `cloud` first opens the setup chat onboarding opens after paying.
+            if let Ok(tour) = std::env::var("ZUSE_SIDEBAR_TOUR") {
+                let (index, cloud) = match tour.split_once(',') {
+                    Some((index, flavor)) => (index.parse().unwrap_or(0), flavor == "cloud"),
+                    None => (tour.parse().unwrap_or(0), false),
+                };
+                if cloud {
+                    shell.fixture_setup_chat(cx);
+                }
+                shell.fixture_tour(cloud, index, cx);
+            }
             // ZUSE_SIDEBAR_ROUTE runs a review route, e.g. `main:tray-background-open`.
             #[cfg(feature = "browser-fixture")]
             if let Ok(route) = std::env::var("ZUSE_SIDEBAR_ROUTE") { shell.fixture_review_route(&route, cx); }

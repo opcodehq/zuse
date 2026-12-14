@@ -461,6 +461,18 @@ impl TeamCard {
         self.selected_org()?;
         self.role().map(|role| matches!(role, "owner" | "admin"))
     }
+    /// Whether this person may choose the workspace's plan (owners, admins
+    /// and billing members): `None` until its role is known.
+    pub fn can_pay(&self) -> Option<bool> {
+        if !self.available || self.in_legacy_personal() {
+            return Some(true);
+        }
+        self.selected_org()?;
+        self.role().map(|role| {
+            zuse_protocol::workspace_account::WorkspaceRole::parse(role)
+                .is_some_and(|role| role.can_bill())
+        })
+    }
     pub fn billing_required(&self) -> bool {
         self.selected_org().is_some() && self.data["billingRequired"] == true
     }
