@@ -542,6 +542,9 @@ pub fn render_toaster_at(
 
     let mut moving = animating;
     let mut children: Vec<AnyElement> = Vec::new();
+    // The stack spans only its widest card, so the space left of a short
+    // pill neither blocks clicks nor holds the countdowns on hover.
+    let mut stack_width = 0.0_f32;
     // Paint oldest first so the front toast lands on top.
     for &ix in order.iter().rev() {
         let toast = &mut store.toasts[ix];
@@ -620,6 +623,7 @@ pub fn render_toaster_at(
         } else {
             width
         };
+        stack_width = stack_width.max(fit);
         // A plain notice's action (Undo) sits on its row; an error's goes
         // under the message it recovers from.
         let mut action_button = action.map(|action| {
@@ -796,7 +800,7 @@ pub fn render_toaster_at(
             .aria_label(title.map_or_else(|| message.clone(), SharedString::from))
             .when(title.is_some(), |view| view.aria_description(message))
             .absolute()
-            .left(px(inset + (width - fit) + swipe.max(0.0)))
+            .w(px((fit - 2.0 * inset).max(0.0)))
             .right(px(inset - swipe.max(0.0)))
             .top(px(y))
             .h(px(clip_height.max(0.0)))
@@ -852,12 +856,21 @@ pub fn render_toaster_at(
     }
     schedule_wake(window, cx);
 
-    let left = f32::from(viewport.width) - anchor_right - width;
+    let stack_width = if stack_width > 0.0 {
+        stack_width
+    } else {
+        width
+    };
+    let left = f32::from(viewport.width) - anchor_right - stack_width;
+    // Room under the anchor. A stack taller than this scrolls in place:
+    // anchored() would otherwise flip it above the anchor, over the
+    // agent-updates card.
+    let room = (f32::from(viewport.height) - anchor_top - OFFSET).max(0.0);
     let stack = div()
         .id("toaster")
         .debug_selector(|| "toaster".into())
         .relative()
-        .w(px(width))
+        .w(px(stack_width))
         .h(px(stack_height))
         // The stack, not each toast, blocks what's beneath: an occluding
         // toast would stop the hit test before the stack and its hover —
@@ -865,6 +878,17 @@ pub fn render_toaster_at(
         .occlude()
         .on_hover(|hovered, _, cx| set_hovered(*hovered, cx))
         .children(children);
+    let stack = if stack_height > room {
+        div()
+            .id("toaster-scroll")
+            .w(px(stack_width))
+            .h(px(room))
+            .overflow_y_scroll()
+            .child(stack)
+            .into_any_element()
+    } else {
+        stack.into_any_element()
+    };
     Some(
         gpui::deferred(
             gpui::anchored()
@@ -878,8 +902,15 @@ pub fn render_toaster_at(
     )
 }
 
-/// Rendered width of a pill notice's one-line message.
+/// Rendered width of a pill notice's message: its widest line, since
+/// `shape_line` panics on text that contains a newline.
 fn text_width(text: &str, window: &Window, theme: &Theme) -> f32 {
+    text.lines()
+        .map(|line| line_width(line, window, theme))
+        .fold(0.0, f32::max)
+}
+
+fn line_width(text: &str, window: &Window, theme: &Theme) -> f32 {
     let mut font = gpui::font(theme.font_sans.clone());
     font.weight = gpui::FontWeight::MEDIUM;
     let line = window.text_system().shape_line(

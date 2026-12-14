@@ -1334,12 +1334,9 @@ impl Pickers {
                             ),
                     )
                     .when(expanded, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text_muted)
-                                .child("Collapse"),
-                        )
+                        el.child(div().text_size(px(11.)).text_color(theme.text_muted).child(
+                            crate::localization::text("providers-model_picker_collapse", cx),
+                        ))
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_account_labels(cx)))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {

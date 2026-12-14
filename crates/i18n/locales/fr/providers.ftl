@@ -57,6 +57,8 @@ providers-model_picker_model_provider = Fournisseur de modèles
 
 providers-model_picker_all_models = Tous les modèles
 
+providers-model_picker_collapse = Réduire
+
 providers-model_picker_checking_available_agents = Vérification des agents disponibles…
 
 providers-model_picker_no_models_match = Aucun modèle ne correspond.
