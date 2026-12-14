@@ -8191,6 +8191,15 @@ impl Pickers {
         }
     }
 
+    /// Review fixture: the provider catalog failed to load, so the model
+    /// picker shows its error row and Retry.
+    pub fn fixture_catalog_error(&mut self, cx: &mut Context<Self>) {
+        self.harnesses = Loadable::Error(
+            "Couldn't reach this computer to load its agents. Check that Zuse is running there, then try again.".into(),
+        );
+        cx.notify();
+    }
+
     /// Review fixture: a ready provider catalog, so the model picker renders
     /// real rows without an engine behind it.
     pub fn fixture_seed_catalog(&mut self, cx: &mut Context<Self>) {

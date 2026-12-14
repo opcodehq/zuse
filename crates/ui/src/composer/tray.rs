@@ -38,6 +38,11 @@ const ROW_PAD_X: f32 = 12.0;
 const TEXT_SIZE: f32 = 12.0;
 const LINE_HEIGHT: f32 = 16.0;
 const ICON_SLOT: f32 = 16.0;
+/// The gap between a row's icon slot and its title.
+const ICON_GAP: f32 = 8.0;
+/// Where a row's title starts: a section opened below the row (an error's
+/// full message) starts here too, under the title rather than the icon.
+const ROW_TEXT_INSET: f32 = ROW_PAD_X + ICON_SLOT + ICON_GAP;
 const GLYPH: f32 = 14.0;
 pub(crate) const ICON_ACTION: f32 = 24.0;
 const TEXT_ACTION_HEIGHT: f32 = 28.0;
@@ -545,7 +550,7 @@ impl TrayPill {
             // Wrapped, the first line sits where the single line did: level
             // with the 28px actions, 8px from the row's top and bottom.
             .when(wrap, |el| el.py(px(6.0)))
-            .gap(px(8.0))
+            .gap(px(ICON_GAP))
             .children(icon)
             .child(titles);
         let body = match (self.on_click, self.readable) {
@@ -2471,7 +2476,7 @@ impl Composer {
                 SharedString::from(format!("{id}-copy")),
                 icons::COPY,
                 "Copy details",
-                28.0,
+                ICON_ACTION,
                 theme,
             )
             .on_click(move |_, _, cx| {
@@ -2483,7 +2488,7 @@ impl Composer {
                 SharedString::from(format!("{id}-dismiss")),
                 icons::CLOSE,
                 "Dismiss",
-                28.0,
+                ICON_ACTION,
                 theme,
             )
             .on_click(dismiss),
@@ -2493,10 +2498,14 @@ impl Composer {
                 .id(SharedString::from(format!("{id}-message")))
                 .max_h(px(160.0))
                 .overflow_y_scroll()
-                .px(px(ROW_PAD_X))
-                .py(px(8.0))
+                // Under the title, not the icon, and clear of the row's
+                // trailing actions on the right.
+                .pl(px(ROW_TEXT_INSET))
+                .pr(px(ROW_PAD_X))
+                .pt(px(6.0))
+                .pb(px(10.0))
                 .text_size(px(TEXT_SIZE))
-                .line_height(px(17.0))
+                .line_height(px(LINE_HEIGHT))
                 .text_color(theme.text_muted)
                 // The full provider text; Copy puts it on the clipboard.
                 .child(SharedString::from(message))
