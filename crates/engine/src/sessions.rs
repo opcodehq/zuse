@@ -7809,6 +7809,16 @@ mod slack_tests {
             doc.slack_turn_results()["cloud-slack-request-message"].text,
             "Workers finished."
         );
+        record_slack_result(
+            &doc,
+            "zapper-report-worker-message",
+            &parts,
+            DoneStatus::Completed,
+        );
+        assert_eq!(
+            doc.slack_turn_results()["zapper-report-worker-message"].text,
+            "Workers finished."
+        );
     }
 
     #[test]
