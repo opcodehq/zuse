@@ -436,7 +436,9 @@ impl Slack {
             ));
             return self.save(e, "finish", 0).await;
         }
-        self.poll_result(e, &access, workspace, session, &message)
+        let workspace = workspace.to_owned();
+        let session = session.to_owned();
+        self.poll_result(e, &access, &workspace, &session, &message)
             .await
     }
     pub(super) async fn poll_result(
