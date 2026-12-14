@@ -66,6 +66,9 @@ impl Slack {
             let reply = links::linked_reply(body, bot)?;
             let mut mention = body.clone();
             mention["event"]["type"] = json!("app_mention");
+            if let Some(event) = mention["event"].as_object_mut() {
+                event.remove("subtype");
+            }
             let mut event = http::event(&mention, bot)?;
             event.thread = reply.thread;
             Some(event)
@@ -138,6 +141,10 @@ impl Slack {
             return self.save(e, "finish", 0).await;
         }
         if phase == "queued" {
+            if e.text.trim().is_empty() {
+                e.result = Some("Mention Zuse with a request.".into());
+                return self.save(e, "finish", 0).await;
+            }
             let author = self
                 .api(token, "users.info", json!({"user":e.user}))
                 .await
@@ -290,7 +297,7 @@ pub(crate) async fn queue_worker_reply(
     if !ready {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,e.message_id AS origin_message,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) e ON true JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 128) j ON true WHERE t.child_workspace=$1")
+    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,e.message_id AS origin_message,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat AND message_id IS NOT NULL AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) e ON true JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 128) j ON true WHERE t.child_workspace=$1")
         .bind(child).fetch_all(pool).await?;
     for row in rows {
         let team: String = row.get("team_id");
