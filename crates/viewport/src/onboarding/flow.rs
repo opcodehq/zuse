@@ -19,12 +19,18 @@ pub enum Step {
     CloudAgents,
     /// Slack, Linear and the phone app.
     Anywhere,
+    /// Choose a Cloud plan and pay, or keep using Zuse on this computer.
+    Plan,
+    /// What the base computer is, its first build with the connected
+    /// repositories, and the setup chat that configures it. Replaces the
+    /// first task once a plan is active.
+    BaseComputer,
     /// A starter task on one repository.
     FirstTask,
 }
 
 impl Step {
-    pub const ALL: [Step; 8] = [
+    pub const ALL: [Step; 10] = [
         Step::SignIn,
         Step::Workspace,
         Step::Invite,
@@ -32,10 +38,13 @@ impl Step {
         Step::Repositories,
         Step::CloudAgents,
         Step::Anywhere,
+        Step::Plan,
+        Step::BaseComputer,
         Step::FirstTask,
     ];
     /// Every step but naming the workspace can be skipped. Skipping sign-in
-    /// means using Zuse on this computer without an account.
+    /// means using Zuse on this computer without an account; skipping the
+    /// plan means keeping Zuse on this computer for now.
     pub fn skippable(self) -> bool {
         self != Step::Workspace
     }
@@ -49,6 +58,8 @@ impl Step {
             Step::Repositories => "repositories",
             Step::CloudAgents => "agents",
             Step::Anywhere => "anywhere",
+            Step::Plan => "plan",
+            Step::BaseComputer => "base-computer",
             Step::FirstTask => "first-task",
         }
     }
@@ -73,6 +84,13 @@ pub struct Facts {
     /// Whether this person may invite people into it; `None` until its
     /// role is known.
     pub can_invite: Option<bool>,
+    /// Whether this person may choose the workspace's plan (owners, admins
+    /// and billing members); `None` until the role is known.
+    pub can_pay: Option<bool>,
+    /// Whether the workspace has an active Cloud plan; `None` until read.
+    pub subscribed: Option<bool>,
+    /// Repositories connected to the workspace's cloud.
+    pub repositories: usize,
 }
 
 /// Which way through the steps this person is going.
@@ -100,6 +118,11 @@ pub struct Flow {
     /// Cloud", a workspace created from the switcher): this computer's
     /// agents were set up the first time.
     resumed: bool,
+    /// A checkout was opened from the Plan step: the plan arriving shows
+    /// there as active instead of walking past it.
+    checkout: bool,
+    /// "Keep using Zuse on this computer for now" on the Plan step.
+    kept_local: bool,
 }
 
 impl Flow {
@@ -114,6 +137,10 @@ impl Flow {
     }
     pub fn was_skipped(&self, step: Step) -> bool {
         self.skipped.contains(&step)
+    }
+    /// The person chose to keep Zuse on this computer instead of a plan.
+    pub fn kept_local(&self) -> bool {
+        self.kept_local
     }
     /// The steps this person walks through, in order.
     pub fn steps(&self, facts: &Facts) -> Vec<Step> {
@@ -135,8 +162,28 @@ impl Flow {
                 Path::Joined => false,
             },
             Step::Anywhere => self.path == Path::Account,
-            Step::FirstTask => self.path != Path::Joined,
+            // Owners pay once for the workspace; members never do. A plan
+            // already active is walked past, unless it was bought here.
+            Step::Plan => {
+                let offered = match self.path {
+                    Path::Account => facts.can_pay != Some(false),
+                    Path::Joined => facts.can_pay == Some(true) && facts.subscribed == Some(false),
+                    Path::Local => false,
+                };
+                offered && (facts.subscribed != Some(true) || self.checkout)
+            }
+            // A paid workspace with repositories builds its base computer
+            // and opens the setup chat instead of a first task.
+            Step::BaseComputer => self.builds_base_computer(facts),
+            Step::FirstTask => self.path != Path::Joined && !self.builds_base_computer(facts),
         }
+    }
+    fn builds_base_computer(&self, facts: &Facts) -> bool {
+        self.path == Path::Account
+            && !self.kept_local
+            && facts.can_pay != Some(false)
+            && facts.subscribed == Some(true)
+            && facts.repositories > 0
     }
     /// A step the account has already done, which the flow walks past.
     fn satisfied(&self, step: Step, facts: &Facts) -> bool {
@@ -145,6 +192,9 @@ impl Flow {
             Step::Workspace => facts.has_workspace,
             // Members can't invite; the step waits while the role loads.
             Step::Invite => facts.can_invite == Some(false),
+            // The plan turned out to be active already (or this person may
+            // not choose one): nothing to pay for.
+            Step::Plan => !self.includes(Step::Plan, facts),
             _ => false,
         }
     }
@@ -191,13 +241,17 @@ impl Flow {
             self.step = previous;
         }
     }
-    /// Skips the current step. On sign-in, that is local mode.
+    /// Skips the current step. On sign-in, that is local mode; on the plan,
+    /// keeping Zuse on this computer for now.
     pub fn skip(&mut self, facts: &Facts) {
         if !self.step.skippable() {
             return;
         }
         if self.step == Step::SignIn {
             self.path = Path::Local;
+        }
+        if self.step == Step::Plan {
+            self.kept_local = true;
         }
         self.skipped.insert(self.step);
         self.advance(facts);
@@ -207,6 +261,18 @@ impl Flow {
         if self.step == Step::SignIn {
             self.skip(facts);
         }
+    }
+    /// "Keep using Zuse on this computer for now": no plan, so no cloud;
+    /// onboarding finishes on this computer.
+    pub fn keep_local(&mut self, facts: &Facts) {
+        if self.step == Step::Plan {
+            self.skip(facts);
+        }
+    }
+    /// A checkout was opened from the Plan step.
+    pub fn checking_out(&mut self) {
+        self.checkout = true;
+        self.kept_local = false;
     }
     /// The workspace about to be selected is someone else's.
     pub fn joining(&mut self) {

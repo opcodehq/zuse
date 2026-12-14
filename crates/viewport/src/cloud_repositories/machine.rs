@@ -37,6 +37,9 @@ pub(super) struct MachineView {
 #[derive(Clone, Debug)]
 pub struct StartSetupChat {
     pub repository: super::FirstChatRepository,
+    /// Drafted into the chat's composer: the first thing the agent is
+    /// asked (onboarding's "read my repositories").
+    pub prompt: Option<String>,
 }
 
 impl StartSetupChat {
@@ -49,6 +52,7 @@ impl StartSetupChat {
                 display_name: project.display_name.clone(),
                 default_branch: project.default_branch.clone(),
             },
+            prompt: None,
         }
     }
 }
