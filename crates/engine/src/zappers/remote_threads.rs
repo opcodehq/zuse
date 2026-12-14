@@ -101,6 +101,24 @@ impl Zappers {
             .optional()?)
     }
 
+    /// Cloud workers have no local membership binding to prepend these rules.
+    fn remote_worker_message(&self, zapper: &Zapper, chat: &str, body: &str) -> Result<String> {
+        let rules = self.file(&zapper.id, files::WORKERS_FILE)?.content;
+        let issues: Vec<_> = zapper
+            .issues
+            .iter()
+            .filter(|issue| issue.threads.iter().any(|id| id == chat))
+            .map(linked_issue)
+            .collect();
+        let text = format!(
+            "{body}\n\nStanding worker rules (WORKERS.md):\n{rules}\n\nLinked issues: {}\n\nWork in this computer's isolated checkout. Finish with a short report including verification, links, and blockers; the coordinator receives your final reply and updates its issues.",
+            serde_json::to_string(&issues)?
+        );
+        Ok(zuse_protocol::presentation::zapper_message::envelope(
+            zapper, &text,
+        ))
+    }
+
     /// Deliver one outbox action to a worker on its own computer.
     pub(super) fn deliver_remote(
         &self,
@@ -132,10 +150,7 @@ impl Zappers {
                         name,
                     },
                     id,
-                    &zuse_protocol::presentation::zapper_message::envelope(
-                        zapper,
-                        &worker.objective,
-                    ),
+                    &self.remote_worker_message(zapper, chat, &worker.objective)?,
                 )?;
                 self.inner
                     .db
@@ -154,7 +169,7 @@ impl Zappers {
                 remote.message(
                     &thread,
                     id,
-                    &zuse_protocol::presentation::zapper_message::envelope(zapper, text),
+                    &self.remote_worker_message(zapper, chat, text)?,
                 )?;
             }
             ZapperAction::StopWorker { .. } => {
@@ -381,6 +396,8 @@ mod tests {
             prompt: &str,
         ) -> Result<RemoteThread> {
             assert_eq!(link.name, "Fix the login redirect");
+            assert!(prompt.contains("Standing worker rules (WORKERS.md)"));
+            assert!(prompt.contains("Linked issues:"));
             self.calls.lock().unwrap().push(format!(
                 "start {request} {} {}",
                 link.worker_chat_id,
@@ -391,7 +408,9 @@ mod tests {
                 session: "session".into(),
             })
         }
-        fn message(&self, thread: &RemoteThread, request: &str, _text: &str) -> Result<()> {
+        fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()> {
+            assert!(text.contains("Standing worker rules (WORKERS.md)"));
+            assert!(text.contains("Linked issues:"));
             self.calls
                 .lock()
                 .unwrap()
