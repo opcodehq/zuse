@@ -4,7 +4,7 @@ mod files;
 #[cfg(feature = "structural-search")]
 mod outline;
 pub mod permission;
-mod schema;
+pub(crate) mod schema;
 mod skills;
 use crate::{
     processes::{ProcessOptions, ProcessStart, Processes},
@@ -745,6 +745,10 @@ impl NativeTools {
     /// orchestration tools. Native names cannot be silently replaced by app tools.
     pub fn attach(self: Arc<Self>, application: Arc<dyn Host>) -> Result<Arc<dyn Host>, Error> {
         let mut definitions = self.definitions();
+        if application.coordinator() {
+            // Checkout mutations belong to isolated workers.
+            definitions.retain(|_, tool| !matches!(tool.category, ToolCategory::Edit));
+        }
         for (name, definition) in application.tools() {
             if definitions.insert(name, definition).is_some() {
                 return Err(error(
@@ -791,8 +795,14 @@ impl Host for ToolHost {
     async fn save(&self, state: &Checkpoint) -> Result<(), Error> {
         self.application.save(state).await
     }
+    fn coordinator(&self) -> bool {
+        self.application.coordinator()
+    }
     async fn instructions(&self) -> Result<String, Error> {
         let application = self.application.instructions().await?;
+        if self.coordinator() {
+            return Ok(application);
+        }
         Ok(format!("{}\n\n{}", schema::INSTRUCTIONS, application))
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
@@ -804,6 +814,9 @@ impl Host for ToolHost {
         input: Value,
         context: ToolContext,
     ) -> Result<ToolOutput, Error> {
+        if self.native.definitions.contains_key(name) && !self.definitions.contains_key(name) {
+            return Err(error("This tool is unavailable in the current role"));
+        }
         if self.native.definitions.contains_key(name) {
             self.native.execute(name, input, context).await
         } else {

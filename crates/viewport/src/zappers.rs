@@ -586,6 +586,8 @@ impl WorkspaceView {
                             zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS,
                         max_followups: 3,
                         avatar: None,
+                        weekly_review: false,
+                        collaborators: vec![],
                         avatar_image: None,
                     },
                 };

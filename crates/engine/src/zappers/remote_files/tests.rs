@@ -550,7 +550,7 @@ fn cloud_zapper_files_live_on_the_drive_and_none_on_this_computer() {
         ))
         .unwrap();
     let (own, others) = store.turn_files("release").unwrap();
-    assert_eq!(own.len(), 5);
+    assert_eq!(own.len(), RESERVED_FILES.len());
     assert_eq!(others, 1);
     assert!(own.iter().any(|f| f.content == "ship friday"));
     // The Zapper's own files can't be deleted; history opens old versions.
@@ -834,7 +834,10 @@ fn files_kept_on_this_computer_move_to_the_drive_once() {
     let before = local_rows(&store);
     assert!(before > 0);
     let drive = Arc::new(MemoryDrive::default());
-    assert_eq!(store.use_remote_files(drive.clone()).unwrap(), 5);
+    assert_eq!(
+        store.use_remote_files(drive.clone()).unwrap(),
+        RESERVED_FILES.len()
+    );
     assert_eq!(local_rows(&store), 0);
     assert_eq!(
         store.file("release", files::NOTES_FILE).unwrap().content,

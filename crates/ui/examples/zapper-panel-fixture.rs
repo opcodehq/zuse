@@ -330,6 +330,8 @@ fn sample_zapper(device: &str) -> Zapper {
                 mascot: "bolt".into(),
                 color: "violet".into(),
             }),
+            weekly_review: false,
+            collaborators: vec![],
             avatar_image: None,
         },
         status: ZapperStatus::Active,
@@ -390,6 +392,57 @@ fn sample_zapper(device: &str) -> Zapper {
             "handoffs/design-references".into(),
             "reports".into(),
         ],
+    }
+}
+
+/// `ZAPPER_FIXTURE_LIST=1` fills the sidebar like an account with several
+/// Zappers: a blank one, one that is paused and one with long replies.
+fn list() -> bool {
+    std::env::var_os("ZAPPER_FIXTURE_LIST").is_some()
+}
+
+fn seed_list(zappers: &mut Vec<Zapper>, chats: &mut Vec<zuse_protocol::Chat>) {
+    let base = zappers[0].clone();
+    for (id, name, message, status, ago) in [
+        (
+            "seo",
+            "seo agent",
+            Some("**Set up.** I'll watch [signups](https://example.com) each morning"),
+            ZapperStatus::Active,
+            12,
+        ),
+        (
+            "cmo",
+            "CMO · Chief Marketing Officer",
+            Some("Here are today's 4 feature ideas, sorted by reach"),
+            ZapperStatus::Active,
+            60 * 5,
+        ),
+        (
+            "intel",
+            "Market research",
+            Some("Three new pricing pages changed"),
+            ZapperStatus::Paused,
+            60 * 26,
+        ),
+        ("luffy", "luffy", None, ZapperStatus::Active, 60 * 24 * 12),
+    ] {
+        let mut zapper = base.clone();
+        zapper.id = id.into();
+        zapper.config.name = name.into();
+        zapper.config.purpose.clear();
+        zapper.config.avatar = None;
+        zapper.status = status;
+        zapper.coordinator_chat_id = format!("zapper-{id}-0");
+        zapper.workers.clear();
+        zapper.decisions.clear();
+        zapper.issues.clear();
+        let mut chat = chats[0].clone();
+        chat.id = zapper.coordinator_chat_id.clone();
+        chat.last_message_preview = message.map(str::to_owned);
+        chat.last_message_at = message.map(|_| chrono::Utc::now() - chrono::Duration::minutes(ago));
+        chats.push(chat);
+        zappers.push(zapper);
     }
 }
 
@@ -580,6 +633,9 @@ fn main() -> anyhow::Result<()> {
                 s.devices = vec![serde_json::from_value(serde_json::json!({"id":device,"name":"This device","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];
                 s.chats = chats;
                 s.zappers = vec![zapper];
+                if list() {
+                    seed_list(&mut s.zappers, &mut s.chats);
+                }
                 // The worker reports a fresh running turn, as a live session would.
                 if std::env::var("ZAPPER_FIXTURE_CONVERSATION").is_ok() || shots() {
                     let session = |chat: &str, status: &str| serde_json::from_value(serde_json::json!({
@@ -603,6 +659,8 @@ fn main() -> anyhow::Result<()> {
                 }
                 s.selected_chat = Some(COORDINATOR.into());
                 s.auto_selected = true;
+                // A settled account, which saved logins and cards wait for.
+                s.apply_cloud_account(serde_json::json!({"user":null}));
                 s.chats_synced = true;
                 s.spaces_synced = true;
                 s

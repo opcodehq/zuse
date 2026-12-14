@@ -1109,6 +1109,22 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
             ..
         })
     ));
+    for request in lock(&fixture.seen).iter() {
+        let system = request
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.content.to_string())
+            .collect::<String>();
+        assert!(system.contains("persistent specialist"), "{system}");
+        assert!(!system.contains("You are Zuse, a coding assistant"));
+        assert!(
+            !request
+                .tools
+                .iter()
+                .any(|name| matches!(name.as_str(), "edit_file" | "write_file" | "apply_patch"))
+        );
+    }
     assert!(
         lock(&fixture.seen)
             .last()

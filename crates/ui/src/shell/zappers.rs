@@ -245,6 +245,42 @@ impl Shell {
     }
 }
 
+/// The Zapper's own files in the order they matter to a person. Drive names
+/// them by role above the tree, which then holds only what was added.
+const ABOUT_FILES: [&str; 8] = [
+    "INSTRUCTIONS.md",
+    "SOUL.md",
+    "USER.md",
+    "MEMORY.md",
+    "NOTES.md",
+    "DIGEST.md",
+    "AGENTS.md",
+    "WORKERS.md",
+];
+
+fn drive_rows(
+    files: &[ZapperFile],
+    folders: &[String],
+    open: &std::collections::BTreeSet<String>,
+) -> Vec<zuse_protocol::presentation::zapper_files::FileRow> {
+    let mut rows = zuse_protocol::presentation::zapper_files::tree_rows(files, folders, open);
+    rows.retain(|row| !row.reserved);
+    rows
+}
+
+#[test]
+fn drive_names_every_reserved_file_once() {
+    let mut about = ABOUT_FILES;
+    let mut reserved = zuse_protocol::zappers::RESERVED_FILES;
+    about.sort();
+    reserved.sort();
+    assert_eq!(about, reserved);
+    let open = std::collections::BTreeSet::new();
+    assert!(drive_rows(&[], &[], &open).is_empty());
+    let rows = drive_rows(&[], &["reports".into()], &open);
+    assert_eq!(rows.len(), 1);
+}
+
 /// A document worth listing: seeded placeholders stay empty, and the
 /// instructions file only appears once rewritten. Until then it holds just
 /// the purpose the Overview already shows.
@@ -779,6 +815,12 @@ impl Shell {
                 &zapper.config.purpose,
                 face.mood.label(),
             );
+            // A stopped Zapper says so here, where it costs the name no room.
+            let preview = if zapper.status == ZapperStatus::Active {
+                preview
+            } else {
+                format!("{:?}", zapper.status)
+            };
             let preview =
                 if let Some(&(emoji, _)) = REACTIONS.iter().find(|(emoji, _)| *emoji == preview) {
                     div()
@@ -850,14 +892,6 @@ impl Shell {
                                     .text_color(theme.text_muted),
                             ),
                     )
-                    .when(zapper.status != ZapperStatus::Active, |d| {
-                        d.child(
-                            div()
-                                .text_size(crate::typography::ui_rems(11.0))
-                                .text_color(theme.text_faint)
-                                .child(format!("{:?}", zapper.status)),
-                        )
-                    })
                     // A custom picture can't show the mascot's working animation.
                     .when(working && face.image.is_some(), |d| {
                         let selector = format!("zapper-working-{}", zapper.id);
@@ -1345,7 +1379,11 @@ impl Shell {
             // separator right after them instead of after reserved room.
             .gap(crate::typography::ui_rems(SECTION_GAP));
         for &tab in visible {
-            let label = tab.label();
+            let label = if tab == ZapperTab::Issues {
+                "Work"
+            } else {
+                tab.label()
+            };
             let expanded = Some(tab) == expanded_section;
             let active = expanded;
             let color = if active {
@@ -1453,7 +1491,7 @@ impl Shell {
             }));
         let overflow = if overflow_open {
             let closing = self.zapper_ui.overflow.closing_since();
-            let menu = self.zapper_overflow_menu(theme, cx);
+            let menu = self.zapper_overflow_menu(zapper, theme, cx);
             overflow
                 .relative()
                 .child(popover::anchored_menu_below_end(
@@ -1579,7 +1617,7 @@ impl Shell {
                 let issue = zapper.issues.iter().find(|i| &i.id == id);
                 (
                     format!("issue-{id}"),
-                    issue.map_or_else(|| "New issue".to_owned(), ZapperIssue::code),
+                    issue.map_or_else(|| "New task".to_owned(), ZapperIssue::code),
                     issue.map(|i| i.details.title.clone()),
                     zuse_viewport::zapper_issues::status_icon(
                         issue.map_or(ZapperIssueStatus::Todo, |i| i.details.status),
@@ -1681,8 +1719,50 @@ impl Shell {
     }
 
     /// The `…` menu: pages that don't need a permanent tab.
-    fn zapper_overflow_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn zapper_overflow_menu(
+        &self,
+        zapper: &Zapper,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = theme.for_popup();
+        let active = zapper.status == ZapperStatus::Active;
+        let label = if active { "Pause" } else { "Resume" };
+        let (id, revision) = (zapper.id.clone(), zapper.revision);
+        let pause =
+            matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused).then(|| {
+                popover::menu_row(&theme, false, "zapper-pause")
+                    .id("zapper-pause")
+                    .debug_selector(|| "zapper-pause".into())
+                    .role(gpui::Role::MenuItem)
+                    .aria_label(label)
+                    .gap(px(10.0))
+                    .text_size(crate::typography::text_sm())
+                    .py(px(5.0))
+                    .child(
+                        icon(if active { icons::STOP } else { icons::RESTART })
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(theme.text),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_zapper_overflow(cx);
+                        this.send_zapper_command(
+                            id.clone(),
+                            Some(revision),
+                            ZapperAction::SetStatus {
+                                status: if active {
+                                    ZapperStatus::Paused
+                                } else {
+                                    ZapperStatus::Active
+                                },
+                            },
+                            ZapperAfter::Stay,
+                            cx,
+                        )
+                    }))
+            });
         let history = popover::menu_row(&theme, false, "zapper-more-history")
             .id("zapper-more-history-row")
             .debug_selector(|| "zapper-more-history-row".into())
@@ -1708,10 +1788,45 @@ impl Shell {
                 this.close_zapper_overflow(cx);
                 this.show_zapper_page(ZapperPage::History, cx);
             }));
+        let composer = self.conversation_composer(cx);
+        let saved = composer.read(cx).offers_saved_items(cx).then(|| {
+            popover::menu_row(&theme, false, "zapper-saved-items")
+                .id("zapper-saved-items")
+                .debug_selector(|| "zapper-saved-items".into())
+                .role(gpui::Role::MenuItem)
+                .aria_label("Saved logins and cards")
+                .gap(px(10.0))
+                .text_size(crate::typography::text_sm())
+                .py(px(5.0))
+                .child(
+                    icon(icons::KEY_MINIMALISTIC)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(theme.text),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child("Saved logins and cards"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_zapper_overflow(cx);
+                    composer.update(cx, |composer, cx| composer.open_saved_items(window, cx));
+                }))
+        });
         popover::popover_card(&theme)
             .w(px(240.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_zapper_overflow(cx)))
-            .child(div().flex().flex_col().child(history))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(pause)
+                    .child(history)
+                    .children(saved),
+            )
             .into_any_element()
     }
 
@@ -1935,9 +2050,9 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(20.))
+                    .gap(px(16.))
                     .child(header)
-                    .child(repositories)
+                    .children(repositories)
                     .child(work)
                     .into_any_element()
             }
@@ -2182,88 +2297,64 @@ impl Shell {
             ZapperStatus::Stopped => (theme.text_faint, "Stopped".to_owned()),
             ZapperStatus::Archived => (theme.text_faint, "Archived".to_owned()),
         };
-        let toggle = if zapper.status == ZapperStatus::Active {
-            ZapperStatus::Paused
-        } else {
-            ZapperStatus::Active
+        // Active is the normal state, so only work in progress and a stopped
+        // Zapper get a status line.
+        let idle = zapper.status == ZapperStatus::Active && working == 0;
+        let tracked = zapper
+            .issues
+            .iter()
+            .filter(|i| i.details.status != ZapperIssueStatus::Canceled)
+            .count();
+        let done = zapper
+            .issues
+            .iter()
+            .filter(|i| i.details.status == ZapperIssueStatus::Done)
+            .count();
+        let progress = (tracked > 0).then(|| format!("{done} of {tracked} done"));
+        let line = match (idle, progress) {
+            (true, progress) => progress,
+            (false, Some(progress)) => Some(format!("{status} · {progress}")),
+            (false, None) => Some(status),
         };
-        let (id, rev) = (zapper.id.clone(), zapper.revision);
         let face = super::zapper_avatar::zapper_face_in(self.zapper_state(cx).read(cx), zapper);
-        let status_row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(zapper_mascot(&face, 40.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(crate::typography::ui_rems(16.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_strong)
-                            .child(zapper.config.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(crate::typography::ui_rems(12.))
-                            .text_color(theme.text_muted)
-                            .child(div().size(px(6.)).rounded_full().bg(status_color))
-                            .child(status),
-                    ),
-            )
-            .when(
-                matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused),
-                |d| {
-                    d.child(
-                        div()
-                            .id("zapper-pause")
-                            .role(gpui::Role::Button)
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.element_hover.opacity(0.6))
-                            .cursor_pointer()
-                            .text_size(crate::typography::ui_rems(12.0))
-                            .text_color(theme.text)
-                            .hover(|d| d.bg(theme.element_hover))
-                            .child(if toggle == ZapperStatus::Paused {
-                                "Pause"
-                            } else {
-                                "Resume"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send_zapper_command(
-                                    id.clone(),
-                                    Some(rev),
-                                    ZapperAction::SetStatus { status: toggle },
-                                    ZapperAfter::Stay,
-                                    cx,
-                                )
-                            })),
-                    )
-                },
-            );
         let view = div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(status_row)
+            .items_center()
+            .pt(px(8.))
+            .child(zapper_mascot(&face, 64.))
+            .child(
+                div()
+                    .max_w_full()
+                    .mt(px(12.))
+                    .truncate()
+                    .text_size(crate::typography::ui_rems(16.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(zapper.config.name.clone()),
+            )
+            .when_some(line, |d, line| {
+                d.child(
+                    div()
+                        .debug_selector(|| "zapper-overview-status".into())
+                        .mt(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(crate::typography::ui_rems(12.))
+                        .text_color(theme.text_muted)
+                        .when(!idle, |d| {
+                            d.child(div().size(px(6.)).rounded_full().bg(status_color))
+                        })
+                        .child(line),
+                )
+            })
             .when(!zapper.config.purpose.trim().is_empty(), |d| {
                 d.child(
                     div()
+                        .mt(px(10.))
+                        .max_w(px(300.))
+                        .text_center()
                         .text_size(crate::typography::ui_rems(12.5))
                         .line_height(crate::typography::ui_rems(18.0))
                         .text_color(theme.text_muted)
@@ -2282,7 +2373,7 @@ impl Shell {
         zapper: &Zapper,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let names: Vec<(String, String)> = {
             let state = self.zapper_state(cx).read(cx);
             zapper
@@ -2312,22 +2403,11 @@ impl Shell {
                 .text_size(crate::typography::ui_rems(12.0))
                 .text_color(theme.text)
         };
-        let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        // Not every Zapper needs a repository; Edit adds one.
         if names.is_empty() {
-            let z = zapper.clone();
-            chips = chips.child(
-                chip("zapper-add-repositories".into())
-                    .role(gpui::Role::Button)
-                    .cursor_pointer()
-                    .text_color(theme.text_muted)
-                    .hover(|d| d.text_color(theme.text))
-                    .child(icon(icons::PLUS).size(px(11.0)))
-                    .child("Choose repositories")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_zapper_editor(z.clone(), cx)),
-                    ),
-            );
+            return None;
         }
+        let mut chips = div().flex().flex_wrap().justify_center().gap(px(6.0));
         for (id, name) in names {
             chips = chips.child(
                 chip(SharedString::from(format!("zapper-overview-repo-{id}")))
@@ -2339,19 +2419,7 @@ impl Shell {
                     .child(name),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .px(px(2.0))
-                    .text_size(crate::typography::ui_rems(12.0))
-                    .text_color(theme.text_muted)
-                    .child("Projects"),
-            )
-            .child(chips)
-            .into_any_element()
+        Some(chips.into_any_element())
     }
 
     pub(super) fn zapper_manage(
@@ -2627,11 +2695,15 @@ impl Shell {
         if let Some(finished) = self.zapper_finished_threads(zapper, theme, cx) {
             view = view.child(finished);
         }
+        // The current conversation is already open beside this panel.
+        if zapper.previous_coordinator_chats.is_empty() {
+            return view.into_any_element();
+        }
         let mut coordinator = div()
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(section("Coordinator conversations", theme));
+            .child(section("Conversations", theme));
         let current = zapper.coordinator_chat_id.clone();
         coordinator = coordinator.child(list_row(
             "zapper-current-conversation",
@@ -2772,7 +2844,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use zuse_protocol::presentation::zapper_files::{initially_open, tree_rows};
+        use zuse_protocol::presentation::zapper_files::{initially_open, reserved_role};
         let loaded = self.zapper_ui.files_zapper.as_deref() == Some(zapper.id.as_str());
         if loaded && self.zapper_ui.tree_zapper.as_deref() != Some(zapper.id.as_str()) {
             self.zapper_ui.tree_zapper = Some(zapper.id.clone());
@@ -2785,10 +2857,67 @@ impl Shell {
             .tree_focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        let rows = tree_rows(files, &zapper.folders, &self.zapper_ui.tree_open);
+        let rows = drive_rows(files, &zapper.folders, &self.zapper_ui.tree_open);
+        let name = zapper.config.name.trim();
         let mut view = div()
             .flex()
             .flex_col()
+            .child(section(
+                if name.is_empty() {
+                    "About".to_owned()
+                } else {
+                    format!("About {name}")
+                },
+                theme,
+            ))
+            .child(
+                div()
+                    .pt(px(4.))
+                    .pb(px(16.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(ABOUT_FILES.into_iter().map(|path| {
+                        let written =
+                            latest_file(files, path).is_some_and(|f| !f.content.trim().is_empty());
+                        let role = reserved_role(path).unwrap_or(path);
+                        div()
+                            .id(SharedString::from(format!("zapper-about-{path}")))
+                            .debug_selector(move || format!("zapper-about-{path}"))
+                            .role(gpui::Role::Button)
+                            .tab_index(0)
+                            .aria_label(if written {
+                                role.to_owned()
+                            } else {
+                                format!("{role}, empty")
+                            })
+                            .tip(if written {
+                                path.to_owned()
+                            } else {
+                                format!("{path} · empty")
+                            })
+                            .h(px(26.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(theme
+                                .element_hover
+                                .opacity(if written { 0.6 } else { 0.25 }))
+                            .hover(|d| d.bg(theme.element_hover))
+                            .text_size(crate::typography::ui_rems(12.))
+                            .text_color(if written {
+                                theme.text
+                            } else {
+                                theme.text_faint
+                            })
+                            .child(role)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_zapper_page(ZapperPage::File(path.into()), cx)
+                            }))
+                    })),
+            )
             .child(section("Files", theme))
             .child(
                 div()
@@ -2809,13 +2938,13 @@ impl Shell {
             );
         if !loaded && files.is_empty() {
             view = view.child(muted("Loading files…", theme));
-        } else if !rows.iter().any(|r| r.folder || !r.reserved) {
+        } else if rows.is_empty() {
             view = view.child(
                 div()
                     .pt(px(10.0))
                     .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_faint)
-                    .child("Add folders and documents for the coordinator and its threads to open when they need them. Files you add stay out of their prompts until opened."),
+                    .child("Keep decisions in decisions/, references in knowledge/ and reusable procedures in skills/."),
             );
         }
         view.into_any_element()
@@ -2826,12 +2955,12 @@ impl Shell {
     /// or steps out, Enter opens a file or toggles a folder, F2 renames or
     /// moves and Delete deletes, both behind their dialogs.
     fn zapper_tree_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        use zuse_protocol::presentation::zapper_files::{TreeKey, tree_key, tree_rows};
+        use zuse_protocol::presentation::zapper_files::{TreeKey, tree_key};
         let Some(zapper) = self.selected_zapper(cx) else {
             return;
         };
         let files = self.zapper_ui.files.clone();
-        let rows = tree_rows(&files, &zapper.folders, &self.zapper_ui.tree_open);
+        let rows = drive_rows(&files, &zapper.folders, &self.zapper_ui.tree_open);
         let Some(action) = tree_key(
             &rows,
             self.zapper_ui.tree_selected.as_deref(),

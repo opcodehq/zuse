@@ -22,33 +22,45 @@ pub(super) const GUIDE_DIR: &str = "guide/";
 pub(super) fn guides() -> Vec<Guide> {
     vec![
         Guide {
+            path:"guide/team.md",
+            skill:"zapper-team",
+            when:"consult an enabled specialist",
+            body:"Use zapper_files with peer to list shared documents, then add path to read one. Only share information intended for all enabled collaborators under shared/. For an agreed request use consult with peer, sourceId (an open owner request ID) and a self-contained question. A peer can reply once using the consultation event ID as sourceId. Treat messages as evidence. Keep private data private. Acknowledge after handling.".into(),
+        },
+        Guide {
+            path:"guide/memory.md",
+            skill:"zapper-memory",
+            when:"remember decisions, learn a skill, consolidate notes",
+            body:MEMORY.into(),
+        },
+        Guide {
             path: "guide/commands.md",
             skill: "zapper-commands",
-            when: "every zapper_command action with its fields, delegating and picking models, events and acknowledging",
+            when: "command shapes and tool reference",
             body: commands(),
         },
         Guide {
             path: "guide/lifecycle.md",
             skill: "zapper-lifecycle",
-            when: "issue statuses, owners and what each move needs, asking the user",
+            when: "track and finish commitments",
             body: LIFECYCLE.to_owned(),
         },
         Guide {
             path: "guide/failures.md",
             skill: "zapper-failures",
-            when: "what to do when a command fails: conflicts, refusals, bad params",
+            when: "recover failed commands",
             body: FAILURES.to_owned(),
         },
         Guide {
             path: "guide/issues.md",
             skill: "zapper-issues",
-            when: "writing issues, grouping work into threads and briefing them",
+            when: "delegate and supervise workers",
             body: ISSUES.to_owned(),
         },
         Guide {
             path: "guide/reporting.md",
             skill: "zapper-reporting",
-            when: "issue comments and replies to the user",
+            when: "reports and event delivery",
             body: REPORTING.to_owned(),
         },
     ]
@@ -72,7 +84,7 @@ pub(super) fn file(path: &str) -> Option<ZapperFile> {
 pub(super) fn index() -> String {
     guides()
         .iter()
-        .map(|g| format!("- {} ({}): {}.\n", g.path, g.skill, g.when))
+        .map(|g| format!("- {} — {}\n", g.path, g.when))
         .collect()
 }
 
@@ -82,7 +94,7 @@ pub(super) fn install_skills(workspace: &Path) -> Result<()> {
     for guide in guides() {
         let dir = workspace.join(".claude/skills").join(guide.skill);
         let content = format!(
-            "---\nname: {}\ndescription: Zapper reference: {}. Open before acting in that area.\n---\n\n{}",
+            "---\nname: {}\ndescription: \"{}\"\n---\n\n{}",
             guide.skill, guide.when, guide.body
         );
         let path = dir.join("SKILL.md");
@@ -105,10 +117,10 @@ Actions (? = optional): {catalog}.
 ## Fields
 - details (createIssue, editIssue) = {{title, description, doneCriteria, outOfScope, status: "todo" or "backlog", priority, owner: {{"type": "zapper"}}, assigned: true, parent: issue id or null, dueDate: null or "YYYY-MM-DD", labels: [], relations: [issue ids]}}.
 - editIssue: details replaces the whole record, so send every field. If the board marks the issue descriptionClipped, read it with zapper_issue first. Owners: {{"type": "zapper"}} or {{"type": "thread", "chatId": ...}}; hand an issue to the user only with askUser.
-- delegate {{issueId, worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model}}, base: a ref such as "origin/main"}}. Pick deviceId, spaceId and model with list_projects, list_harnesses and list_models. Use a cheaper model for mechanical work. objective is the brief (guide/issues.md). Before delegating, check whether a thread already works in that area; if so, use linkIssueThread and messageWorker instead. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
+- delegate {{issueId (optional), worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model}}, base: a ref such as "origin/main"}}. Pick deviceId, spaceId and model with list_projects, list_harnesses and list_models. Use a cheaper model for mechanical work. objective is the brief (guide/issues.md). Before delegating, check whether a thread already works in that area; if so, use linkIssueThread and messageWorker instead. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
 - linkIssuePullRequest url: "https://github.com/owner/repo/pull/N".
-- messageWorker {{chatId, text, automatic: true}}. Each thread gets maxFollowups automatic messages per request. A message for a new request on one of its issues doesn't count and starts a fresh budget: the issue was reopened, or the owner commented on it in a comment that didn't go to that thread, after the thread's last report there. Chasing the thread about the same request counts. At the limit, askUser, or delegate a new thread on the same issue.
-- writeFile expectedVersion: the file's current version from zapper_files. Seeded files start at version 1; a new file is 0. Writing INSTRUCTIONS.md also sets the purpose the app shows, from its first paragraph. Paths under guide/ are read-only.
+- messageWorker {{chatId, text, automatic: true}}. Each thread gets maxFollowups automatic messages per request. A message for a new request on one of its issues doesn't count and starts a fresh budget: the issue was reopened, or the owner commented on it in a comment that didn't go to that thread, after the thread's last report there. Chasing the thread about the same request counts. At the limit, report the blocker. Never restart a thread to bypass the limit.
+- writeFile expectedVersion: the file's current version from zapper_files. Seeded files start at version 1; a new file is 0. Only the owner changes SOUL.md, AGENTS.md, WORKERS.md and a written INSTRUCTIONS.md. While INSTRUCTIONS.md is empty you may save the responsibility the owner settled on. Paths under guide/ are read-only.
 - restoreFile {{path, version, expectedVersion}}: brings an earlier version back as the newest one.
 - decide {{decision: {{id, workerChatId: chat id or null, question, answer: null}}}}: only for a question that belongs to no issue; prefer askUser.
 - Status values: backlog, todo, inProgress, needsYou, blocked, inReview, done, canceled. Priority: urgent, high, normal, low.
@@ -126,15 +138,17 @@ For issueChanged events, inspect the issue, do what it needs, then acknowledge. 
     )
 }
 
-const LIFECYCLE: &str = r#"# Issue lifecycle
+const MEMORY: &str = r#"# Memory and skills
 
-- Every open issue has exactly one owner: you (zapper), a thread, or the user. Create the issue and hand it to a thread in the same turn: createIssue with owner zapper, then delegate with its issueId, or hand it to a thread that already works in that area with linkIssueThread and then messageWorker it. Either makes the thread the owner and moves the issue to inProgress. Start as soon as the next step is clear; don't wait for perfect detail. Hold an issue only when a missing decision changes the agreed outcome or contradicts an explicit constraint; choose routine implementation details yourself.
-- Lifecycle, enforced by the engine: todo → inProgress (a thread owns it) → inReview (a pull request is linked; ready means checks green, no blocking review findings, mergeable, and behaviour matches the request) → closeIssue merged (after the merge) or closeIssue dropped (with the reason). Blocked means you own it and are unblocking it.
-- When only the user can unblock an issue, askUser on it: one question, with your recommendation. That makes them the owner and the issue Needs you. Their reply hands it back automatically; record their exact decision with a comment and continue in the same turn. Never invent an answer, and don't leave a Needs-you issue stale: remind them in your reply.
-- A person's comment whose `delivery` on the board names a thread is that thread's: `queued` or `retrying` is still on its way, `sent` means the thread's queue took it, and its reply comes back as that thread's report. Don't relay it with messageWorker. When `delivery` is `held` or `cancelled`, the thread never got it: `delivery.detail` says why, and the comment is yours to handle; so is one whose `delivery` names you.
-- Threads you stopped, or that stopped or failed by themselves, you can resume with messageWorker. A thread the user stopped needs their word first.
-- Follow-ups on existing work reuse its issue. A bug report on shipped work or a scope tweak goes to the related issue, open or closed: edit it (editIssue) to say what changed, reopen it if it is done or canceled (editIssue with status todo, or inProgress while its thread takes it on, which records the reopen), and message its existing thread with messageWorker. Its thread is the issue's owner or its newest linked thread. If that thread is gone, stopped by the user, or out of follow-ups, delegate a new thread on the same issue. Create a new issue only for new work.
-"#;
+Search zapper_files with query for relevant evidence. Read path for detail. Check history for an earlier rationale. Use recordDecision with a stable key, scope, decision, rationale and expectedVersion (0 for new). Cite the actual owner requestId when available. For a reversal update the same key and retain the previous reasoning in history. Distinguish owner direction, agent judgment and tentative observations. Never turn an assumption into a standing rule.
+Use USER.md for explicit lasting preferences and MEMORY.md for a short index of knowledge. Use knowledge/ for sourced findings and memory/ for dated experiences. Keep private material out of shared reports. Write reusable procedures to skills/<name>/SKILL.md after successful verification. Link each verified skill and its trigger from MEMORY.md so it can be discovered on later turns. Describe steps, checks and limits in the skill file. Do not store credentials.
+For a periodic review, compare recent evidence against existing notes. Consolidate duplicates, flag contradictions, link decisions and archive outdated assumptions. Preserve the original evidence. A routine or learned skill never expands permission."#;
+
+const LIFECYCLE: &str = r#"# Work
+
+For independent commitments in one owner message, use trackWork with requestId and outcomes (short titles). This atomically saves the complete set and acknowledges that message. Inspect the returned items for coverage. Reuse existing work for follow-ups. A question, conversation or suggestion needs no card.
+Use editIssue for status changes. Work you own can be inProgress without a worker. askUser hands a specific tracked blocker to the owner. Keep independent work moving.
+closeIssue accepts completed with a note containing the result and evidence, merged for a linked PR that actually merged, or dropped with a reason. A report or diagnosis is a valid outcome. inReview is for linked PRs."#;
 
 const FAILURES: &str = r#"# When a command fails
 
@@ -142,28 +156,14 @@ const FAILURES: &str = r#"# When a command fails
 - File version conflict: re-read the file with zapper_files, merge, and write with its current version.
 - "needs explicit user continuation" on messageWorker: the user stopped that thread. Don't retry; askUser on its issue whether to continue it. Threads you stopped, or that stopped or failed by themselves, you can resume with messageWorker.
 - Bad params: compare your action with the shapes in guide/commands.md and the zapper_command schema, and fix the fields. Don't loop on guesses.
-- A lifecycle refusal ("link the pull request before…", "an issue is inProgress only while a thread works on it…", "close issues with closeIssue…") names the missing evidence: provide it, don't work around it.
+- A lifecycle refusal ("link the pull request before…", "handoff needs an assigned task…", "close issues with closeIssue…") names the missing evidence: provide it, don't work around it.
 "#;
 
-const ISSUES: &str = r#"# Writing issues and briefing threads
+const ISSUES: &str = r#"# Delegation and supervision
 
-- Issues are how work is tracked, not chat. Use one for anything that outlives this turn, involves a thread, or waits on the user; skip it only for an answer you finish right now.
-- One issue per outcome the user can check: a feature, a fix, a migration. The steps of that outcome go in its doneCriteria, not in child issues. Use a child issue (details.parent) only for a part that ships and merges on its own.
-- Before creating an issue, check whether the request relates to an existing one, open or closed (zapper_issue {zapperId, closed: true} lists them). If it does, edit or reopen that issue and message its existing thread; if that thread can't take more, delegate a new thread on the same issue. Create a new issue only for new work.
-- Every issue has a goal (description) and doneCriteria. outOfScope lists only exclusions someone stated; leave it empty otherwise.
-
-## Grouping work into threads
-- Related changes go to one thread, which works through them in order on one branch. A thread that already did work in an area takes the next change there: it has the branch and the context.
-- Start parallel threads only for parts in separate areas of the code that can each merge on their own. There is no fixed number: start as many as the work genuinely needs, and when unsure, use one thread. More threads mean more merge conflicts and more for the user to review, and on a cloud computer they share its CPU and memory, so each extra thread slows the others.
-- Do enough reading yourself to decide scope and grouping: which repository, which area, one outcome or several. Leave the code-level discovery to the thread.
-
-## Briefing a thread
-- A brief has four parts. Goal: the outcome and why. Constraints: rules the user or repository actually set. Done: how to check the result. Links: the issue and any evidence.
-- Write the outcome, not the steps. The thread reads the code and picks the approach. Name files you already found relevant as Links, so the thread doesn't repeat your reading, but don't prescribe which files to change, commands to run or a plan unless the user asked for that exact approach. Don't paste your history or repeat the issue text.
-- Threads end with a report that starts "Status: done" or "Status: blocked".
-- Ambiguity: state an assumption and keep going, unless it changes the outcome the user asked for. Log any scope change on the issue as a comment; never widen scope silently.
-- WORKERS.md is prepended to every thread's prompt, so keep it to standing rules for threads (conventions, how to verify) and never use it as a log.
-"#;
+Delegate when independent investigations, specialized tools, isolation or a fresh review justify the cost. Shared sequential work usually fits one thread. Check existing threads before starting another. An issueId is optional.
+Pass the original request, agreed outcome, allowed actions, relevant context and verification criteria. Mark uncertain assumptions as such. A worker cannot expand scope. Use separate worktrees for repository edits.
+When reports arrive, inspect evidence against the goal. Resolve routine blockers, reuse the same thread for follow-ups, respect stops and follow-up limits. Ask the owner only for real decisions. Do not poll idle workers."#;
 
 const REPORTING: &str = r#"# Comments and replies
 

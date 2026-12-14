@@ -34,9 +34,14 @@ fn coordinator_rows(rows: &mut Vec<Row>) {
     // padding and width even if that block's own contents stayed the same.
     for i in 0..rows.len() {
         if rows[i].is_reply_text() {
-            let above = i > 0 && rows[i - 1].is_reply_text();
-            let below = rows.get(i + 1).is_some_and(Row::is_reply_text);
-            rows[i].version ^= 0x5a00 | (u64::from(above) << 1) | u64::from(below);
+            let edge = |join: Option<ReplyJoin>| match join {
+                None => 0u64,
+                Some(ReplyJoin::Text) => 1,
+                Some(ReplyJoin::Message) => 2,
+            };
+            let above = edge(i.checked_sub(1).and_then(|p| rows[p].reply_join(&rows[i])));
+            let below = edge(rows.get(i + 1).and_then(|next| rows[i].reply_join(next)));
+            rows[i].version ^= 0x5a00 | (above << 2) | below;
         }
     }
     if let Some(first) = rows.first_mut() {
@@ -855,6 +860,9 @@ mod tests {
         assert!(report[0].is_zapper_update());
         assert_eq!(top_gap_for(Some(&rows[0]), &report[0]), Theme::SPACE_SM);
         assert_eq!(top_gap_for(Some(&report[0]), &rows[0]), Theme::SPACE_SM);
+        // Nobody wrote the message that has a new Zapper speak first.
+        entry.id = zuse_protocol::presentation::zapper_message::introduction_id("c");
+        assert!(rows_for_entry(&entry, false, false, &mut |_, _| unreachable!()).is_empty());
     }
 
     fn prepare(

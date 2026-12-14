@@ -228,6 +228,10 @@ pub trait Host: Send + Sync {
     fn acknowledge_notifications(&self, _agent: &str, _ids: &[String]) {}
     async fn load(&self) -> Result<Option<Checkpoint>, Error>;
     async fn save(&self, state: &Checkpoint) -> Result<(), Error>;
+    /// Coordinators operate in a private workspace without checkout instructions.
+    fn coordinator(&self) -> bool {
+        false
+    }
     async fn instructions(&self) -> Result<String, Error>;
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error>;
     async fn execute(

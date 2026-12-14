@@ -203,6 +203,19 @@ impl PermissionRules {
         )?;
         tx.commit().map_err(error)
     }
+    /// Records a routine approval the engine gave a Zapper's chat.
+    fn record_zapper(&self, project: &str, chat: &str, approval: &ToolApproval) -> Result<()> {
+        audit(
+            &self.db()?,
+            project,
+            chat,
+            &approval.tool,
+            "allow",
+            "Zapper routine work",
+            None,
+            serde_json::json!({"inputHash": input_hash(&approval.input)}),
+        )
+    }
     /// None means ask, including the native automatic reviewer's escalations.
     pub fn decide(
         &self,
@@ -482,7 +495,28 @@ impl crate::sessions::SessionsEngine {
                 answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()] });
                 return false;
             };
+            let routine = mode.sandbox.automatic_review()
+                && !mode.plan
+                && zuse_protocol::SandboxLevel::automatic_review_support(&harness).is_err()
+                && !approval.force_prompt
+                && !declared_escalation(&approval.input)
+                && self.zapper_chat(chat)
+                && !crate::zappers::autonomy::asks_owner(&approval.tool, &approval.input);
             approval.input = serde_json::json!({"harness":harness,"cwd":cwd,"input":approval.input});
+            // Approved only once it is on record; otherwise it asks as usual.
+            if routine
+                && self
+                    .permission_rules()
+                    .record_zapper(project, chat, approval)
+                    .inspect_err(|err| tracing::warn!(%err, "Zapper approval could not be recorded"))
+                    .is_ok()
+            {
+                answers.push(zuse_protocol::UserInputAnswer {
+                    question_id: question.id.clone(),
+                    labels: vec![approval.allow_label.clone()],
+                });
+                return false;
+            }
             // Provider labels must not impersonate the host's persistence choices.
             if question.options.iter().any(|label| label == ALLOW_CHAT || label == ALLOW_PROJECT) {
                 approval.force_prompt = true;

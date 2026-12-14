@@ -540,6 +540,10 @@ impl SessionsEngine {
             .filter(|handle| handle.run_id == run)
             .map(|handle| handle.runtime_config.harness_id)
     }
+    /// Whether a Zapper runs this chat, so routine approvals are the engine's.
+    pub(crate) fn zapper_chat(&self, chat: &str) -> bool {
+        self.inner.zappers.get().is_some_and(|z| z.runs_chat(chat))
+    }
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }

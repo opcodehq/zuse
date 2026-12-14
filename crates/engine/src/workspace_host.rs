@@ -800,6 +800,16 @@ impl WorkspaceHost {
     }
 
     /// The space row as currently known (overlay view).
+    /// Finds a project by id without keeping this host alive, for a store the
+    /// host itself holds.
+    pub(crate) fn space_lookup(&self) -> Arc<dyn Fn(&str) -> Option<Space> + Send + Sync> {
+        let inner = Arc::downgrade(&self.inner);
+        Arc::new(move |id| {
+            let inner = inner.upgrade()?;
+            WorkspaceHost { inner }.space(id).ok().flatten()
+        })
+    }
+
     pub fn space(&self, space_id: &str) -> Result<Option<Space>, EngineError> {
         Ok(self.read(|doc| doc.space(space_id))?)
     }

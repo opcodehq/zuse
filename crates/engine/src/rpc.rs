@@ -3665,6 +3665,20 @@ impl EngineRpc {
                 let flag = |name: &str| params.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
                 match method {
                     zuse_protocol::control::ZAPPER_FILES
+                        if let Some(peer) = params.get("peer").and_then(|v| v.as_str()) =>
+                    {
+                        RpcReply::value(
+                            &zappers
+                                .shared_files(id, peer, params.get("path").and_then(|p| p.as_str()))
+                                .map_err(failure)?,
+                        )
+                    }
+                    zuse_protocol::control::ZAPPER_FILES
+                        if let Some(query) = params.get("query").and_then(|v| v.as_str()) =>
+                    {
+                        RpcReply::value(&zappers.search_memory(id, query).map_err(failure)?)
+                    }
+                    zuse_protocol::control::ZAPPER_FILES
                         if let Some(path) = params.get("path").and_then(|v| v.as_str()) =>
                     {
                         RpcReply::value(&zappers.file(id, path).map_err(failure)?)

@@ -111,6 +111,8 @@ fn sample_zapper(issues: Vec<ZapperIssue>, workers: usize) -> Zapper {
                 mascot: "bolt".into(),
                 color: "violet".into(),
             }),
+            weekly_review: false,
+            collaborators: vec![],
             avatar_image: None,
         },
         status: ZapperStatus::Active,

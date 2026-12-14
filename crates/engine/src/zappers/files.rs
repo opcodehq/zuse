@@ -108,7 +108,7 @@ impl Zappers {
             return Self::remote_turn_files(remote.as_ref(), id);
         }
         let mut stmt = db.prepare_cached(
-            "SELECT f.path,f.version,CASE WHEN f.path IN (?2,?3,?4,?5,?6) THEN f.content END
+            "SELECT f.path,f.version,CASE WHEN f.path IN (?2,?3,?4,?5,?6,?7,?8,?9) THEN f.content END
              FROM zapper_files f WHERE f.zapper=?1
                AND f.version=(SELECT MAX(version) FROM zapper_files WHERE zapper=f.zapper AND path=f.path)
                AND NOT EXISTS(SELECT 1 FROM zapper_file_deletions d
@@ -121,7 +121,10 @@ impl Zappers {
                 RESERVED[1],
                 RESERVED[2],
                 RESERVED[3],
-                RESERVED[4]
+                RESERVED[4],
+                RESERVED[5],
+                RESERVED[6],
+                RESERVED[7]
             ],
             |r| {
                 Ok((

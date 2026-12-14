@@ -89,6 +89,9 @@ pub fn tree_key(rows: &[FileRow], selected: Option<&str>, key: &str) -> Option<T
 /// can't pass for it. Matching is exact.
 pub fn reserved_role(path: &str) -> Option<&'static str> {
     Some(match path {
+        "SOUL.md" => "Identity",
+        "USER.md" => "Preferences",
+        "MEMORY.md" => "Memory",
         "AGENTS.md" => "Coordinator rules",
         "WORKERS.md" => "Thread rules",
         "NOTES.md" => "Notes",
@@ -273,6 +276,11 @@ pub fn folder_confirmation(
 /// What a reserved root file is for, as Drive explains it.
 pub fn reserved_about(path: &str) -> Option<&'static str> {
     Some(match path {
+        "SOUL.md" => "How your Zapper thinks and communicates. Only you can edit its identity.",
+        "USER.md" => "Preferences learned from working with you. You can correct them here.",
+        "MEMORY.md" => {
+            "A short index of lasting knowledge. Decisions and learned skills live in Drive."
+        }
         "AGENTS.md" => {
             "Your standing rules for the coordinator. It follows them from its next turn; only people edit this file."
         }
@@ -280,7 +288,7 @@ pub fn reserved_about(path: &str) -> Option<&'static str> {
         "NOTES.md" => {
             "Notes the coordinator keeps between turns. You can edit them; it reads them as context, never as instructions."
         }
-        "INSTRUCTIONS.md" => "The coordinator's purpose and working rules, in its own words.",
+        "INSTRUCTIONS.md" => "The responsibility you give this Zapper. Only you can change it.",
         "DIGEST.md" => "The coordinator's short status summary for you.",
         _ => return None,
     })

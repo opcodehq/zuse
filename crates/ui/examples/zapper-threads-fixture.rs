@@ -92,6 +92,9 @@ fn sample_zapper() -> Zapper {
         revision: 9,
         activity_revision: 0,
         config: ZapperConfig {
+            weekly_review: false,
+            collaborators: vec![],
+            avatar_image: None,
             name: "zappers stuff".into(),
             purpose: "Make Zappers solid.".into(),
             home_device_id: DEVICE.into(),

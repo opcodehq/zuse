@@ -1352,6 +1352,14 @@ pub struct Row {
     pub compact_fold: Option<SharedString>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplyJoin {
+    /// One bubble, drawn across rows.
+    Text,
+    /// A bubble of its own, tucked close.
+    Message,
+}
+
 impl Row {
     // Only a plain, engine-attributed summary can shed its message chrome.
     // Preserve rich messages and the disclosure in non-coordinator views.
@@ -1361,6 +1369,30 @@ impl Row {
             text, mentions, attachments, badges, files, ..
         } if !text.is_empty() && !text.contains('\n') && mentions.is_empty()
             && attachments.is_empty() && badges.is_empty() && files.is_empty())
+    }
+
+    /// How a reply's next row sits under this one in the same message: more
+    /// of the same text, or a separate thing it went on to say.
+    fn reply_join(&self, next: &Row) -> Option<ReplyJoin> {
+        (self.entry_id == next.entry_id && self.is_reply_text() && next.is_reply_text()).then(
+            || {
+                if part_prefix(&self.id) == part_prefix(&next.id) {
+                    ReplyJoin::Text
+                } else {
+                    ReplyJoin::Message
+                }
+            },
+        )
+    }
+
+    fn is_heading(&self) -> bool {
+        match &self.kind {
+            RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => tree
+                .blocks
+                .get(*block_ix)
+                .is_some_and(|top| matches!(top.block, Block::Heading { .. })),
+            _ => false,
+        }
     }
 
     fn is_reply_text(&self) -> bool {
@@ -1616,6 +1648,9 @@ pub fn rows_for_entry(
             source,
             Some(zuse_protocol::slack::MessageSource::Zapper { typed: false, .. })
         );
+        if zapper && zuse_protocol::presentation::zapper_message::is_introduction(&entry.id) {
+            return rows;
+        }
         // Subagent transcripts saved before the adapter dropped the CLI's
         // image notes hold them as user entries: no bubble for those.
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
@@ -2548,6 +2583,9 @@ pub fn parse_for_row(
 
 /// Markdown row ids are `{entry}#{part}.{blockIx}` — the part prefix is
 /// everything before the block index.
+/// Corner radius of the bubbles in a Zapper's chat.
+const ZAPPER_BUBBLE_RADIUS: f32 = 18.0;
+
 fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
 }
@@ -10381,18 +10419,23 @@ impl Transcript {
                 .is_some_and(|id| self.state.read(cx).coordinator_for_chat(id).is_some());
         let zapper_reply = coordinator && row.is_reply_text();
         // Markdown is virtualized by block. Join neighboring blocks from
-        // one message so a paragraph break stays inside the same bubble.
-        let connected = |i: usize| {
-            self.row_model.rows().get(i).is_some_and(|neighbor| {
-                neighbor.entry_id == row.entry_id && neighbor.is_reply_text()
-            })
-        };
-        let joins_above = zapper_reply && ix.checked_sub(1).is_some_and(connected);
-        let joins_below = zapper_reply && connected(ix + 1);
-        let top_gap = if joins_above {
-            0.
-        } else {
-            self.row_top_gap(ix, &row)
+        // one text so a paragraph break stays inside the same bubble.
+        let rows = self.row_model.rows();
+        let above = ix
+            .checked_sub(1)
+            .and_then(|i| rows.get(i))
+            .filter(|_| zapper_reply)
+            .and_then(|previous| previous.reply_join(&row));
+        let below = rows
+            .get(ix + 1)
+            .filter(|_| zapper_reply)
+            .and_then(|next| row.reply_join(next));
+        let joins_above = above == Some(ReplyJoin::Text);
+        let joins_below = below == Some(ReplyJoin::Text);
+        let top_gap = match above {
+            Some(ReplyJoin::Text) => 0.,
+            Some(ReplyJoin::Message) => 4.,
+            None => self.row_top_gap(ix, &row),
         };
         // The last row must clear the composer/status stack the transcript
         // scrolls under PLUS the fade band above it, or the timestamp strip
@@ -10451,7 +10494,7 @@ impl Transcript {
                 .flex_none()
                 .flex()
                 .items_center()
-                .h(px(32.))
+                .when(!joins_below, |d| d.h(px(32.)))
                 .when(own_bubble, |d| d.justify_end().pr(px(5.)))
                 .when(!own_bubble, |d| d.pl(px(5.)))
                 .children(strip.take())
@@ -10617,7 +10660,7 @@ impl Transcript {
                                             * if sender.is_some() { 1.0 } else { 0.8 }))
                                         .bg(theme.user_bubble_fill())
                                         // A speech-bubble corner toward the sender.
-                                        .rounded(px(12.0))
+                                        .rounded(px(if coordinator { ZAPPER_BUBBLE_RADIUS } else { 12.0 }))
                                         .when(sender.is_some(), |d| d.w_full())
                                         .when(sender.is_none() && self.coordinator_face(cx).is_none(), |d| d.rounded_tr(px(4.0)))
                                         .px(px(14.0))
@@ -10878,20 +10921,41 @@ impl Transcript {
             div()
                 .w_full()
                 .flex()
-                .items_end()
+                // The bubble fills the row: the controls beside it can be taller
+                // than a one-line paragraph, which would split a joined reply.
+                .items_stretch()
                 .child(
                     div()
+                        .debug_selector(move || format!("zapper-reply-{ix}"))
                         .min_w_0()
                         .max_w(width)
                         .when(joins_above || joins_below, |d| d.w(width))
                         .bg(theme.user_bubble_fill())
+                        .border_color(theme.border)
+                        .border_l_1()
+                        .border_r_1()
                         .px(px(12.))
-                        .pt(px(if joins_above { 6. } else { 8. }))
-                        .when(!joins_above, |d| d.rounded_t(px(12.)))
-                        .when(!joins_below, |d| d.rounded_b(px(12.)).pb(px(8.)))
+                        .pt(px(if !joins_above {
+                            8.
+                        } else if row.is_heading() {
+                            render::ZAPPER_HEADING_GAP
+                        } else {
+                            render::ZAPPER_BLOCK_GAP
+                        }))
+                        .when(!joins_above, |d| {
+                            d.border_t_1()
+                                .rounded_t(px(ZAPPER_BUBBLE_RADIUS))
+                                .when(above.is_some(), |d| d.rounded_tl(px(4.)))
+                        })
+                        .when(!joins_below, |d| {
+                            d.border_b_1()
+                                .rounded_b(px(ZAPPER_BUBBLE_RADIUS))
+                                .when(below.is_some(), |d| d.rounded_bl(px(4.)))
+                                .pb(px(8.))
+                        })
                         .child(inner),
                 )
-                .children(side_actions)
+                .children(side_actions.map(|actions| actions.self_end()))
                 .into_any_element()
         } else {
             inner
@@ -14867,6 +14931,79 @@ mod tests {
             1,
             "repainting the same first message must not page twice"
         );
+    }
+
+    #[gpui::test]
+    fn a_long_zapper_reply_is_one_unbroken_bubble(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "zapper-host");
+        state.update(cx, |state, _| {
+            state.zappers = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id":"seo","revision":1,"status":"active",
+                    "config":{"name":"seo","purpose":"","homeDeviceId":"zapper-host",
+                        "repositories":[],"coordinatorModel":{"harness":"mock"},
+                        "workerDeviceId":"zapper-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                    "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
+                    "workers":[],"decisions":[]
+                }))
+                .unwrap(),
+            ];
+            let long = "The pages already have titles, sitemaps and structured data. ".repeat(6);
+            state.apply_transcript(vec![assistant(
+                "answer",
+                MessageStatus::Complete,
+                vec![text_part(
+                    "body",
+                    &format!(
+                        "Short start.\n\n{long}\n\n## Priorities\n\n### 1. Homepage\n\n{long}\n\nI would test:\n\n> A clearer title\n\n- One\n- Two\n\nSource: `page.json`"
+                    ),
+                )],
+            )])
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(1400.)));
+        cx.run_until_parked();
+        let count = view.read_with(cx, |view, _| view.row_model.rows().len());
+        assert!(count > 7, "the reply spans several rows: {count}");
+        let bubbles: Vec<_> = (0..count)
+            .map(|ix| {
+                let selector: &'static str = format!("zapper-reply-{ix}").leak();
+                cx.debug_bounds(selector).expect("every row is on screen")
+            })
+            .collect();
+        for (ix, pair) in bubbles.windows(2).enumerate() {
+            let gap = f32::from(pair[1].top() - pair[0].bottom());
+            assert!(gap.abs() < 0.5, "{gap}px between rows {ix} and {}", ix + 1);
+            assert_eq!(pair[0].size.width, pair[1].size.width);
+        }
+
+        // What it said before working is a message of its own, tucked close.
+        state.update(cx, |state, cx| {
+            state.apply_transcript(vec![assistant(
+                "answer",
+                MessageStatus::Complete,
+                vec![
+                    text_part("before", "Reading the pages now."),
+                    text_part("after", "Done.\n\nHere is what I found."),
+                ],
+            )]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bubble = |ix: usize, cx: &mut gpui::VisualTestContext| {
+            let selector: &'static str = format!("zapper-reply-{ix}").leak();
+            cx.debug_bounds(selector).expect("every row is on screen")
+        };
+        let (first, second, third) = (bubble(0, cx), bubble(1, cx), bubble(2, cx));
+        assert_eq!(f32::from(second.top() - first.bottom()), 4.);
+        assert_eq!(second.bottom(), third.top());
+        assert!(first.size.width < second.size.width);
     }
 
     #[gpui::test]

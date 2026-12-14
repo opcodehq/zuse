@@ -89,7 +89,7 @@ impl Zappers {
             return Ok(String::new());
         }
         let mut out = format!(
-            "\n\n## Open requests\n{} owner request{} not yet acknowledged. Acknowledge one only after you have answered it or an issue tracks it. Full text: zapper_events {{zapperId}}.\n",
+            "\n\n## Open requests\n{} owner request{} not yet acknowledged. Acknowledge after answering or tracking all commitments. Use trackWork for a batch. Full text: zapper_events {{zapperId}}.\n",
             open.len(),
             if open.len() == 1 { "" } else { "s" }
         );
@@ -121,6 +121,57 @@ impl Zappers {
         }
         Ok(out)
     }
+}
+
+/// Identify outcomes within one message independently of command retries. The caller's
+/// receipt transaction saves every item and the acknowledgement together.
+pub(super) fn track(
+    tx: &rusqlite::Transaction<'_>,
+    zapper: &mut Zapper,
+    request: &str,
+    outcomes: &[String],
+) -> Result<()> {
+    ensure!(
+        (1..=100).contains(&outcomes.len()),
+        "Provide 1–100 agreed outcomes"
+    );
+    tx.query_row(
+        "SELECT 1 FROM zapper_events WHERE zapper=?1 AND id=?2 AND kind='ownerRequest' AND acknowledged=0",
+        params![zapper.id, request],
+        |_| Ok(()),
+    ).context("Request is not open on this Zapper. Check existing work before retrying.")?;
+    let mut seen = std::collections::HashSet::new();
+    for (index, title) in outcomes.iter().enumerate() {
+        let title = title.trim();
+        ensure!(
+            !title.is_empty() && title.len() <= 500 && seen.insert(title.to_lowercase()),
+            "Provide distinct outcomes of 1–500 bytes"
+        );
+        let id = format!("{request}-{}", index + 1);
+        let command = ZapperCommand {
+            zapper_id: zapper.id.clone(),
+            command_id: id.clone(),
+            expected_revision: None,
+            action: ZapperAction::CreateIssue {
+                issue_id: id,
+                details: ZapperIssueDetails {
+                    title: title.into(),
+                    description: format!("Owner request {request}"),
+                    owner: Some(ZapperIssueOwner::Zapper),
+                    assigned: true,
+                    status: ZapperIssueStatus::Todo,
+                    ..Default::default()
+                },
+            },
+        };
+        let actor = zapper.coordinator_chat_id.clone();
+        issues::apply(zapper, &command, tx, Some(&actor), true)?;
+    }
+    tx.execute(
+        "UPDATE zapper_events SET acknowledged=1 WHERE zapper=?1 AND id=?2",
+        params![zapper.id, request],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -232,4 +283,84 @@ mod tests {
         let open: Vec<_> = open(&store).into_iter().map(|e| e.summary).collect();
         assert_eq!(open, ["Then the docs"]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn one_request_twenty_outcomes_survive_restart_and_replay() {
+    use crate::zappers::tests::{command, create};
+    let dir = tempfile::tempdir().unwrap();
+    let s = Zappers::open(dir.path(), "local").unwrap();
+    create(&s, "seo");
+    let chat = s.get("seo").unwrap().coordinator_chat_id;
+    let outcomes: Vec<_> = (0..20).map(|i| format!("Audit page {i}")).collect();
+    s.capture_request(&chat, "m1", &outcomes.join("\n"))
+        .unwrap();
+    let request_id = s.events("seo").unwrap()[0].id.clone();
+    let save = |id: &str, items: Vec<String>| {
+        command(
+            "seo",
+            id,
+            ZapperAction::TrackWork {
+                request_id: request_id.clone(),
+                outcomes: items,
+            },
+        )
+    };
+    assert!(
+        s.command(save(
+            "invalid",
+            vec!["duplicate".into(), "duplicate".into()]
+        ))
+        .is_err()
+    );
+    assert!(!s.events("seo").unwrap()[0].acknowledged);
+    assert!(s.get("seo").unwrap().issues.is_empty());
+    s.command_as(save("save", outcomes.clone()), Some(&chat), true)
+        .unwrap();
+    drop(s);
+    let s = Zappers::open(dir.path(), "local").unwrap();
+    s.command_as(save("save", outcomes.clone()), Some(&chat), true)
+        .unwrap();
+    assert!(s.command(save("second", outcomes.clone())).is_err());
+    let work = s.get("seo").unwrap().issues;
+    assert_eq!(
+        work.iter().map(|i| &i.details.title).collect::<Vec<_>>(),
+        outcomes.iter().collect::<Vec<_>>()
+    );
+    assert!(s.events("seo").unwrap()[0].acknowledged);
+    let id = work[0].id.clone();
+    let mut details = work[0].details.clone();
+    details.status = ZapperIssueStatus::InProgress;
+    s.command_as(
+        command(
+            "seo",
+            "start",
+            ZapperAction::EditIssue {
+                issue_id: id.clone(),
+                details,
+            },
+        ),
+        Some(&chat),
+        true,
+    )
+    .unwrap();
+    s.command_as(
+        command(
+            "seo",
+            "finish",
+            ZapperAction::CloseIssue {
+                issue_id: id,
+                outcome: ZapperIssueOutcome::Completed,
+                note: "Audit delivered in reports/audit.md".into(),
+            },
+        ),
+        Some(&chat),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        s.get("seo").unwrap().issues[0].details.status,
+        ZapperIssueStatus::Done
+    );
 }
