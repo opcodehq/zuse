@@ -503,6 +503,9 @@ inherits the project, agent and access; message and stop go to that computer.
 The mapping from worker chat to thread computer lives in
 `zapper_remote_threads`. A cloud computer holds Zapper deliveries until it
 has said where threads run (`set_remote_threads` or `keep_threads_here`).
+Cloud worker launch and follow-up messages carry the current `WORKERS.md` rules
+and linked issue briefs from the coordinator's Drive-backed store. Their final
+reply is reported to the coordinator, which updates the issues.
 
 The thread is linked to the Zapper at creation (`zuse_rust_zapper_threads`).
 When one of its turns ends or waits for input, the server queues a report
