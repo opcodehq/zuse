@@ -163,7 +163,6 @@ pub struct ZapperSnapshot {
     pub events: Vec<ZapperEvent>,
     /// Logical worker chat id to the computer and session that execute it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    #[ts(optional)]
     pub threads: std::collections::BTreeMap<String, ZapperCloudThread>,
 }
 

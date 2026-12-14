@@ -2460,9 +2460,19 @@ impl AppState {
         if self.cloud_zapper_watch.is_none() && self.zappers_enabled(cx) {
             let engine = handle.clone();
             self.cloud_zapper_watch = Some(cx.spawn(async move |this, cx| {
+                let mut previous_scope = None;
                 loop {
                     let Ok((scope, rows)) = this.update(cx, |state, cx| {
-                        (state.experiment_scope(), state.cloud_sidebar_workspaces(cx))
+                        let scope = (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned));
+                        if previous_scope.as_ref().is_some_and(|old| old != &scope) {
+                            state.zappers.retain(|z| !state.cloud_zapper_workspaces.contains_key(&z.id));
+                            state.cloud_zapper_workspaces.clear();
+                            state.cloud_zapper_snapshots.clear();
+                            cx.notify();
+                        }
+                        previous_scope = Some(scope.clone());
+                        let rows = if state.zappers_enabled(cx) { state.cloud_sidebar_workspaces(cx) } else { vec![] };
+                        (scope, rows)
                     }) else {
                         return;
                     };
@@ -2486,7 +2496,7 @@ impl AppState {
                             continue;
                         };
                         let _ = this.update(cx, |state, cx| {
-                            if state.experiment_scope() != scope || !state.zappers_enabled(cx) {
+                            if (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned)) != scope || !state.zappers_enabled(cx) {
                                 return;
                             }
                             let old: Vec<String> = state
@@ -2495,15 +2505,19 @@ impl AppState {
                                 .filter(|(_, owner)| owner.as_str() == workspace)
                                 .map(|(id, _)| id.clone())
                                 .collect();
-                            state.zappers.retain(|z| !old.contains(&z.id));
+                            let incoming: std::collections::HashSet<_> = snapshots.iter().map(|s| s.zapper.id.clone()).collect();
+                            state.zappers.retain(|z| !old.contains(&z.id) || incoming.contains(&z.id));
                             for id in old {
                                 state.cloud_zapper_workspaces.remove(&id);
                                 state.cloud_zapper_snapshots.remove(&id);
                             }
                             for snapshot in snapshots {
                                 let id = snapshot.zapper.id.clone();
-                                state.zappers.retain(|z| z.id != id);
-                                state.zappers.push(snapshot.zapper.clone());
+                                if state.zappers.iter().find(|z| z.id == id).is_none_or(|z|
+                                    (z.revision, z.activity_revision) <= (snapshot.zapper.revision, snapshot.zapper.activity_revision)) {
+                                    state.zappers.retain(|z| z.id != id);
+                                    state.zappers.push(snapshot.zapper.clone());
+                                }
                                 state
                                     .cloud_zapper_workspaces
                                     .insert(id.clone(), workspace.to_owned());
@@ -4685,6 +4699,9 @@ impl AppState {
                 self.project_creations.clear();
                 self.zappers.clear();
                 self.zapper_watches.clear();
+                self.cloud_zapper_watch = None;
+                self.cloud_zapper_workspaces.clear();
+                self.cloud_zapper_snapshots.clear();
                 self.auto_selected = false;
                 true
             }
@@ -4708,6 +4725,9 @@ impl AppState {
         self.workspace_content_revoked = false;
         self.zappers.clear();
         self.zapper_watches.clear();
+        self.cloud_zapper_watch = None;
+        self.cloud_zapper_workspaces.clear();
+        self.cloud_zapper_snapshots.clear();
         self.zappers_loaded.clear();
         self.zappers_watching_since = None;
         self.engine = None;

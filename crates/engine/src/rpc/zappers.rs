@@ -28,20 +28,10 @@ impl EngineRpc {
         let create = object.remove("cloudCreate");
         let workspace = object.remove("cloudWorkspaceId");
         let workspace = if let Some(mut create) = create {
-            if method != zuse_protocol::control::ZAPPER_COMMAND
-                || params["action"]["type"] != "create"
-            {
-                return Err(RpcError::BadParams(
-                    "Cloud creation requires a new Zapper".into(),
-                ));
+            if method != zuse_protocol::control::ZAPPER_COMMAND {
+                return Err(RpcError::BadParams("Cloud creation requires a new Zapper".into()));
             }
-            create["purpose"] = serde_json::json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
-            create["firstMessage"] = serde_json::Value::Null;
-            create["sizeId"] = serde_json::Value::Null;
-            create["idempotencyKey"] = serde_json::json!(format!(
-                "zapper:{}",
-                params["zapperId"].as_str().unwrap_or_default()
-            ));
+            create = cloud_create_request(&params, create)?;
             let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                 .await
                 .map_err(failed)?;
@@ -416,6 +406,21 @@ impl EngineRpc {
     }
 }
 
+fn cloud_create_request(command: &serde_json::Value, mut create: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+    let command = zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::BadParams)?;
+    if command.zapper_id.is_empty() || !matches!(command.action, ZapperAction::Create { .. }) || !create.is_object() {
+        return Err(RpcError::BadParams("Cloud creation requires a new Zapper".into()));
+    }
+    create["purpose"] = serde_json::json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+    create["firstMessage"] = serde_json::Value::Null;
+    create["sizeId"] = serde_json::Value::Null;
+    create["forkSource"] = serde_json::Value::Null;
+    create["attachments"] = serde_json::json!([]);
+    create["pendingAttachments"] = serde_json::json!([]);
+    create["idempotencyKey"] = serde_json::json!(format!("zapper:{}", command.zapper_id));
+    Ok(create)
+}
+
 fn claude_model(
     model: &mut zuse_protocol::zappers::ZapperModel,
     chat: Option<&zuse_protocol::ChatConfig>,
@@ -445,6 +450,25 @@ mod tests {
     use super::*;
     use crate::{EngineCore, EngineProfile};
     use zuse_protocol::zappers::*;
+
+    #[test]
+    fn cloud_creation_has_one_computer_and_no_chat_turn_or_size_override() {
+        let command = serde_json::to_value(crate::zappers::tests::command("captain", "attempt-one", ZapperAction::Create { config: crate::zappers::tests::config() })).unwrap();
+        let launch = serde_json::json!({"projectId":"repo", "agent":"mock", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
+        let first = cloud_create_request(&command, launch.clone()).unwrap();
+        let mut retry = command.clone();
+        retry["commandId"] = serde_json::json!("attempt-two");
+        let second = cloud_create_request(&retry, launch).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first["purpose"], "zapper");
+        assert_eq!(first["idempotencyKey"], "zapper:captain");
+        assert!(first["firstMessage"].is_null());
+        assert!(first["sizeId"].is_null());
+        assert!(first["forkSource"].is_null());
+        assert_eq!(first["attachments"], serde_json::json!([]));
+        retry["action"] = serde_json::json!({"type":"delete"});
+        assert!(cloud_create_request(&retry, serde_json::json!({})).is_err());
+    }
 
     #[tokio::test]
     async fn desktop_introduction_is_once_per_creation_and_guides_the_first_reply() {
