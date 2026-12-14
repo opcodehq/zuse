@@ -206,6 +206,25 @@ impl Slack {
                 .await?;
             return self.save(e, "poll", 3000).await;
         }
+        let status_command = e
+            .result_message
+            .as_deref()
+            .and_then(|id| id.strip_suffix("-message"))
+            .unwrap_or(&command);
+        let status = runtime
+            .task_command_status(&workspace, access, status_command)
+            .await?;
+        if matches!(
+            status["executionState"].as_str(),
+            Some("failed" | "cancelled" | "outcome-unknown")
+        ) || matches!(
+            status["deliveryState"].as_str(),
+            Some("rejected" | "expired" | "cancelled")
+        ) {
+            e.result =
+                Some("The task could not finish. Open Zuse to inspect it before retrying.".into());
+            return self.save(e, "finish", 0).await;
+        }
         self.poll_result(
             e,
             access,
