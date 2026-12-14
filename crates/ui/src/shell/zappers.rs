@@ -531,6 +531,14 @@ impl ChatSurface {
 }
 
 impl Shell {
+    pub(super) fn front_zapper_chat(&self, cx: &App) -> Option<String> {
+        self.chat(cx)
+            .front
+            .cloud()
+            .map(|view| view.read(cx).target.initial_session.clone())
+            .or_else(|| self.front_source(cx).read(cx).selected_chat.clone())
+    }
+
     pub(super) fn selected_zapper(&self, cx: &App) -> Option<Zapper> {
         if !self.state.read(cx).zappers_enabled(cx) {
             return None;
@@ -1274,7 +1282,7 @@ impl Shell {
             return;
         };
         self.sync_zapper_tabs(&zapper.id, cx);
-        self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
+        self.zapper_ui.panel_chat = self.front_zapper_chat(cx);
         self.show_zapper_page(page, cx);
     }
 
