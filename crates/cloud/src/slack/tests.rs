@@ -585,7 +585,7 @@ async fn slack_connection_rejects_unprepared_models_expiry_and_forged_scope() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn slack_followups_reuse_the_thread_and_account_changes_cannot_take_it_over() {
-    let (admin, pool, schema, slack, _) = fixture().await;
+    let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
     ingress(&slack, MENTION).await;
     for _ in 0..3 {
@@ -621,11 +621,49 @@ async fn slack_followups_reuse_the_thread_and_account_changes_cannot_take_it_ove
     other["event"]["ts"] = json!("1793296910.000400");
     ingress(&slack, &other.to_string()).await;
     due(&slack).await;
-    slack.work_once().await.unwrap();
+    assert!(slack.work_once().await.unwrap());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT phase FROM zuse_rust_slack_jobs WHERE event_id='Ev_OTHER'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "done"
+    );
+    assert!(calls.lock().unwrap().iter().any(|(_, body)| {
+        body["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Connect your Slack account")
+    }));
+    due(&slack).await;
+    assert!(!slack.work_once().await.unwrap());
+
+    // Even if the installation and member agree on a new tenant, the existing
+    // thread remains bound to the account and actor that created it.
+    sqlx::query("UPDATE zuse_rust_slack_installs SET scope_owner='different-account'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    other["event_id"] = json!("Ev_REBOUND");
+    other["event"]["ts"] = json!("1793296911.000500");
+    ingress(&slack, &other.to_string()).await;
+    due(&slack).await;
+    assert!(slack.work_once().await.unwrap());
     due(&slack).await;
     assert_eq!(
         slack.work_once().await.unwrap_err().code,
         "slack_thread_account_mismatch"
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT account_id,actor_id FROM zuse_rust_slack_threads"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        ("user-bob".into(), "user-bob".into())
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
