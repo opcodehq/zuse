@@ -1763,16 +1763,24 @@ fn bottom_stack_measurement_matches(
     measured_has_composer == expected_has_composer
 }
 
+/// How much of the wallpaper the shade behind its text covers.
+const WALLPAPER_TEXT_SHADE: f32 = 0.82;
+
+/// Text that sits straight on the wallpaper. A wide, edgeless shade in the
+/// window's own tone lifts it off any picture without drawing a box.
 fn wallpaper_content(theme: &Theme, over_wallpaper: bool) -> gpui::Div {
-    let mut fill = theme.bg;
-    fill.a = 1.0;
+    let mut shade = theme.bg;
+    shade.a = WALLPAPER_TEXT_SHADE;
     div().when(over_wallpaper, |content| {
         content
-            .bg(fill)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(16.))
-            .p(px(24.))
+            .px(px(32.))
+            .py(px(16.))
+            .rounded(px(40.))
+            .shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), shade)
+                    .blur_radius(px(48.))
+                    .spread_radius(px(12.)),
+            ])
     })
 }
 
@@ -14290,12 +14298,24 @@ impl ChatSurface {
                         .selected_space_row()
                         .map(|space| space.display_name().to_owned())
                 });
+            // A wallpaper stands on its own: no heading or link over it. Only the
+            // cloud guides, which carry prompts to click, still show there.
+            let over_wallpaper = new_thread_background_setting.is_some();
+            let guide = self.first_cloud_chat_guide(theme, cx);
             div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_center()
+                // Over a wallpaper a guide sits by the composer, where the
+                // picture already fades, and leaves its subject uncovered.
+                .map(|view| {
+                    if over_wallpaper {
+                        view.justify_end()
+                    } else {
+                        view.justify_center()
+                    }
+                })
                 .gap(px(12.))
                 .pb(px(self
                     .chat
@@ -14305,40 +14325,44 @@ impl ChatSurface {
                     .get()
                     .map(|bounds| f32::from(bounds.size.height))
                     .unwrap_or(106.)
-                    + 132.))
-                .child(
-                    wallpaper_content(theme, new_thread_background_setting.is_some())
+                    + if over_wallpaper { 88. } else { 132. }))
+                .children((!over_wallpaper || guide.is_some()).then(|| {
+                    wallpaper_content(theme, over_wallpaper)
                         .flex()
                         .flex_col()
                         .items_center()
                         .gap(px(12.))
-                        .child(
-                            div()
-                                .text_size(crate::typography::text_2xl())
-                                .line_height(crate::typography::ui_rems(32.))
-                                .relative()
-                                .top(px(-1.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_strong)
-                                .child(
-                                    if self
-                                        .source()
-                                        .read(cx)
-                                        .cloud_project
-                                        .as_ref()
-                                        .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
-                                    {
-                                        "What should every cloud computer have?".to_owned()
-                                    } else {
-                                        project.as_ref().map_or_else(
-                                            || "What should we build today?".to_owned(),
-                                            |name| format!("What should we build in {name}?"),
-                                        )
-                                    },
-                                ),
-                        )
-                        .children(self.first_cloud_chat_guide(&theme, cx))
-                        .when(project.is_some(), |view| {
+                        .when(!over_wallpaper, |view| {
+                            view.child(
+                                div()
+                                    .text_size(crate::typography::text_2xl())
+                                    .line_height(crate::typography::ui_rems(32.))
+                                    .relative()
+                                    .top(px(-1.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_strong)
+                                    .child(
+                                        if self
+                                            .source()
+                                            .read(cx)
+                                            .cloud_project
+                                            .as_ref()
+                                            .is_some_and(|project| {
+                                                project[SETUP_PROJECT_FLAG] == true
+                                            })
+                                        {
+                                            "What should every cloud computer have?".to_owned()
+                                        } else {
+                                            project.as_ref().map_or_else(
+                                                || "What should we build today?".to_owned(),
+                                                |name| format!("What should we build in {name}?"),
+                                            )
+                                        },
+                                    ),
+                            )
+                        })
+                        .children(guide)
+                        .when(project.is_some() && !over_wallpaper, |view| {
                             view.child(
                                 div()
                                     .id("landing-without-project")
@@ -14359,8 +14383,8 @@ impl ChatSurface {
                                         this.focus_composer(cx);
                                     })),
                             )
-                        }),
-                )
+                        })
+                }))
                 .into_any_element()
         };
 
