@@ -271,7 +271,7 @@ pub(super) async fn change(
 }
 
 /// Queue the coordinator's answer to a worker report into the most recent
-/// Slack conversation that preceded that worker. Called before the runtime
+/// Slack conversation that admitted the turn which created that worker. Called before the runtime
 /// deletes its report, so a server crash can retry this insert safely.
 pub(crate) async fn queue_worker_reply(
     pool: &PgPool,
@@ -288,7 +288,7 @@ pub(crate) async fn queue_worker_reply(
     if !ready {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND event_id NOT LIKE 'zapper-update-%' AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) j ON true WHERE t.child_workspace=$1")
+    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,e.message_id AS origin_message,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) e ON true JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 128) j ON true WHERE t.child_workspace=$1")
         .bind(child).fetch_all(pool).await?;
     for row in rows {
         let team: String = row.get("team_id");
@@ -300,6 +300,16 @@ pub(crate) async fn queue_worker_reply(
             )
             .map_err(|_| unavailable())?;
         let mut event: Event = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        let origin: Option<String> = row.get("origin_message");
+        let expected = event.result_message.clone().unwrap_or_else(|| {
+            format!(
+                "cloud-slack-{}-message",
+                hash(&format!("{}:{}", event.team, event.id))
+            )
+        });
+        if origin.as_deref() != Some(&expected) {
+            continue;
+        }
         let workspace: String = row.get("parent_workspace");
         let zapper: String = row.get("zapper_id");
         if event.workspace.as_deref() != Some(&workspace)

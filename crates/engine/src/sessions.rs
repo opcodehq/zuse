@@ -7780,6 +7780,38 @@ mod permission_display_secret_merge_tests {
 mod slack_tests {
     use super::*;
     #[test]
+    fn cloud_slack_queue_receipt_survives_without_a_source_part() {
+        let doc = SessionDoc::init("coordinator").unwrap();
+        let parts = vec![MessagePart::Text {
+            id: "reply".into(),
+            text: "Workers finished.".into(),
+        }];
+        record_slack_result(
+            &doc,
+            "cloud-slack-request-message",
+            &parts,
+            DoneStatus::Completed,
+        );
+        record_slack_result(&doc, "ordinary-message", &parts, DoneStatus::Completed);
+        let receipts = doc.slack_turn_results();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            receipts["cloud-slack-request-message"].text,
+            "Workers finished."
+        );
+        record_slack_result(
+            &doc,
+            "cloud-slack-request-message",
+            &[],
+            DoneStatus::Interrupted,
+        );
+        assert_eq!(
+            doc.slack_turn_results()["cloud-slack-request-message"].text,
+            "Workers finished."
+        );
+    }
+
+    #[test]
     fn slack_terminal_result_is_correlated_and_excludes_reasoning_and_tools() {
         let doc = SessionDoc::init("slack-chat").unwrap();
         let source = zuse_protocol::slack::MessageSource::Slack {
