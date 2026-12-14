@@ -199,7 +199,11 @@ async fn finish(admin: PgPool, pool: PgPool, schema: String) {
     admin.close().await;
 }
 async fn link(slack: &Slack) {
-    sqlx::query("INSERT INTO zuse_rust_slack_installs VALUES('T_WORKSPACE','Engineering','U_ZUSE',$1,'generation')").bind(slack.seal("slack-install:T_WORKSPACE",&json!({"token":"xoxb-test-only"})).unwrap()).execute(&slack.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation) VALUES('T_WORKSPACE','Engineering','U_ZUSE',$1,'generation')").bind(slack.seal("slack-install:T_WORKSPACE",&json!({"token":"xoxb-test-only"})).unwrap()).execute(&slack.pool).await.unwrap();
+    sqlx::query("UPDATE zuse_rust_slack_installs SET scope_owner='user-bob'")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO zuse_rust_slack_members VALUES('T_WORKSPACE','U_ADA','user-bob','user-bob',NULL,$1,'revision')").bind(json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5"})).execute(&slack.pool).await.unwrap();
 }
 async fn ingress(slack: &Slack, body: &str) {
@@ -802,4 +806,164 @@ fn linked_thread_replies_route_only_for_the_linked_member() {
             .text
             .starts_with("see attached\n\n")
     );
+}
+
+#[test]
+fn installation_scope_and_administration_are_enforced() {
+    use crate::{
+        access::Scope,
+        auth::{Membership, MembershipRole},
+    };
+    let mut access = Access {
+        actor: Principal {
+            account_id: "alice".into(),
+        },
+        owner_id: "alice".into(),
+        scope: Scope::Personal,
+        membership: None,
+    };
+    assert!(http::installation_access(&access, None).unwrap());
+    assert!(http::installation_access(&access, Some("alice")).unwrap());
+    assert_eq!(
+        http::installation_access(&access, Some("bob"))
+            .unwrap_err()
+            .code,
+        "slack_team_bound_to_another_workspace"
+    );
+    access.scope = Scope::Organization {
+        organization_id: "team".into(),
+    };
+    access.owner_id = "organization:team".into();
+    access.membership = Some(Membership {
+        id: "membership".into(),
+        user_id: "alice".into(),
+        organization_id: "team".into(),
+        status: "active".into(),
+        role: MembershipRole {
+            slug: "member".into(),
+        },
+    });
+    assert_eq!(
+        http::installation_access(&access, None).unwrap_err().code,
+        "workspace_admin_required"
+    );
+    assert!(!http::installation_access(&access, Some("organization:team")).unwrap());
+    assert!(http::installation_access(&access, Some("organization:other")).is_err());
+    for role in ["owner", "admin"] {
+        access.membership.as_mut().unwrap().role.slug = role.into();
+        assert!(http::installation_access(&access, None).unwrap());
+    }
+}
+
+#[derive(Clone)]
+struct WorkspaceIdentity {
+    role: &'static str,
+    active: bool,
+}
+#[async_trait::async_trait]
+impl crate::auth::Identity for WorkspaceIdentity {
+    async fn verify(&self, token: &str) -> Result<Principal, ApiError> {
+        Identity.verify(token).await
+    }
+    async fn membership(
+        &self,
+        account: &str,
+        org: &str,
+    ) -> Result<crate::auth::Membership, ApiError> {
+        Ok(crate::auth::Membership {
+            id: "membership".into(),
+            user_id: account.into(),
+            organization_id: org.into(),
+            status: if self.active { "active" } else { "inactive" }.into(),
+            role: crate::auth::MembershipRole {
+                slug: self.role.into(),
+            },
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn linked_member_uses_the_selected_tenant_and_rechecks_membership() {
+    let (admin, pool, schema, mut slack, _) = fixture().await;
+    let member = Member {
+        account_id: "organization:org-team".into(),
+        actor_id: "user-bob".into(),
+        organization_id: Some("org-team".into()),
+        settings: serde_json::from_value(
+            json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5"}),
+        )
+        .unwrap(),
+        revision: "r".into(),
+    };
+    for role in ["owner", "admin", "developer", "member", "billing"] {
+        slack.app.identity = Arc::new(WorkspaceIdentity { role, active: true });
+        let access = slack.member_access(&member).await;
+        assert_eq!(access.is_ok(), role != "billing");
+        if let Ok(access) = access {
+            assert_eq!(access.owner_id, "organization:org-team");
+            assert_eq!(access.actor.account_id, "user-bob");
+            assert!(access.personal_membership().unwrap().is_some());
+        }
+    }
+    slack.app.identity = Arc::new(WorkspaceIdentity {
+        role: "admin",
+        active: false,
+    });
+    assert!(slack.member_access(&member).await.is_err());
+    slack.app.identity = Arc::new(WorkspaceIdentity {
+        role: "admin",
+        active: true,
+    });
+    let mut mismatched = member;
+    mismatched.account_id = "organization:other".into();
+    assert!(slack.member_access(&mismatched).await.is_err());
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn shared_event_url_preserves_legacy_automation_admission() {
+    let (admin, pool, schema, mut slack, _) = fixture().await;
+    sqlx::raw_sql(crate::runtime::automations::MIGRATION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE api_slack_installations(team_id text PRIMARY KEY,owner_id text,generation text,account_id text,sealed text); CREATE TABLE api_slack_members(team_id text,generation text,user_id text,account_id text,sealed text,PRIMARY KEY(team_id,generation,user_id));").execute(&pool).await.unwrap();
+    let sealed = slack.master.seal_api("slack-installation\nT123\nU123\ngeneration", &json!({"botToken":"bot-fixture","userToken":"user-fixture","botUserId":"UBOT","zuse":{"accountId":"user-bob"}}).to_string()).unwrap();
+    sqlx::query(
+        "INSERT INTO api_slack_installations VALUES('T123','U123','generation','user-bob',$1)",
+    )
+    .bind(sealed)
+    .execute(&pool)
+    .await
+    .unwrap();
+    Arc::get_mut(slack.app.runtime.as_mut().unwrap())
+        .unwrap()
+        .automations = Some(Arc::new(crate::runtime::automations::Settings {
+        public_origin: "https://fixture.test".into(),
+        slack_signing_secret: Some("signing-fixture".to_owned().into()),
+        github_webhook_secret: None,
+        email_api_key: None,
+        email_from: None,
+        slack_connect_url: None,
+        http: reqwest::Client::new(),
+        slack_origin: "http://127.0.0.1:1/".parse().unwrap(),
+        email_url: "http://127.0.0.1:1/".parse().unwrap(),
+    }));
+    let mut event: Value = serde_json::from_str(MENTION).unwrap();
+    event["team_id"] = json!("T123");
+    for _ in 0..2 {
+        ingress(&slack, &event.to_string()).await;
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_automation_ingress WHERE account_id='user-bob'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    drop(slack);
+    finish(admin, pool, schema).await;
 }

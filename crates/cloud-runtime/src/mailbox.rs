@@ -502,7 +502,10 @@ impl Mailbox {
         // Only the API's own Slack path sets this marker; attribution without
         // it is rejected below.
         let slack = envelope.kind == "messages.send"
-            && envelope.actor.as_ref() == Some(&serde_json::json!({"kind":"slack"}));
+            && envelope
+                .actor
+                .as_ref()
+                .is_some_and(|actor| actor["kind"] == "slack");
         let bytes = self
             .key
             .decrypt(envelope)
@@ -932,6 +935,27 @@ mod tests {
         envelope.actor.as_mut().unwrap()["role"] = json!("admin");
         envelope.actor.as_mut().unwrap()["untrusted"] = json!(true);
         assert!(execution_identity(&envelope, Some("org-a")).is_err());
+    }
+    #[test]
+    fn slack_identity_retains_organization_member_authority() {
+        let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"ws","sessionId":"session","commandId":"command","kind":"messages.send","fingerprint":"hmac-sha256:fixture","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":0,"iv":"iv","ciphertext":"sealed","dependencies":[]})).unwrap();
+        envelope.actor = Some(json!({"kind":"slack"}));
+        assert!(execution_identity(&envelope, None).is_ok());
+        assert!(execution_identity(&envelope, Some("org")).is_err());
+        envelope.actor = Some(
+            json!({"kind":"slack","member":{"subject":"alice","membershipId":"m","organizationId":"org","role":"member"}}),
+        );
+        assert!(
+            execution_identity(&envelope, Some("org"))
+                .unwrap()
+                .contains("actor-v1")
+        );
+        assert!(execution_identity(&envelope, None).is_err());
+        assert!(execution_identity(&envelope, Some("other")).is_err());
+        envelope.actor.as_mut().unwrap()["member"]["role"] = json!("billing");
+        assert!(execution_identity(&envelope, Some("org")).is_err());
+        envelope.actor = Some(json!({"kind":"slack","member":{"kind":"slack"}}));
+        assert!(execution_identity(&envelope, None).is_err());
     }
     fn webcrypto(input: Value) -> Value {
         use std::{

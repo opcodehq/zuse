@@ -12,10 +12,6 @@ use zuse_protocol::{
     slack::{Connection, PendingConnection},
 };
 
-/// Whether the Slack connection card is shown in Cloud settings.
-/// Hidden until Slack is enabled on the cloud service.
-pub const SHOW_SLACK_SETTINGS: bool = false;
-
 /// Shown while settings re-check the connection after a failed action.
 const CHECKING: &str = "Checking the current connection…";
 
@@ -501,7 +497,9 @@ impl Render for SlackPanel {
         }))));
         body = body.child(card);
         if self.loaded && !busy && !self.execution_available {
-            body=body.child(s::description_text("Organization cloud runtimes are not available on this deployment yet. Choose Personal to start Slack tasks."));
+            body = body.child(s::description_text(
+                "Slack tasks are unavailable in this workspace.",
+            ));
         }
 
         if self.projects.is_empty() && self.loaded && !busy {

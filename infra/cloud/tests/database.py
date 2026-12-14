@@ -49,9 +49,9 @@ class DatabaseBootstrapTest(unittest.TestCase):
         self.url = f"postgresql://zuse_test@127.0.0.1:{self.port}/{name}?sslmode=disable"
 
     def test_release_manifest_contains_command_and_recreation_after_admission(self):
-        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql", "0084_workspace_plugin_sharing.sql","0085_publications.sql","0086_antigravity_connections.sql","0087_publication_cascade.sql","0088_cloud_phones.sql","0089_member_agent_connections.sql","0090_personal_workspace_migrations.sql","0091_drive.sql","0092_zapper_snapshots.sql","0093_zapper_drive.sql","0094_zapper_threads.sql","0095_managed_inference.sql","0096_cloud_inference_attribution.sql","0097_plugin_schema_grants.sql","0098_drive_cleanup_and_thread_delivery.sql","0099_personal_drive_deletion_fence.sql","0100_update_attempt_history.sql","0101_update_swap_leases.sql","0102_runtime_canary.sql","0103_github_mentions.sql")
+        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql", "0084_workspace_plugin_sharing.sql","0085_publications.sql","0086_antigravity_connections.sql","0087_publication_cascade.sql","0088_cloud_phones.sql","0089_member_agent_connections.sql","0090_personal_workspace_migrations.sql","0091_drive.sql","0092_zapper_snapshots.sql","0093_zapper_drive.sql","0094_zapper_threads.sql","0095_managed_inference.sql","0096_cloud_inference_attribution.sql","0097_plugin_schema_grants.sql","0098_drive_cleanup_and_thread_delivery.sql","0099_personal_drive_deletion_fence.sql","0100_update_attempt_history.sql","0101_update_swap_leases.sql","0102_runtime_canary.sql","0103_github_mentions.sql","0104_slack_workspaces.sql")
         self.assertEqual(database.FILES[-len(expected):],expected)
-        self.assertEqual(len(database.FILES),92)
+        self.assertEqual(len(database.FILES),93)
         self.assertIn("0026_task_command_admission.sql",database.FILES)
         self.assertNotIn("0022_computer_recreations.sql",database.FILES)
         self.assertNotIn("0022_recreation.sql",database.FILES)
@@ -87,6 +87,39 @@ class DatabaseBootstrapTest(unittest.TestCase):
             database.execute(self.url, database.render("staging"))
         installed = database.execute(self.url, "SET search_path TO zuse_staging; SELECT json_build_object('count',count(*)) FROM zuse_cloud_schema_migrations;")[-1]
         self.assertEqual(installed["count"], len(database.FILES))
+
+    def test_slack_schema_adopts_manual_tables_and_preserves_legacy(self):
+        from unittest.mock import patch
+        with patch.object(database, "FILES", tuple(n for n in database.FILES if n != "0104_slack_workspaces.sql")):
+            database.execute(self.url, database.render("staging"))
+        # Staging may already have the two formerly optional migrations.
+        for name in ("0009_slack.sql", "0010_slack_links.sql"):
+            database.execute(self.url, "SET search_path TO zuse_staging;\n" + (database.MIGRATIONS / name).read_text())
+        database.execute(self.url, """SET search_path TO zuse_staging;
+            INSERT INTO api_slack_installations(team_id,owner_id,generation,revision,sealed) VALUES('legacy','owner','g',1,'keep');
+            INSERT INTO zuse_rust_slack_installs VALUES('team','Team','bot','sealed','g');
+            INSERT INTO zuse_rust_slack_members VALUES('team','user','alice','alice',NULL,'{}','r');""")
+        for _ in range(2):
+            database.execute(self.url, database.render("staging"))
+        result = database.execute(self.url, """SET search_path TO zuse_staging;
+            SELECT json_build_object('owner',(SELECT scope_owner FROM zuse_rust_slack_installs WHERE team_id='team'),
+                'legacy',(SELECT sealed FROM api_slack_installations WHERE team_id='legacy'));""")[-1]
+        self.assertEqual(result, {"owner": "alice", "legacy": "keep"})
+        database.execute(self.url, "SET search_path TO zuse_staging;\n" + (database.MIGRATIONS / "0104_slack_workspaces.sql").read_text())
+
+    def test_slack_upgrade_refuses_ambiguous_historical_tenant(self):
+        from unittest.mock import patch
+        with patch.object(database, "FILES", tuple(n for n in database.FILES if n != "0104_slack_workspaces.sql")):
+            database.execute(self.url, database.render("staging"))
+        for name in ("0009_slack.sql", "0010_slack_links.sql"):
+            database.execute(self.url, "SET search_path TO zuse_staging;\n" + (database.MIGRATIONS / name).read_text())
+        database.execute(self.url, """SET search_path TO zuse_staging;
+            INSERT INTO zuse_rust_slack_installs VALUES('team','Team','bot','sealed','g');
+            INSERT INTO zuse_rust_slack_members VALUES('team','user-a','alice','alice',NULL,'{}','r'),('team','user-b','bob','bob',NULL,'{}','r');""")
+        with self.assertRaises(ValueError):
+            database.execute(self.url, database.render("staging"))
+        result = database.execute(self.url, "SET search_path TO zuse_staging; SELECT json_build_object('members',count(*)) FROM zuse_rust_slack_members;")[-1]
+        self.assertEqual(result, {"members": 2})
 
     def test_detach_removes_only_matching_requests_and_session_grants(self):
         database.execute(self.url, database.render("staging"))
@@ -441,7 +474,14 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
 
 class MigrationManifestTest(unittest.TestCase):
     # Retired before the manifest existed; every newer migration must be applied by deploys.
-    RETIRED = {"0009_slack.sql", "0010_slack_links.sql", "0022_computer_recreations.sql"}
+    RETIRED = {"0022_computer_recreations.sql"}
+
+    def test_slack_upgrade_is_required_and_old_ledgers_are_accepted(self):
+        self.assertIn("0104_slack_workspaces.sql", database.FILES)
+        self.assertTrue({"0009_slack.sql", "0010_slack_links.sql"} <= set(database.OPTIONAL_FILES))
+        actual = database.plan("staging")["migrations"] + [item for item in database.optional_migrations() if item["name"] in ("0009_slack.sql", "0010_slack_links.sql")]
+        actual = [{"name": item["name"], "sha256": item["sha256"]} for item in actual]
+        self.assertTrue(database.manifest_matches("staging", actual))
 
     def test_every_migration_file_is_in_the_manifest(self):
         on_disk = {path.name for path in database.MIGRATIONS.glob("*.sql")}

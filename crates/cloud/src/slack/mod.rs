@@ -24,9 +24,8 @@ use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 use zuse_protocol::slack::ConnectRequest;
 
-pub const MIGRATION: &str = include_str!("../../migrations/0009_slack.sql");
-/// Chats linked to Slack threads: links, mirrored-reply receipts and the
-/// thread-reply inbox. Applied after [`MIGRATION`].
+pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");
+/// Historical manual entry point, also included in [`MIGRATION`].
 pub const LINKS_MIGRATION: &str = include_str!("../../migrations/0010_slack_links.sql");
 pub struct Config {
     signing_secret: String,
@@ -85,15 +84,26 @@ impl Slack {
             "Slack requires cloud creation and runtime control"
         );
         let exists: bool =
-            sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_jobs') IS NOT NULL AND to_regclass('zuse_rust_slack_installs') IS NOT NULL AND to_regclass('zuse_rust_slack_members') IS NOT NULL AND to_regclass('zuse_rust_slack_oauth') IS NOT NULL AND to_regclass('zuse_rust_slack_threads') IS NOT NULL")
+            sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_jobs') IS NOT NULL AND to_regclass('zuse_rust_slack_installs') IS NOT NULL AND to_regclass('zuse_rust_slack_members') IS NOT NULL AND to_regclass('zuse_rust_slack_oauth') IS NOT NULL AND to_regclass('zuse_rust_slack_pending') IS NOT NULL AND to_regclass('zuse_rust_slack_threads') IS NOT NULL")
                 .fetch_one(&pool)
                 .await?;
-        anyhow::ensure!(exists, "Apply 0009_slack.sql before enabling Slack");
+        anyhow::ensure!(
+            exists,
+            "Apply 0104_slack_workspaces.sql before enabling Slack"
+        );
         let links: bool =
             sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_links') IS NOT NULL AND to_regclass('zuse_rust_slack_link_posts') IS NOT NULL AND to_regclass('zuse_rust_slack_inbox') IS NOT NULL")
                 .fetch_one(&pool)
                 .await?;
-        anyhow::ensure!(links, "Apply 0010_slack_links.sql before enabling Slack");
+        anyhow::ensure!(
+            links,
+            "Apply 0104_slack_workspaces.sql before enabling Slack"
+        );
+        let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_installs' AND column_name='scope_owner')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            scoped,
+            "Apply 0104_slack_workspaces.sql before enabling Slack"
+        );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,

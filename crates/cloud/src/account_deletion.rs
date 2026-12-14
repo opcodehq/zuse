@@ -98,6 +98,7 @@ pub(crate) const ACCESS: &[(&str, &str)] = &[
     ("zuse_rust_slack_pending", "actor_id"),
     ("zuse_rust_slack_members", "actor_id"),
     ("zuse_rust_slack_threads", "actor_id"),
+    ("zuse_rust_slack_installs", "scope_owner"),
     ("api_slack_sessions", "owner_id"),
     ("api_slack_members", "account_id"),
     ("api_slack_installations", "account_id"),

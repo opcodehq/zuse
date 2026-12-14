@@ -4,14 +4,30 @@ pub(super) fn execution_identity(
     envelope: &CommandEnvelope,
     organization: Option<&str>,
 ) -> Result<String> {
-    // A Slack-originated message runs as the personal workspace owner. The
-    // API sets this marker itself; it is never accepted from a client.
-    if envelope.actor.as_ref() == Some(&serde_json::json!({"kind":"slack"})) {
+    // Only the API may attach Slack ingress and the authorized member identity.
+    let slack = envelope
+        .actor
+        .as_ref()
+        .is_some_and(|actor| actor["kind"] == "slack");
+    if slack {
         ensure!(
-            organization.is_none() && envelope.kind == "messages.send",
+            envelope.kind == "messages.send",
             "command-author-scope-mismatch"
         );
-        return Ok(envelope.fingerprint.clone());
+        let mut command = envelope.clone();
+        command.actor = envelope
+            .actor
+            .as_ref()
+            .and_then(|actor| actor.get("member"))
+            .cloned();
+        ensure!(
+            command
+                .actor
+                .as_ref()
+                .is_none_or(|actor| actor.get("kind").is_none()),
+            "command-author-invalid"
+        );
+        return execution_identity(&command, organization);
     }
     match (organization, &envelope.actor) {
         (None, None) => Ok(envelope.fingerprint.clone()),
@@ -40,7 +56,7 @@ pub(super) fn execution_identity(
 }
 /// The workspace member behind a command, for the "Sent by" record on its
 /// message. Built only from the server-attached actor (identity) and author
-/// (display profile); personal workspaces and Slack commands have none.
+/// (display profile); personal workspaces have none.
 pub(super) fn member_source(
     envelope: &CommandEnvelope,
     organization: Option<&str>,

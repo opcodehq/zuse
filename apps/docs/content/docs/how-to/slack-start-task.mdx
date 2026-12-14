@@ -12,17 +12,13 @@ related: [/how-to/choose-cloud-provider, /how-to/cloud-share-chat]
 lastVerified: "2026-11-27"
 ---
 
-<Callout title="Availability">
-Slack tasks are not part of Zuse 0.27.9. They are listed as unreleased in the changelog, and the Slack section of Cloud settings is hidden in current builds. This page describes the flow as it exists in the Zuse source.
-</Callout>
-
 ## Goal
 
 Hand a coding task to Zuse from a Slack channel or direct message and get the result back in the same thread.
 
 ## Applicability
 
-Slack starts **cloud chats** on your personal Zuse account. Organization workspaces cannot run Slack tasks yet. There are no slash commands: you mention Zuse or send it a direct message.
+Slack starts **cloud chats** in your personal or team workspace. An owner or admin installs Slack for a team; members then connect their own Slack user. Each Slack workspace connects to one Zuse workspace. There are no slash commands: you mention Zuse or send it a direct message.
 
 ## Prerequisites
 
@@ -32,7 +28,7 @@ Slack starts **cloud chats** on your personal Zuse account. Organization workspa
 ## Steps
 
 1. In the desktop app, open **Settings → Cloud** and find **Slack**.
-2. Under **Zuse workspace**, choose **Personal**.
+2. Under **Zuse workspace**, choose **Personal** or your team.
 3. Choose the **Repository** that new Slack threads use, and the **Agent and model**.
 4. Choose **Connect Slack**. Pick your Slack workspace in the browser, then return to Zuse, refresh, and confirm the Slack user and workspace shown. Choose **Decline** if they are not yours.
 5. In Slack, mention **@Zuse** with the task in a channel, or send it a direct message.
@@ -53,7 +49,7 @@ You can also mirror a chat into Slack. Right-click the chat in the sidebar, open
 ## Troubleshooting and recovery
 
 - **Prepare or rebuild a cloud repository with Slack support above before connecting:** no repository is ready for Slack. Prepare or rebuild one in Cloud settings.
-- **Organization cloud runtimes are not available on this deployment yet:** choose **Personal**.
+- **Organization cloud runtimes are not available on this deployment yet:** choose **Personal** or your team.
 - **Your workspace changed. Refresh Slack settings.** or **Connection interrupted. Refresh Slack settings.:** choose **Refresh** and connect again.
 - **Slack sign-in declined. Nothing was connected.:** start again with **Connect Slack**.
 - **A follow-up was ignored:** mention **@Zuse** in the thread.

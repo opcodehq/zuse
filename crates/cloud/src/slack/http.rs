@@ -112,6 +112,31 @@ pub(super) async fn events(
             json!({"challenge":value["challenge"].as_str().ok_or_else(invalid)?}),
         ));
     }
+    // A Slack app has one event URL. Preserve legacy automation admission when
+    // that app moves here; its durable inbox deduplicates Slack retries.
+    if let Some(runtime) = &s.app.runtime {
+        if runtime
+            .automations
+            .as_ref()
+            .and_then(|settings| settings.slack_signing_secret.as_ref())
+            .is_some_and(|secret| secret.as_str() == s.config.signing_secret)
+        {
+            runtime
+                .automation_slack_ingress(
+                    headers
+                        .get("x-slack-request-timestamp")
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(invalid)?,
+                    headers
+                        .get("x-slack-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(invalid)?,
+                    &body,
+                    now(),
+                )
+                .await?;
+        }
+    }
     if value["event"]["type"] == "app_uninstalled" {
         if let Some(team) = value["team_id"].as_str() {
             let mut tx = s.pool.begin().await?;
@@ -233,7 +258,7 @@ pub(super) async fn connections(
         }
     };
     Ok(Json(
-        json!({"workspaceId":workspace_id,"executionAvailable":access.membership.is_none(),"workspaces":workspaces,"connections":connections,"pending":pending,"projects":s.app.store.launch_projects(&access.owner_id).await?,"catalog":crate::model_catalog::launch_catalog()}),
+        json!({"workspaceId":workspace_id,"executionAvailable":true,"workspaces":workspaces,"connections":connections,"pending":pending,"projects":s.app.store.launch_projects(&access.owner_id).await?,"catalog":crate::model_catalog::launch_catalog()}),
     ))
 }
 pub(super) async fn connect(
@@ -253,8 +278,16 @@ pub(super) async fn connect(
             return Err(ApiError::forbidden("slack_workspace_mismatch"));
         }
     }
-    if access.membership.is_some() {
-        return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
+    if access.membership.is_some() && access.require_workspace_administration().is_err() {
+        let installed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_installs WHERE scope_owner=$1)",
+        )
+        .bind(&access.owner_id)
+        .fetch_one(&s.pool)
+        .await?;
+        if !installed {
+            return Err(ApiError::forbidden("workspace_admin_required"));
+        }
     }
     let catalog = crate::model_catalog::launch_catalog();
     if !catalog
@@ -405,7 +438,7 @@ pub(super) async fn callback(
         &format!("slack-oauth:{}", hash(&q.state)),
         &payload.ok_or_else(|| ApiError::unauthorized("slack_oauth_expired"))?,
     )?;
-    s.member_access(&pending.member).await?;
+    let access = s.member_access(&pending.member).await?;
     let code = q
         .code
         .ok_or_else(|| ApiError::bad_request("slack_oauth_cancelled"))?;
@@ -442,7 +475,21 @@ pub(super) async fn callback(
     let token = field(&value["access_token"])?;
     let credentials = s.seal(&format!("slack-install:{team}"), &json!({"token":token}))?;
     let mut tx = s.pool.begin().await?;
-    sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation) VALUES($1,$2,$3,$4,$5) ON CONFLICT(team_id) DO UPDATE SET team_name=EXCLUDED.team_name,bot_user_id=EXCLUDED.bot_user_id,credentials=EXCLUDED.credentials,generation=CASE WHEN zuse_rust_slack_installs.bot_user_id=EXCLUDED.bot_user_id THEN zuse_rust_slack_installs.generation ELSE EXCLUDED.generation END").bind(&team).bind(team_name).bind(bot).bind(credentials).bind(nonce()).execute(&mut *tx).await?;
+    // Serialize first installation and reconnects, including competing tenants.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("slack-install:{team}"))
+        .execute(&mut *tx)
+        .await?;
+    let owner: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT scope_owner FROM zuse_rust_slack_installs WHERE team_id=$1 FOR UPDATE",
+    )
+    .bind(&team)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let install = installation_access(&access, owner.as_ref().and_then(|v| v.as_deref()))?;
+    if owner.is_none() || install {
+        sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation,scope_owner) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(team_id) DO UPDATE SET team_name=EXCLUDED.team_name,bot_user_id=EXCLUDED.bot_user_id,credentials=EXCLUDED.credentials,scope_owner=EXCLUDED.scope_owner,generation=CASE WHEN zuse_rust_slack_installs.bot_user_id=EXCLUDED.bot_user_id THEN zuse_rust_slack_installs.generation ELSE EXCLUDED.generation END").bind(&team).bind(team_name).bind(bot).bind(credentials).bind(nonce()).bind(&access.owner_id).execute(&mut *tx).await?;
+    }
     // The browser that finished Slack sign-in is not proof of who asked for it:
     // a leaked start link could be completed by someone else. Hold the link
     // until the Zuse account that started it confirms this Slack user and
@@ -517,6 +564,15 @@ pub(super) async fn confirm(
     }
     let member: Member = s.open(&format!("slack-pending:{}", q.pending_id), &payload)?;
     s.member_access(&member).await?;
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT scope_owner FROM zuse_rust_slack_installs WHERE team_id=$1 FOR UPDATE",
+    )
+    .bind(&team)
+    .fetch_one(&mut *tx)
+    .await?;
+    if owner.as_deref() != Some(member.account_id.as_str()) {
+        return Err(ApiError::conflict("slack_team_bound_to_another_workspace"));
+    }
     sqlx::query("INSERT INTO zuse_rust_slack_members(team_id,user_id,account_id,actor_id,organization_id,settings,revision) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(team_id,user_id) DO UPDATE SET account_id=EXCLUDED.account_id,actor_id=EXCLUDED.actor_id,organization_id=EXCLUDED.organization_id,settings=EXCLUDED.settings,revision=EXCLUDED.revision").bind(&team).bind(&user).bind(member.account_id).bind(member.actor_id).bind(member.organization_id).bind(serde_json::to_value(member.settings).map_err(|_|invalid())?).bind(member.revision).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"confirmed":true})))
@@ -535,4 +591,16 @@ pub(super) async fn disconnect(
     let access = s.access(&headers).await?;
     sqlx::query("DELETE FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4").bind(q.team_id).bind(q.slack_user_id).bind(access.owner_id).bind(access.actor.account_id).execute(&s.pool).await?;
     Ok(Json(json!({"disconnected":true})))
+}
+
+/// Members may link an existing installation; only administrators install it.
+pub(super) fn installation_access(access: &Access, owner: Option<&str>) -> Result<bool, ApiError> {
+    if owner.is_some_and(|owner| owner != access.owner_id) {
+        return Err(ApiError::conflict("slack_team_bound_to_another_workspace"));
+    }
+    let admin = access.membership.is_none() || access.require_workspace_administration().is_ok();
+    if owner.is_none() && !admin {
+        return Err(ApiError::forbidden("workspace_admin_required"));
+    }
+    Ok(admin)
 }
