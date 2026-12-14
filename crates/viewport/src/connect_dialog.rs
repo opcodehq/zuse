@@ -10,38 +10,31 @@ use gpui::{prelude::*, *};
 
 /// The card's width.
 pub const WIDTH: f32 = 440.;
-/// Below this window width onboarding drops its art panel.
-const WIDE: f32 = 960.;
 /// Footer and step buttons.
 const BUTTON_HEIGHT: f32 = 34.;
 
-/// Where the card is centred.
+/// Where the dialog goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
-    /// The middle of the window.
+    /// Centred over the whole window, on a scrim.
     Window,
-    /// Onboarding's form column, the left half while the art panel shows,
-    /// so the card sits over the step it came from.
-    FormColumn,
+    /// In place of the content that opened it, with no scrim: onboarding
+    /// draws the dialog where the step was, beside its art panel.
+    InPlace,
 }
 
-/// The card's left edge and width inside the window, for [`Over`].
-pub fn column(over: Over, viewport_width: f32) -> (f32, f32) {
-    match over {
-        Over::FormColumn if viewport_width > WIDE => (0., viewport_width / 2.),
-        _ => (0., viewport_width),
-    }
-}
-
-/// The dialog over a scrim that covers the whole window and takes every
-/// click, drawn above everything else.
+/// The dialog where `over` puts it: on a scrim that covers the whole window
+/// and takes every click, drawn above everything else, or just the card.
 pub fn modal(
     id: impl Into<ElementId>,
     viewport: Size<Pixels>,
     over: Over,
     card: impl IntoElement,
 ) -> AnyElement {
-    scrim(id, viewport, over, card, |_, _, cx| cx.stop_propagation())
+    match over {
+        Over::Window => scrim(id, viewport, card, |_, _, cx| cx.stop_propagation()),
+        Over::InPlace => card.into_any_element(),
+    }
 }
 
 /// [`modal`] whose scrim also dismisses the dialog when clicked; the card
@@ -49,21 +42,18 @@ pub fn modal(
 pub fn modal_dismissable(
     id: impl Into<ElementId>,
     viewport: Size<Pixels>,
-    over: Over,
     card: impl IntoElement,
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    scrim(id, viewport, over, card, dismiss)
+    scrim(id, viewport, card, dismiss)
 }
 
 fn scrim(
     id: impl Into<ElementId>,
     viewport: Size<Pixels>,
-    over: Over,
     card: impl IntoElement,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let (left, width) = column(over, f32::from(viewport.width));
     deferred(
         anchored().position(point(px(0.), px(0.))).child(
             div()
@@ -74,19 +64,11 @@ fn scrim(
                 .bg(look::scrim())
                 .on_mouse_down(MouseButton::Left, on_click)
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(left))
-                        .w(px(width))
-                        .h(viewport.height)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(24.))
-                        .child(card),
-                ),
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .child(card),
         ),
     )
     .priority(3)
@@ -619,16 +601,4 @@ pub fn hint(label: impl Into<SharedString>) -> Div {
 /// The dialog's close button.
 pub fn close(id: impl Into<ElementId>) -> Stateful<Div> {
     look::close_button(id)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Over, column};
-
-    #[test]
-    fn onboarding_centres_over_its_form_column_only_while_the_art_shows() {
-        assert_eq!(column(Over::FormColumn, 1440.), (0., 720.));
-        assert_eq!(column(Over::FormColumn, 900.), (0., 900.));
-        assert_eq!(column(Over::Window, 1440.), (0., 1440.));
-    }
 }

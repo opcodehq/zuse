@@ -1929,13 +1929,26 @@ impl RepositoryPanel {
     ) {
         self.switch_agent_method(agent, method, cx);
     }
+    /// Whether a sign-in dialog (or its connected state) is showing.
+    /// Onboarding draws it in place of the step while it is.
+    pub fn agent_dialog_open(&self) -> bool {
+        self.agents.connected.is_some()
+            || (self.agents.edit.is_some() && self.agents.form_owner != ConnectionOwner::Shared)
+    }
     /// Onboarding's AI subscriptions: one card with a row per agent and a
-    /// small Connect button, and the sign-in in a centred dialog.
+    /// small Connect button. A sign-in takes the step's place.
     pub(super) fn onboarding_agents(&self, cx: &mut Context<Self>) -> Div {
         let busy = self
             .pending
             .values()
             .any(|p| p.kind.starts_with("agent") && p.kind != "agents");
+        if self.agent_dialog_open() {
+            return column().w_full().children(self.agent_dialog(
+                crate::connect_dialog::Over::InPlace,
+                busy,
+                cx,
+            ));
+        }
         let owner = self.owner.clone();
         let mut rows = Vec::new();
         for (index, agent) in AGENTS.into_iter().enumerate() {
@@ -1987,7 +2000,6 @@ impl RepositoryPanel {
             .when(self.agents.edit.is_none(), |v| {
                 v.when_some(self.agents.error.clone(), |v, e| v.child(look::error(e)))
             })
-            .children(self.agent_dialog(crate::connect_dialog::Over::FormColumn, busy, cx))
     }
 }
 

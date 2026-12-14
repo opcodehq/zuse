@@ -1,5 +1,5 @@
 //! Shared ephemeral plugin setup form for both GPUI frontends.
-use crate::connect_dialog::{self as dialog, Kind, Over};
+use crate::connect_dialog::{self as dialog, Kind};
 use crate::localization::message as tr;
 use crate::onboarding::look;
 use gpui::{prelude::*, *};
@@ -885,7 +885,6 @@ impl Render for PluginSetup {
         dialog::modal_dismissable(
             "plugin-dialog-backdrop",
             viewport,
-            Over::Window,
             form,
             cx.listener(|this, _, window, cx| {
                 if !this.busy {
