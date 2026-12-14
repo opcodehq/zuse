@@ -477,6 +477,7 @@ impl NativePage {
             .build_as_child(window)
             .map_err(|e| e.to_string())?;
         let view = Retained::into_super(web.webview());
+        #[cfg(not(feature = "gpui-fast"))]
         window
             .enable_scene_overlay()
             .map_err(|error| error.to_string())?;
