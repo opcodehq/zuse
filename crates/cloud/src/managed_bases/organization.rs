@@ -226,6 +226,8 @@ async fn database() -> (PgPool, PgPool, String) {
         include_str!("../../migrations/0020_staging_managed_base_candidates.sql"),
         include_str!("../../migrations/0023_managed_base_admission_lock.sql"),
         include_str!("../../migrations/0025_admission_read_batch.sql"),
+        // Billing terms from 0054 are part of the paid-workspace contract.
+        "ALTER TABLE api_cloud_billing_periods ADD COLUMN plan_id text",
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
@@ -240,8 +242,8 @@ async fn run_organization_fixture(candidate_mode: bool) {
     let (admin, pool, schema) = database().await;
     let now = chrono::Utc::now().timestamp_millis();
     if !candidate_mode {
-        sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,provider,status,paid_through,created_at,updated_at) VALUES('ent',$1,'cloud-workspace','polar','active',$2,$3,$3)").bind(OWNER).bind(now+86400000).bind(now).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('period',$1,'manual',$2,$3,0,5000000,0,'fixture',0,$2,$2)").bind(OWNER).bind(now-1000).bind(now+86400000).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,provider,provider_subscription_id,offer_id,status,period_start,paid_through,created_at,updated_at) VALUES('ent',$1,'cloud-workspace','polar','team-subscription',$4,'active',$3-1000,$2,$3,$3)").bind(OWNER).bind(now+86400000).bind(now).bind(zuse_protocol::cloud_billing::plans::CLOUD_OFFER).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,provider_subscription_id,plan_id,status,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at) VALUES('period',$1,'team-subscription','cloud','manual',$2,$3,0,5000000,0,'fixture',0,$2,$2)").bind(OWNER).bind(now-1000).bind(now+86400000).execute(&pool).await.unwrap();
     }
     sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('project',$1,'github.com/example/repo','https://github.com/example/repo.git','repo','main','public','github-app','fixture','connected','project-key',$2,$2)").bind(OWNER).bind(now).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,created_at,updated_at) VALUES('connection','user-member','auth-key','fixture','codex','api-key','connected',$1,$1)").bind(now).execute(&pool).await.unwrap();

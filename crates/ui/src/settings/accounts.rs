@@ -1443,7 +1443,7 @@ impl AccountsPage {
     /// same geometry, so loaded rows land without a layout jump.
     fn render_embedded_skeleton(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use crate::motion;
-        let delta = motion::pulse_delta(&motion::ZUSE_PULSE, cx.entity_id(), cx);
+        let delta = motion::pulse_delta_slow(&motion::ZUSE_PULSE, cx.entity_id(), cx);
         let ghost = |w: f32, h: f32| {
             div()
                 .flex_none()
@@ -1662,7 +1662,7 @@ impl AccountsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::motion;
-        let delta = motion::pulse_delta(&motion::ZUSE_PULSE, cx.entity_id(), cx);
+        let delta = motion::pulse_delta_slow(&motion::ZUSE_PULSE, cx.entity_id(), cx);
         let ghost = |w: gpui::Length, h: f32, round_full: bool| {
             div()
                 .w(w)

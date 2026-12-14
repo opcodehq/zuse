@@ -976,6 +976,9 @@ impl PullRequestDetailPage {
             image_failed: None,
         };
         page.connection_subscription = Some(cx.observe(&page.state, |page, _, cx| {
+            if !page.active {
+                return;
+            }
             page.retry_unrouted(cx);
             page.ensure_watch(cx);
             page.ensure_diff(cx);
@@ -984,6 +987,9 @@ impl PullRequestDetailPage {
         page.route_subscription = Some(crate::state::observe_pull_request_routes(
             cx,
             |page: &mut Self, cx| {
+                if !page.active {
+                    return;
+                }
                 page.retry_unrouted(cx);
                 page.ensure_watch(cx);
                 page.ensure_diff(cx);
@@ -1192,6 +1198,9 @@ impl PullRequestDetailPage {
         self._poll = None;
         self.watch_engine = None;
         self.connection_subscription = Some(cx.observe(&self.state, |page, _, cx| {
+            if !page.active {
+                return;
+            }
             page.retry_unrouted(cx);
             page.ensure_watch(cx);
             page.ensure_diff(cx);
@@ -2246,8 +2255,10 @@ impl PullRequestDetailPage {
             self._poll = None;
             self.watch_engine = None;
         } else {
+            self.retry_unrouted(cx);
             self.ensure_watch(cx);
             self.ensure_diff(cx);
+            cx.notify();
         }
     }
 

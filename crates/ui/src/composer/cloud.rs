@@ -1042,7 +1042,7 @@ impl Composer {
             let admitted = matches!(&result, Ok(value) if value["accountId"]==target.subject
                 && value["organizationId"].as_str()==target.organization.as_deref()
                 && value["data"]["commandId"]==request["commandId"]
-                && value["data"]["durablyAdmitted"]==true);
+                && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request));
             if admitted && let Some((claim, chat)) = primary {
                 let command = request["commandId"].as_str().map(str::to_owned);
                 let executor = cx.background_executor().clone();
@@ -1060,7 +1060,7 @@ impl Composer {
                 }
                 match result {
                     Ok(value) if value["accountId"]==target.subject && value["organizationId"].as_str()==target.organization.as_deref()
-                        && value["data"]["commandId"]==request["commandId"] && value["data"]["durablyAdmitted"]==true => {
+                        && value["data"]["commandId"]==request["commandId"] && value["data"]["durablyAdmitted"]==true && runtime_update::confirmed_wait(&value["data"], &request) => {
                         // Saved in the server's queue until its computer can
                         // take it; the queue shows it from here on.
                         let waiting=value["data"]["waitingFor"].is_string();
@@ -1254,7 +1254,7 @@ impl Composer {
             }
             if self.launch_upload_failed() {
                 return Some(
-                    pill.glyph(crate::icons::DITHER_CLOUD)
+                    pill.glyph(crate::icons::CLOUD)
                         .tone(super::tray::TrayTone::Danger)
                         .action(
                             super::tray::tray_text_action(
@@ -1286,7 +1286,7 @@ impl Composer {
                 );
             }
             return Some(
-                pill.glyph(crate::icons::DITHER_CLOUD)
+                pill.glyph(crate::icons::CLOUD)
                     .tone(super::tray::TrayTone::Danger)
                     .action(
                         super::tray::tray_text_action("retry-cloud-launch", "Retry", None, theme)
@@ -1328,7 +1328,7 @@ impl Composer {
                 cx,
             )));
         }
-        let pill = pill.glyph(crate::icons::DITHER_CLOUD);
+        let pill = pill.glyph(crate::icons::CLOUD);
         if !self.cloud.status_actions {
             return Some(pill);
         }
@@ -1427,23 +1427,33 @@ impl Composer {
             .as_ref()
             .map(|_| "Waiting for agent…")
     }
-    pub(crate) fn apply_cloud_response_activity(
+    pub(crate) fn needs_cloud_response_activity(&self) -> bool {
+        self.cloud.reupload.has_kept() || self.cloud.admitted_native.is_some()
+    }
+
+    pub(crate) fn apply_cloud_response_activity_from_state(
         &mut self,
-        messages: &[zuse_model::SessionMessageEntry],
+        state: &Entity<AppState>,
         cx: &mut Context<Self>,
     ) {
-        self.observe_cloud_reupload_transcript(messages);
-        if self
-            .cloud
-            .admitted_native
-            .as_ref()
-            .and_then(|pending| pending["messageId"].as_str())
-            .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
-        {
+        if !self.needs_cloud_response_activity() {
+            return;
+        }
+        let started = {
+            let messages = &state.read(cx).transcript;
+            self.observe_cloud_reupload_transcript(messages);
+            self.cloud
+                .admitted_native
+                .as_ref()
+                .and_then(|pending| pending["messageId"].as_str())
+                .is_some_and(|message| zuse_viewport::cloud_response_started(messages, message))
+        };
+        if started {
             self.cloud.admitted_native = None;
             cx.notify();
         }
     }
+
     /// The server's command records arrived with the chat's history.
     pub(crate) fn apply_cloud_admissions(&mut self, admissions: &Value, cx: &mut Context<Self>) {
         if self.cloud.admissions != *admissions {
@@ -1527,7 +1537,7 @@ impl Composer {
                         "Reconnect to cloud workspace"
                     },
                 )
-                .glyph(crate::icons::DITHER_CLOUD)
+                .glyph(crate::icons::CLOUD)
                 .subtitle("Sending a message will resume this workspace.")
                 .action(
                     super::tray::tray_text_action(
@@ -1558,7 +1568,7 @@ impl Composer {
                 "Couldn’t pause cloud workspace"
             },
         )
-        .glyph(crate::icons::DITHER_CLOUD);
+        .glyph(crate::icons::CLOUD);
         if let Some(error) = &self.cloud.pause_error {
             row = row.subtitle(error.clone());
         }

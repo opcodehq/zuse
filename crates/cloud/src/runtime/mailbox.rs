@@ -400,16 +400,67 @@ impl RuntimeControl {
         } else {
             ""
         };
+        let swap_schema = *self
+            .update_swap_schema_ready
+            .get_or_try_init(|| async {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT to_regclass('zuse_rust_update_swaps') IS NOT NULL",
+                )
+                .fetch_one(&mut *tx)
+                .await
+            })
+            .await?;
+        let swap_guard = if swap_schema {
+            " AND NOT EXISTS(SELECT 1 FROM zuse_rust_update_swaps s WHERE s.workspace_id=c.workspace_id AND s.expires_at>$3)"
+        } else {
+            " AND $3::bigint IS NOT NULL"
+        };
+        // A page of deferred initial turns must not starve runnable work in
+        // other chats. Preserve per-chat FIFO, but revisit known refusals last.
+        let deferred_order = if canonical {
+            "EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=c.workspace_id AND e.command_id=c.command_id AND e.error_code IS NOT NULL),"
+        } else {
+            ""
+        };
+        let completed_swap = if swap_schema {
+            if let Some(token) = &request.complete_swap_token {
+                sqlx::query("DELETE FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND token=$2")
+                    .bind(id)
+                    .bind(token)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                    > 0
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if completed_swap {
+            Self::hint_update_mailbox_tx(&mut tx, id).await?;
+        }
+        let swap_until: Option<i64> = if swap_schema {
+            sqlx::query_scalar("SELECT expires_at FROM zuse_rust_update_swaps WHERE workspace_id=$1 AND expires_at>$2").bind(id).bind(now).fetch_optional(&mut *tx).await?
+        } else {
+            None
+        };
         let page_limit = request.max_items.unwrap_or(16);
         let mut leases = Vec::new();
         if !fence_required {
-            let candidates=sqlx::query(&format!("SELECT command_id,envelope,workspace_sequence FROM zuse_rust_mailbox_commands c WHERE workspace_id=$1 AND state IN ('accepted','waiting-for-runtime') AND ($2 OR envelope->>'kind' NOT IN ('zuse.session.run','zuse.session.steer','zuse.session.interrupt','zuse.session.respond-input','zuse.session.stop-background-task')){fifo_guard}{execution_guard}{asset_guard}{control_filter} ORDER BY workspace_sequence LIMIT {page_limit}"))
-                .bind(id).bind(native_commands_supported(&row)).fetch_all(&mut *tx).await?;
+            let candidates=sqlx::query(&format!("SELECT command_id,envelope,workspace_sequence FROM zuse_rust_mailbox_commands c WHERE workspace_id=$1 AND state IN ('accepted','waiting-for-runtime') AND ($2 OR envelope->>'kind' NOT IN ('zuse.session.run','zuse.session.steer','zuse.session.interrupt','zuse.session.respond-input','zuse.session.stop-background-task')){fifo_guard}{execution_guard}{asset_guard}{control_filter}{swap_guard} ORDER BY {deferred_order}workspace_sequence LIMIT {page_limit}"))
+                .bind(id).bind(native_commands_supported(&row)).bind(now).fetch_all(&mut *tx).await?;
             for candidate in candidates {
                 let command_id: String = candidate.get("command_id");
                 let token = uuid::Uuid::new_v4().to_string();
                 let deadline = now + wire::LEASE_TTL_MS;
                 if canonical {
+                    if !self
+                        .task_cli_ready_tx(&mut tx, &row, candidate.get("envelope"), now)
+                        .await?
+                    {
+                        continue;
+                    }
                     self.task_lease_dispatch_tx(
                         &mut tx,
                         id,
@@ -442,10 +493,11 @@ impl RuntimeControl {
         let (count, revision):(i64,i64)=sqlx::query_as(&format!("SELECT (SELECT COUNT(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state NOT IN {TERMINAL}),revision FROM zuse_rust_mailboxes WHERE workspace_id=$1"))
             .bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
-        if !leases.is_empty() {
+        if !leases.is_empty() || completed_swap {
             let _ = self.mailbox_changes.send(());
         }
         Ok(LeasePage {
+            swap_retry_after_ms: swap_until.map(|until| ((until - now) as u64).min(1000)),
             leases,
             nonterminal_count: count,
             mailbox_revision: revision,

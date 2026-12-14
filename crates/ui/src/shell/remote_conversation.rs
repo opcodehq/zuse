@@ -185,7 +185,6 @@ impl ChatSurface {
         }
         self.leave_front_source(cx);
         let client = source.read(cx).client().clone();
-        client.update(cx, |state, cx| state.set_sidebar_only(false, cx));
         if self
             .chat
             .remote
@@ -195,6 +194,9 @@ impl ChatSurface {
             let remote = RemoteConversation::new(source, cx);
             self.chat.remote.insert(key.clone(), remote);
         }
+        // GPUI's `cx.observe` activates observers via `cx.defer`, so views must
+        // subscribe before `set_sidebar_only(false)` notifies `client`.
+        client.update(cx, |state, cx| state.set_sidebar_only(false, cx));
         self.chat.front = front_conversation::FrontConversation::remote_conversation(key);
         self.chat.active_chat.clear();
         cx.notify();
@@ -216,7 +218,7 @@ impl ChatSurface {
     /// computer) or this computer's selection clears.
     fn leave_front_source(&mut self, cx: &mut Context<Self>) {
         let source = self.source();
-        source.select_chat(None, cx);
+        self.select_front_chat(None, cx);
         if source.remote().is_some() {
             source.update(cx, |state, cx| state.set_sidebar_only(true, cx));
         }

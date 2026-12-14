@@ -127,9 +127,35 @@ pub(super) async fn computer(
     pool: &PgPool,
     access: &crate::access::Access,
     master: &crate::crypto::MasterKey,
+    actual: Value,
+    capabilities: Option<Vec<Value>>,
+    now: i64,
+) {
+    computer_model(
+        control,
+        pool,
+        access,
+        master,
+        actual,
+        capabilities,
+        now,
+        "fixture",
+        "",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn computer_model(
+    control: &std::sync::Arc<RuntimeControl>,
+    pool: &PgPool,
+    access: &crate::access::Access,
+    master: &crate::crypto::MasterKey,
     mut actual: Value,
     capabilities: Option<Vec<Value>>,
     now: i64,
+    model: &str,
+    first: &str,
 ) {
     let id = actual["workspaceId"].as_str().unwrap().to_owned();
     let (_, wrapped) = master.create_transcript_key(&access.owner_id, &id).unwrap();
@@ -146,8 +172,13 @@ pub(super) async fn computer(
             json!({"workspaceId":id,"generation":1,"gatewayEpoch":1,"capabilities":capabilities});
     }
     let row = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":format!("chat:{id}"),"initial_session_id":format!("session:{id}"),"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
-    let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Fixture","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
-    let intent = json!({"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"","title":"Runtime version fixture","attachments":[]});
+    let models = if model == "fixture" {
+        json!([{"id":model,"label":"Fixture"}])
+    } else {
+        json!([{"id":model,"label":"Fixture"},{"id":"fixture","label":"Current CLI model"}])
+    };
+    let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Fixture","defaultModel":model,"models":models}}]});
+    let intent = json!({"runtimeMode":"approval-required","model":model,"reasoning":null,"modelOptions":{},"firstMessage":first,"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"title":"Runtime version fixture","attachments":[]});
     actual["initialTaskCommand"] = serde_json::to_value(
         control
             .prepare_initial_task_command(&row, access, &intent, &release, now)

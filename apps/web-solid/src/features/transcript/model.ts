@@ -223,10 +223,10 @@ export function toolIcon(item: ToolItem): string {
   if (item.kind === "note") return "pen";
   const call = callOf(item.part as ToolPart);
   switch (call.kind) {
-    case "exec": return "dither-term";
-    case "readFile": return "dither-note";
-    case "writeFile": case "editFile": case "applyPatch": return "dither-pen";
-    case "search": case "glob": return "dither-search";
+    case "exec": return "terminal";
+    case "readFile": return "document";
+    case "writeFile": case "editFile": case "applyPatch": return "pen";
+    case "search": case "glob": return "magnifer";
     case "webFetch": case "webSearch": return "tool-web";
     case "todo": return "tool-todo";
     default:

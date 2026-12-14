@@ -2928,7 +2928,7 @@ pub(super) struct ConversationViews {
 
 impl ConversationViews {
     pub(super) fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
-        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         let links = ChatSurface::session_links(None, cx);
@@ -3209,13 +3209,7 @@ impl Shell {
             &desktop_import,
             |this: &mut Self, _, event: &crate::desktop_import::Applied, cx| {
                 if let Some(id) = &event.open_chat {
-                    this.state.update(cx, |state, cx| {
-                        if let Some(chat) = state.chats.iter().find(|chat| &chat.id == id).cloned()
-                        {
-                            state.select_space(chat.space_id.clone(), cx);
-                            state.select_chat(Some(chat.id), cx);
-                        }
-                    });
+                    this.select_imported_chat(id, cx);
                 }
                 this.pull_settings(cx);
                 if event.show_chats {
@@ -3798,9 +3792,15 @@ impl Shell {
 
     /// Open the chat onboarding asked for once the chat watch delivers it.
     fn open_pending_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.pending_open_chat.clone() else {
-            return;
-        };
+        if let Some(id) = self.pending_open_chat.as_deref()
+            && self.select_imported_chat(id, cx)
+        {
+            self.pending_open_chat = None;
+            self.set_route(Route::Chat, cx);
+        }
+    }
+
+    fn select_imported_chat(&self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(chat) = self
             .state
             .read(cx)
@@ -3809,17 +3809,33 @@ impl Shell {
             .find(|chat| chat.id == id)
             .cloned()
         else {
-            return;
+            return false;
         };
-        self.pending_open_chat = None;
+        self.leave_website_before_selection(&self.state, Some(id), cx);
         self.state.update(cx, |state, cx| {
-            state.select_space(chat.space_id.clone(), cx);
+            state.select_space(chat.space_id, cx);
             state.select_chat(Some(chat.id), cx);
         });
-        self.set_route(Route::Chat, cx);
+        true
+    }
+
+    fn leave_website_before_selection(
+        &self,
+        state: &Entity<AppState>,
+        next: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route == Route::Chat
+            && self.conversation_state(cx) == *state
+            && state.read(cx).selected_chat.as_deref() != next
+        {
+            self.conversation_composer(cx)
+                .update(cx, |composer, cx| composer.leave_website_chat(cx));
+        }
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.computers.saved.snapshot_dirty = true;
         let local = self.own_rows();
         self.schedule_attention_wake(&local, cx);
         self.close_stale_snooze_dialog(&local, cx);
@@ -4127,14 +4143,25 @@ impl Shell {
             );
             let (sessions, connectivity, connectivity_observed) = {
                 let state = state.read(cx);
+                let chats_by_id: std::collections::HashMap<&str, Option<&str>> =
+                    if state.sessions.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        state
+                            .chats
+                            .iter()
+                            .map(|c| (c.id.as_str(), c.title.as_deref()))
+                            .collect()
+                    };
                 let sessions: Vec<Ping> = state
                     .sessions
                     .iter()
                     .map(|s| {
                         let status = crate::sound::SessionNotificationState::new(s, now);
                         let send_pending = state.send_pending(&s.chat_id, now);
-                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
-                        let title = chat.and_then(|c| c.title.clone());
+                        let title = chats_by_id
+                            .get(s.chat_id.as_str())
+                            .and_then(|title| title.map(str::to_owned));
                         let gate = state.attention_alert_gate(&s.chat_id, now);
                         (s.chat_id.clone(), status, send_pending, title, gate)
                     })
@@ -4243,6 +4270,7 @@ impl Shell {
         self.last_appshot_chat = None;
         self.settings.space_filter = None;
         self.settings.last_space_id = None;
+        self.leave_website_before_selection(&self.state, None, cx);
         self.route = Route::Chat;
         self.nav = NavHistory::new(NavEntry::Chat(String::new()));
         self.profile_navigation.clear();
@@ -6875,6 +6903,10 @@ impl Shell {
         } else {
             route
         };
+        if self.route == Route::Chat && route != self.route {
+            self.conversation_composer(cx)
+                .update(cx, |composer, cx| composer.leave_website_chat(cx));
+        }
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)
             && self.route != route
@@ -8695,6 +8727,7 @@ impl Shell {
             }
         }
         if state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
+            self.leave_website_before_selection(state, None, cx);
             state.update(cx, |s, cx| s.select_chat(None, cx));
         }
         let composers = self.chat_surface.read(cx).computer_composers();
@@ -9803,28 +9836,28 @@ impl Shell {
         let access = self.state.read(cx).cloud_access();
         let compact = window.viewport_size().width < px(800.);
         let section_icon = |item: SettingsSection| match item {
-            SettingsSection::Cloud => icons::DITHER_CLOUD_FILLED,
-            SettingsSection::Devices => icons::DITHER_MONITOR,
-            SettingsSection::Harnesses => icons::DITHER_TERMINAL,
-            SettingsSection::Defaults => icons::DITHER_SLIDERS,
-            SettingsSection::Plugins => icons::DITHER_PLUG,
-            SettingsSection::Agents => icons::DITHER_KEY,
-            SettingsSection::Appearance => icons::DITHER_PEN,
-            SettingsSection::Files => icons::DITHER_FOLDER,
-            SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::Cloud => icons::CLOUD,
+            SettingsSection::Devices => icons::MONITOR,
+            SettingsSection::Harnesses => icons::TERMINAL,
+            SettingsSection::Defaults => icons::TUNING,
+            SettingsSection::Plugins => icons::SETTINGS_PLUGINS,
+            SettingsSection::Agents => icons::KEY_MINIMALISTIC,
+            SettingsSection::Appearance => icons::PEN,
+            SettingsSection::Files => icons::FOLDER,
+            SettingsSection::Notifications => icons::BELL,
             SettingsSection::Bedtime => icons::MOON,
-            SettingsSection::PullRequests => icons::DITHER_BRANCH,
-            SettingsSection::Voice => icons::DITHER_MIC,
-            SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
-            SettingsSection::General => icons::DITHER_GEAR,
-            SettingsSection::Workspace => icons::DITHER_GEAR,
-            SettingsSection::Appshots => icons::DITHER_DOCUMENT,
-            SettingsSection::Experimental => icons::DITHER_FLAG,
-            SettingsSection::Archived => icons::DITHER_ARCHIVE,
+            SettingsSection::PullRequests => icons::GIT_BRANCH,
+            SettingsSection::Voice => icons::MICROPHONE,
+            SettingsSection::Shortcuts => icons::KEYBOARD,
+            SettingsSection::General => icons::SETTINGS,
+            SettingsSection::Workspace => icons::SETTINGS,
+            SettingsSection::Appshots => icons::DOCUMENT,
+            SettingsSection::Experimental => icons::FLAG,
+            SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
-            SettingsSection::CloudEnvironments => icons::DITHER_TERMINAL,
-            SettingsSection::CloudMachine => icons::DITHER_MONITOR,
-            SettingsSection::CloudAgents => icons::DITHER_KEY,
+            SettingsSection::CloudEnvironments => icons::TERMINAL,
+            SettingsSection::CloudMachine => icons::MONITOR,
+            SettingsSection::CloudAgents => icons::KEY_MINIMALISTIC,
             SettingsSection::CloudComputers => icons::LAPTOP,
             SettingsSection::Usage => icons::DASHBOARD_SPEED,
             SettingsSection::Billing => icons::TAG,
@@ -10626,28 +10659,24 @@ impl Shell {
             } else {
                 SIDEBAR_CLOUD_MARK_SIZE
             };
-            let cloud_mark = (cloud && !device_row).then(|| {
-                div()
-                    .id(SharedString::from(format!("{row_id}-cloud")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("chat-cloud-mark-{id}")
-                    })
-                    .size(px(cloud_mark_size))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .aria_label("Runs on a cloud computer")
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(cloud_mark_size))
-                            .text_color(cloud_conversation::header_status_color(
-                                cloud_online,
-                                theme,
-                            )),
-                    )
-            });
+            let cloud_mark =
+                (cloud && !device_row).then(|| {
+                    div()
+                        .id(SharedString::from(format!("{row_id}-cloud")))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("chat-cloud-mark-{id}")
+                        })
+                        .size(px(cloud_mark_size))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .aria_label("Runs on a cloud computer")
+                        .child(icon(icons::CLOUD).size(px(cloud_mark_size)).text_color(
+                            cloud_conversation::header_status_color(cloud_online, theme),
+                        ))
+                });
             // At rest a one-line row keeps its cloud beside the age; on hover
             // it steps left of the row actions.
             let mut corner_cloud = None;
@@ -10678,7 +10707,7 @@ impl Shell {
                                 icon(if remote {
                                     icons::REMOTE_SERVER
                                 } else {
-                                    icons::DITHER_MONITOR
+                                    icons::MONITOR
                                 })
                                 .size(px(SIDEBAR_CLOUD_MARK_SIZE))
                                 .text_color(faint),
@@ -10948,7 +10977,7 @@ impl Shell {
                         icon(if remote {
                             icons::REMOTE_SERVER
                         } else {
-                            icons::DITHER_MONITOR
+                            icons::MONITOR
                         })
                         .size(px(SIDEBAR_CARD_MARK_SIZE))
                         .text_color(faint),
@@ -10978,7 +11007,7 @@ impl Shell {
                     .justify_center()
                     .aria_label(SETUP_CHAT_TIP)
                     .tip_above(SETUP_CHAT_TIP)
-                    .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
+                    .child(icon(icons::SETTINGS).size(px(size)).text_color(faint))
             });
             // A cloud chat shared inside the workspace wears a small people mark.
             let shared_mark = sharing.map(|sharing| {
@@ -12099,7 +12128,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-chat-row",
-                    icons::DITHER_CHAT,
+                    icons::CHAT_ROUND_LINE,
                     "New thread",
                     false,
                 )
@@ -12119,7 +12148,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-new-project-row",
-                    icons::DITHER_FOLDER,
+                    icons::FOLDER,
                     "New project",
                     false,
                 )
@@ -12129,7 +12158,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-automations-row",
-                    icons::DITHER_BOLT,
+                    icons::FAST_TIER,
                     "Automations",
                     automations_open,
                 )
@@ -12141,7 +12170,7 @@ impl Shell {
                 view.child(
                     row(
                         "sidebar-plugins-row",
-                        icons::DITHER_PLUG,
+                        icons::SETTINGS_PLUGINS,
                         "Plugins",
                         plugins_open,
                     )
@@ -13054,7 +13083,7 @@ impl Shell {
             .focus_visible(|s| s.border_2().border_color(theme.accent))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
             .child(
-                icon(icons::DITHER_GEAR)
+                icon(icons::SETTINGS)
                     .size(px(14.0))
                     .text_color(if settings_open {
                         theme.text
@@ -13955,7 +13984,7 @@ impl ChatSurface {
         let _ = (text, border);
         let has_selection = self.source().read(cx).selected_chat.is_some();
         let has_spaces = !self.source().read(cx).spaces.is_empty()
-            || !self.source().read(cx).cloud_sidebar_projects(cx).is_empty();
+            || self.source().read(cx).has_cloud_sidebar_projects(cx);
         let cloud_starting =
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
@@ -14602,12 +14631,7 @@ impl ChatSurface {
             })
         };
         let lead = if streaming {
-            let pulse = motion::activity_pulse(cx.entity_id(), cx);
-            div()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(theme.text_muted)
-                .opacity(pulse.opacity(0.0, 0.35))
+            loaders::activity_dot(format!("{anim_key}-dot"), 6.0, theme.text_muted, 0.35)
                 .into_any_element()
         } else {
             crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
@@ -14856,7 +14880,7 @@ impl ChatSurface {
             Indicator::Errored
                 if crate::composer::tray::latest_transcript_error(&state.transcript)
                     .is_some_and(|(_, message)| {
-                        crate::composer::tray::interrupted_zapper_ack(&message)
+                        crate::composer::tray::interrupted_zapper_action(&message)
                             || crate::composer::tray::classify_provider_error(&message)
                                 == crate::composer::tray::ProviderErrorKind::UsageLimit
                     }) =>
@@ -16371,7 +16395,8 @@ impl Render for Shell {
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
-        let simulator_active = matches!(self.route, Route::Chat) && self.right_pane_shown(cx);
+        let on_chat = matches!(self.route, Route::Chat);
+        let simulator_active = on_chat && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
         for (id, pane) in self.chat(cx).simulators.clone() {
             pane.update(cx, |pane, cx| {
@@ -16384,14 +16409,46 @@ impl Render for Shell {
         self.sync_desktop_panel(simulator_active && selected == RightSurface::Desktop, cx);
         let source_control_active = window.is_window_active();
         let active_review = self.active_main_diff(cx);
+        let zapper_panel_active = on_chat
+            && self.zapper_panel_on_right(cx)
+            && self.zapper_ui.panel_chat.is_some()
+            && self.zapper_ui.panel_chat.as_ref()
+                == self.front_source(cx).read(cx).selected_chat.as_ref();
+        let active_zapper_page = zapper_panel_active.then(|| self.zapper_ui.tabs.active().clone());
+        let active_zapper_diff = active_zapper_page.as_ref().and_then(|page| match page {
+            zuse_protocol::presentation::zapper_panel::ZapperPage::Diff(id) => Some(*id),
+            _ => None,
+        });
         for (id, changes) in self.chat(cx).diffs.clone() {
+            let visible = on_chat
+                && (active_review == Some(id)
+                    || (simulator_active && selected == RightSurface::Diff(id))
+                    || active_zapper_diff == Some(id));
             changes.update(cx, |changes, cx| {
-                changes.set_git_active(
-                    source_control_active
-                        && (active_review == Some(id)
-                            || (simulator_active && selected == RightSurface::Diff(id))),
-                    cx,
-                )
+                changes.set_active(visible, source_control_active && visible, cx)
+            });
+        }
+        let chat_prs = self
+            .chat(cx)
+            .chat_pull_requests
+            .iter()
+            .map(|(&id, pr)| (id, pr.page.clone()))
+            .collect::<Vec<_>>();
+        for (id, page) in chat_prs {
+            let visible = simulator_active && selected == RightSurface::PullRequest(id);
+            page.update(cx, |page, cx| {
+                page.set_active(source_control_active && visible, cx)
+            });
+        }
+        if let Some((url, page)) = self.zapper_ui.pull_request_page.clone() {
+            let visible = zapper_panel_active
+                && !self.zapper_editor_open(cx)
+                && active_zapper_page.as_ref()
+                    == Some(
+                        &zuse_protocol::presentation::zapper_panel::ZapperPage::PullRequest(url),
+                    );
+            page.update(cx, |page, cx| {
+                page.set_active(source_control_active && visible, cx)
             });
         }
         let active_pr = self.pull_request_pane.active_index();
@@ -16415,17 +16472,94 @@ impl Render for Shell {
         }
         self.bedtime_lock = None;
         let active_files_key = self.panel_key(cx);
-        let hidden_explorers = self
+        let explorers = self
             .chat(cx)
             .files
             .iter()
-            .filter(|(key, _)| {
-                key.as_str() != active_files_key || !matches!(self.route, Route::Chat)
-            })
-            .map(|(_, files)| files.clone())
+            .map(|(key, files)| (key.clone(), files.clone()))
             .collect::<Vec<_>>();
-        for files in hidden_explorers {
-            files.update(cx, |files, cx| files.suspend_tree_interactions(cx));
+        for (key, files) in explorers {
+            let active = on_chat
+                && key == active_files_key
+                && simulator_active
+                && selected == RightSurface::Files;
+            files.update(cx, |files, cx| {
+                files.set_active(active, cx);
+                if !active {
+                    files.suspend_tree_interactions(cx);
+                }
+            });
+        }
+        let active_main_file = self.active_main_file(cx);
+        let file_surfaces = self
+            .chat(cx)
+            .file_surfaces
+            .iter()
+            .map(|(&id, surface)| (id, surface.clone()))
+            .collect::<Vec<_>>();
+        for (id, surface) in file_surfaces {
+            let active = on_chat
+                && (active_main_file == Some(id)
+                    || (simulator_active && selected == RightSurface::File(id)));
+            surface.update(cx, |file, cx| file.set_active(active, cx));
+        }
+        let front_cloud_id = self.chat(cx).front.cloud().map(|c| c.entity_id());
+        let front_remote_key = self.chat(cx).remote_front().map(|(k, _)| k.to_owned());
+        let drawer_visible = on_chat && front_cloud_id.is_none() && self.terminal_open(cx);
+        let right_term_visible = simulator_active && matches!(selected, RightSurface::Terminal(_));
+        if let Some(terminal) = self.chat(cx).own_terminal.clone() {
+            let active = drawer_visible && front_remote_key.is_none();
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+        }
+        if let Some(terminal) = self.chat(cx).own_right_terminal.clone() {
+            let active =
+                front_cloud_id.is_none() && right_term_visible && front_remote_key.is_none();
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+        }
+        let remote_terminals = self
+            .chat(cx)
+            .remote
+            .iter()
+            .map(|(key, remote)| {
+                (
+                    key.clone(),
+                    remote.views.terminal.clone(),
+                    remote.views.right_terminal.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (key, drawer, right) in remote_terminals {
+            let is_front = front_remote_key.as_deref() == Some(key.as_str());
+            if let Some(terminal) = drawer {
+                let active = drawer_visible && is_front;
+                terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+            }
+            if let Some(terminal) = right {
+                let active = front_cloud_id.is_none() && right_term_visible && is_front;
+                terminal.update(cx, |panel, cx| panel.set_active(active, cx));
+            }
+        }
+        let mut seen_cloud = std::collections::HashSet::new();
+        let cloud_terminals = self
+            .chat(cx)
+            .cloud_tabs
+            .conversations()
+            .iter()
+            .chain(self.chat(cx).cloud_activity.busy_conversations())
+            .chain(self.chat(cx).front.cloud().into_iter())
+            .filter_map(|conv| {
+                if !seen_cloud.insert(conv.entity_id()) {
+                    return None;
+                }
+                conv.read(cx)
+                    .terminal
+                    .clone()
+                    .map(|terminal| (conv.entity_id(), terminal))
+            })
+            .collect::<Vec<_>>();
+        for (id, terminal) in cloud_terminals {
+            let active = front_cloud_id == Some(id) && right_term_visible;
+            terminal.update(cx, |panel, cx| panel.set_active(active, cx));
         }
         settings::wallpaper::preload(cx);
         self.sync_voice_stage(window, cx);
@@ -17284,9 +17418,16 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
+                // Keep update notifications clear of the Zapper navigation
+                // throughout the panel's reveal and while dragging its edge.
+                let update_inset = if on_zapper_panel {
+                    right_override.unwrap_or_default()
+                } else {
+                    0.
+                };
                 let update_card = self.render_harness_update_card(
                     window,
-                    f32::from(window.viewport_size().width),
+                    f32::from(window.viewport_size().width) - update_inset,
                     cx,
                 );
                 let page = div()
@@ -17324,7 +17465,7 @@ impl Render for Shell {
                             div()
                                 .absolute()
                                 .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0))
+                                .right(px(16.0 + update_inset))
                                 .child(card),
                         )
                     })

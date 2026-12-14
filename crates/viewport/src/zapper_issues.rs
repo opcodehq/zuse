@@ -892,7 +892,7 @@ impl IssuePanel {
             .h(px(32.))
             .pr(px(6.))
             .rounded(px(7.))
-            .bg(rgb(0x1c1c1c))
+            .when(!self.desktop, |d| d.bg(rgb(0x1c1c1c)))
             .child(
                 row()
                     .id(SharedString::from(format!("overview-section-{slug}")))
@@ -905,7 +905,7 @@ impl IssuePanel {
                     .aria_expanded(!closed)
                     .flex_1()
                     .h_full()
-                    .pl(px(10.))
+                    .pl(px(if self.desktop { 2. } else { 10. }))
                     .gap(px(7.))
                     .cursor_pointer()
                     .text_size(px(12.5))
@@ -1191,7 +1191,8 @@ impl IssuePanel {
                 }),
             );
         }
-        if !files.is_empty() {
+        // Desktop has a dedicated Drive tab adjacent to the overview.
+        if !self.desktop && !files.is_empty() {
             let count = files.len();
             body = body.child(self.block("Drive", count, None, cx, |_, mut list, cx| {
                 for file in files {
@@ -1946,9 +1947,9 @@ impl IssuePanel {
             filters = filters.child(
                 button(format!("issue-activity-filter-{filter}"), name)
                     .h(px(26.))
-                    .min_w(px(48.))
+                    .min_w(px(if self.desktop { 36. } else { 48. }))
                     .justify_center()
-                    .px(px(12.))
+                    .px(px(if self.desktop { 8. } else { 12. }))
                     .py(px(3.))
                     .text_size(px(11.))
                     .when(self.activity_filter == filter, |d| d.bg(rgb(0x232323)))
@@ -2026,14 +2027,23 @@ impl IssuePanel {
                                         "{summary}. {}",
                                         if open { "Collapse" } else { "Expand" }
                                     )))
-                                    .flex_none()
+                                    .when(!self.desktop, |d| d.flex_none())
+                                    .when(self.desktop, |d| d.min_w_0())
                                     .gap(px(6.))
                                     .px(px(8.))
                                     .py(px(3.))
                                     .text_size(px(12.))
                                     .text_color(rgb(0xa3a3a3))
                                     .child(pixel_glyph(GLYPH_PENCIL, 0x8a8a8a))
-                                    .child(summary)
+                                    .map(|d| {
+                                        if self.desktop {
+                                            d.child(
+                                                div().min_w_0().line_height(px(17.)).child(summary),
+                                            )
+                                        } else {
+                                            d.child(summary)
+                                        }
+                                    })
                                     .child(
                                         icon(if open {
                                             "alt-arrow-up"
@@ -2041,6 +2051,7 @@ impl IssuePanel {
                                             "alt-arrow-down"
                                         })
                                         .size(px(10.))
+                                        .when(self.desktop, |d| d.flex_none())
                                         .text_color(rgb(MUTED)),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2074,6 +2085,7 @@ impl IssuePanel {
                 row().w_full().justify_center().pt(px(14.)).child(
                     row()
                         .id("issue-run-state")
+                        .when(self.desktop, |d| d.min_w_0().max_w_full())
                         .role(Role::Status)
                         .aria_label(SharedString::from(status.text()))
                         .gap(px(8.))
@@ -2095,7 +2107,13 @@ impl IssuePanel {
                                 _ => 0x777777,
                             },
                         ))
-                        .child(status.text()),
+                        .map(|d| {
+                            if self.desktop {
+                                d.child(div().min_w_0().line_height(px(18.)).child(status.text()))
+                            } else {
+                                d.child(status.text())
+                            }
+                        }),
                 ),
             )
         })
@@ -2169,7 +2187,9 @@ impl IssuePanel {
         );
         let (glyph, color) = activity_glyph(event);
         let lead = match phrase.as_ref().and_then(|p| p.status) {
-            Some(status) => status_icon(status).into_any_element(),
+            Some(status) => status_icon(status)
+                .when(self.desktop, |icon| icon.flex_none())
+                .into_any_element(),
             None => pixel_glyph(glyph, color).into_any_element(),
         };
         let action = phrase
@@ -2197,7 +2217,13 @@ impl IssuePanel {
             .text_size(px(12.))
             .child(lead)
             .when_some(self.actor_avatar(event, 14.), |d, avatar| d.child(avatar))
-            .child(div().flex_none().text_color(rgb(0xa3a3a3)).child(actor))
+            .child(
+                div()
+                    .flex_none()
+                    .when(self.desktop, |d| d.max_w(relative(0.25)).truncate())
+                    .text_color(rgb(0xa3a3a3))
+                    .child(actor),
+            )
             .child(
                 div()
                     .text_color(rgb(MUTED))

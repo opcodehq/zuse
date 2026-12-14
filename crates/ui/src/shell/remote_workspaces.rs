@@ -496,6 +496,7 @@ impl Shell {
             target.computer.as_str()
         };
         if self.front_computer(key, cx) {
+            self.computers.saved.snapshot_dirty = true;
             self.open_sidebar_row(target.row, cx);
             cx.notify();
         }
@@ -780,7 +781,8 @@ impl Shell {
     fn render_shared_projects(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let computers = self.row_computers(cx);
         let hints = self.jump_hints && !self.overlay_owns_keyboard(cx);
-        let navigation = self.computer_navigation(cx);
+        // Navigation builds a second full sidebar model. Only jump chips need it.
+        let navigation = hints.then(|| self.computer_navigation(cx));
         let collapsed_groups = self.sidebar_collapsed_groups.clone();
         let expanded_groups = self.sidebar_threads_expanded.clone();
         let view = SharedProjectView {
@@ -793,7 +795,9 @@ impl Shell {
         let mut moving_rows = Vec::new();
         self.jump_hints = hints;
         for mut on in computers {
-            on.slots = Some(computer_slots(&navigation, &on.key));
+            on.slots = navigation
+                .as_ref()
+                .map(|rows| computer_slots(rows, &on.key));
             let label = self.computer_label(&on, cx);
             let mut rows = self.collect_shared_project_rows(&on, view, theme, cx);
             moving_rows.extend(rows.moving.take());
@@ -1284,13 +1288,22 @@ impl Shell {
             entries.extend(listed.into_iter().map(|entry| (on.clone(), entry)));
         }
         let entries = self.merge_activity(entries, cx);
-        let navigation = self.activity_navigation(&entries);
+        let navigation = (self.jump_hints && !self.overlay_owns_keyboard(cx))
+            .then(|| self.activity_navigation(&entries));
+        let mut by_computer = std::collections::HashMap::new();
         let rows = entries
             .into_iter()
-            .map(|(mut on, entry, shown)| {
-                let slots = computer_slots(&navigation, &on.key);
-                on.slots = Some(slots.clone());
-                let row = self.render_activity_entry(&on, &entry, &slots, theme, cx);
+            .map(|(on, entry, shown)| {
+                if !shown {
+                    return (entry, false, Empty.into_any_element());
+                }
+                let slots = by_computer.entry(on.key.clone()).or_insert_with(|| {
+                    navigation
+                        .as_ref()
+                        .map(|rows| computer_slots(rows, &on.key))
+                        .unwrap_or_default()
+                });
+                let row = self.render_activity_entry(&on, &entry, slots, theme, cx);
                 let row = div()
                     .id(SharedString::from(format!(
                         "activity-computer-{}-{}",
@@ -1412,10 +1425,13 @@ impl Shell {
 
     /// One group per computer, each under its heading.
     fn render_computer_groups(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let navigation = self.computer_navigation(cx);
+        let navigation = (self.jump_hints && !self.overlay_owns_keyboard(cx))
+            .then(|| self.computer_navigation(cx));
         let mut groups = Vec::new();
         for mut on in self.row_computers(cx) {
-            on.slots = Some(computer_slots(&navigation, &on.key));
+            on.slots = navigation
+                .as_ref()
+                .map(|rows| computer_slots(rows, &on.key));
             let index = self.computers.position(&on.key);
             let label = if on.is_local() {
                 self.computer_label(&on, cx)
@@ -1424,10 +1440,6 @@ impl Shell {
             };
             let collapsed = self.computer_collapsed(&on.key);
             let status = self.computer_status(&on, cx);
-            let SidebarSessionItems {
-                list: items,
-                moving_row: moving,
-            } = self.render_sidebar_session_items(&on, theme, cx);
             let heading = self.computer_heading(&on, index, label, collapsed, status, theme, cx);
             let group = match index {
                 None => div().id("computer-local-projects"),
@@ -1440,7 +1452,10 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(heading)
-                    .when(!collapsed, |el| el.child(items).children(moving))
+                    .when(!collapsed, |el| {
+                        let items = self.render_sidebar_session_items(&on, theme, cx);
+                        el.child(items.list).children(items.moving_row)
+                    })
                     .into_any_element(),
             );
         }

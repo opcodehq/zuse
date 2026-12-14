@@ -410,6 +410,7 @@ pub const START_DIRECT_ACCESS: &str = "StartDirectAccess";
 pub const STOP_DIRECT_ACCESS: &str = "StopDirectAccess";
 /// Devices on the tailnet waiting for this host to allow them.
 pub const LIST_PAIR_REQUESTS: &str = "ListPairRequests";
+pub const WATCH_PAIR_REQUESTS: &str = "WatchPairRequests";
 pub const ANSWER_PAIR_REQUEST: &str = "AnswerPairRequest";
 /// Zuse computers on this host's tailnet, and asking one to connect.
 pub const DISCOVER_TAILNET_HOSTS: &str = "DiscoverTailnetHosts";

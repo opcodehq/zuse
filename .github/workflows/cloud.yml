@@ -115,6 +115,10 @@ jobs:
       - run: rustfmt --edition 2024 --check crates/protocol/src/cloud.rs crates/protocol/src/cloud_gateway.rs crates/protocol/src/cloud_commands.rs crates/protocol/src/session_commands.rs crates/protocol/src/cloud_auth.rs crates/protocol/src/cloud_lifecycle.rs crates/protocol/src/cloud_computers.rs crates/protocol/src/cloud_connections.rs
       - run: rustfmt --edition 2024 --config skip_children=true --check crates/engine/src/execution.rs crates/engine/src/chat_runtime.rs crates/engine/src/sessions.rs crates/engine/src/rpc.rs crates/engine/src/native_harness/tests.rs crates/engine/src/doc_host.rs crates/engine/src/workspace_host.rs crates/engine/src/profile.rs crates/engine/src/lib.rs crates/sync/src/store.rs crates/doc/src/queue.rs crates/doc/src/rebuild.rs crates/doc/src/commands.rs crates/providers/src/claude/mod.rs crates/providers/src/credentials.rs crates/providers/src/lib.rs crates/providers/src/codex/mod.rs crates/providers/src/codex/auth.rs
       - run: python3 infra/cloud/tests/harness-release.py
+      - run: python3 infra/cloud/tests/harness-bundle.py
+      - run: python3 infra/cloud/tests/runtime-gate-install.py
+      - run: python3 infra/cloud/tests/update-rollout.py
+      - run: python3 infra/cloud/tests/update-promotion.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/runtime-release.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/auth-driver.py
       - run: python3 infra/cloud/tests/single-host.py

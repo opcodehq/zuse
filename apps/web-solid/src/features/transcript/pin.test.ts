@@ -54,4 +54,12 @@ describe("nextPinned", () => {
   test("growth far from the end with no input keeps the pin", () => {
     assert.equal(nextPinned(true, step({ top: 1000, prevTop: 1000, distance: 400 })), true);
   });
+
+  test("the return from a bottom rubber band does not unpin", () => {
+    assert.equal(nextPinned(true, step({ top: 1000, prevTop: 1020, prevDistance: -20, distance: 0 })), true);
+  });
+
+  test("a move up from the rubber band that ends away from the end unpins", () => {
+    assert.equal(nextPinned(true, step({ top: 990, prevTop: 1020, prevDistance: -20, distance: 10 })), false);
+  });
 });

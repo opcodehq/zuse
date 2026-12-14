@@ -1,5 +1,8 @@
 # Cloud runtime releases
 
+For the operator release command, staging checks and fleet query see
+[Update rollout](UPDATE_ROLLOUT.md). The individual steps below are also useful for recovery.
+
 `runtime-release.py` packages the guest runtime (`zuse-cloud-runtime`) as a
 signed, content-addressed release that existing cloud computers can move to
 without a new base image. Design: [cloud runtime updates](../../internal-docs/cloud-runtime-updates.md).
@@ -111,8 +114,10 @@ The server verifies the signature again before it stores the release.
 
 Certify the release against every verified base it can land on (install,
 `runtime-capabilities`, bootstrap, one prompt, sleep and wake; see "Base
-certification" in the design). Then promote it in the registry from `staging`
-to `stable`. Only certified releases can be pinned for a computer.
+certification" in the design). Then request `staging` → `canary` → `stable` through the separate
+`cloud-update-promote.yml` workflow. Each production promotion requires GitHub
+environment approval; the workflow refuses an environment without required
+reviewers. See [Update rollout](UPDATE_ROLLOUT.md) for the operator commands.
 
 After a release reaches `stable`, add it to the top of
 `infra/cloud/runtime-compat.json` and drop the oldest entry beyond three:
@@ -152,8 +157,9 @@ network requests.
 
 ## GitHub environments (staging and production)
 
-The release workflow runs in a GitHub environment: pushes to `main` publish to
-**staging**; production is a manual `workflow_dispatch` with `environment: production`.
+Build workflows publish to **staging**. The separate main-only
+`cloud-update-promote.yml` workflow copies the verified bytes for canary and
+promotes the registered canary to stable in `environment: production`.
 Each environment holds the same secret names with its own values:
 
 | Secret | Purpose |

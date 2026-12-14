@@ -4,7 +4,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
 import { createEffect, createRoot, createStore } from "solid-js";
-import { POLL_MS, turnEnded, usageStale, workingCount } from "./usage-refresh";
+import { POLL_MS, retryAfterOwnerChange, turnEnded, usageStale, workingCount } from "./usage-refresh";
 
 interface UsageWindow {
   label: string;
@@ -110,11 +110,16 @@ function loadPlan() {
     .finally(() => setAccount(draft => { draft["pending"]!["plan"] = false; }));
 }
 
+const usageVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
+
+/** An automatic refresh. A hidden tab waits: `visibilitychange` refreshes it when it shows. */
+const loadUsageInBackground = (force = false) => { if (usageVisible()) loadUsage(force); };
+
 createRoot(() => {
   createEffect(() => [(ownerKey)(), (() => state.epoch)(), (available)()] as const, () => {
     setAccount(draft => { Object.assign(draft, { subscribed: null, planError: null, accountError: null, accounts: [], usageLoadedAt: 0, usageError: null }); });
     loadPlan();
-    loadUsage(true);
+    loadUsageInBackground(true);
   });
 
   // Usage moves as turns run: re-read it when a session stops working.
@@ -122,16 +127,14 @@ createRoot(() => {
   createEffect(() => workingCount(state.sessions), (count) => {
     const ended = turnEnded(working, count);
     working = count;
-    if (ended) loadUsage();
+    if (ended) loadUsageInBackground();
   });
 });
 
 // Keep an open tab current. A hidden tab, or a dropped connection, makes no call.
-const usageVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
-const usageConnected = () => state.connection.kind === "connected";
 if (typeof window !== "undefined") {
-  setInterval(() => { if (usageVisible() && usageConnected()) loadUsage(); }, POLL_MS);
-  document.addEventListener("visibilitychange", () => { if (usageVisible() && usageConnected()) loadUsage(); });
+  setInterval(() => loadUsageInBackground(), POLL_MS);
+  document.addEventListener("visibilitychange", () => loadUsageInBackground());
 }
 
 export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Free" | "Checking plan";
@@ -227,7 +230,11 @@ export function loadUsage(force = false) {
         if (key === ownerKey()) setAccount(draft => { Object.assign(draft, { usageError: error instanceof Error ? error.message : String(error), usageLoadedAt: Date.now() }); });
       },
     )
-    .finally(() => setAccount(draft => { draft["pending"]!["usage"] = false; }));
+    .finally(() => {
+      setAccount(draft => { draft["pending"]!["usage"] = false; });
+      // The owner changed during the call, so the response was dropped and a call that came in meanwhile returned at once.
+      if (retryAfterOwnerChange(key, ownerKey())) loadUsageInBackground();
+    });
 }
 
 export function resetLabel(resetsAt: string | null | undefined, at: number) {

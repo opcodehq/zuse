@@ -73,9 +73,7 @@ impl Render for SidebarControls {
             .when(!signed_in, |v| {
                 v.child(icon("login").size(px(16.)).flex_none())
             })
-            .when(label == "Cloud", |v| {
-                v.child(icon("cloud-dither").size(px(14.)))
-            })
+            .when(label == "Cloud", |v| v.child(icon("cloud").size(px(14.))))
             .child(div().relative().min_w_0().truncate().child(if upgrade {
                 label.to_uppercase()
             } else {

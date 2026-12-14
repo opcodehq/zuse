@@ -205,9 +205,23 @@ impl AppState {
                                     {
                                         return false;
                                     }
-                                    state.chat_configuration.confirmed = Some(config.clone());
-                                    state.chat_configuration.watch_notice = None;
-                                    state.chat_configuration.uncertain.remove(&target.chat_id);
+                                    let mut changed = false;
+                                    let next_confirmed = Some(config.clone());
+                                    if state.chat_configuration.confirmed != next_confirmed {
+                                        state.chat_configuration.confirmed = next_confirmed;
+                                        changed = true;
+                                    }
+                                    if state.chat_configuration.watch_notice.take().is_some() {
+                                        changed = true;
+                                    }
+                                    if state
+                                        .chat_configuration
+                                        .uncertain
+                                        .remove(&target.chat_id)
+                                        .is_some()
+                                    {
+                                        changed = true;
+                                    }
                                     if state.chat_configuration.clear_notice_on_confirm {
                                         if state
                                             .chat_configuration
@@ -216,6 +230,7 @@ impl AppState {
                                             .is_some_and(|(id, _)| id == &target.chat_id)
                                         {
                                             state.chat_configuration.notice = None;
+                                            changed = true;
                                         }
                                         state.chat_configuration.clear_notice_on_confirm = false;
                                     }
@@ -224,11 +239,15 @@ impl AppState {
                                         .pending
                                         .get(&target.chat_id)
                                         .map(|pending| pending.projection.clone());
-                                    state.stamp_configuration(
+                                    if state.stamp_configuration(
                                         &target,
                                         projection.map(Some).unwrap_or(config),
-                                    );
-                                    cx.notify();
+                                    ) {
+                                        changed = true;
+                                    }
+                                    if changed {
+                                        cx.notify();
+                                    }
                                     true
                                 });
                                 if !matches!(alive, Ok(true)) {
@@ -250,12 +269,17 @@ impl AppState {
                     {
                         return false;
                     }
-                    state.chat_configuration.confirmed = None;
+                    let mut changed = state.chat_configuration.confirmed.take().is_some();
                     if let Some(notice) = configuration_watch_notice(error.as_ref()) {
-                        state.chat_configuration.watch_notice =
-                            Some((target.chat_id.clone(), notice));
+                        let next = Some((target.chat_id.clone(), notice));
+                        if state.chat_configuration.watch_notice != next {
+                            state.chat_configuration.watch_notice = next;
+                            changed = true;
+                        }
                     }
-                    cx.notify();
+                    if changed {
+                        cx.notify();
+                    }
                     true
                 });
                 if !matches!(alive, Ok(true)) {
@@ -266,14 +290,22 @@ impl AppState {
         }));
     }
 
-    fn stamp_configuration(&mut self, target: &ChatConfigTarget, config: Option<ChatConfig>) {
+    fn stamp_configuration(
+        &mut self,
+        target: &ChatConfigTarget,
+        config: Option<ChatConfig>,
+    ) -> bool {
         if let Some(chat) = self
             .chats
             .iter_mut()
             .find(|chat| chat.id == target.chat_id && chat.device_id == target.device_id)
         {
-            chat.config = config;
+            if chat.config != config {
+                chat.config = config;
+                return true;
+            }
         }
+        false
     }
 
     pub(crate) fn stage_chat_configuration(

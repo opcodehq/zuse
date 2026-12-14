@@ -282,7 +282,7 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
                     PeekPlace::Local { device: None } => glyph(icons::LAPTOP, muted),
                     PeekPlace::Local { device: Some(_) } => glyph(icons::REMOTE_SERVER, muted),
                     PeekPlace::Cloud { online, .. } => glyph(
-                        icons::DITHER_CLOUD,
+                        icons::CLOUD,
                         super::cloud_conversation::header_status_color(*online, theme),
                     ),
                 };

@@ -567,7 +567,8 @@ impl WorkspaceView {
                     value["label"].as_str().unwrap_or("Button").to_owned(),
                 )
                 .when(value["primary"] == true, |d| {
-                    d.bg(rgb(0x89ca21)).text_color(rgb(0x14180e))
+                    let fill = crate::palette::action_fill();
+                    d.bg(fill).text_color(crate::palette::on_solid(fill))
                 }),
                 json!({"kind":"none"}),
                 cx,

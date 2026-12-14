@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub enum FailureClass {
     /// The model provider is overloaded or rate limited the request.
     ModelCapacity,
+    /// The installed CLI rejected a model it cannot run.
+    CliModelUnsupported,
     /// The agent's sign-in or API key was refused or has expired.
     AuthFailed,
     /// The agent process exited or its stream ended without finishing.
@@ -38,8 +40,9 @@ pub struct Wording {
 }
 
 impl FailureClass {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ModelCapacity,
+        Self::CliModelUnsupported,
         Self::AuthFailed,
         Self::HarnessCrash,
         Self::RuntimeLost,
@@ -53,6 +56,7 @@ impl FailureClass {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ModelCapacity => "model_capacity",
+            Self::CliModelUnsupported => "cli_model_unsupported",
             Self::AuthFailed => "auth_failed",
             Self::HarnessCrash => "harness_crash",
             Self::RuntimeLost => "runtime_lost",
@@ -85,7 +89,12 @@ impl FailureClass {
     pub fn classify(message: &str) -> Self {
         let text = message.to_ascii_lowercase();
         let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
-        if any(&[
+        if text == "cli_model_unsupported"
+            || (text.contains("model") && text.contains("not supported") && text.contains("codex"))
+            || text.contains("unsupported_model")
+        {
+            Self::CliModelUnsupported
+        } else if any(&[
             "at capacity",
             "capacity",
             "overloaded",
@@ -163,6 +172,10 @@ impl FailureClass {
     /// which keeps the generic wording and offers no class-specific Retry.
     pub fn wording(self) -> Option<Wording> {
         let (title, next) = match self {
+            Self::CliModelUnsupported => (
+                "Model needs a newer Codex",
+                "Update Codex on this computer or choose another model.",
+            ),
             Self::ModelCapacity => (
                 "Model at capacity",
                 "The model's provider is busy right now. Retry in a minute, or pick another model.",
@@ -203,8 +216,9 @@ mod tests {
 
     /// The strings the cloud runtime reports, the server stores and maps,
     /// and older apps read from `failureClass`.
-    const WIRE: [(&str, FailureClass); 8] = [
+    const WIRE: [(&str, FailureClass); 9] = [
         ("model_capacity", ModelCapacity),
+        ("cli_model_unsupported", CliModelUnsupported),
         ("auth_failed", AuthFailed),
         ("harness_crash", HarnessCrash),
         ("runtime_lost", RuntimeLost),
@@ -213,6 +227,26 @@ mod tests {
         ("stalled", Stalled),
         ("unknown", Unknown),
     ];
+
+    #[test]
+    fn unknown_cli_model_rejection_has_a_typed_actionable_error() {
+        let rejection =
+            "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account";
+        let class = FailureClass::classify(rejection);
+        assert_eq!(class, CliModelUnsupported);
+        assert_eq!(
+            FailureClass::from_error_code(Some(class.as_str())),
+            Some(class)
+        );
+        assert!(
+            class
+                .wording()
+                .unwrap()
+                .next
+                .contains("choose another model")
+        );
+        assert_eq!(FailureClass::classify("not supported by the tool"), Unknown);
+    }
 
     #[test]
     fn wire_strings_stay_what_other_binaries_read() {

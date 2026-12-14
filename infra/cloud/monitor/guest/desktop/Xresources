@@ -1,6 +1,6 @@
 XTerm*faceName: DejaVu Sans Mono
 XTerm*faceSize: 11
-XTerm*background: #17202b
+XTerm*background: #1d1c24
 XTerm*foreground: #e2e9f2
 XTerm*cursorColor: #a8c7fa
 XTerm*cursorBlink: false

@@ -84,6 +84,51 @@ class RuntimeUpdateTest(unittest.TestCase):
         os.replace(tmp, self.data / 'request.json')
         return request_sha
 
+    def test_unconfirmed_commit_retry_keeps_the_last_running_runtime_for_rollback(self):
+        for label in ('first', 'second'):
+            binary=runtime_bytes(label)
+            digest=self.stage(binary,update=label)
+            paths=helper.Paths();helper.prepare(paths,digest,label)
+            helper.commit_prepared(paths,digest,label)
+            self.assertEqual(paths.previous.read_bytes(),self.old,
+                'a commit whose caller timed out must not become its own rollback')
+        # Retrying the identical installed digest is safe too.
+        digest=self.stage(binary,update='retry')
+        helper.prepare(paths,digest,'retry');helper.commit_prepared(paths,digest,'retry')
+        self.assertEqual(paths.previous.read_bytes(),self.old)
+
+    def test_healthy_commit_becomes_previous_for_the_next_swap(self):
+        first=runtime_bytes('first');digest=self.stage(first)
+        paths=helper.Paths();helper.prepare(paths,digest,'update-1');helper.commit_prepared(paths,digest,'update-1')
+        (self.data/'healthy.json').write_text(json.dumps({'updateId':'update-1','sha256':digest}))
+        second=self.stage(runtime_bytes('second'),update='next')
+        helper.prepare(paths,second,'next');helper.commit_prepared(paths,second,'next')
+        self.assertEqual(paths.previous.read_bytes(),first)
+
+    def test_prepare_keeps_previous_and_commit_only_renames_verified_copies(self):
+        from unittest.mock import patch
+        digest=self.stage(runtime_bytes('prepared'))
+        paths=helper.Paths()
+        previous=paths.previous
+        previous.write_bytes(b'earlier rollback');previous.chmod(0o555)
+        prepared=helper.prepare(paths,digest,'update-1')
+        self.assertTrue(prepared['prepared'])
+        self.assertEqual(self.installed.read_bytes(),self.old)
+        self.assertEqual(previous.read_bytes(),b'earlier rollback')
+        with patch.object(helper,'stage_copy',side_effect=AssertionError('copy on swap')), patch.object(helper,'probe',side_effect=AssertionError('probe on swap')), patch.object(helper,'copy_path',side_effect=AssertionError('copy on swap')):
+            result=helper.commit_prepared(paths,digest,'update-1')
+        self.assertEqual(result['outcome'],'committed')
+        self.assertEqual(paths.previous.read_bytes(),self.old)
+        self.assertEqual(sha(self.installed.read_bytes()),digest)
+
+    def test_prepared_identity_changes_fail_without_touching_installed_or_previous(self):
+        digest=self.stage(runtime_bytes('prepared'))
+        paths=helper.Paths();helper.prepare(paths,digest,'update-1')
+        self.installed.write_bytes(self.old+b'#changed')
+        with self.assertRaises(helper.Failed):helper.commit_prepared(paths,digest,'update-1')
+        self.assertEqual(self.installed.read_bytes(),self.old+b'#changed')
+        self.assertFalse(paths.previous.exists())
+
     def run_helper(self, action='run'):
         self.assertEqual(helper.main([action]), 0)
         return json.loads((self.state / 'result.json').read_text())

@@ -57,9 +57,6 @@ pub(super) struct ZapperUi {
     /// Threads just archived here. The engine applies it on its next pass, a
     /// few seconds later; until then the row should already be gone.
     archiving: std::collections::HashMap<String, std::time::Instant>,
-    /// The sidebar thread row under the pointer: only it shows its archive
-    /// button.
-    hovered_thread: Option<String>,
     /// The Threads tab's "Finished" group (released threads) is expanded.
     finished_open: bool,
     /// Right-click menu of a sidebar Zapper row: its id and where it opened.
@@ -342,7 +339,7 @@ fn thread_phase(status: zuse_protocol::ChatIndicator, started: bool) -> ThreadPh
     zuse_protocol::presentation::zapper_threads::thread_mark(false, Some(status), started)
 }
 
-/// Side of the status slot on Zapper and thread rows.
+/// Side of the status slot on a Zapper row.
 const MARK: f32 = 12.0;
 
 /// The Zapper row's own busy loader, in the status slot.
@@ -361,40 +358,79 @@ fn working_loader(key: String, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Whether a Zapper's sidebar row shows its own busy loader. Its working
-/// threads already show theirs underneath, so the row stays quiet then.
-fn zapper_row_spins(coordinator: ThreadPhase, threads: &[ThreadPhase]) -> bool {
-    matches!(coordinator, ThreadPhase::Working)
-        && !threads.iter().any(|t| matches!(t, ThreadPhase::Working))
+/// Keep the conversation list single-line even for a multi-paragraph reply.
+fn conversation_preview(message: Option<&str>, purpose: &str, activity: &str) -> String {
+    // The workspace can briefly persist the coordinator prompt before a reply.
+    // Keep the board and brief out of the conversation list.
+    let message = message.map(str::trim);
+    if let Some(text) = message
+        && (text.starts_with("## Board (revision ")
+            || text.starts_with("## Since your last turn")
+            || text.starts_with("Your brief changed; your system prompt")
+            || (text.starts_with("You are ") && text.contains(", a Zapper:")))
+    {
+        return activity.to_owned();
+    }
+    let text = message
+        .filter(|text| !text.is_empty())
+        .or_else(|| (!purpose.trim().is_empty()).then_some(purpose))
+        .unwrap_or("Start a conversation");
+    // The workspace can truncate a preview inside a formatted span.
+    // Repair only this display copy, including markers after plain text.
+    let mended = zuse_markdown::mend::close_hanging(text);
+    let preview = crate::transcript::zapper_message_excerpt(mended.as_deref().unwrap_or(text));
+    if preview.is_empty() {
+        return activity.to_owned();
+    }
+    preview
+        .split_whitespace()
+        .take(30)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// Sidebar thread rows share the Projects thread rows' geometry: the same
-/// height and inset, with the status in the 20px column a project's avatar
-/// (here the Zapper's mascot) leads with, so labels line up with the name.
-const THREAD_ROW_HEIGHT: f32 = SIDEBAR_ROW_SINGLE_HEIGHT;
-const THREAD_ROW_PAD_X: f32 = SIDEBAR_CARD_PAD_X;
-const THREAD_LEAD: f32 = spaces::SIDEBAR_PROJECT_AVATAR_SIZE;
-const THREAD_ROW_GAP: f32 = 8.0;
-
-/// A sidebar thread row's single status mark, the shared one, centred in
-/// the 20px column.
-fn thread_dot(chat: &str, phase: ThreadPhase) -> AnyElement {
-    let selector = format!("zapper-thread-dot-{chat}");
-    div()
-        .id(SharedString::from(format!("zapper-thread-dot-{chat}")))
-        .debug_selector(move || selector.clone())
-        .w(px(THREAD_LEAD))
-        .h_full()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .aria_label(phase.label())
-        .child(zuse_viewport::zapper_issues::thread_mark_icon(
-            format!("zapper-thread-mark-{chat}"),
-            phase,
-        ))
-        .into_any_element()
+#[test]
+fn zapper_conversation_preview_prefers_the_latest_message() {
+    for (message, expected) in [
+        ("Yep—**ZAP-2** is underway", "Yep—ZAP-2 is underway"),
+        ("Yep—**ZAP-2", "Yep—ZAP-2"),
+        ("Check [PR #877](https://example", "Check PR #877"),
+        ("Use `**` for bold", "Use ** for bold"),
+    ] {
+        assert_eq!(conversation_preview(Some(message), "", "Idle"), expected);
+    }
+    assert_eq!(
+        conversation_preview(
+            Some("**ZAP-2** is in [review](https://example.com)"),
+            "",
+            "Idle"
+        ),
+        "ZAP-2 is in review"
+    );
+    assert_eq!(
+        conversation_preview(Some("**ZAP-2 is in review"), "", "Idle"),
+        "ZAP-2 is in review"
+    );
+    assert_eq!(
+        conversation_preview(Some("  Ready\n\n for  review "), "Ship it", "Idle"),
+        "Ready for review"
+    );
+    assert_eq!(
+        conversation_preview(Some(" \n"), "Ship it", "Idle"),
+        "Ship it"
+    );
+    assert_eq!(
+        conversation_preview(None, "", "Idle"),
+        "Start a conversation"
+    );
+    assert_eq!(
+        conversation_preview(
+            Some("## Since your last turn (revision 2, was 1)"),
+            "Ship it",
+            "Working"
+        ),
+        "Working"
+    );
 }
 
 impl ChatSurface {
@@ -661,10 +697,10 @@ impl Shell {
             .front_chat(cx)
             .filter(|front| !creating && front.computer == on.key)
             .map(|front| front.chat);
-        let titles: std::collections::HashMap<String, String> = state
+        let chats: std::collections::HashMap<_, _> = state
             .chats
             .iter()
-            .filter_map(|c| Some((c.id.clone(), c.title.clone()?)))
+            .map(|chat| (chat.id.as_str(), chat))
             .collect();
         let mut list = div()
             .flex()
@@ -681,7 +717,11 @@ impl Shell {
                 || zapper
                     .previous_coordinator_chats
                     .iter()
-                    .any(|c| Some(c) == selected.as_ref());
+                    .any(|c| Some(c) == selected.as_ref())
+                || zapper
+                    .workers
+                    .iter()
+                    .any(|worker| Some(&worker.chat_id) == selected.as_ref());
             // Open decisions plus issues the Zapper handed to the user.
             let needs = zapper
                 .decisions
@@ -693,25 +733,6 @@ impl Shell {
                     .iter()
                     .filter(|i| i.details.status == ZapperIssueStatus::NeedsYou)
                     .count();
-            let (coordinator, _) = zapper_thread_phase_in(state, &id);
-            // Finished threads leave the sidebar and stay under the Threads tab.
-            let threads: Vec<_> = zapper
-                .workers
-                .iter()
-                .filter(|worker| !self.zapper_thread_archived_in(state, &worker.chat_id))
-                .map(|worker| {
-                    let (phase, awaiting) = zapper_thread_phase_in(state, &worker.chat_id);
-                    (worker, worker_phase(worker, phase), awaiting)
-                })
-                .filter(|(worker, phase, _)| {
-                    !matches!(phase, ThreadPhase::Done)
-                        || selected.as_deref() == Some(worker.chat_id.as_str())
-                })
-                .collect();
-            // Threads show their own status underneath, so the Zapper row
-            // only spins for the coordinator while no thread is working.
-            let phases: Vec<ThreadPhase> = threads.iter().map(|(_, phase, _)| *phase).collect();
-            let working = zapper_row_spins(coordinator, &phases);
             let waiting = if needs == 1 {
                 "1 thing waiting for you".to_owned()
             } else {
@@ -726,6 +747,40 @@ impl Shell {
                     computer == &on.key && menu_zapper == &zapper.id
                 });
             let face = super::zapper_avatar::zapper_face_in(state, &zapper);
+            // Workers live in the details pane. The single sidebar row
+            // reflects both coordinator and delegated work, even for photos.
+            use zuse_protocol::presentation::zapper_mascots::Mood;
+            let working = matches!(face.mood, Mood::Working | Mood::Delegating);
+            let preview = conversation_preview(
+                chats
+                    .get(id.as_str())
+                    .and_then(|chat| chat.last_message_preview.as_deref()),
+                &zapper.config.purpose,
+                face.mood.label(),
+            );
+            let preview =
+                if let Some(&(emoji, _)) = REACTIONS.iter().find(|(emoji, _)| *emoji == preview) {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(crate::icons::reaction(emoji, 14.))
+                        .child("Reacted")
+                } else {
+                    div().truncate().child(preview)
+                };
+            let hover = format!("sidebar-zapper-{}-{}", on.key, zapper.id);
+            let background = if active {
+                theme.bg_selected
+            } else if menu_open {
+                theme.element_hover
+            } else {
+                crate::motion::hover_blend(
+                    &hover,
+                    theme.element_hover.opacity(0.),
+                    theme.element_hover,
+                )
+            };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("zapper-{}", zapper.id)))
@@ -739,39 +794,40 @@ impl Shell {
                         zapper.config.name,
                         face.mood.label()
                     )))
-                    // A project heading's geometry: its mascot holds the
-                    // column the thread rows' status dots sit in.
-                    .h(px(spaces::SIDEBAR_DISCLOSURE_HEADER_HEIGHT))
-                    .px(px(THREAD_ROW_PAD_X))
+                    .min_h(px(56.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(THREAD_ROW_GAP))
-                    .rounded(px(SIDEBAR_ROW_RADIUS))
+                    .gap(px(10.0))
+                    .rounded(px(11.0))
                     .cursor_pointer()
-                    .text_size(crate::typography::ui_rems(13.0))
-                    .text_color(if active {
-                        theme.text_strong
-                    } else {
-                        theme.text
-                    })
-                    .when(active, |d| d.bg(theme.bg_selected))
-                    .when(!active && menu_open, |d| d.bg(theme.element_hover))
-                    .when(!active, |d| d.hover(|d| d.bg(theme.element_hover)))
-                    .child(
-                        div()
-                            .w(px(THREAD_LEAD))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(zapper_mascot(&face, 16.0)),
-                    )
+                    .bg(background)
+                    .on_hover(crate::motion::hover_listener(hover))
+                    .child(zapper_mascot(&face, 36.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(zapper.config.name.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(crate::typography::ui_rems(14.0))
+                                    .line_height(crate::typography::ui_rems(20.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_strong)
+                                    .child(zapper.config.name.clone()),
+                            )
+                            .child(
+                                preview
+                                    .text_size(crate::typography::ui_rems(12.5))
+                                    .line_height(crate::typography::ui_rems(18.0))
+                                    .text_color(theme.text_muted),
+                            ),
                     )
                     .when(zapper.status != ZapperStatus::Active, |d| {
                         d.child(
@@ -781,7 +837,8 @@ impl Shell {
                                 .child(format!("{:?}", zapper.status)),
                         )
                     })
-                    .when(working, |d| {
+                    // A custom picture can't show the mascot's working animation.
+                    .when(working && face.image.is_some(), |d| {
                         let selector = format!("zapper-working-{}", zapper.id);
                         d.child(
                             div()
@@ -838,151 +895,6 @@ impl Shell {
                         })
                     }),
             );
-            // A Zapper's threads live under it instead of under their projects.
-            for (worker, phase, _) in threads {
-                let chat = worker.chat_id.clone();
-                let current = selected.as_deref() == Some(chat.as_str());
-                let label = thread_label(&zapper, &chat, titles.get(&chat).map(String::as_str));
-                let menu_target = self.chat_menu_targets(&chat);
-                let computer = on.key.clone();
-                // Only the row under the pointer (or whose menu is open)
-                // shows its archive button.
-                let hovered =
-                    self.zapper_ui.hovered_thread.as_deref() == Some(chat.as_str()) || menu_target;
-                let archive = hovered.then(|| {
-                    let zapper = zapper.clone();
-                    let chat = chat.clone();
-                    let selector = format!("zapper-sidebar-archive-{chat}");
-                    div()
-                        .id(SharedString::from(format!("zapper-sidebar-archive-{chat}")))
-                        .debug_selector(move || selector.clone())
-                        .role(gpui::Role::Button)
-                        .aria_label("Archive")
-                        .tip_above("Archive")
-                        .cursor_pointer()
-                        .size(px(SIDEBAR_ROW_ACTION_SIZE))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .hover(|s| s.bg(crate::theme::wash(0.10)))
-                        // GPUI paints an SVG with its own text colour.
-                        .child(
-                            icon(icons::ARCHIVE_MINIMALISTIC)
-                                .size(px(13.0))
-                                .text_color(theme.text_muted),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click({
-                            let computer = computer.clone();
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.archive_zapper_thread_on(&computer, &zapper, chat.clone(), cx)
-                            })
-                        })
-                });
-                let label_selector = format!("zapper-thread-label-{chat}");
-                let actions_selector = format!("zapper-thread-actions-{chat}");
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("zapper-thread-{chat}")))
-                        .debug_selector({
-                            let chat = chat.clone();
-                            move || format!("zapper-thread-{chat}")
-                        })
-                        .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(label.clone()))
-                        .h(px(THREAD_ROW_HEIGHT))
-                        .px(px(THREAD_ROW_PAD_X))
-                        .flex()
-                        .items_center()
-                        .gap(px(THREAD_ROW_GAP))
-                        .rounded(px(SIDEBAR_ROW_RADIUS))
-                        .cursor_pointer()
-                        .text_size(crate::typography::text_sm())
-                        .line_height(crate::typography::ui_rems(18.0))
-                        .text_color(if current {
-                            theme.text_strong
-                        } else {
-                            theme.text_muted
-                        })
-                        .when(current, |d| d.bg(theme.bg_selected))
-                        .when(!current && menu_target, |d| {
-                            d.bg(theme.element_hover).text_color(theme.text)
-                        })
-                        .when(!current, |d| {
-                            d.hover(|d| d.bg(theme.element_hover).text_color(theme.text))
-                        })
-                        .child(thread_dot(&chat, phase))
-                        .child(
-                            div()
-                                .debug_selector(move || label_selector.clone())
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(label),
-                        )
-                        .when(matches!(phase, ThreadPhase::NotStarted), |d| {
-                            d.tip("Hasn't started yet")
-                        })
-                        .when(matches!(phase, ThreadPhase::Queued), |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(crate::typography::text_xs())
-                                    .text_color(theme.text_faint)
-                                    .child("Queued"),
-                            )
-                            .tip("Queued \u{b7} starts when a thread finishes")
-                        })
-                        // A slot of its own at the row's end, reserved even
-                        // while empty, so the label always ends before it.
-                        .child(
-                            div()
-                                .debug_selector(move || actions_selector.clone())
-                                .size(px(SIDEBAR_ROW_ACTION_SIZE))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .children(archive),
-                        )
-                        .on_hover({
-                            let chat = chat.clone();
-                            cx.listener(move |this, hovered: &bool, _, cx| {
-                                let ui = &mut this.zapper_ui;
-                                if *hovered {
-                                    if ui.hovered_thread.as_deref() != Some(chat.as_str()) {
-                                        ui.hovered_thread = Some(chat.clone());
-                                        cx.notify();
-                                    }
-                                } else if ui.hovered_thread.as_deref() == Some(chat.as_str()) {
-                                    ui.hovered_thread = None;
-                                    cx.notify();
-                                }
-                            })
-                        })
-                        .on_mouse_down(MouseButton::Right, {
-                            let chat = chat.clone();
-                            let computer = computer.clone();
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.open_row_menu(
-                                    &computer,
-                                    chat.clone(),
-                                    event.position,
-                                    super::ChatMenuPage::Root,
-                                    false,
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            })
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_zapper_chat_on(&computer, chat.clone(), cx)
-                        })),
-                );
-            }
         }
         list.into_any_element()
     }
@@ -1986,8 +1898,8 @@ impl Shell {
                     .flex_col()
                     .gap(px(20.))
                     .child(header)
-                    .child(work)
                     .child(repositories)
+                    .child(work)
                     .into_any_element()
             }
             ZapperPage::Section(ZapperTab::Issues) | ZapperPage::Issue(_) => {
@@ -2230,19 +2142,37 @@ impl Shell {
             ZapperStatus::Active
         };
         let (id, rev) = (zapper.id.clone(), zapper.revision);
+        let face = super::zapper_avatar::zapper_face_in(self.zapper_state(cx).read(cx), zapper);
         let status_row = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(px(10.))
+            .child(zapper_mascot(&face, 40.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(crate::typography::ui_rems(12.))
-                    .text_color(theme.text_muted)
-                    .child(div().size(px(6.)).rounded_full().bg(status_color))
-                    .child(status),
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(crate::typography::ui_rems(16.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_strong)
+                            .child(zapper.config.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(crate::typography::ui_rems(12.))
+                            .text_color(theme.text_muted)
+                            .child(div().size(px(6.)).rounded_full().bg(status_color))
+                            .child(status),
+                    ),
             )
             .when(
                 matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused),
@@ -2256,9 +2186,9 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .rounded(px(7.0))
-                            .border_1()
-                            .border_color(theme.border)
+                            .flex_none()
+                            .rounded_full()
+                            .bg(theme.element_hover.opacity(0.6))
                             .cursor_pointer()
                             .text_size(crate::typography::ui_rems(12.0))
                             .text_color(theme.text)
@@ -2280,9 +2210,12 @@ impl Shell {
                     )
                 },
             );
-        let view = div().flex().flex_col().gap(px(8.0)).child(status_row).when(
-            !zapper.config.purpose.trim().is_empty(),
-            |d| {
+        let view = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(status_row)
+            .when(!zapper.config.purpose.trim().is_empty(), |d| {
                 d.child(
                     div()
                         .text_size(crate::typography::ui_rems(12.5))
@@ -2291,8 +2224,7 @@ impl Shell {
                         .line_clamp(3)
                         .child(zapper.config.purpose.clone()),
                 )
-            },
-        );
+            });
         // Issues and decisions waiting on the user are the Needs you section
         // of the shared issue surface below.
         view.into_any_element()
@@ -2523,7 +2455,7 @@ impl Shell {
         }
         for worker in workers {
             let id = worker.chat_id.clone();
-            // The shared mark and name, as in the sidebar and on issues.
+            // Use the same mark and name shown on issues.
             let mark = worker_phase(worker, self.zapper_thread_phase(&id, cx).0);
             let status = mark.label();
             let name = {
@@ -3538,25 +3470,5 @@ impl Shell {
         if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }
-    }
-
-    /// Archive a Zapper thread from its row. The row leaves this sidebar at
-    /// once; the command goes to the thread's computer.
-    fn archive_zapper_thread_on(
-        &mut self,
-        key: &str,
-        zapper: &Zapper,
-        chat_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        if key != crate::computers::LOCAL {
-            self.zapper_ui
-                .archiving
-                .insert(chat_id.clone(), std::time::Instant::now());
-        }
-        let zapper = zapper.clone();
-        self.on_zapper_computer(key, cx, move |this, cx| {
-            this.archive_zapper_thread(&zapper, chat_id, cx)
-        });
     }
 }

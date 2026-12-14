@@ -105,6 +105,9 @@ pub struct RenderOptions {
     /// scroll state, keyed by the same element discriminator passed to
     /// [`render_block`]. `None` keeps non-chat Markdown surfaces unchanged.
     pub code: Option<HashMap<usize, CodeUi>>,
+    /// Centre paragraphs and headings, for a block written with HTML
+    /// `align="center"` ([`super::parser::TopBlock::centered`]).
+    pub centered: bool,
 }
 
 #[derive(Clone)]
@@ -117,6 +120,10 @@ pub struct MediaUi {
     pub diagram: Option<Rc<dyn Fn(&str, SharedString, &Theme) -> DiagramView>>,
     /// `None` keeps inline images in their ordinary text rendering.
     pub image: Option<Rc<dyn Fn(&super::parser::InlineImage, SharedString, &Theme) -> AnyElement>>,
+    /// Images the surface draws as compact inline pieces (for example a
+    /// label standing in for a badge) beyond icons with a small declared
+    /// size, so a row of them wraps like text instead of stacking.
+    pub inline: Option<Rc<dyn Fn(&super::parser::InlineImage) -> bool>>,
 }
 
 /// How a Mermaid fence presents itself on the owning surface.
@@ -405,6 +412,7 @@ impl RenderOptions {
             link: None,
             workspace_root: None,
             code: None,
+            centered: false,
         }
     }
 
@@ -514,6 +522,16 @@ pub fn render_tree(
         }))
         .children(tree.blocks.iter().enumerate().map(|(ix, top)| {
             let document = highlight(ix);
+            let centered;
+            let opts = if top.centered {
+                centered = RenderOptions {
+                    centered: true,
+                    ..opts.clone()
+                };
+                &centered
+            } else {
+                opts
+            };
             render_block(
                 &top.block,
                 ix,
@@ -2216,9 +2234,11 @@ fn text_element(
         if runs.iter().any(|run| run.style.image.is_some()) {
             let mut elements = Vec::new();
             let mut start = 0;
+            // Layout whitespace between images is spacing, not text.
+            let has_text = |runs: &[InlineRun]| runs.iter().any(|run| !run.text.trim().is_empty());
             for (index, run) in runs.iter().enumerate() {
                 if let Some(image) = &run.style.image {
-                    if start < index {
+                    if start < index && has_text(&runs[start..index]) {
                         elements.push(text_element(
                             &runs[start..index],
                             size,
@@ -2238,7 +2258,7 @@ fn text_element(
                     start = index + 1;
                 }
             }
-            if start < runs.len() {
+            if start < runs.len() && has_text(&runs[start..]) {
                 elements.push(text_element(
                     &runs[start..],
                     size,
@@ -2252,12 +2272,14 @@ fn text_element(
             }
             // Icons and badges with a declared size flow with the text;
             // pictures stack.
+            let compact = opts.media.as_ref().and_then(|media| media.inline.as_ref());
             let inline = runs
                 .iter()
                 .filter_map(|run| run.style.image.as_ref())
                 .all(|image| {
-                    image.height.or(image.width).is_some_and(|side| side <= 48)
-                        && image.width.is_none_or(|width| width <= 160)
+                    (image.height.or(image.width).is_some_and(|side| side <= 48)
+                        && image.width.is_none_or(|width| width <= 160))
+                        || compact.is_some_and(|compact| compact(image))
                 });
             return if inline {
                 div()
@@ -2265,6 +2287,7 @@ fn text_element(
                     .flex_row()
                     .flex_wrap()
                     .items_center()
+                    .when(opts.centered, |row| row.justify_center())
                     .gap(px(6.0))
                     .children(elements)
                     .into_any_element()
@@ -2272,6 +2295,7 @@ fn text_element(
                 div()
                     .flex()
                     .flex_col()
+                    .when(opts.centered, |column| column.items_center())
                     .gap(px(8.0))
                     .children(elements)
                     .into_any_element()
@@ -2331,6 +2355,7 @@ fn text_element(
     div()
         .text_size(crate::typography::ui_rems(size))
         .line_height(crate::typography::ui_rems(line_height))
+        .when(opts.centered, |text| text.w_full().text_center())
         .child(content)
         .into_any_element()
 }

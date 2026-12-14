@@ -332,6 +332,43 @@ def rollback(args):
         print(previous)
 
 
+# BEGIN verified-runtime-gate-v1
+def verified_runtime(args):
+    """Only the installed guest, not arbitrary commands or authority launches.
+
+    runtime-update.py populates this protected digest directory only after
+    verifying the staged copy and its Ed25519 signature. Unlike result.json,
+    the store also authenticates an earlier release restored by rollback.
+    """
+    import stat
+    from pathlib import Path
+    import hashlib
+
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    binary = Path(os.environ.get('ZUSE_RUNTIME_BINARY', '/usr/local/bin/zuse-cloud-runtime'))
+    releases = Path('/opt/zuse/runtime/releases')
+    if command[:2] != [str(binary), '--workspace-id']:
+        return False
+
+    def protected(path):
+        for parent in path.parents:
+            meta = parent.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+                return False
+        meta = path.lstat()
+        return (stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and meta.st_nlink == 1
+                and not meta.st_mode & 0o022)
+
+    if not protected(binary):
+        return False
+    h = hashlib.sha256()
+    with binary.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            h.update(block)
+    return protected(releases / h.hexdigest() / 'zuse-cloud-runtime')
+# END verified-runtime-gate-v1
+
+
 def environment(args):
     with locked(args.root, read_only=True):
         repin = not (args.pin and args.pin.exists())
@@ -348,7 +385,7 @@ def environment(args):
         if repin:
             identifier = json.loads((args.root / "channels" / f"{args.channel}.json").read_text())["release"]
         directory, manifest = release(args.root, identifier)
-        if args.runtime_version != manifest["runtimeVersion"]:
+        if args.runtime_version != manifest["runtimeVersion"] and not verified_runtime(args):
             raise ValueError("harness release/runtime version mismatch")
         # Bind a workspace across suspend/resume, including channel rollback.
         if args.pin and repin:

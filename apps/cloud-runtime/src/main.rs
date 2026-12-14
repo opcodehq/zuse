@@ -105,6 +105,10 @@ enum Command {
     },
 }
 fn main() -> Result<()> {
+    let swap_token = std::env::var("ZUSE_UPDATE_SWAP_TOKEN").ok();
+    // SAFETY: main has not started any threads or runtime workers yet.
+    unsafe { std::env::remove_var("ZUSE_UPDATE_SWAP_TOKEN") };
+    zuse_cloud_runtime::mailbox::initialize_swap_token(swap_token);
     #[cfg(all(unix, feature = "local-acceptance"))]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("local-github-cli-receipt"))
@@ -457,8 +461,8 @@ async fn run() -> Result<()> {
         .transpose()?;
     let _data_lock = DataLock::acquire(&directory, inherited)?;
     let directory = std::fs::canonicalize(directory)?;
-    // Cold-boot boundary: finish or roll back an owned swap, or install an
-    // already staged release, before enrolling or serving anything.
+    // Recover an interrupted swap before enrollment. Staged releases are
+    // confirmed and prepared by the background poller while serving work.
     #[cfg(unix)]
     if let Some(next) = zuse_cloud_runtime::updates::cold_boot(&directory) {
         zuse_cloud_runtime::updates::request_exec(next);
@@ -619,7 +623,7 @@ async fn run() -> Result<()> {
             })
         });
     // Agent CLIs installed from harness bundles, adopted independently of
-    // the image. Opening adopts anything staged: no harness process exists yet.
+    // the image. Staged bundles still need a fresh offer before adoption.
     #[cfg(unix)]
     let harnesses = (!args.test_harness)
         .then(|| open_harnesses(&directory, &bootstrap, selected_agent))
@@ -1017,7 +1021,11 @@ async fn run() -> Result<()> {
             for (provider, broker) in &early_brokers {
                 if selected_broker.as_ref().is_some_and(|(selected, _)| selected == provider)
                     || bootstrap.extra.get("managedAgentCatalogs").and_then(|catalogs| catalogs.get(provider.id())).is_some() {
-                    early_start::install(&core, &bootstrap, &directory, *provider, broker.clone(), workload.clone())?;
+                    #[cfg(unix)]
+                    let source = harness_source(harnesses.as_ref(), provider.id());
+                    #[cfg(not(unix))]
+                    let source = None;
+                    early_start::install(&core, &bootstrap, &directory, *provider, broker.clone(), workload.clone(), source)?;
                 }
             }
             core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?;
@@ -1603,6 +1611,8 @@ async fn run() -> Result<()> {
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]
         zuse_cloud_runtime::updates::startup_healthy();
+        #[cfg(unix)]
+        authority.enable_combined_updates(harnesses.as_ref().map(|h| h.poll()));
         #[cfg(unix)]
         let _harness_updates = harnesses.as_ref().and_then(|harnesses| {
             active::harness_updates(

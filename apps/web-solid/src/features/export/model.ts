@@ -98,11 +98,11 @@ function answerToolBefore(parts: readonly MessagePart[], ix: number): ToolPart |
 
 /**
  * Each question's answer, cut out of the question tool's output: `The user answered: "Q1"="A1", "Q2"="A2". Read the
- * answers carefully …`. When the output does not follow that shape the whole text goes to the first question.
+ * answers carefully …`, or `User has answered your questions: … You can now continue …`. When the output does not follow that shape the whole text goes to the first question.
  */
 export function parseAnswers(raw: string, questions: readonly { question: string }[]): (string | null)[] {
   const whole = questions.map((_, i) => (i === 0 ? raw : null));
-  const text = raw.replace(/^The user answered:\s*/i, "").replace(/\.\s*Read the answers carefully[\s\S]*$/, "");
+  const text = raw.replace(/^(?:The user answered|User has answered your questions):\s*/i, "").replace(/\.\s*(?:Read the answers carefully|You can now continue)[\s\S]*$/, "");
   const marks = questions.map((q) => ({ mark: `"${q.question}"="`, at: text.indexOf(`"${q.question}"="`) }));
   if (marks.some((m, i) => m.at < 0 || (i > 0 && m.at <= marks[i - 1]!.at))) return whole;
   return marks.map((m, i) => text.slice(m.at + m.mark.length, marks[i + 1]?.at ?? text.length).replace(/"[,\s]*$/, "").trim());
@@ -113,8 +113,8 @@ export const SUMMARY_MAX = 100;
 
 const clipSummary = (text: string) => (text.length > SUMMARY_MAX ? `${text.slice(0, SUMMARY_MAX - 1).trimEnd()}…` : text);
 
-/** The whole of a call that a summary line cannot show, with the language to set it in. */
-function callInput(call: ToolCall): { input: string; inputLang: string } {
+/** The whole of a call that its summary line `line` does not show, with the language to set it in. */
+function callInput(call: ToolCall, line: string): { input: string; inputLang: string } {
   let input = "";
   let inputLang = "text";
   if (call.kind === "exec") {
@@ -129,8 +129,10 @@ function callInput(call: ToolCall): { input: string; inputLang: string } {
       input = "";
     }
   }
-  // The summary shows the call whole only when it is short and has one line.
-  const fits = !input.includes("\n") && input.length <= SUMMARY_MAX;
+  // A summary clipped to one line loses text. Calls that have no input of their own keep the line whole.
+  if (!input && line.length > SUMMARY_MAX) return { input: line, inputLang: "text" };
+  // The summary shows the call whole only when it holds the input exactly and is short.
+  const fits = line.length <= SUMMARY_MAX && line.includes(input);
   return fits ? { input: "", inputLang: "text" } : { input, inputLang };
 }
 
@@ -164,7 +166,7 @@ function blocksOf(entry: SessionMessageEntry, outputs: ReadonlyMap<string, strin
         const detail = clipSummary(line);
         // The stored output is a short summary; the full text came from the sidecar blob when it could be read.
         const output = (part.outputRef ? outputs.get(part.outputRef) : undefined) ?? part.output ?? "";
-        blocks.push({ kind: "tool", label, detail, ...callInput(callOf(part)), output: output.trimEnd(), failed: !!part.isError, call: part.call });
+        blocks.push({ kind: "tool", label, detail, ...callInput(callOf(part), line), output: output.trimEnd(), failed: !!part.isError, call: part.call });
         break;
       }
       case "image":
@@ -250,16 +252,42 @@ export function stepsLabel(steps: readonly Step[]) {
   return stepsParts(steps).join(" · ");
 }
 
-export type Section = ExportBlock | { kind: "steps"; steps: Step[] };
+/** `body` is what the fold holds, in order: the steps and, in compact form, the narration between them. */
+export type Section = ExportBlock | { kind: "steps"; steps: Step[]; body: ExportBlock[] };
 
-/** A message's blocks with each run of reasoning and tool blocks gathered into one `steps` section. */
-export function groupSteps(blocks: readonly ExportBlock[]): Section[] {
+/**
+ * A message's blocks with the work gathered into `steps` sections.
+ * Normal form: each run of reasoning and tool blocks is one section, in time order.
+ * Compact form, as in the transcript: one section for the whole turn, placed where the first step is. It holds every
+ * step and all the text before the reply, the reply being the last run of text. Everything else stays where it is.
+ */
+export function groupSteps(blocks: readonly ExportBlock[], compact = false): Section[] {
+  if (compact && blocks.some(isStep)) {
+    let reply = -1;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i]!.kind !== "text") continue;
+      reply = i;
+      while (reply > 0 && blocks[reply - 1]!.kind === "text") reply--;
+      break;
+    }
+    const out: Section[] = [];
+    let fold: Extract<Section, { kind: "steps" }> | undefined;
+    blocks.forEach((block, i) => {
+      if (!isStep(block) && !(block.kind === "text" && reply >= 0 && i < reply)) return void out.push(block);
+      if (!fold) out.push((fold = { kind: "steps", steps: [], body: [] }));
+      if (isStep(block)) fold.steps.push(block);
+      fold.body.push(block);
+    });
+    return out;
+  }
   const out: Section[] = [];
   for (const block of blocks) {
     const last = out[out.length - 1];
     if (!isStep(block)) out.push(block);
-    else if (last?.kind === "steps") last.steps.push(block);
-    else out.push({ kind: "steps", steps: [block] });
+    else if (last?.kind === "steps") {
+      last.steps.push(block);
+      last.body.push(block);
+    } else out.push({ kind: "steps", steps: [block], body: [block] });
   }
   return out;
 }
@@ -294,10 +322,16 @@ export function planFiles(attachments: readonly ExportAttachment[]): Map<string,
 
 export const ATTACHMENT_DIR = "attachments";
 
+/** The path of a bundled attachment inside the zip, as plain text, or null when it is not bundled. */
+export const filePath = (files: ReadonlyMap<string, string> | undefined, attachment: ExportAttachment): string | null => {
+  const file = files?.get(attachment.path);
+  return file ? `${ATTACHMENT_DIR}/${file}` : null;
+};
+
 /** The link a document inside the zip uses for an attachment, or null when the attachment is not bundled. */
 export function fileLink(files: ReadonlyMap<string, string> | undefined, attachment: ExportAttachment): string | null {
   const file = files?.get(attachment.path);
-  return file ? `${ATTACHMENT_DIR}/${encodeURIComponent(file)}` : null;
+  return file ? `${ATTACHMENT_DIR}/${encodeURIComponent(file).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))}` : null;
 }
 
 export const roleLabel = (role: string) => (role === "user" ? "User" : role === "assistant" ? "Assistant" : "System");

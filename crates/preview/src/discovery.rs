@@ -24,35 +24,50 @@ pub struct Listener {
     pub zuse_owned: bool,
 }
 
+pub(crate) fn belongs_to_root(cwd: &Path, root: &Path) -> bool {
+    cwd.starts_with(root)
+}
+
+/// A login CLI may open an HTTP listener in the project's cwd, but that
+/// listener is a browser callback, not a development server. Some (such as
+/// Infisical) abort the login on an unsolicited HEAD, so exclude explicit
+/// authentication commands before connecting at all. Match whole arguments,
+/// not paths, URLs or source strings that happen to mention authentication.
+pub(crate) fn is_authentication_command_args(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| {
+            matches!(
+                arg.as_str(),
+                "login"
+                    | "auth"
+                    | "authenticate"
+                    | "signin"
+                    | "sign-in"
+                    | "sso"
+                    | "oauth"
+                    | "oauth2"
+            )
+        })
+}
+
 impl Listener {
     pub fn belongs_to(&self, root: &Path) -> bool {
-        self.cwd.starts_with(root)
+        belongs_to_root(&self.cwd, root)
     }
 
-    /// A login CLI may open an HTTP listener in the project's cwd, but that
-    /// listener is a browser callback, not a development server. Some (such as
-    /// Infisical) abort the login on an unsolicited HEAD, so exclude explicit
-    /// authentication commands before connecting at all. Match whole arguments,
-    /// not paths, URLs or source strings that happen to mention authentication.
     pub(crate) fn is_authentication_command(&self) -> bool {
-        self.args
-            .iter()
-            .skip(1)
-            .take_while(|arg| arg.as_str() != "--")
-            .any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "login"
-                        | "auth"
-                        | "authenticate"
-                        | "signin"
-                        | "sign-in"
-                        | "sso"
-                        | "oauth"
-                        | "oauth2"
-                )
-            })
+        is_authentication_command_args(&self.args)
     }
+}
+
+/// Reuses per-process cwd/cmdline metadata across scans so non-project OS
+/// processes do not pay socket FD enumeration or repeated sysctl queries.
+#[derive(Default)]
+pub struct DiscoveryCache {
+    #[cfg(target_os = "macos")]
+    entries: std::collections::HashMap<u32, macos_proc::CachedProc>,
 }
 
 /// Preserve a useful framework label without advertising process arguments,
@@ -208,6 +223,19 @@ pub fn same_process(pid: u32, started_at: u64) -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn listeners() -> Vec<Listener> {
+    linux_listeners(None)
+}
+
+#[cfg(target_os = "linux")]
+pub fn listeners_for_roots(roots: &[PathBuf], _cache: &mut DiscoveryCache) -> Vec<Listener> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    linux_listeners(Some(roots))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_listeners(roots: Option<&[PathBuf]>) -> Vec<Listener> {
     use std::{fs, os::unix::fs::MetadataExt};
     let mut sockets = HashMap::new();
     for (file, ipv6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
@@ -252,6 +280,11 @@ pub fn listeners() -> Vec<Listener> {
         let Ok(cwd) = fs::read_link(path.join("cwd")) else {
             continue;
         };
+        if let Some(roots) = roots
+            && !roots.iter().any(|root| belongs_to_root(&cwd, root))
+        {
+            continue;
+        }
         let started_at = linux_started_at(&fields, boot, ticks);
         let args = fs::read(path.join("cmdline"))
             .unwrap_or_default()
@@ -259,6 +292,9 @@ pub fn listeners() -> Vec<Listener> {
             .filter(|b| !b.is_empty())
             .map(|b| String::from_utf8_lossy(b).into_owned())
             .collect::<Vec<_>>();
+        if roots.is_some() && is_authentication_command_args(&args) {
+            continue;
+        }
         let Ok(fds) = fs::read_dir(path.join("fd")) else {
             continue;
         };
@@ -333,13 +369,24 @@ fn proc_address(value: &str, ipv6: bool) -> Option<SocketAddr> {
 
 #[cfg(target_os = "macos")]
 mod macos_proc {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::CStr;
     use std::mem::{MaybeUninit, size_of};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     use super::Listener;
+
+    const CWD_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+    pub(super) struct CachedProc {
+        pub(super) started_at: u64,
+        pub(super) cwd: Option<PathBuf>,
+        pub(super) cwd_checked_at: Instant,
+        pub(super) matched_root: bool,
+        pub(super) args: Option<Vec<String>>,
+    }
 
     // Stable Darwin <sys/proc_info.h> / <libproc.h> constants and ABI offsets.
     const PROC_UID_ONLY: u32 = 4;
@@ -620,6 +667,97 @@ mod macos_proc {
         false
     }
 
+    pub(super) fn listeners_for_roots(
+        roots: &[PathBuf],
+        cache: &mut HashMap<u32, CachedProc>,
+        skip_owner: bool,
+    ) -> Vec<Listener> {
+        if roots.is_empty() {
+            cache.clear();
+            return Vec::new();
+        }
+        let uid = unsafe { libc::geteuid() };
+        let owner = std::process::id();
+        let pids = user_pids(uid);
+        let live: HashSet<u32> = pids.iter().copied().collect();
+        cache.retain(|pid, _| live.contains(pid));
+
+        let now = Instant::now();
+        let mut parents = HashMap::new();
+        let mut result = Vec::new();
+
+        for pid in pids {
+            if skip_owner && pid == owner {
+                continue;
+            }
+            let Some((parent, started_at)) = task_ppid_and_start_ms(pid) else {
+                cache.remove(&pid);
+                continue;
+            };
+            parents.insert(pid, parent);
+
+            let entry = match cache.get_mut(&pid) {
+                Some(existing) if existing.started_at == started_at => {
+                    if existing.matched_root
+                        || now.duration_since(existing.cwd_checked_at) >= CWD_REFRESH_INTERVAL
+                    {
+                        existing.cwd = proc_cwd(pid);
+                        existing.cwd_checked_at = now;
+                    }
+                    existing
+                }
+                _ => {
+                    cache.insert(
+                        pid,
+                        CachedProc {
+                            started_at,
+                            cwd: proc_cwd(pid),
+                            cwd_checked_at: now,
+                            matched_root: false,
+                            args: None,
+                        },
+                    );
+                    cache.get_mut(&pid).expect("inserted")
+                }
+            };
+
+            let matches = entry
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| roots.iter().any(|root| super::belongs_to_root(cwd, root)));
+            entry.matched_root = matches;
+            if !matches {
+                continue;
+            }
+
+            let Some(cwd) = entry.cwd.clone() else {
+                continue;
+            };
+            let args = entry.args.get_or_insert_with(|| proc_args(pid)).clone();
+            if super::is_authentication_command_args(&args) {
+                continue;
+            }
+
+            let addresses = tcp_listen_addresses(pid);
+            if addresses.is_empty() {
+                continue;
+            }
+            let zuse_owned = is_descendant_of(pid, owner, &mut parents);
+            for address in addresses {
+                result.push(Listener {
+                    pid,
+                    parent,
+                    cwd: cwd.clone(),
+                    args: args.clone(),
+                    started_at,
+                    address,
+                    zuse_owned,
+                });
+            }
+        }
+        result
+    }
+
     pub(super) fn listeners() -> Vec<Listener> {
         let uid = unsafe { libc::geteuid() };
         let owner = std::process::id();
@@ -668,8 +806,17 @@ pub fn listeners() -> Vec<Listener> {
     macos_proc::listeners()
 }
 
+#[cfg(target_os = "macos")]
+pub fn listeners_for_roots(roots: &[PathBuf], cache: &mut DiscoveryCache) -> Vec<Listener> {
+    macos_proc::listeners_for_roots(roots, &mut cache.entries, true)
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn listeners() -> Vec<Listener> {
+    Vec::new()
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn listeners_for_roots(_roots: &[PathBuf], _cache: &mut DiscoveryCache) -> Vec<Listener> {
     Vec::new()
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -742,6 +889,37 @@ mod tests {
         assert!(proc_address("malformed:00", true).is_none());
     }
 
+    #[test]
+    fn belongs_to_root_matches_project_descendants_only() {
+        let root = Path::new("/Users/dev/project");
+        assert!(belongs_to_root(root, root));
+        assert!(belongs_to_root(
+            Path::new("/Users/dev/project/apps/web"),
+            root
+        ));
+        assert!(!belongs_to_root(Path::new("/Users/dev/project-two"), root));
+        assert!(!belongs_to_root(Path::new("/Users/dev"), root));
+    }
+
+    #[test]
+    fn empty_roots_clears_discovery_cache_and_skips_listeners() {
+        let mut cache = DiscoveryCache::default();
+        #[cfg(target_os = "macos")]
+        cache.entries.insert(
+            999_999,
+            macos_proc::CachedProc {
+                started_at: 1,
+                cwd: Some(PathBuf::from("/tmp")),
+                cwd_checked_at: std::time::Instant::now(),
+                matched_root: false,
+                args: None,
+            },
+        );
+        assert!(listeners_for_roots(&[], &mut cache).is_empty());
+        #[cfg(target_os = "macos")]
+        assert!(cache.entries.is_empty());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_libproc_discovers_loopback_listener_and_same_process() {
@@ -772,6 +950,30 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "libproc scan should be fast, took {elapsed:?}"
+        );
+
+        let mut cache = DiscoveryCache::default();
+        cache.entries.insert(
+            u32::MAX - 1,
+            macos_proc::CachedProc {
+                started_at: 1,
+                cwd: Some(my_cwd.clone()),
+                cwd_checked_at: std::time::Instant::now(),
+                matched_root: true,
+                args: None,
+            },
+        );
+        let root_found =
+            macos_proc::listeners_for_roots(&[my_cwd.clone()], &mut cache.entries, false);
+        assert!(
+            root_found
+                .iter()
+                .any(|l| l.pid == my_pid && l.address == addr),
+            "filtered root scan should discover matching listener"
+        );
+        assert!(!cache.entries.contains_key(&(u32::MAX - 1)));
+        assert!(
+            listeners_for_roots(&[PathBuf::from("/nonexistent-zuse-root")], &mut cache).is_empty()
         );
         drop(sock);
     }

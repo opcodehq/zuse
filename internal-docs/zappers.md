@@ -4,6 +4,8 @@ Zappers coordinate ordinary conversations. A worker conversation keeps its own
 environment, provider, model, checkout, history and nested agents. The Zapper owns
 its purpose, repository scope, instructions, decisions, digest and reports.
 
+See [Private website forms](../docs/zapper-websites.md) for private login, checkout and saved fields on the home desktop.
+
 ## Authority and storage
 
 Each Zapper has one home engine. Its private state is stored under that engine's

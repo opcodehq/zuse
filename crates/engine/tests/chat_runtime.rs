@@ -395,6 +395,10 @@ async fn a_held_queue_stays_held_across_an_engine_restart() {
         wait_for(|| !runtime.turn_in_flight(CHAT), "the turn to end").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(rig.prompts(), vec!["long task".to_owned()]);
+        let swap = runtime
+            .try_park_idle()
+            .expect("held queued messages survive swaps");
+        runtime.resume(swap).unwrap();
         rig.core.shutdown().await;
     }
 
@@ -635,5 +639,170 @@ async fn archived_and_unattended_chats_are_not_woken() {
     );
     wait_for(|| !rig.prompts().is_empty(), "the turn to start").await;
     rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_swap_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime
+        .admit(
+            CHAT,
+            mailbox("before-swap", run("before-message", "before"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| !rig.prompts().is_empty(), "first turn").await;
+    assert!(
+        runtime.try_park_idle().is_none(),
+        "a live turn excludes every swap"
+    );
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
+    wait_for(
+        || {
+            rig.command("before-swap")
+                .is_some_and(|c| c.status == SessionCommandStatus::Applied)
+        },
+        "first durable outcome",
+    )
+    .await;
+    let parked = runtime.try_park_idle().expect("idle swap");
+    let arriving = mailbox("during-swap", run("during-message", "during"), None);
+    assert!(runtime.admit(CHAT, arriving.clone(), None).await.is_err());
+    assert!(
+        rig.command("during-swap").is_none(),
+        "closed admission cannot partially deliver"
+    );
+    runtime.resume(parked).unwrap();
+    // The mailbox retains and retries the very same envelope after the
+    // bounded swap; duplicate acknowledgements cannot cause a second turn.
+    runtime.admit(CHAT, arriving.clone(), None).await.unwrap();
+    runtime.drain(CHAT).await.unwrap();
+    wait_for(|| rig.prompts().len() == 2, "message arriving during swap").await;
+    runtime.admit(CHAT, arriving, None).await.unwrap();
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.turn_in_flight(CHAT), "second completion").await;
+    assert_eq!(rig.prompts(), vec!["before", "during"]);
+    assert_eq!(
+        rig.entries()
+            .iter()
+            .filter(|e| e.id == "during-message")
+            .count(),
+        1
+    );
+    rig.core.shutdown().await;
+}
+
+/// Even an idle hint racing the queue drainer cannot let an update overtake
+/// work that is already runnable on the current CLI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runnable_follow_up_starts_before_any_update_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime
+        .admit(
+            CHAT,
+            mailbox("first", run("first-message", "first"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    wait_for(|| rig.prompts().len() == 1, "first turn").await;
+    rig.core
+        .doc_host
+        .queue_message(CHAT, "follow-up", Vec::new())
+        .unwrap();
+    rig.finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rig.prompts().len() < 2 {
+            assert!(
+                runtime.try_park_idle().is_none(),
+                "the runnable follow-up must win the idle boundary"
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(rig.prompts()[1].ends_with("follow-up"));
+    assert!(
+        runtime.try_park_idle().is_none(),
+        "follow-up is now executing"
+    );
+    rig.finish.send(()).unwrap();
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn pending_doc_run_excludes_update_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), true).await;
+    let handle = rig.core.chat_runtime.reopen(CHAT).unwrap();
+    handle
+        .doc()
+        .queue_command(&mailbox("pending", run("pending-message", "pending"), None))
+        .unwrap();
+    assert!(!rig.core.chat_runtime.any_active());
+    assert!(rig.core.chat_runtime.try_park_idle().is_none());
+    handle
+        .doc()
+        .set_command_status("pending", SessionCommandStatus::Cancelled, None)
+        .unwrap();
+    let swap = rig
+        .core
+        .chat_runtime
+        .try_park_idle()
+        .expect("cancelled commands are not runnable");
+    rig.core.chat_runtime.resume(swap).unwrap();
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_gated_local_queue_does_not_exclude_update_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), false).await;
+    let runtime = &rig.core.chat_runtime;
+    runtime
+        .admit(
+            CHAT,
+            mailbox("first", run("first-message", "first"), None),
+            None,
+        )
+        .await
+        .unwrap();
+    wait_for(|| rig.prompts().len() == 1, "first turn").await;
+    let id = rig
+        .core
+        .doc_host
+        .queue_message(CHAT, "review-held", Vec::new())
+        .unwrap();
+    let handle = runtime.reopen(CHAT).unwrap();
+    handle
+        .doc()
+        .set_queued_delivery_gate(
+            &id,
+            Some(
+                &zuse_protocol::chat_queue::QueueDeliveryGate::ReviewRequired {
+                    previous_lease_id: "review".into(),
+                    owner_device_id: "owner".into(),
+                    since_ms: 1,
+                    base_text_hash: "review".into(),
+                },
+            ),
+        )
+        .unwrap();
+    rig.finish.send(()).unwrap();
+    wait_for(|| !runtime.any_active(), "first turn ended").await;
+    let swap = runtime
+        .try_park_idle()
+        .expect("review-held followers survive the swap");
+    runtime.resume(swap).unwrap();
+    assert_eq!(rig.prompts().len(), 1);
     rig.core.shutdown().await;
 }

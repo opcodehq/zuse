@@ -140,6 +140,7 @@ fn owned_swap_probes_keeps_previous_and_commits_after_probation() {
         unreachable!()
     };
 
+    swap::prepare_owned(&f.config, &journal, &staged, &sha(&old)).unwrap();
     let next = swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false).unwrap();
     assert_eq!(next.as_deref(), Some(f.config.binary.as_path()));
     assert_eq!(std::fs::read(&f.config.binary).unwrap(), new);
@@ -188,6 +189,7 @@ fn owned_swap_rolls_back_when_the_new_runtime_never_becomes_healthy() {
     let Layout::Owned { journal } = f.config.layout.clone() else {
         unreachable!()
     };
+    swap::prepare_owned(&f.config, &journal, &staged, &sha(&old)).unwrap();
     swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false)
         .unwrap()
         .unwrap();
@@ -472,6 +474,112 @@ async fn an_expired_credential_sends_no_poll_until_a_new_one_is_published() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(*seen.lock().unwrap(), vec!["Bearer after-wake".to_owned()]);
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_when_idle() {
+    use axum::{Json, Router, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::time::timeout;
+    use zuse_protocol::cloud_runtime_updates::{
+        RuntimeArtifact, UpdateDirective, UpdateOffer, Urgency,
+    };
+    struct ActivityState {
+        acknowledged: AtomicBool,
+    }
+    impl Activity for ActivityState {
+        fn turn_active(&self) -> bool {
+            false
+        }
+        fn mailbox_quiescent(&self) -> bool {
+            self.acknowledged.load(Ordering::SeqCst)
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let bytes = runtime_script("new");
+    let release = release(&sha(&bytes));
+    let compressed = zstd::encode_all(bytes.as_slice(), 1).unwrap();
+    let artifact = RuntimeArtifact {
+        signature: sign(&release),
+        release,
+        url: format!("{origin}/artifact"),
+        compressed_size_bytes: compressed.len() as u64,
+        url_expires_at: crate::now_ms() + 60_000,
+    };
+    let started = Arc::new(tokio::sync::Notify::new());
+    let notify = started.clone();
+    let first = Arc::new(AtomicBool::new(true));
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/update",
+            get(move || async move {
+                let mut artifact = artifact;
+                let id = if first.swap(false, Ordering::SeqCst) {
+                    artifact.url.push_str("-old");
+                    "old"
+                } else {
+                    "fresh"
+                };
+                Json(UpdateOffer {
+                    directive: Some(UpdateDirective {
+                        update_id: id.into(),
+                        artifact,
+                        urgency: Urgency::Now,
+                    }),
+                })
+            }),
+        )
+        .route(
+            "/artifact-old",
+            get(move || async move {
+                notify.notify_one();
+                std::future::pending::<Vec<u8>>().await
+            }),
+        )
+        .route("/artifact", get(move || async move { compressed }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let authority = crate::Authority::new(&origin).unwrap();
+    let (_credentials, watched) = tokio::sync::watch::channel(serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":"test","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+600_000,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap());
+    let fixture = owned();
+    write_executable(&fixture.config.binary, b"old");
+    let updater = Updater::new(fixture.config.clone(), sha(b"old"), vec![]).unwrap();
+    let activity = Arc::new(ActivityState {
+        acknowledged: AtomicBool::new(false),
+    });
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(updater.clone().run(
+        authority.clone(),
+        watched,
+        activity.clone(),
+        cancel.clone(),
+    ));
+    let budget = Duration::from_secs(10);
+    timeout(budget, started.notified()).await.unwrap();
+    authority.update_wake.wake();
+    updater.woke();
+    // Recovery must be allowed to deliver the missing acknowledgment first.
+    timeout(budget, async {
+        while updater.ready().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(updater.ready().unwrap().update_id, "fresh");
+    assert!(futures::poll!(Box::pin(updater.now_ready(activity.as_ref()))).is_pending());
+    activity.acknowledged.store(true, Ordering::SeqCst);
+    let ready = timeout(budget, updater.now_ready(activity.as_ref()))
+        .await
+        .unwrap();
+    assert_eq!(ready.urgency, Urgency::Now);
+    assert_eq!(ready.sha256, sha(&bytes));
     cancel.cancel();
     task.await.unwrap();
     server.abort();

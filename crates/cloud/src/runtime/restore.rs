@@ -185,6 +185,28 @@ impl RuntimeControl {
             config.as_object_mut().ok_or_else(fenced)?.remove(key);
         }
         super::runtime_updates::fresh_machine(&mut config);
+        // Never advertise the retired machine's CLI while the replacement
+        // boots. Explicit recreation must also give it a fresh retry budget.
+        // The actual session files and bundle store live in the archive.
+        let workspace = required(row, "workspace_id")?;
+        clear_restored_cli_bindings(tx, workspace).await?;
+        if super::recreation::target_release(row).is_some() {
+            for table in [
+                "zuse_rust_runtime_update_failures",
+                "zuse_rust_harness_update_failures",
+            ] {
+                if sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+                    .bind(table)
+                    .fetch_one(&mut **tx)
+                    .await?
+                {
+                    sqlx::query(&format!("DELETE FROM {table} WHERE workspace_id=$1"))
+                        .bind(workspace)
+                        .execute(&mut **tx)
+                        .await?;
+                }
+            }
+        }
         config
             .as_object_mut()
             .ok_or_else(fenced)?
@@ -573,5 +595,56 @@ impl RuntimeControl {
         Ok(Zeroizing::new(
             String::from_utf8(bytes.to_vec()).map_err(|_| failed())?,
         ))
+    }
+}
+
+// Older servers/guests and in-progress schema rollouts have no CLI registry.
+// A restore must still work; absence already means that CLI support is unknown.
+async fn clear_restored_cli_bindings(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+) -> Result<(), ApiError> {
+    let available: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_rust_harness_bindings') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?;
+    if available {
+        sqlx::query("DELETE FROM zuse_rust_harness_bindings WHERE workspace_id=$1")
+            .bind(workspace)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cli_binding_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires isolated localhost PostgreSQL"]
+    async fn restore_clears_only_its_bindings_and_accepts_a_legacy_schema() {
+        let pool = PgPool::connect(&std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL search_path=pg_temp")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        clear_restored_cli_bindings(&mut tx, "restored")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE zuse_rust_harness_bindings(workspace_id text); INSERT INTO zuse_rust_harness_bindings VALUES('restored'),('other');").execute(&mut *tx).await.unwrap();
+        clear_restored_cli_bindings(&mut tx, "restored")
+            .await
+            .unwrap();
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_harness_bindings")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec!["other"]);
+        tx.rollback().await.unwrap();
+        pool.close().await;
     }
 }

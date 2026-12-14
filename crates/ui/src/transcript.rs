@@ -64,6 +64,7 @@ use zuse_syntax::LanguageId as Lang;
 mod annotation;
 mod find;
 mod image_generation;
+mod inline_images;
 mod row_model;
 pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
 use row_model::{RowModel, RowSource};
@@ -148,7 +149,8 @@ const TOOL_FOLD: motion::MotionSpec = motion::MotionSpec::new(140, motion::EASE_
 /// Row reveals stay quick enough to read as a continuous log.
 const TOOL_GROUP_SHIMMER_DURATION: Duration = Duration::from_millis(2_400);
 const TOOL_GROUP_SHIMMER_HALF_WIDTH: f32 = 0.48;
-const TOOL_GROUP_SHIMMER_STRIP_WIDTH: f32 = 2.0;
+const TOOL_GROUP_SHIMMER_STRIP_WIDTH: f32 = 10.0;
+const TOOL_GROUP_SHIMMER_QUANT_LEVELS: f32 = 8.0;
 const TOOL_ROW_REVEAL: motion::MotionSpec = motion::MotionSpec::new(360, motion::EASE_OUT_EXPO);
 /// The connector draws briskly, then eases into the branch tip so its arrival
 /// remains visible without feeling mechanically linear.
@@ -1388,6 +1390,16 @@ pub struct Row {
 }
 
 impl Row {
+    // Only a plain, engine-attributed summary can shed its message chrome.
+    // Preserve rich messages and the disclosure in non-coordinator views.
+    fn is_zapper_update(&self) -> bool {
+        matches!(&self.kind, RowKind::User {
+            zapper: true, sender: Some(_), full_prompt: None,
+            text, mentions, attachments, badges, files, ..
+        } if !text.is_empty() && !text.contains('\n') && mentions.is_empty()
+            && attachments.is_empty() && badges.is_empty() && files.is_empty())
+    }
+
     fn is_reply_text(&self) -> bool {
         matches!(
             self.kind,
@@ -2577,10 +2589,9 @@ fn part_prefix(id: &str) -> &str {
     id.rsplit_once('.').map(|(p, _)| p).unwrap_or(id)
 }
 
-fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
+pub(crate) fn zapper_message_excerpt(text: &str) -> String {
     use pulldown_cmark::{Event, Parser, TagEnd};
-    // Keep the full source in the attachment, but show only rendered words
-    // in the composer and the sent message's badge.
+    // The sidebar preview and reply badge share the same rendered words.
     let mut preview = String::new();
     for event in Parser::new(text) {
         match event {
@@ -2596,7 +2607,11 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
             break;
         }
     }
-    let excerpt = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    preview.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
+    let excerpt = zapper_message_excerpt(text);
     let mut label = excerpt.chars().take(42).collect::<String>();
     if label.len() < excerpt.len() {
         label.push('…');
@@ -2613,6 +2628,9 @@ fn zapper_reply_context(text: &str) -> crate::context_items::ContextItem {
 /// live→split handoff cannot shift a pixel. Tool groups get one larger global
 /// step on either boundary so their dense chip stack has room to breathe.
 pub fn top_gap_for(prev: Option<&Row>, row: &Row) -> f32 {
+    if row.is_zapper_update() || prev.is_some_and(Row::is_zapper_update) {
+        return Theme::SPACE_SM;
+    }
     if row.turn_start {
         return Theme::SPACE_LG;
     }
@@ -2967,6 +2985,66 @@ fn zapper_outcome(tools: &[ToolItem]) -> Option<String> {
     (!labels.is_empty()).then(|| labels.join(" · "))
 }
 
+/// The visible row can still be the owner's message while the coordinator
+/// is working. Use only the current turn and fixed labels, never tool output.
+fn zapper_progress(entry: &SessionMessageEntry) -> Option<(ZapperActivity, &'static str)> {
+    if entry.role != MessageRole::Assistant || entry.status != Some(MessageStatus::Streaming) {
+        return None;
+    }
+    let part = entry.parts.iter().rev().find(|part| match part {
+        MessagePart::Tool { .. } => true,
+        MessagePart::Text { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    })?;
+    let MessagePart::Tool {
+        call,
+        resolved,
+        is_error,
+        ..
+    } = part
+    else {
+        return None;
+    };
+    if *is_error {
+        return Some((ZapperActivity::Thinking, "Checking what went wrong"));
+    }
+    use ZapperActivity as A;
+    if let ToolCall::Mcp {
+        server,
+        tool,
+        input,
+    } = call
+        && server == "zuse"
+    {
+        return Some(match tool.as_str() {
+            "zapper_files" => (A::Read, "Reviewing project notes"),
+            "zapper_issue" => (A::Read, "Checking existing issues"),
+            "zapper_events" => (A::Read, "Reviewing updates"),
+            "get_chat" | "list_chats" => (A::Read, "Checking threads"),
+            "zapper_command" => match input.as_ref().and_then(|v| v["action"]["type"].as_str()) {
+                Some("delegate") if !resolved => (A::Delegate, "Starting a thread"),
+                Some("messageWorker") if !resolved => (A::Delegate, "Sending work to a thread"),
+                Some("delegate" | "messageWorker") => (A::Delegate, "Work sent to a thread"),
+                Some("writeFile") if !resolved => (A::Write, "Updating project notes"),
+                Some("writeFile") => (A::Write, "Project notes updated"),
+                Some("createIssue" | "editIssue" | "commentIssue" | "linkIssueThread")
+                    if !resolved =>
+                {
+                    (A::Edit, "Updating the issue")
+                }
+                _ => return None,
+            },
+            _ => return None,
+        });
+    }
+    match ToolActivity::of(call) {
+        ToolActivity::Read => Some((A::Read, "Reviewing files")),
+        ToolActivity::Search => Some((A::Search, "Checking the project")),
+        ToolActivity::WebSearch | ToolActivity::Fetch => Some((A::WebSearch, "Checking sources")),
+        _ => None,
+    }
+}
+
 fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
     if tool.kind == ToolItemKind::Thought {
         return ZapperActivity::Thinking;
@@ -3001,104 +3079,215 @@ fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
     }
 }
 
-fn tool_group_title(text: SharedString, shimmer_phase: Option<f32>, theme: &Theme) -> AnyElement {
+fn tool_group_title(
+    key: impl Into<SharedString>,
+    text: SharedString,
+    shimmer_started: Option<Instant>,
+    theme: &Theme,
+) -> AnyElement {
     shimmer_title(
+        key,
         text,
-        shimmer_phase,
+        shimmer_started,
         theme.text_muted,
         theme.text_strong,
         theme,
     )
 }
 
-/// [`tool_group_title`] in any pair of tones: the line rests in `base` and
-/// the sweep peaks at `peak`.
-fn shimmer_title(
+fn shimmer_strip_spans(text_width: f32, shimmer_phase: f32) -> Vec<(f32, f32, f32)> {
+    if text_width <= 0.0 {
+        return Vec::new();
+    }
+    let strip_count = (text_width / TOOL_GROUP_SHIMMER_STRIP_WIDTH).ceil() as usize;
+    let mut spans: Vec<(f32, f32, f32)> = Vec::with_capacity(strip_count);
+    for ix in 0..strip_count {
+        let left = ix as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH;
+        let right = ((ix + 1) as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH).min(text_width);
+        let x = (left + right) * 0.5 / text_width.max(1.0);
+        let amount = tool_title_shimmer_amount(x, shimmer_phase);
+        if amount <= 0.001 {
+            continue;
+        }
+        let q =
+            (amount * TOOL_GROUP_SHIMMER_QUANT_LEVELS).round() / TOOL_GROUP_SHIMMER_QUANT_LEVELS;
+        if q <= 0.0 {
+            continue;
+        }
+        if let Some(last) = spans.last_mut()
+            && (last.1 - left).abs() < f32::EPSILON
+            && (last.2 - q).abs() < f32::EPSILON
+        {
+            last.1 = right;
+        } else {
+            spans.push((left, right, q));
+        }
+    }
+    spans
+}
+
+#[derive(IntoElement)]
+struct ShimmerOverlay {
+    key: SharedString,
     text: SharedString,
-    shimmer_phase: Option<f32>,
+    font_family: SharedString,
     base: gpui::Hsla,
     peak: gpui::Hsla,
-    theme: &Theme,
-) -> AnyElement {
-    let Some(shimmer_phase) = shimmer_phase else {
-        // Keep the ordinary inherited hover color when the group is settled
-        // (and when reduced motion turns the active shimmer off).
-        return text.into_any_element();
-    };
-    // Keep the title as ONE normal text run. Splitting it per character copies
-    // the gradient stops, but also splits shaping/kerning and makes the sweep
-    // visibly hop one glyph at a time. The overlay repaints the intact shaped
-    // line through narrow moving clips, which is the native equivalent of
-    // CSS `background-clip: text` without duplicating accessible text.
-    let overlay_text = text.clone();
-    let overlay_font = gpui::font(theme.font_sans_fixed.clone());
-    let overlay = canvas(
-        move |bounds, window, _| {
-            let probe = window.text_system().shape_line(
-                overlay_text.clone(),
-                px(TOOL_LABEL_SIZE),
-                &[TextRun {
-                    len: overlay_text.len(),
-                    font: overlay_font.clone(),
-                    color: peak,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            );
-            let text_width = f32::from(probe.width()).min(f32::from(bounds.size.width));
-            let strip_count = (text_width / TOOL_GROUP_SHIMMER_STRIP_WIDTH).ceil() as usize;
-            let mut strips = Vec::with_capacity(strip_count);
-            for ix in 0..strip_count {
-                let left = ix as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH;
-                let right = ((ix + 1) as f32 * TOOL_GROUP_SHIMMER_STRIP_WIDTH).min(text_width);
-                let x = (left + right) * 0.5 / text_width.max(1.0);
-                let amount = tool_title_shimmer_amount(x, shimmer_phase);
-                if amount <= 0.001 {
-                    continue;
-                }
-                let line = window.text_system().shape_line(
+    started_at: Instant,
+}
+
+impl RenderOnce for ShimmerOverlay {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return gpui::Empty.into_any_element();
+        }
+        let view = window.with_global_id(self.key.into(), |id, window| {
+            window.with_element_state(id, |previous: Option<Entity<ShimmerOverlayView>>, _| {
+                let text = self.text.clone();
+                let font_family = self.font_family.clone();
+                let base = self.base;
+                let peak = self.peak;
+                let started_at = self.started_at;
+                let view = previous.unwrap_or_else(|| {
+                    cx.new(|_| ShimmerOverlayView {
+                        text: text.clone(),
+                        font_family: font_family.clone(),
+                        base,
+                        peak,
+                        started_at,
+                    })
+                });
+                view.update(cx, |view, cx| {
+                    if view.text != text
+                        || view.font_family != font_family
+                        || view.base != base
+                        || view.peak != peak
+                        || view.started_at != started_at
+                    {
+                        view.text = text;
+                        view.font_family = font_family;
+                        view.base = base;
+                        view.peak = peak;
+                        view.started_at = started_at;
+                        cx.notify();
+                    }
+                });
+                (view.clone(), view)
+            })
+        });
+        view.cached(gpui::StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+}
+
+struct ShimmerOverlayView {
+    text: SharedString,
+    font_family: SharedString,
+    base: gpui::Hsla,
+    peak: gpui::Hsla,
+    started_at: Instant,
+}
+
+impl Render for ShimmerOverlayView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return gpui::Empty.into_any_element();
+        }
+        motion::pulse_lease_slow(cx.entity_id(), cx);
+        let shimmer_phase = tool_title_shimmer_phase(self.started_at, Instant::now());
+        let overlay_text = self.text.clone();
+        let overlay_font = gpui::font(self.font_family.clone());
+        let (base, peak) = (self.base, self.peak);
+        canvas(
+            move |bounds, window, _| {
+                let probe = window.text_system().shape_line(
                     overlay_text.clone(),
                     px(TOOL_LABEL_SIZE),
                     &[TextRun {
                         len: overlay_text.len(),
                         font: overlay_font.clone(),
-                        color: motion::mix(base, peak, amount),
+                        color: peak,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
                     }],
                     None,
                 );
-                strips.push((left, right, line));
-            }
-            strips
-        },
-        move |bounds, strips, window, cx| {
-            for (left, right, line) in strips {
-                let mask = ContentMask {
-                    bounds: Bounds {
-                        origin: point(bounds.origin.x + px(left), bounds.origin.y),
-                        size: size(px(right - left), bounds.size.height),
-                    },
-                };
-                window.with_content_mask(Some(mask), |window| {
-                    let line_height = px(TOOL_LABEL_LINE_HEIGHT);
-                    let _ = line.paint(
-                        bounds.origin,
-                        line_height,
-                        TextAlign::Left,
+                let text_width = f32::from(probe.width()).min(f32::from(bounds.size.width));
+                let spans = shimmer_strip_spans(text_width, shimmer_phase);
+                let mut strips = Vec::with_capacity(spans.len());
+                for (left, right, amount) in spans {
+                    let line = window.text_system().shape_line(
+                        overlay_text.clone(),
+                        px(TOOL_LABEL_SIZE),
+                        &[TextRun {
+                            len: overlay_text.len(),
+                            font: overlay_font.clone(),
+                            color: motion::mix(base, peak, amount),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
                         None,
-                        window,
-                        cx,
                     );
-                });
-            }
-        },
-    )
-    .absolute()
-    .inset_0();
+                    strips.push((left, right, line));
+                }
+                strips
+            },
+            move |bounds, strips, window, cx| {
+                for (left, right, line) in strips {
+                    let mask = ContentMask {
+                        bounds: Bounds {
+                            origin: point(bounds.origin.x + px(left), bounds.origin.y),
+                            size: size(px(right - left), bounds.size.height),
+                        },
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        let line_height = px(TOOL_LABEL_LINE_HEIGHT);
+                        let _ = line.paint(
+                            bounds.origin,
+                            line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+}
+
+/// [`tool_group_title`] in any pair of tones: the line rests in `base` and
+/// the sweep peaks at `peak`.
+fn shimmer_title(
+    key: impl Into<SharedString>,
+    text: SharedString,
+    shimmer_started: Option<Instant>,
+    base: gpui::Hsla,
+    peak: gpui::Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    let Some(started_at) = shimmer_started else {
+        // Keep the ordinary inherited hover color when the group is settled
+        // (and when reduced motion turns the active shimmer off).
+        return text.into_any_element();
+    };
+    // Keep the title as ONE normal text run. Splitting it per character copies
+    // the gradient stops, but also splits shaping/kerning and makes the sweep
+    // visibly hop one glyph at a time. The cached overlay repaints quantized
+    // spans through moving clips without invalidating the parent transcript.
+    let overlay = div().absolute().inset_0().child(ShimmerOverlay {
+        key: key.into(),
+        text: text.clone(),
+        font_family: theme.font_sans_fixed.clone(),
+        base,
+        peak,
+        started_at,
+    });
     div()
         .relative()
         .h_full()
@@ -4105,7 +4294,9 @@ pub struct Transcript {
     /// transcript's bottom (measured last frame): the last row pads past it
     /// so pinned content rests above the glass chrome it scrolls under.
     bottom_clearance: f32,
-    /// Primary transcript's shell-sized bottom fade; overlays stay outside it.
+    /// Main conversations scroll under the window titlebar, unlike embedded panes.
+    under_titlebar: bool,
+    /// Only a floating composer overlaps the bottom of the transcript.
     chrome_fade_bottom: Option<f32>,
     /// The rail's outline list (see `crate::rail`).
     outline_menu: crate::rail::OutlineMenu,
@@ -4542,6 +4733,13 @@ impl Transcript {
         Self::build(state, None, true, cx)
     }
 
+    /// Shared by local, remote and cloud chats in the main conversation area.
+    pub(crate) fn primary(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let mut transcript = Self::new(state, cx);
+        transcript.under_titlebar = true;
+        transcript
+    }
+
     pub(crate) fn release_html_visuals(&mut self) {
         self.html_visuals.clear();
     }
@@ -4713,6 +4911,7 @@ impl Transcript {
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
+            under_titlebar: false,
             chrome_fade_bottom: None,
             outline_menu: crate::rail::OutlineMenu::new(cx),
             hovered_entry: None,
@@ -6458,7 +6657,11 @@ impl Transcript {
 
         match change.splice {
             None => {
-                if self.place_history_loader(history.is_some(), history_anchor, old_first) {
+                // Hidden tool changes can update the Zapper's activity line
+                // without inserting or changing a visible message.
+                if self.place_history_loader(history.is_some(), history_anchor, old_first)
+                    || coordinator
+                {
                     cx.notify();
                 }
                 self.refresh_protected_attachments(cx);
@@ -7635,7 +7838,10 @@ impl Transcript {
             .filter(|row| {
                 matches!(
                     row.kind,
-                    RowKind::ToolGroup { .. } | RowKind::ImageGeneration { .. }
+                    RowKind::ToolGroup { .. }
+                        | RowKind::ImageGeneration { .. }
+                        | RowKind::Markdown { .. }
+                        | RowKind::LiveMarkdown { .. }
                 )
             })
             .map(|row| row.id.as_ref())
@@ -7675,7 +7881,7 @@ impl Transcript {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
+                .rounded(px(16.0))
                 .overflow_hidden()
                 .border_1()
                 .border_color(crate::theme::hairline(0.07))
@@ -7717,7 +7923,7 @@ impl Transcript {
                     img(image)
                         .w(px(width - 2.0))
                         .h(px(TOOL_IMAGE_HEIGHT - 2.0))
-                        .rounded(px(7.0))
+                        .rounded(px(15.0))
                         .object_fit(ObjectFit::Contain),
                 ),
                 Thumb::Loading => frame
@@ -8277,6 +8483,7 @@ impl Transcript {
                     .map(SharedString::from)
             },
             code: Some(code),
+            centered: false,
         };
         let highlight = self.code_highlight_for(row_id, &tree, None, cx);
         let entity_id = cx.entity_id();
@@ -8596,6 +8803,7 @@ impl Transcript {
         let owner = cx.weak_entity();
         let image_owner = owner.clone();
         let media = self.diagram_media.get_or_insert_with(|| render::MediaUi {
+            inline: None,
             image: Some(Rc::new(move |image, id, theme| {
                 let source = image.source.clone();
                 let owner = image_owner.clone();
@@ -8740,11 +8948,10 @@ impl Transcript {
         let working = run == RunStatus::Working;
         let reduce_motion = cx.reduce_motion();
         if working {
-            // Live elapsed timers, turning marks and the summary shimmer.
-            motion::pulse_lease(cx.entity_id(), cx);
+            // Live elapsed timers and turning marks tick on the shared slow clock.
+            motion::pulse_lease_slow(cx.entity_id(), cx);
         }
-        let shimmer_phase = (working && !reduce_motion)
-            .then(|| tool_title_shimmer_phase(shimmer_epoch(), Instant::now()));
+        let shimmer_started = (working && !reduce_motion).then(shimmer_epoch);
         let (base, peak) = (theme.text_muted, theme.text);
         let status_theme = theme.clone();
         let state = self
@@ -8763,6 +8970,7 @@ impl Transcript {
             let row = dispatch_row.clone();
             let _ = view.update(cx, |this, cx| this.workflow_board_action(&row, action, cx));
         });
+        let shimmer_key = format!("shimmer-wf-{row_id}");
         crate::workflow_board::render_board(
             BoardProps {
                 row_id: row_id.clone(),
@@ -8774,7 +8982,14 @@ impl Transcript {
                 now_ms: crate::workflow_board::now_ms(),
                 spin: (!reduce_motion).then(|| crate::workflow_board::spin_epoch().elapsed()),
                 status_shimmer: Some(Box::new(move |text| {
-                    shimmer_title(text, shimmer_phase, base, peak, &status_theme)
+                    shimmer_title(
+                        shimmer_key,
+                        text,
+                        shimmer_started,
+                        base,
+                        peak,
+                        &status_theme,
+                    )
                 })),
             },
             dispatch,
@@ -9627,7 +9842,7 @@ impl Transcript {
                 .size(px(crate::composer::STRIP_THUMB))
                 .flex_none()
                 .relative()
-                .rounded(px(8.0))
+                .rounded(px(13.0))
                 .overflow_hidden()
                 .bg(crate::theme::ink(0.08))
                 .tip(if waiting {
@@ -9673,6 +9888,7 @@ impl Transcript {
                     .children(self.strip_image(&image.image, cx).map(|source| {
                         img(source)
                             .size(px(crate::composer::STRIP_THUMB))
+                            .rounded(px(13.0))
                             .object_fit(ObjectFit::Cover)
                     }))
                 }
@@ -9705,10 +9921,11 @@ impl Transcript {
                         .get(&att.path)
                         .and_then(|id| self.strip_images.get(id))
                         .and_then(Option::as_ref);
-                    tile.children(
-                        previous
-                            .map(|thumb| img(thumb.clone()).size(px(crate::composer::STRIP_THUMB))),
-                    )
+                    tile.children(previous.map(|thumb| {
+                        img(thumb.clone())
+                            .size(px(crate::composer::STRIP_THUMB))
+                            .rounded(px(13.0))
+                    }))
                 }
                 _ => tile,
             };
@@ -9942,8 +10159,15 @@ impl Transcript {
                     working_word(queued, sending, waiting, notice, elapsed_secs),
                 )
             } else {
-                match last {
-                    Some(RowKind::LiveMarkdown { .. }) => {
+                let progress = self
+                    .state
+                    .read(cx)
+                    .transcript
+                    .last()
+                    .and_then(zapper_progress);
+                match (progress, last) {
+                    (Some((activity, label)), _) => (activity, label.to_owned()),
+                    (_, Some(RowKind::LiveMarkdown { .. })) => {
                         (ZapperActivity::Stream, "Writing a reply".into())
                     }
                     _ => (ZapperActivity::Thinking, "Thinking".into()),
@@ -10332,6 +10556,38 @@ impl Transcript {
                 .children(badge)
         });
         let inner: AnyElement = match &row.kind {
+            RowKind::User {
+                sender: Some(sender),
+                text,
+                ..
+            } if coordinator && row.is_zapper_update() => {
+                let attribution = match row.timestamp {
+                    Some(ms) => {
+                        format!("{} · {}", sender.name, format_timestamp(ms, &chrono::Local))
+                    }
+                    None => sender.name.clone(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(theme.text_muted)
+                    .text_size(crate::typography::text_sm())
+                    .line_height(px(18.))
+                    .child(
+                        crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .id("zapper-update")
+                            .min_w_0()
+                            .tip(attribution)
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
             RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix }
                 if self.doc_override.is_none()
                     && self.chat_id.is_some()
@@ -10534,9 +10790,10 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
-                render::render_block(
+                let el = render::render_block(
                     &top.block,
                     *block_ix,
                     *block_ix,
@@ -10547,7 +10804,8 @@ impl Transcript {
                         .get(block_ix)
                         .and_then(|o| o.as_deref())
                         .map(|document| document.lines.as_slice()),
-                )
+                );
+                self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
             }
             RowKind::LiveMarkdown { tree, block_ix } => {
                 let link = self.link_ui(cx);
@@ -10607,6 +10865,7 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 if seed_history && let Some(veil) = &veil {
                     if let Some(RowKind::LiveMarkdown { tree, block_ix }) = self
@@ -10659,7 +10918,11 @@ impl Transcript {
                 if veil.is_some_and(|v| v.borrow().is_fading()) {
                     motion::pulse_lease(cx.entity_id(), cx);
                 }
-                el
+                if settled {
+                    self.with_reply_images(el, &tree, *block_ix, &opts, &theme, cx)
+                } else {
+                    el
+                }
             }
             RowKind::ZapperOutcome { label } => div()
                 .text_size(crate::typography::text_sm())
@@ -10675,11 +10938,9 @@ impl Transcript {
             } => self.render_tool_group(&row.id, tools, summary, *live, *compact_shell, &theme, cx),
             RowKind::WorkflowRun { tool } => self.render_workflow_run(&row.id, tool, &theme, cx),
             RowKind::Compaction(state) => {
-                let shimmer = (*state == Compaction::Running && !cx.reduce_motion()).then(|| {
-                    motion::pulse_lease(cx.entity_id(), cx);
-                    tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-                });
-                compaction_divider(*state, shimmer, &theme, cx)
+                let shimmer_started =
+                    (*state == Compaction::Running && !cx.reduce_motion()).then(shimmer_epoch);
+                compaction_divider(&row.id, *state, shimmer_started, &theme, cx)
             }
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
@@ -11378,12 +11639,10 @@ impl Transcript {
                 .sum::<f32>();
         let viewport_height = revealed_height;
         let target = if open { viewport_height } else { 0.0 };
-        let shimmer_phase = if active && !reduce_motion {
-            motion::pulse_lease(cx.entity_id(), cx);
+        let shimmer_started = if active && !reduce_motion {
             self.row_model
                 .arrival(row_id)
                 .and_then(|reveal| reveal.shimmer_started_at)
-                .map(|start| tool_title_shimmer_phase(start, now))
         } else {
             None
         };
@@ -11464,7 +11723,12 @@ impl Transcript {
                     .items_center()
                     .overflow_hidden()
                     .child(rolled_summary.unwrap_or_else(|| {
-                        tool_group_title(summary.clone(), shimmer_phase, theme)
+                        tool_group_title(
+                            format!("shimmer-tg-{row_id}"),
+                            summary.clone(),
+                            shimmer_started,
+                            theme,
+                        )
                     })),
             )
             .children(preview_icons.into_iter().map(|path| {
@@ -12449,8 +12713,10 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
         ProviderErrorKind::Generic => (crate::icons::ALERT_CIRCLE, theme.danger),
     };
     let copy = message.clone();
-    let message = if crate::composer::tray::interrupted_zapper_ack(&message) {
-        SharedString::from("Zapper paused while marking an earlier message as handled.")
+    let message = if crate::composer::tray::interrupted_zapper_action(&message) {
+        SharedString::from(
+            "Zapper paused while handling your last request. Choose Continue to resume.",
+        )
     } else {
         message
     };
@@ -12511,8 +12777,9 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
 /// shimmers while it runs, then settles to "Context compacted" with the
 /// before → after size when the harness reports it.
 fn compaction_divider(
+    row_id: &str,
     state: Compaction,
-    shimmer_phase: Option<f32>,
+    shimmer_started: Option<Instant>,
     theme: &Theme,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -12540,8 +12807,9 @@ fn compaction_divider(
             .items_center()
             .gap(px(6.0))
             .child(shimmer_title(
+                format!("shimmer-compaction-{row_id}"),
                 label.into(),
-                shimmer_phase,
+                shimmer_started,
                 theme.text_muted,
                 theme.text_strong,
                 theme,
@@ -13045,10 +13313,7 @@ fn chip_header_row(
     // Text resolves its color during layout, so group-hover text needs stable
     // child IDs under the keyed, expandable header to retain hover state.
     let hover_text = trail.is_some();
-    let shimmer = (live && !tool.resolved && !cx.reduce_motion()).then(|| {
-        motion::pulse_lease(view, cx);
-        tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-    });
+    let shimmer = (live && !tool.resolved && !cx.reduce_motion()).then(shimmer_epoch);
     let code_detail = tool.kind == ToolItemKind::Call
         && matches!(tool.call, ToolCall::Exec { .. } | ToolCall::Mcp { .. })
         && plugin_tool(&tool.call).is_none();
@@ -13172,7 +13437,12 @@ fn chip_header_row(
                 .items_center()
                 .overflow_hidden()
                 .text_color(theme.text_muted)
-                .child(tool_group_title(label, shimmer, theme))
+                .child(tool_group_title(
+                    format!("shimmer-tool-{view}-{}", tool.part_id),
+                    label,
+                    shimmer,
+                    theme,
+                ))
                 .map(|label| {
                     if hover_text {
                         label
@@ -13407,10 +13677,7 @@ fn subagent_header_row(
         _ if running => "Running".into(),
         _ => "Done".into(),
     };
-    let shimmer = (running && !cx.reduce_motion()).then(|| {
-        motion::pulse_lease(view, cx);
-        tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
-    });
+    let shimmer = (running && !cx.reduce_motion()).then(shimmer_epoch);
     let glyph = div()
         .size(px(12.0))
         .flex_none()
@@ -13489,7 +13756,12 @@ fn subagent_header_row(
                 } else {
                     theme.text_muted
                 })
-                .child(tool_group_title(detail, shimmer, theme)),
+                .child(tool_group_title(
+                    format!("shimmer-sub-{view}-{}", tool.part_id),
+                    detail,
+                    shimmer,
+                    theme,
+                )),
         )
         .when_some(tool.call.subagent_model(), |row, model| {
             // Which model the child runs on, when the spawn named one: bare
@@ -14394,13 +14666,20 @@ impl Render for Transcript {
             list_el.into_any_element()
         };
         let content = div().size_full().child(content).child(rail);
-        let content = if let Some(bottom_band) = self.chrome_fade_bottom {
+        let content = if self.under_titlebar {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
-            crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
-                .band_bottom(bottom_band)
-                .into_any_element()
+            let mut fade = crate::edge_fade::edge_faded(
+                Theme::TRANSCRIPT_FADE_BAND,
+                true,
+                self.chrome_fade_bottom.is_some(),
+                content,
+            )
+            .inset_top(Theme::SESSION_TITLEBAR_HEIGHT);
+            if let Some(band) = self.chrome_fade_bottom {
+                fade = fade.band_bottom(band);
+            }
+            fade.into_any_element()
         } else {
             content.into_any_element()
         };
@@ -14473,8 +14752,18 @@ impl Render for Transcript {
                         count: self.attachment_gallery.len(),
                         thumbs: (0..self.attachment_gallery.len())
                             .map(|ix| {
-                                let source =
-                                    self.attachment_gallery[ix].preview.as_ref()?.image.clone();
+                                let entry = &self.attachment_gallery[ix];
+                                if let Some((devices, path)) = &entry.source
+                                    && let [device] = devices.as_slice()
+                                    && let Some(crate::tool_images::Thumb::Ready { image, .. }) =
+                                        self.tool_images.cached(&crate::tool_images::ImageKey {
+                                            device: device.clone(),
+                                            path: path.clone(),
+                                        })
+                                {
+                                    return Some(gpui::ImageSource::Render(image));
+                                }
+                                let source = entry.preview.as_ref()?.image.clone();
                                 self.strip_image(&source, cx)
                             })
                             .collect(),
@@ -14871,6 +15160,29 @@ mod tests {
     }
 
     #[test]
+    fn zapper_progress_stays_in_the_current_turn() {
+        let mut tool = tool_part("handoff", "pwd");
+        if let MessagePart::Tool { call, resolved, .. } = &mut tool {
+            *call = ToolCall::Mcp {
+                server: "zuse".into(),
+                tool: "zapper_command".into(),
+                input: Some(serde_json::json!({"action":{"type":"delegate"}})),
+            };
+            *resolved = false;
+        }
+        let mut entry = assistant("turn", MessageStatus::Streaming, vec![tool]);
+        assert_eq!(
+            zapper_progress(&entry),
+            Some((ZapperActivity::Delegate, "Starting a thread"))
+        );
+        entry.parts.push(text_part("reply", "I’ve handed it off."));
+        assert_eq!(zapper_progress(&entry), None);
+        entry.parts.pop();
+        entry.status = Some(MessageStatus::Complete);
+        assert_eq!(zapper_progress(&entry), None);
+    }
+
+    #[test]
     fn zapper_motion_tracks_the_active_tool() {
         let entry = assistant(
             "run",
@@ -15031,6 +15343,28 @@ mod tests {
             [Compaction::Failed]
         );
         assert_eq!(compaction_tokens("Context compacted."), None);
+    }
+
+    #[test]
+    fn shimmer_strip_spans_bounds_and_merges_quantized_levels() {
+        assert!(shimmer_strip_spans(0.0, 0.5).is_empty());
+        assert!(shimmer_strip_spans(-10.0, 0.5).is_empty());
+        for step in 0..=20 {
+            let phase = step as f32 / 20.0;
+            let spans = shimmer_strip_spans(200.0, phase);
+            assert!(
+                spans.len() <= 16,
+                "phase={phase} produced {} spans (>16)",
+                spans.len()
+            );
+            for (ix, &(left, right, q)) in spans.iter().enumerate() {
+                assert!(left >= 0.0 && left < right && right <= 200.0);
+                assert!(q > 0.0 && q <= 1.0);
+                if ix > 0 {
+                    assert!(spans[ix - 1].1 <= left + f32::EPSILON);
+                }
+            }
+        }
     }
 
     // Exercise the real Transcript handlers with GPUI's Linux headless

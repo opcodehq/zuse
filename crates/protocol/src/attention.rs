@@ -578,6 +578,10 @@ impl<'a> AttentionView<'a> {
     /// captain, the captain of a worker thread, or any parent conversation
     /// it hangs off. Bounded and cycle-safe.
     pub fn quiet_source(&self, chat_id: &str, now: DateTime<Utc>) -> Option<AttentionTarget> {
+        // No ancestor can silence this row without an explicit policy.
+        if self.entries.is_empty() {
+            return None;
+        }
         let mut stack = vec![chat_id];
         let mut seen = HashSet::new();
         while let Some(id) = stack.pop() {

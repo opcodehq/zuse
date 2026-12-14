@@ -132,6 +132,7 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("zuse_rust_slack_pending", "account_id", Rekey),
     col("zuse_rust_slack_members", "account_id", Rekey),
     col("zuse_rust_slack_threads", "account_id", Rekey),
+    col("zuse_rust_github_threads", "account_id", Rekey),
     col("api_slack_installations", "account_id", Rekey),
     col("api_slack_members", "account_id", Rekey),
     col("api_bridge_always_grants", "account_id", Rekey),

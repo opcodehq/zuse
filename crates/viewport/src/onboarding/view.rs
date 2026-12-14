@@ -172,6 +172,8 @@ pub struct Onboarding {
     name_seeded: bool,
     /// "Create my own workspace instead" was chosen over an invitation.
     create_own: bool,
+    /// "Add N repositories" was pressed: move on once they are added.
+    advance_after_adding: bool,
     slack_open: bool,
     linear_started: bool,
     pair_phone: bool,
@@ -208,6 +210,7 @@ impl Onboarding {
             name,
             name_seeded: false,
             create_own: false,
+            advance_after_adding: false,
             slack_open: false,
             linear_started: false,
             pair_phone: false,
@@ -289,7 +292,10 @@ impl Onboarding {
         }
         if let Some(panel) = &panel {
             self._subscriptions
-                .push(cx.observe(panel, |_, _, cx| cx.notify()));
+                .push(cx.observe(panel, |this, panel, cx| {
+                    this.finish_adding(&panel, cx);
+                    cx.notify();
+                }));
         }
         self.repositories = panel;
         self.sync(cx);
@@ -354,6 +360,30 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// After "Add N repositories", moves on once they are all added. A
+    /// failed add stays on the step with the choice intact.
+    fn finish_adding(&mut self, panel: &Entity<RepositoryPanel>, cx: &mut Context<Self>) {
+        if !self.advance_after_adding || self.flow.current() != Step::Repositories {
+            self.advance_after_adding = false;
+            return;
+        }
+        let (busy, failed, added) = {
+            let p = panel.read(cx);
+            (
+                p.repositories_busy(),
+                p.repositories_failed(),
+                p.cloud_setup().repositories,
+            )
+        };
+        // The count can land a moment after the last add answers.
+        if busy || (!failed && added == 0) {
+            return;
+        }
+        self.advance_after_adding = false;
+        if !failed {
+            self.advance(cx);
+        }
+    }
     fn advance(&mut self, cx: &mut Context<Self>) {
         let facts = self.facts(cx);
         self.flow.advance(&facts);
@@ -569,7 +599,9 @@ impl Onboarding {
                         panel.update(cx, |p, cx| p.connect_github(cx))
                     }
                     GithubStep::Connected if chosen > 0 => {
-                        panel.update(cx, |p, cx| p.add_chosen_repositories(window, cx))
+                        self.advance_after_adding = true;
+                        panel.update(cx, |p, cx| p.add_chosen_repositories(window, cx));
+                        self.finish_adding(&panel, cx);
                     }
                     _ => self.advance(cx),
                 }
@@ -1480,7 +1512,7 @@ impl Render for Onboarding {
                     .min_w_0()
                     .py(px(12.))
                     .pr(px(12.))
-                    .child(art::panel(16., page.into())),
+                    .child(art::panel()),
             )
         })
     }

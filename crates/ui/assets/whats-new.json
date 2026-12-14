@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.7": {
+		"summary": "Updates that keep you moving",
+		"scene": "background-updates",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Update in the background",
+				"body": "Cloud computers prepare runtime and agent updates while you keep messaging."
+			},
+			{
+				"icon": "sparkle",
+				"title": "Plugins in @",
+				"body": "Find connected plugins and apps in the composer’s @ menu."
+			},
+			{
+				"icon": "checklist",
+				"title": "Set up each workspace",
+				"body": "Full-window onboarding and a setup checklist help new workspaces get started."
+			}
+		]
+	},
 	"0.28.0-preview.6": {
 		"summary": "Keep the conversation moving",
 		"scene": "running-turn",

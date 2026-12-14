@@ -6,6 +6,7 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/Xdamage.h>
+#include <X11/extensions/Xfixes.h>
 #include <endian.h>
 #include <errno.h>
 #include <libyuv/convert.h>
@@ -21,7 +22,8 @@
 #include <x264.h>
 
 extern size_t zuse_patch(const uint32_t *, const uint32_t *, size_t, size_t,
-                         size_t, int16_t *, uint8_t *, size_t, bool);
+                         size_t, int16_t *, uint8_t *, size_t, bool,
+                         size_t, size_t);
 
 static bool emit(uint32_t flags, uint64_t timestamp, const uint8_t *data,
                  size_t bytes) {
@@ -58,6 +60,17 @@ static XImage *capture_buffer(Display *display, int screen, int width,
     return NULL;
   XSync(display, False);
   return image;
+}
+
+struct rows {
+  int top, bottom;
+};
+
+static void include_rows(struct rows *r, int top, int bottom) {
+  if (top < r->top)
+    r->top = top;
+  if (bottom > r->bottom)
+    r->bottom = bottom;
 }
 
 int main(void) {
@@ -114,17 +127,24 @@ int main(void) {
   if (!XDamageQueryExtension(display, &damage_event, &damage_error))
     return 1;
   Damage damage = XDamageCreate(display, root, XDamageReportNonEmpty);
+  XserverRegion parts = XFixesCreateRegion(display, NULL, 0);
+  struct rows stale = {0, height};
   XSync(display, False);
   struct pollfd inputs[] = {{ConnectionNumber(display), POLLIN, 0},
                             {STDIN_FILENO, POLLIN, 0}};
   uint64_t start = monotonic_ns(), last_key = 0, last_capture = 0,
            last_emit = 0, video_until = 0;
+  const uint64_t interval = UINT64_C(1000000000) / config.i_fps_num;
   int last_x = -1, last_y = -1;
   for (;;) {
     // Wake on a painted frame; the short timeout also tracks cursor-only
     // motion.
     if (!XPending(display) && last_capture) {
-      if (poll(inputs, 2, 16) < 0 && errno != EINTR)
+      // Include encode time in the cursor polling period. Poll normally
+      // again after an idle tick so a static desktop never spins.
+      uint64_t elapsed = monotonic_ns() - last_capture;
+      int timeout = elapsed < interval ? (int)((interval - elapsed) / 1000000) : 16;
+      if (poll(inputs, 2, timeout) < 0 && errno != EINTR)
         return 1;
     }
     int requested = 0;
@@ -153,19 +173,51 @@ int main(void) {
       continue;
     // Coalesce very rapid updates without repeatedly encoding a partial
     // repaint.
-    uint64_t deadline = last_capture + 1000000000 / 120;
+    uint64_t deadline = last_capture + interval;
     if (now < deadline) {
       struct timespec t = {deadline / 1000000000, deadline % 1000000000};
       clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
     }
-    if (dirty)
-      XDamageSubtract(display, damage, None, None);
+    // Consume the accumulated damage atomically. Notifications alone only
+    // describe the first repaint since the previous subtraction.
+    struct rows changed = {height, 0};
+    if (dirty) {
+      XDamageSubtract(display, damage, None, parts);
+      XRectangle bounds = {0};
+      int count = 0;
+      XRectangle *rects =
+          XFixesFetchRegionAndBounds(display, parts, &count, &bounds);
+      if (rects && count > 0 && bounds.height && bounds.y >= 0 &&
+          bounds.y + bounds.height <= height)
+        include_rows(&changed, bounds.y, bounds.y + bounds.height);
+      else
+        include_rows(&changed, 0, height);
+      XFree(rects);
+    }
+    if (key_due || heartbeat || !pointer || y < 0 || y >= height ||
+        last_y < 0 || last_y >= height)
+      include_rows(&changed, 0, height);
+    else if (x != last_x || y != last_y) {
+      // The cursor is painted locally and doesn't generate XDamage.
+      include_rows(&changed, last_y, last_y + 16);
+      include_rows(&changed, y, y + 16);
+      if (changed.bottom > height)
+        changed.bottom = height;
+    }
+    // The destination buffer is two frames old. Refresh both generations
+    // of damage, retaining full scanline stride for XShm and the encoder.
+    struct rows refresh = changed;
+    include_rows(&refresh, stale.top, stale.bottom);
+    stale = changed;
     last_capture = monotonic_ns();
     last_x = x;
     last_y = y;
     XImage *image = buffers[index];
     const uint8_t *previous = (const uint8_t *)buffers[index ^ 1]->data;
-    if (!XShmGetImage(display, root, image, 0, 0, AllPlanes))
+    XImage band = *image;
+    band.data += refresh.top * image->bytes_per_line;
+    band.height = refresh.bottom - refresh.top;
+    if (!XShmGetImage(display, root, &band, 0, refresh.top, AllPlanes))
       return 1;
     if (pointer) {
       for (int dy = 0; dy < 16 && y + dy < height && y + dy >= 0; dy++) {
@@ -182,7 +234,7 @@ int main(void) {
         !key_due ? zuse_patch((const uint32_t *)image->data,
                               (const uint32_t *)previous, image->bytes_per_line,
                               width, height, &last_shift, patch, PATCH_LIMIT,
-                              regional)
+                              regional, refresh.top, refresh.bottom)
                  : 0;
     // Keep temporal video references warm across mixed scrolling and repaint
     // bursts. Switching to a patch after every video picture forces the next

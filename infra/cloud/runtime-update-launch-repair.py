@@ -56,6 +56,8 @@ PREVIOUS = Path(env('PREVIOUS', '/opt/zuse/runtime/previous'))
 DATA = Path(env('DATA_DIR', '/home/zuse/.zuse-data'))
 HARNESS = Path(env('HARNESS_ROOT', '/opt/zuse/harnesses'))
 HELPER = Path(env('HELPER', '/usr/local/libexec/zuse/runtime-update.py'))
+GATE = Path(env('GATE', '/usr/local/lib/zuse/harness-release.py'))
+GATE_RECEIPT = Path(env('GATE_RECEIPT', '/usr/local/share/zuse/runtime-launch-verified.json'))
 TASK_UID = int(env('TASK_UID', '10001'))
 TASK_GID = int(env('TASK_GID', '10001'))
 
@@ -219,7 +221,28 @@ def run_helper(update, previous):
         time.sleep(0.25)
 
 
+def verified_previous(digest):
+    """Only the installer's protected, executed gate receipt relaxes base equality."""
+    try:
+        for path in (GATE_RECEIPT, GATE):
+            stat = path.lstat()
+            if path.is_symlink() or stat.st_uid != 0 or stat.st_mode & 0o022:
+                return False
+        proof = read_json(GATE_RECEIPT)
+        if proof.get('version') != 2 or proof.get('gateSha256') != sha256(GATE):
+            return False
+        stored = PREVIOUS.parent / 'releases' / digest / 'zuse-cloud-runtime'
+        for path in (stored, stored.parent, stored.parent.parent):
+            stat = path.lstat()
+            if path.is_symlink() or stat.st_uid != 0 or stat.st_mode & 0o022:
+                return False
+        return sha256(stored) == digest
+    except (OSError, ValueError, AttributeError):
+        return False
+
 def repair():
+    # A source marker cannot prove launchability. A failed cold launch still
+    # needs the normal digest and rollback checks even on a patched base.
     journal = read_json(STATE / 'journal.json')
     if not isinstance(journal, dict) or journal.get('phase') != 'committed':
         raise not_applicable('runtime_update_not_committed')
@@ -235,13 +258,16 @@ def repair():
     if expected is None:
         raise not_applicable('harness_release_unknown')
     installed = version(INSTALLED)
-    if installed == expected:
-        raise not_applicable('runtime_launchable')
-    if version(PREVIOUS) != expected:
+    # This is called only after a real failed cold launch. A same-version
+    # rebuild can fail too; the committed digest and protected previous copy
+    # identify the recovery boundary more accurately than version equality.
+    if sha == previous:
+        raise not_applicable('runtime_update_unchanged')
+    if version(PREVIOUS) != expected and not verified_previous(previous):
         raise not_applicable('previous_runtime_unlaunchable')
     task_step(update, sha)
     run_helper(update, previous)
-    return {'outcome': 'rolled-back', 'updateId': update, 'fromVersion': installed, 'toVersion': expected,
+    return {'outcome': 'rolled-back', 'updateId': update, 'fromVersion': installed, 'toVersion': version(PREVIOUS),
             'fromSha256': sha, 'toSha256': previous}
 
 

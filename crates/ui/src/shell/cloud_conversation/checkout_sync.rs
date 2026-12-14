@@ -262,20 +262,32 @@ impl CloudConversation {
                         if checkout.change.is_some() || checkout.revision != revision {
                             return;
                         }
+                        let mut changed = false;
                         match result {
                             Ok(value) if value["accountId"] == target.subject => {
-                                checkout.read_error = None;
+                                if checkout.read_error.take().is_some() {
+                                    changed = true;
+                                }
                                 if checkout.status != value["status"] {
                                     checkout.status = value["status"].clone();
+                                    changed = true;
                                 }
                             }
                             Ok(_) => {}
-                            Err(error) => checkout.read_error = Some(error.to_string()),
+                            Err(error) => {
+                                let next = Some(error.to_string());
+                                if checkout.read_error != next {
+                                    checkout.read_error = next;
+                                    changed = true;
+                                }
+                            }
                         }
-                        cx.notify();
+                        if changed {
+                            cx.notify();
+                        }
                     });
                 }
-                let wait = if often { 2 } else { 15 };
+                let wait = if often { 2 } else { 60 };
                 cx.background_executor()
                     .timer(Duration::from_secs(wait))
                     .await;

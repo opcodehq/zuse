@@ -298,10 +298,13 @@ pub fn dialog_body() -> Div {
         .min_w_0()
 }
 pub fn dialog_footer() -> Div {
+    // The panel does not clip its children, so the footer's fill follows the
+    // panel's bottom corners itself (12px less the 1px border).
     div()
         .border_t_1()
         .border_color(s::card_border())
         .bg(s::frame_bg())
+        .rounded_b(px(11.))
         .px(px(16.))
         .py(px(10.))
         .flex()

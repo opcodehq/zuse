@@ -22,6 +22,7 @@ const TREE_FADE_BAND: f32 = 24.0;
 
 pub const TREE_ROW_HEIGHT: f32 = 27.0;
 pub(crate) const TREE_INDENT: f32 = 14.0;
+const TREE_HIGHLIGHT_INSET: f32 = 6.0;
 
 /// Draw each ancestor's guide in the row itself so virtualized rows join
 /// seamlessly, including when the parent has scrolled out of view.
@@ -334,11 +335,14 @@ impl FilesSurface {
                     )
                     .aria_selected(selected)
                     .when(is_directory, |element| element.aria_expanded(expanded))
-                    .h(px(TREE_ROW_HEIGHT))
-                    .w_full()
+                    .h(px(TREE_ROW_HEIGHT - 1.0))
+                    // The highlight sits inside the panel; names keep the
+                    // column the status rows and indent guides line up with.
+                    .mx(px(TREE_HIGHLIGHT_INSET))
                     .flex_none()
-                    .pl(px(padding))
-                    .pr(px(8.0))
+                    .rounded(px(7.0))
+                    .pl(px(padding - TREE_HIGHLIGHT_INSET))
+                    .pr(px(8.0 - TREE_HIGHLIGHT_INSET))
                     .flex()
                     .items_center()
                     .gap(px(6.0))

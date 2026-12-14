@@ -20,6 +20,9 @@ mod permission_prompt;
 mod permissions;
 mod plan_review;
 mod private_secrets;
+mod website;
+#[cfg(feature = "appshots-fixture")]
+pub use website::{website_ready, website_target};
 mod question_tray;
 mod skill_completion;
 mod zapper_prompt;
@@ -6932,6 +6935,12 @@ pub struct Composer {
     wizard: Option<Wizard>,
     zapper_prompt: zapper_prompt::Prompt,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
+    website: Option<Entity<website::Panel>>,
+    website_scope: Option<website::Scope>,
+    website_results: Vec<website::Delivery>,
+    vault: Option<website::Manager>,
+    vault_focus: FocusHandle,
+    _website_watch: Task<()>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
@@ -7029,6 +7038,7 @@ pub struct Composer {
     /// SNAP instead of morphing (see [`ROUTE_SNAP_MS`]).
     route_snap_until: Option<Instant>,
     _observe: Subscription,
+    _context_usage: Subscription,
     _pickers_observe: Subscription,
     /// The footer's rings: plan usage of the session harness's live
     /// account, and context occupancy — each opening a popover.
@@ -7613,6 +7623,14 @@ impl Composer {
     const ZAPPER_HINT: &'static str = "Message your Zapper…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let mut websites = zuse_engine::website::watch_requests();
+        let website_watch = cx.spawn(async move |this, cx| {
+            while websites.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
         cx.on_release(|this, cx| {
             this.input.update(cx, |input, _| input.cancel_dictation());
             this.release_queue_previews(cx);
@@ -7673,6 +7691,14 @@ impl Composer {
             this.on_state_changed(cx);
             this.purge_vanished_chats(cx);
         });
+        let context_usage = cx.subscribe(
+            &state,
+            |_, state, event: &crate::state::ContextUsageChanged, cx| {
+                if state.read(cx).selected_chat.as_deref() == Some(event.doc_id.as_str()) {
+                    cx.notify();
+                }
+            },
+        );
         let input_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             ComposerInputEvent::Submitted => this.on_submit(cx),
             ComposerInputEvent::ModifiedSubmitted => this.on_modified_submit(cx),
@@ -7820,6 +7846,12 @@ impl Composer {
             wizard: None,
             zapper_prompt: Default::default(),
             private_input: None,
+            website: None,
+            website_scope: None,
+            website_results: Vec::new(),
+            vault: None,
+            vault_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            _website_watch: website_watch,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
@@ -7885,6 +7917,7 @@ impl Composer {
             morph_clock: Instant::now(),
             route_snap_until: None,
             _observe: observe,
+            _context_usage: context_usage,
             _pickers_observe: pickers_observe,
             account_usage,
             side_chat: false,
@@ -10276,6 +10309,7 @@ impl Composer {
         self.configuration_notice_seen = None;
         self.answered_requests.clear();
         self.wizard = None;
+        self.cancel_website(cx);
         self.clear_private_input(cx);
         self.preview = None;
         self.permission_open = false;
@@ -10367,6 +10401,7 @@ impl Composer {
         };
 
         if key != self.current_key {
+            self.cancel_website(cx);
             self.permission_open = false;
             self.add_menu_open = false;
         }
@@ -10513,10 +10548,12 @@ impl Composer {
                     // assistant entry took over). Never on run death: the
                     // question stays answerable until answered — the engine
                     // delivers a dead run's answer as a resumed turn.
-                    let transcript = self.state.read(cx).transcript.clone();
-                    let released = input_request_resolved(&transcript, &wizard.request_id)
-                        || (!transcript.is_empty()
-                            && !self.answered_requests.contains(&wizard.request_id));
+                    let released = {
+                        let transcript = &self.state.read(cx).transcript;
+                        input_request_resolved(transcript, &wizard.request_id)
+                            || (!transcript.is_empty()
+                                && !self.answered_requests.contains(&wizard.request_id))
+                    };
                     if released {
                         self.wizard = None;
                         self.clear_private_input(cx);
@@ -13551,7 +13588,7 @@ impl Composer {
                     .tip("Set up voice input")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(SetupDictation), cx))
                     .child(
-                        crate::icons::icon(crate::icons::DITHER_MIC)
+                        crate::icons::icon(crate::icons::MICROPHONE)
                             .size(px(14.0))
                             .text_color(theme.text_muted),
                     )
@@ -13659,7 +13696,7 @@ impl Composer {
                 let scale = 1.0 - 0.75 * t;
                 el.child(
                     centered().child(
-                        crate::icons::icon(crate::icons::DITHER_MIC)
+                        crate::icons::icon(crate::icons::MICROPHONE)
                             .size(px(14.0))
                             .text_color(theme.text_muted.opacity(1.0 - t))
                             .with_transformation(gpui::Transformation::scale(gpui::size(
@@ -13992,8 +14029,13 @@ impl Composer {
                 .hover(|s| s.opacity(0.85))
                 .on_click(cx.listener(|this, _, _, cx| this.interrupt_selected(cx)))
                 .tip("Stop")
-                .child(zuse_viewport::dither::fill_color(theme.text_muted, 7.0))
-                .child(div().size(px(10.0)).rounded(px(1.0)).bg(gpui::white()))
+                .bg(theme.text)
+                .child(
+                    div()
+                        .size(px(10.0))
+                        .rounded(px(2.0))
+                        .bg(zuse_viewport::palette::on_solid(theme.text)),
+                )
                 .into_any_element(),
             SendButtonMode::Send | SendButtonMode::Queue => {
                 // Share the submission guard with Enter, including pending
@@ -14055,29 +14097,29 @@ pub(crate) fn send_circle(
         .justify_center()
         .when(blocked, |el| el.bg(theme.muted_fill()))
         .when(!blocked, |el| {
-            // An ordered-dither key in the theme's accent with a white plane.
-            let ink = crate::popover::dither_ink(theme);
-            el.bg(crate::popover::dither_plate(theme, ink))
-                .border_1()
-                .border_color(theme.accent.opacity(0.4))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.88))
-                .child(zuse_viewport::dither::fill_color(ink, SEND_BUTTON_RADIUS))
+            crate::popover::solid_key(
+                el,
+                theme,
+                crate::popover::ActionTone::Primary,
+                SEND_BUTTON_RADIUS,
+            )
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.88))
         })
         .child(
-            crate::icons::icon(crate::icons::DITHER_SEND)
+            crate::icons::icon(crate::icons::ARROW_UP)
                 .size(px(14.0))
                 .text_color(if blocked {
                     theme.text_muted
                 } else {
-                    gpui::white()
+                    crate::popover::action_text(theme)
                 }),
         )
 }
 
 /// A labelled primary key (the question tray's Continue / Submit): the
-/// shared dithered primary button, resting on the muted fill while blocked.
-pub(crate) fn dither_key(
+/// shared solid primary button, resting on the muted fill while blocked.
+pub(crate) fn solid_key(
     id: &'static str,
     label: impl Into<SharedString>,
     blocked: bool,
@@ -14111,7 +14153,7 @@ pub(crate) fn dither_key(
         .debug_selector(move || id.into())
 }
 
-const SEND_BUTTON_RADIUS: f32 = crate::popover::DITHER_KEY_RADIUS;
+const SEND_BUTTON_RADIUS: f32 = crate::popover::ACTION_RADIUS;
 /// The Send / Stop key: a 28px square, matching the attach button.
 const SEND_BUTTON_SIZE: f32 = 28.0;
 
@@ -14138,6 +14180,13 @@ impl Focusable for Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(panel) = self.website_panel(window, cx) {
+            self.vault = None;
+            return div().w_full().child(panel);
+        }
+        if let Some(manager) = self.vault_panel(window, cx) {
+            return manager;
+        }
         let resume = self
             .state
             .read(cx)
@@ -14707,7 +14756,7 @@ impl Render for Composer {
                         .items_center()
                         .justify_center()
                         .child(
-                            crate::icons::icon(crate::icons::DITHER_PLUS)
+                            crate::icons::icon(crate::icons::PLUS)
                                 .size(px(14.0))
                                 .text_color(theme.text_muted.opacity(1.0 - voice_t))
                                 .with_transformation(gpui::Transformation::scale(gpui::size(
@@ -14881,7 +14930,7 @@ impl Render for Composer {
                 cx.emit(ComposerEvent::WorkspaceCommand(WorkspaceCommand::Plugins));
             }))
             .child(
-                crate::icons::icon(crate::icons::DITHER_PLUG)
+                crate::icons::icon(crate::icons::SETTINGS_PLUGINS)
                     .size(px(14.0))
                     .text_color(motion::hover_blend(
                         &plugins_hover_key,
@@ -15209,6 +15258,15 @@ impl Render for Composer {
                 },
                 cx,
             ));
+        }
+        if let Some(button) = self.vault_button(cx) {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(button)
+                .child(container);
         }
         container
     }

@@ -126,6 +126,7 @@ async fn lease(State(state): State<Arc<Server>>, Json(body): Json<Value>) -> Jso
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Json(LeasePage {
+        swap_retry_after_ms: None,
         leases,
         nonterminal_count: 2,
         mailbox_revision: 1,

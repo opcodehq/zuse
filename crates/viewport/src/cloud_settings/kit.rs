@@ -18,17 +18,14 @@ pub const SECTION_GAP: f32 = 16.;
 /// Horizontal padding inside cards and rows: the shared row inset.
 pub const INSET: f32 = s::ROW_PAD_X;
 
-/// The Zuse lime, tuned per theme.
+/// The accent for labels and status marks.
 pub fn accent() -> Hsla {
-    palette::accent_or(palette::tone(
-        hsla(83. / 360., 0.72, 0.46, 1.),
-        hsla(83. / 360., 0.74, 0.40, 1.),
-    ))
+    palette::rgb(0x89ca21).into()
 }
 
 /// The label colour on an [`accent`] fill.
 pub fn on_accent() -> Hsla {
-    hsla(132. / 360., 0.3, 0.07, 1.)
+    palette::on_solid(accent())
 }
 
 /// What a status pill says about the thing it labels.
@@ -171,14 +168,14 @@ pub fn quantity(
         })
 }
 
-/// The primary action: the app's dithered key with a crisp label, plus
+/// The primary action: the app's solid key with a crisp label, plus
 /// hover, pressed and disabled states.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    crate::styling::dither_action(id, label, enabled, true).tab_index(if enabled { 0 } else { -1 })
+    crate::styling::solid_action(id, label, enabled, true).tab_index(if enabled { 0 } else { -1 })
 }
 
 /// Where one step of a sequence stands.

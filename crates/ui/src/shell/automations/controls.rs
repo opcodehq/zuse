@@ -317,7 +317,7 @@ pub(super) fn trigger_glyph(theme: &Theme, kind: &str) -> gpui::Div {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Variant {
-    /// The commit key: the dither face that follows the user's theme.
+    /// The commit key: the solid face that follows the user's theme.
     Primary,
     Outline,
     Ghost,
@@ -336,7 +336,7 @@ pub(super) fn btn(
 ) -> gpui::Stateful<gpui::Div> {
     use crate::settings::widgets::{ActionTone, action_button};
     let (tone, glyph) = match variant {
-        Variant::Primary => (ActionTone::Solid, gpui::white()),
+        Variant::Primary => (ActionTone::Solid, popover::action_text(theme)),
         Variant::Destructive => (ActionTone::Danger, gpui::white()),
         Variant::Outline => (ActionTone::Outlined, theme.text),
         Variant::Ghost => (ActionTone::Quiet, theme.text_muted),
@@ -379,10 +379,7 @@ pub(super) fn icon_btn(
         .child(icon(path).size(px(14.0)).text_color(theme.text_muted))
 }
 
-/// The dither switch: a 32×20 pill whose "on" track is the primary key's
-/// ordered-dither texture in the user's theme colour (the same ink as the
-/// Create button); off it rests on the muted fill. The 14px thumb sits left
-/// when off and right when on.
+/// A 32×20 switch with the same fill as the Create button.
 pub(super) fn switch(
     theme: &Theme,
     id: impl Into<SharedString>,
@@ -391,7 +388,7 @@ pub(super) fn switch(
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     let light = theme.appearance == crate::theme::Appearance::Light;
-    let ink = popover::dither_ink(theme);
+    let ink = popover::action_fill(theme);
     let track = div()
         .relative()
         .w(px(32.0))
@@ -399,11 +396,7 @@ pub(super) fn switch(
         .rounded_full()
         .overflow_hidden()
         .border_1()
-        .when(on, |el| {
-            el.border_color(ink.opacity(0.5))
-                .bg(popover::dither_plate(theme, ink))
-                .child(zuse_viewport::dither::fill_color(ink, 10.0))
-        })
+        .when(on, |el| el.border_color(ink.opacity(0.5)).bg(ink))
         .when(!on, |el| {
             el.border_color(theme.border).bg(theme.muted_fill())
         })
@@ -414,7 +407,9 @@ pub(super) fn switch(
                 .left(px(if on { 15.0 } else { 2.0 }))
                 .size(px(14.0))
                 .rounded_full()
-                .bg(if on || light {
+                .bg(if on {
+                    popover::action_text(theme)
+                } else if light {
                     gpui::white()
                 } else {
                     theme.text

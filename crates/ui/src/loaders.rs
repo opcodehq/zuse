@@ -39,7 +39,7 @@ pub fn zuse_mark_loader(
     let color = theme.text;
     let scale = height_px / 940.0;
     let cell = 100.0 * scale;
-    let delta = motion::pulse_delta(&ZUSE_PULSE, view, cx);
+    let delta = motion::pulse_delta_slow(&ZUSE_PULSE, view, cx);
     div()
         .relative()
         .w(px(820.0 * scale))
@@ -82,7 +82,7 @@ pub fn zuse_loader(
 ) -> impl IntoElement {
     let color = theme.text;
     let slot = cell_px;
-    let delta = motion::pulse_delta(&ZUSE_PULSE, view, cx);
+    let delta = motion::pulse_delta_slow(&ZUSE_PULSE, view, cx);
     div()
         .flex()
         .flex_row()
@@ -248,14 +248,13 @@ fn mini_spinner_cells(
     /// (0,0) → (0,1) → (1,1) → (2,1) → (2,0) → (1,0).
     const RING: [[usize; COLS]; ROWS] = [[0, 1], [5, 2], [4, 3]];
     const RING_LEN: f32 = (COLS * ROWS) as f32;
-    let pulse = motion::activity_pulse(view, cx);
+    let pulse = motion::activity_pulse_slow(view, cx);
     gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            // Each block is a few device pixels thresholded by its brightness,
+            // Each block is a few logical dots thresholded by its brightness,
             // so the chase dissolves through the dither instead of fading.
-            let scale = window.scale_factor();
-            let dots = (cell_px * scale).round().max(1.0) as usize;
+            let dots = cell_px.round().max(1.0) as usize;
             let dot = px(cell_px / dots as f32);
             for (row, cells) in RING.iter().enumerate() {
                 for (col, ring) in cells.iter().enumerate() {
@@ -334,7 +333,7 @@ struct WorkingMarkView {
 impl Render for WorkingMarkView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let length = if cx.reduce_motion() { 1.0 } else { 0.32 };
-        let head = motion::pulse_delta(&motion::WORKING_TRACE, cx.entity_id(), cx);
+        let head = motion::pulse_delta_slow(&motion::WORKING_TRACE, cx.entity_id(), cx);
         zuse_viewport::branding::trace_glyph(self.size, 1.4, self.tint, head, length)
     }
 }
@@ -413,6 +412,68 @@ impl Render for PulseGlowView {
             .rounded(px(radius))
             .bg(tint)
             .opacity(motion::lerp(floor, peak, wave))
+    }
+}
+
+/// An isolated pulsing dot for indicators that sit inside large views (such as
+/// the scroll-to-latest pill in [`crate::shell::Shell`]): repaints from its own
+/// cached entity so the enclosing shell does not re-render on every pulse tick.
+pub fn activity_dot(
+    key: impl Into<SharedString>,
+    size_px: f32,
+    tint: gpui::Hsla,
+    dim: f32,
+) -> impl IntoElement {
+    ActivityDot {
+        key: key.into(),
+        style: ActivityDotStyle { size_px, tint, dim },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ActivityDotStyle {
+    size_px: f32,
+    tint: gpui::Hsla,
+    dim: f32,
+}
+
+#[derive(IntoElement)]
+struct ActivityDot {
+    key: SharedString,
+    style: ActivityDotStyle,
+}
+
+impl RenderOnce for ActivityDot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = self.style;
+        let view = window.with_global_id(self.key.into(), |id, window| {
+            window.with_element_state(id, |previous: Option<Entity<ActivityDotView>>, _| {
+                let view = previous.unwrap_or_else(|| cx.new(|_| ActivityDotView { style }));
+                view.update(cx, |view, cx| {
+                    if view.style != style {
+                        view.style = style;
+                        cx.notify();
+                    }
+                });
+                (view.clone(), view)
+            })
+        });
+        view.cached(gpui::StyleRefinement::default().size(px(style.size_px)))
+    }
+}
+
+struct ActivityDotView {
+    style: ActivityDotStyle,
+}
+
+impl Render for ActivityDotView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pulse = motion::activity_pulse_slow(cx.entity_id(), cx);
+        div()
+            .size_full()
+            .rounded_full()
+            .bg(self.style.tint)
+            .opacity(pulse.opacity(0.0, self.style.dim))
     }
 }
 

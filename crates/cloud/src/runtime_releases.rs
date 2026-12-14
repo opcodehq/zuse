@@ -100,6 +100,7 @@ impl PartialOrd for Version {
 pub enum ReleaseState {
     Candidate,
     Staging,
+    Canary,
     Stable,
     Retired,
 }
@@ -108,6 +109,7 @@ impl ReleaseState {
         match self {
             Self::Candidate => "candidate",
             Self::Staging => "staging",
+            Self::Canary => "canary",
             Self::Stable => "stable",
             Self::Retired => "retired",
         }
@@ -116,6 +118,7 @@ impl ReleaseState {
         Some(match value {
             "candidate" => Self::Candidate,
             "staging" => Self::Staging,
+            "canary" => Self::Canary,
             "stable" => Self::Stable,
             "retired" => Self::Retired,
             _ => return None,
@@ -126,22 +129,25 @@ impl ReleaseState {
 /// Which registered releases a deployment moves its computers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// Staging deployments take staging and stable releases.
+    /// Staging deployments take staging, canary and stable releases.
     Staging,
+    Canary,
     Stable,
 }
 impl Channel {
-    /// `ZUSE_CLOUD_RUNTIME_CHANNEL`: `staging` or `stable` (default).
+    /// `ZUSE_CLOUD_RUNTIME_CHANNEL`: `staging`, `canary` or `stable` (default).
     pub fn from_env() -> anyhow::Result<Self> {
         match std::env::var("ZUSE_CLOUD_RUNTIME_CHANNEL").as_deref() {
             Err(_) | Ok("stable") => Ok(Self::Stable),
             Ok("staging") => Ok(Self::Staging),
+            Ok("canary") => Ok(Self::Canary),
             Ok(_) => anyhow::bail!("Invalid ZUSE_CLOUD_RUNTIME_CHANNEL"),
         }
     }
     pub fn states(self) -> &'static [&'static str] {
         match self {
-            Self::Staging => &["staging", "stable"],
+            Self::Staging => &["staging", "canary", "stable"],
+            Self::Canary => &["canary", "stable"],
             Self::Stable => &["stable"],
         }
     }

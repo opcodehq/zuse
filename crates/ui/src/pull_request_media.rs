@@ -1,233 +1,15 @@
 //! Images in pull request text load inline; transcript Markdown keeps its existing policy.
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
-use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
-use pulldown_cmark::{Event, Options, Parser};
 
 use crate::{
     markdown::{self, BlockTree, parser::InlineImage, render::MediaUi},
     theme::Theme,
 };
 
-#[derive(Default)]
-struct DescriptionHtml {
-    text: RefCell<String>,
-    hidden: RefCell<Option<String>>,
-    /// A `<details>` opened and its `<summary>` hasn't come yet.
-    awaiting_summary: std::cell::Cell<bool>,
-    /// Inside `<picture>`: the source its dark appearance uses.
-    dark_source: RefCell<Option<String>>,
-    /// Where the last image's Markdown ended, to tell whether the output
-    /// ends with one (with or without hints).
-    image_end: std::cell::Cell<Option<usize>>,
-}
-
-/// Starts an image title carrying HTML hints: `width;height;dark source`.
-/// [`apply_image_hints`] moves them onto the image after parsing.
-const IMAGE_HINT: char = '\u{F8F2}';
-
-impl DescriptionHtml {
-    /// A `<details>` without a `<summary>` reads "Details", as on GitHub.
-    fn settle_summary(&self, out: &mut String) {
-        if self.awaiting_summary.replace(false) {
-            out.push_str("Details\n\n");
-        }
-    }
-}
-
-impl TokenSink for DescriptionHtml {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
-        let mut out = self.text.borrow_mut();
-        match token {
-            Token::TagToken(tag) => {
-                let name = tag.name.as_ref();
-                if let Some(hidden) = self.hidden.borrow().as_ref() {
-                    if tag.kind != TagKind::EndTag || name != hidden {
-                        return TokenSinkResult::Continue;
-                    }
-                }
-                if matches!(name, "script" | "style" | "iframe") {
-                    *self.hidden.borrow_mut() =
-                        (tag.kind == TagKind::StartTag).then(|| name.to_owned());
-                    return TokenSinkResult::Continue;
-                }
-                if name == "details" {
-                    // Markers the Markdown parse folds into a collapsible
-                    // section (`fold_details`).
-                    self.settle_summary(&mut out);
-                    if tag.kind == TagKind::StartTag {
-                        out.push_str(&format!("\n\n{} ", markdown::parser::DETAILS_OPEN));
-                        self.awaiting_summary.set(true);
-                    } else {
-                        out.push_str(&format!("\n\n{}\n\n", markdown::parser::DETAILS_CLOSE));
-                    }
-                    return TokenSinkResult::Continue;
-                }
-                if name == "summary" {
-                    // Marked, so the summary stays with its section even
-                    // when blank lines split it off.
-                    if tag.kind == TagKind::StartTag {
-                        self.awaiting_summary.set(false);
-                        out.push(markdown::parser::DETAILS_SUMMARY_START);
-                    } else {
-                        out.push(markdown::parser::DETAILS_SUMMARY_END);
-                        out.push_str("\n\n");
-                    }
-                    return TokenSinkResult::Continue;
-                }
-                self.settle_summary(&mut out);
-                let attr = |key: &str| {
-                    tag.attrs
-                        .iter()
-                        .find(|a| a.name.local.as_ref() == key)
-                        .map(|a| a.value.as_ref())
-                        .unwrap_or("")
-                };
-                if name == "picture" && tag.kind == TagKind::EndTag {
-                    *self.dark_source.borrow_mut() = None;
-                } else if name == "source" && tag.kind == TagKind::StartTag {
-                    // `<source media="(prefers-color-scheme: dark)" srcset="…">`
-                    if attr("media").contains("dark") {
-                        let first = attr("srcset").split([' ', ',']).next().unwrap_or("");
-                        if !first.is_empty() {
-                            *self.dark_source.borrow_mut() = Some(first.to_owned());
-                        }
-                    }
-                } else if name == "img" && tag.kind == TagKind::StartTag {
-                    let src = attr("src").replace('<', "%3C").replace('>', "%3E");
-                    let alt = attr("alt")
-                        .replace('\\', "\\\\")
-                        .replace('[', "\\[")
-                        .replace(']', "\\]")
-                        .replace(['\r', '\n'], " ");
-                    let size = |key: &str| {
-                        attr(key)
-                            .trim_end_matches("px")
-                            .parse::<u32>()
-                            .ok()
-                            .filter(|n| (1..=4096).contains(n))
-                    };
-                    let (width, height) = (size("width"), size("height"));
-                    let dark = self.dark_source.borrow().clone().unwrap_or_default();
-                    let hint = if width.is_some() || height.is_some() || !dark.is_empty() {
-                        format!(
-                            " \"{IMAGE_HINT}{};{};{}\"",
-                            width.map(|n| n.to_string()).unwrap_or_default(),
-                            height.map(|n| n.to_string()).unwrap_or_default(),
-                            dark.replace(['"', '\\'], "")
-                        )
-                    } else {
-                        String::new()
-                    };
-                    if !src.is_empty() {
-                        out.push_str(&format!("![{alt}](<{src}>{hint})"));
-                        self.image_end.set(Some(out.len()));
-                    }
-                } else if matches!(name, "p" | "div" | "br") {
-                    out.push_str("\n\n");
-                }
-            }
-            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => {
-                if !text.trim().is_empty() {
-                    self.settle_summary(&mut out);
-                }
-                out.push_str(&text)
-            }
-            _ => {}
-        }
-        TokenSinkResult::Continue
-    }
-}
-
-/// Convert HTML tokens only: tags in inline code and fenced examples remain literal.
-/// No DOM, scripts, styles, or event-handler attributes are executed.
-fn description_markdown(source: &str) -> String {
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    for (event, range) in Parser::new_ext(source, Options::all()).into_offset_iter() {
-        if matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
-            if let Some(last) = ranges.last_mut().filter(|last| last.end == range.start) {
-                last.end = range.end;
-            } else {
-                ranges.push(range);
-            }
-        }
-    }
-    let mut result = String::with_capacity(source.len());
-    let mut end = 0;
-    for range in ranges {
-        result.push_str(&source[end..range.start]);
-        let input = BufferQueue::default();
-        input.push_back(source[range.clone()].into());
-        let tokenizer = Tokenizer::new(DescriptionHtml::default(), Default::default());
-        let _ = tokenizer.feed(&input);
-        tokenizer.end();
-        let converted = tokenizer.sink.text.borrow();
-        result.push_str(&converted);
-        // An image renders as its own block, so the line break after it
-        // would otherwise open the next line with a space.
-        let ends_with_image = tokenizer.sink.image_end.get() == Some(converted.len());
-        if ends_with_image && source[range.end..].starts_with(['\r', '\n']) {
-            result.push_str("\n\n");
-        }
-        end = range.end;
-    }
-    result.push_str(&source[end..]);
-    result
-}
-
 pub(super) fn parse_description(source: &str) -> BlockTree {
-    let mut tree =
-        markdown::parser::fold_details(markdown::parse_full(&description_markdown(source)));
-    apply_image_hints(&mut tree);
-    tree
-}
-
-/// Move the HTML hints [`DescriptionHtml`] wrote into image titles onto the
-/// images: display size and the dark appearance's source.
-fn apply_image_hints(tree: &mut BlockTree) {
-    use markdown::parser::{Block, InlineRun};
-    fn runs(runs: &mut [InlineRun]) {
-        for run in runs {
-            let Some(image) = run.style.image.as_mut() else {
-                continue;
-            };
-            let Some(hint) = image.title.strip_prefix(IMAGE_HINT) else {
-                continue;
-            };
-            let mut parts = hint.splitn(3, ';');
-            image.width = parts.next().and_then(|n| n.parse().ok());
-            image.height = parts.next().and_then(|n| n.parse().ok());
-            image.dark_source = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
-            image.title.clear();
-        }
-    }
-    fn visit(block: &mut Block) {
-        match block {
-            Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r),
-            Block::Table { header, rows, .. } => {
-                header.iter_mut().for_each(|cell| runs(cell));
-                rows.iter_mut().flatten().for_each(|cell| runs(cell));
-            }
-            Block::BlockQuote { children } | Block::Callout { children, .. } => {
-                children.iter_mut().for_each(visit)
-            }
-            Block::Details {
-                summary, children, ..
-            } => {
-                runs(summary);
-                children.iter_mut().for_each(visit)
-            }
-            Block::List { items, .. } => items.iter_mut().flatten().for_each(visit),
-            Block::CodeBlock { .. } | Block::Rule => {}
-        }
-    }
-    // A fresh parse owns its blocks, so this never copies.
-    for top in &mut tree.blocks {
-        visit(&mut std::sync::Arc::make_mut(top).block);
-    }
+    markdown::html::parse(source)
 }
 
 /// The URL an image draws from: a `<picture>`'s dark variant in dark
@@ -361,39 +143,59 @@ impl gpui::Asset for PrImageLoader {
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
         let client = cx.http_client();
         async move {
-            use futures::AsyncReadExt as _;
-            let _slot = pr_image_slots()
-                .acquire()
-                .await
-                .map_err(|_| SharedString::from("image loading stopped"))?;
-            let mut response = fetch_pr_image(client, source.as_ref())
-                .await
-                .map_err(SharedString::from)?;
-            if !response.status().is_success() {
-                return Err(format!("image request failed: {}", response.status()).into());
-            }
-            let content_type = response
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let mut bytes = Vec::new();
-            response
-                .body_mut()
-                .take(PR_IMAGE_MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|error| SharedString::from(error.to_string()))?;
-            if bytes.len() as u64 > PR_IMAGE_MAX_BYTES {
-                return Err("image is too large to preview".into());
-            }
-            let mime = pr_image_mime(content_type.as_deref(), &bytes);
+            let (mime, bytes) = fetch_web_image(client, source.as_ref()).await?;
             let animation = gif_animation(&bytes);
             let media =
                 crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)?;
             Ok(PrImage { media, animation })
         }
     }
+}
+
+/// A web image's type and bytes, fetched through the app's guarded client:
+/// HTTPS to public addresses only (redirects re-checked), at most
+/// [`PR_IMAGE_MAX_BYTES`], and at most four requests at once across the app.
+/// Decoding is left to the caller's bounded decoder.
+pub(crate) async fn fetch_web_image(
+    client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
+    source: &str,
+) -> Result<(&'static str, Vec<u8>), SharedString> {
+    use futures::AsyncReadExt as _;
+    let _slot = pr_image_slots()
+        .acquire()
+        .await
+        .map_err(|_| SharedString::from("image loading stopped"))?;
+    let mut response = fetch_pr_image(client, source)
+        .await
+        .map_err(SharedString::from)?;
+    if !response.status().is_success() {
+        return Err(format!("image request failed: {}", response.status()).into());
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .take(PR_IMAGE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| SharedString::from(error.to_string()))?;
+    if bytes.len() as u64 > PR_IMAGE_MAX_BYTES {
+        return Err("image is too large to preview".into());
+    }
+    Ok((pr_image_mime(content_type.as_deref(), &bytes), bytes))
+}
+
+/// The URL an absolute web image source loads from, when it may load at
+/// all: public HTTPS only, with GitHub file pages swapped for their raw file.
+pub(crate) fn web_image_url(source: &str) -> Option<url::Url> {
+    if source.starts_with('/') {
+        return None;
+    }
+    image_url(source, "")
 }
 
 /// GPUI's Img resolves percentage width + auto height to the source pixel height.
@@ -582,6 +384,7 @@ pub(super) fn media(
     let pr_url = pr_url.to_owned();
     MediaUi {
         diagram: None,
+        inline: None,
         image: image_renderer(move |image, id, theme| {
             let Some(source) = shown_image_url(image, theme.appearance.is_dark(), &pr_url) else {
                 return placeholder(
@@ -959,6 +762,29 @@ fn trusted_avatar_url(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_web_images_load_only_from_public_https() {
+        let loads = |source: &str| web_image_url(source).map(String::from);
+        assert_eq!(
+            loads("https://img.shields.io/badge/license-AGPL--3.0-555").as_deref(),
+            Some("https://img.shields.io/badge/license-AGPL--3.0-555")
+        );
+        assert_eq!(
+            loads("https://github.com/o/r/blob/main/a.png").as_deref(),
+            Some("https://raw.githubusercontent.com/o/r/main/a.png")
+        );
+        for refused in [
+            "http://img.shields.io/badge/x",
+            "https://127.0.0.1/a.png",
+            "https://localhost/a.png",
+            "/relative/a.png",
+            "./a.png",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(loads(refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn avatar_urls_only_allow_github_avatar_hosts() {

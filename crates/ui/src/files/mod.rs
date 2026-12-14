@@ -20,6 +20,8 @@ use crate::{
     state::AppState,
 };
 
+mod archive_preview;
+mod chrome;
 pub mod client;
 pub(crate) mod computer_wake;
 mod context_menu;
@@ -61,7 +63,7 @@ pub(crate) enum FileColumn {
 
 static NEXT_REVIEW_COMMENT_FLUSH_SOURCE: AtomicU64 = AtomicU64::new(1);
 use crate::surface_chrome::{
-    CONTROL_RADIUS as TOOLBAR_BUTTON_RADIUS, CONTROL_SIZE as TOOLBAR_BUTTON_SIZE, toolbar,
+    CONTROL_RADIUS as TOOLBAR_BUTTON_RADIUS, CONTROL_SIZE as TOOLBAR_BUTTON_SIZE,
 };
 
 /// A file document opened by absolute path beyond the workspace root — a
@@ -334,6 +336,10 @@ pub struct FilesSurface {
     git_status: Option<Entity<git_status::GitStatusSource>>,
     git_status_subscription: Option<Subscription>,
     watch_task: Option<Task<()>>,
+    /// Shell-driven visibility gate: detaches workspace file & git status
+    /// watches while hidden, keeping the loaded tree and open editors intact.
+    active: bool,
+    needs_refresh_on_show: bool,
     watch_sequence: Option<u64>,
     watch_error: Option<SharedString>,
     preview: FilePreviewState,
@@ -370,15 +376,22 @@ impl Render for FilesSurface {
         }
         let theme = crate::theme::Theme::of(cx).clone();
         let is_editor = self.presentation.is_editor();
-        // Both presentations carry a secondary header of the same height
-        // directly under the titlebar: the editor's breadcrumb toolbar, or the
-        // explorer's search + visibility toolbar.
-        let header = if is_editor {
-            self.render_editor_header(&theme, cx)
+        // Under the titlebar: the explorer's toolbar, or the open file's name
+        // and actions, which float over previews instead of taking a row.
+        let waking = self.wake_view(cx);
+        let (placement, header) = if is_editor {
+            self.render_editor_header(&theme, cx).unzip()
         } else {
-            Some(self.render_explorer_header(&theme, cx))
+            (None, Some(self.render_explorer_header(&theme, cx)))
         };
-        let body = if let Some(view) = self.wake_view(cx) {
+        let floating = waking.is_none() && placement.is_some_and(|placement| placement.floats());
+        let (header, capsules) = if floating {
+            (None, header)
+        } else {
+            (header, None)
+        };
+        let hover = floating.then(|| chrome::hover_area(self.chrome_hover_key()));
+        let body = if let Some(view) = waking {
             self.render_wake_view(view, &theme, cx)
         } else if is_editor {
             self.render_preview(window, cx)
@@ -399,7 +412,16 @@ impl Render for FilesSurface {
             .bg(crate::theme::ink(0.0))
             .flex_col()
             .children(header)
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(body)
+                    .children(hover)
+                    .children(capsules),
+            )
             .children(
                 self.mutation_error
                     .as_ref()
@@ -497,7 +519,10 @@ impl FilesSurface {
                     div()
                         .h(px(27.0))
                         .flex_none()
-                        .px(px(10.0))
+                        // The message starts where the header's title and the
+                        // tree's labels do; the action sits on the right edge.
+                        .pl(px(8.0))
+                        .pr(px(4.0))
                         .border_b_1()
                         .border_color(theme.warning.opacity(0.22))
                         .bg(theme.warning.opacity(0.045))
@@ -506,11 +531,6 @@ impl FilesSurface {
                         .gap(px(6.0))
                         .text_size(px(10.0))
                         .text_color(theme.warning_muted)
-                        .child(
-                            crate::icons::icon(crate::icons::REFRESH)
-                                .size(px(10.5))
-                                .flex_none(),
-                        )
                         .child(div().min_w_0().flex_1().truncate().child(error))
                         .child(
                             div()
@@ -709,6 +729,8 @@ impl FilesSurface {
             git_status: None,
             git_status_subscription: None,
             watch_task: None,
+            active: true,
+            needs_refresh_on_show: false,
             watch_sequence: None,
             watch_error: None,
             preview: FilePreviewState::new(
@@ -1216,11 +1238,41 @@ impl FilesSurface {
         &self.state
     }
 
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if !active {
+            self.watch_task = None;
+            self.release_git_status();
+            self.needs_refresh_on_show = true;
+            return;
+        }
+        let needs_refresh = std::mem::take(&mut self.needs_refresh_on_show);
+        self.state_changed(cx);
+        self.ensure_watch(cx);
+        self.ensure_git_status(cx);
+        if needs_refresh
+            && self.started
+            && !self.presentation.is_editor()
+            && self.request_context.is_some()
+        {
+            self.refresh(cx);
+        } else if needs_refresh && self.presentation.is_editor() && !self.preview.has_active() {
+            self.ensure_loaded(cx);
+        }
+    }
+
     fn state_changed(&mut self, cx: &mut Context<Self>) {
         // A workspace switch retires this surface's files and git watches.
         if !self.profile_matches(cx) {
             self.preview.cancel_autosaves();
             self.release_git_status();
+            return;
+        }
+        if !self.active {
+            self.needs_refresh_on_show = true;
             return;
         }
         if self.sync_target(cx) {
@@ -1240,7 +1292,11 @@ impl FilesSurface {
         self.state = state.clone();
         self._observe = cx.observe(&state, |this: &mut Self, _, cx| this.state_changed(cx));
         self.computer_wake = Default::default();
-        self.ensure_loaded(cx);
+        if self.active {
+            self.ensure_loaded(cx);
+        } else {
+            self.needs_refresh_on_show = true;
+        }
         cx.notify();
     }
 

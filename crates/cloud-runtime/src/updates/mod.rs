@@ -34,9 +34,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 pub mod agent;
+pub(crate) mod checks;
+pub(crate) mod launcher;
+pub mod retry;
 pub mod stage;
 pub mod swap;
 pub mod verify;
+pub(crate) mod wake;
 
 pub use agent::{Activity, Ready, Updater};
 
@@ -237,11 +241,20 @@ const LAUNCH_ENV: [&str; 4] = [
 /// Replace this process with `binary`, so the resident supervisor still owns
 /// the same child. Returns only on failure.
 pub fn exec(binary: &Path) -> std::io::Error {
+    exec_with_swap(binary, None)
+}
+pub fn exec_after_swap(binary: &Path, token: &str) -> std::io::Error {
+    exec_with_swap(binary, Some(token))
+}
+fn exec_with_swap(binary: &Path, token: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     stop_children();
     let mut command = restart_command(binary, &launcher_for(binary), &|name| {
         std::env::var_os(name)
     });
+    if let Some(token) = token {
+        command.env("ZUSE_UPDATE_SWAP_TOKEN", token);
+    }
     tracing::info!(binary = %binary.display(), launcher = command.get_program() != binary.as_os_str(), "Restarting into the updated runtime");
     command.exec()
 }
@@ -296,8 +309,8 @@ pub fn restart_command(
     }
     command
 }
-/// Engine shutdown already awaited agents, terminals and services; end any
-/// direct child that is somehow still running so none outlives the old image.
+/// The idle fence excludes live work. Retire leftover idle child processes
+/// without waiting on process exit inside the bounded swap.
 fn stop_children() {
     #[cfg(target_os = "linux")]
     {
@@ -315,7 +328,7 @@ fn stop_children() {
         for pid in children {
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), 0);
+                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
             }
         }
     }

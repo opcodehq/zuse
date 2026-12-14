@@ -238,6 +238,7 @@ impl Shell {
         let Some(key) = self.computers.canonical_key(key) else {
             return false;
         };
+        self.computers.saved.snapshot_dirty = true;
         if key == crate::computers::LOCAL {
             self.zapper_ui.computer = key;
             self.with_chat(cx, |chat, cx| chat.show_local(cx));
@@ -256,6 +257,7 @@ impl Shell {
     /// Another computer's source changed: redraw, and note its sessions'
     /// alerts and snooze deadlines as this computer's own are noted.
     pub(crate) fn on_computer_state_changed(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.computers.saved.snapshot_dirty = true;
         if let Some(on) = self.row_computer(key, cx) {
             self.schedule_attention_wake(&on, cx);
             self.close_stale_snooze_dialog(&on, cx);

@@ -251,11 +251,7 @@ fn tab_mark(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        icon(icons::DITHER_CLOUD)
-                            .size(px(8.))
-                            .text_color(theme.text_muted),
-                    ),
+                    .child(icon(icons::CLOUD).size(px(8.)).text_color(theme.text_muted)),
             )
         })
         .into_any_element()
@@ -464,11 +460,9 @@ impl Shell {
                         move || group.to_string()
                     })
                     .child(mark)
-                    .child(div().flex_1().min_w_0().flex().child(
-                        crate::surface_chrome::faded_tab_title(
-                            format!("{prefix}-title-{key}"),
-                            tab.title,
-                        ),
+                    .child(tabs::fitted_tab_title(
+                        format!("{prefix}-title-{key}"),
+                        tab.title,
                     ))
                     .when(closable, |d| {
                         d.child(

@@ -1,0 +1,67 @@
+name: Promote cloud update
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        type: choice
+        options: [runtime, harness]
+        required: true
+      build_run:
+        description: Successful main staging build run (required for canary only)
+        required: false
+      sha256:
+        description: Exact staged digest
+        required: true
+      state:
+        type: choice
+        options: [canary, stable]
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cloud-update-promote-${{ inputs.kind }}
+  cancel-in-progress: false
+jobs:
+  approval-policy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require production reviewers before requesting promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/environments/production" > production-environment.json
+          python3 infra/cloud/promote.py --check-approval production-environment.json
+  promote:
+    needs: approval-policy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y zstd openssl
+      - run: pip install 'psycopg[binary]'
+      - if: inputs.state == 'canary'
+        run: cargo build --locked --release -p zuse-cloud-api
+      - name: Verify, upload identical bytes, and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          UPDATE_KIND: ${{ inputs.kind }}
+          UPDATE_BUILD_RUN: ${{ inputs.build_run }}
+          UPDATE_SHA256: ${{ inputs.sha256 }}
+          UPDATE_STATE: ${{ inputs.state }}
+          ZUSE_CLOUD_RELEASE_DATABASE_URL: ${{ secrets.ZUSE_CLOUD_RELEASE_DATABASE_URL }}
+          ZUSE_CLOUD_RUNTIME_R2_BUCKET: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_BUCKET }}
+          ZUSE_CLOUD_RUNTIME_R2_ENDPOINT: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_ENDPOINT }}
+          ZUSE_CLOUD_RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_ACCESS_KEY_ID }}
+          ZUSE_CLOUD_RUNTIME_R2_SECRET_ACCESS_KEY: ${{ secrets.ZUSE_CLOUD_RUNTIME_R2_SECRET_ACCESS_KEY }}
+        run: python3 infra/cloud/promote.py

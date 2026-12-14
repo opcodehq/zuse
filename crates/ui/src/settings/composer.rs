@@ -173,10 +173,7 @@ impl ComposerDefaults {
                 .create_new(true)
                 .open(&tmp)?;
             file.write_all(&json)?;
-            file.sync_all()?;
             std::fs::rename(&tmp, &path)?;
-            #[cfg(unix)]
-            std::fs::File::open(data_dir)?.sync_all()?;
             Ok(())
         })();
         if result.is_err() {

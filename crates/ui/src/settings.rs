@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, Global, Task};
@@ -457,6 +458,7 @@ pub struct SettingsStore {
     /// changes, including a change back to its previous value.
     code_fences_generation: u64,
     save_task: Option<Task<()>>,
+    disk_write_gate: Arc<Mutex<u64>>,
 }
 
 impl Global for SettingsStore {}
@@ -497,6 +499,7 @@ pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
         saved_revision: 0,
         code_fences_generation: 0,
         save_task: None,
+        disk_write_gate: Arc::new(Mutex::new(0)),
     });
 }
 
@@ -898,7 +901,38 @@ fn schedule(policy: SavePolicy, cx: &mut App) {
                 cx.background_executor()
                     .timer(Duration::from_millis(SAVE_DEBOUNCE_MS))
                     .await;
-                cx.update(flush_latest);
+                let job = cx.update(|cx| {
+                    let store = cx.try_global::<SettingsStore>()?;
+                    if store.saved_revision == store.revision {
+                        return None;
+                    }
+                    let (settings, revision) = store.snapshot();
+                    Some((
+                        settings,
+                        revision,
+                        store.data_dir.clone(),
+                        store.disk_write_gate.clone(),
+                    ))
+                });
+                let Some((settings, revision, data_dir, gate)) = job else {
+                    return;
+                };
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move { save_revision(settings, revision, &data_dir, &gate) })
+                    .await;
+                match outcome {
+                    Ok(_) => {
+                        let _ = cx.update(|cx| {
+                            if cx.has_global::<SettingsStore>() {
+                                cx.global_mut::<SettingsStore>().mark_saved(revision);
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, revision, "failed to persist ui settings")
+                    }
+                }
             });
             cx.global_mut::<SettingsStore>().save_task = Some(task);
         }
@@ -952,6 +986,21 @@ pub fn flush(cx: &mut App) {
     flush_latest(cx);
 }
 
+fn save_revision(
+    settings: UiSettings,
+    revision: u64,
+    data_dir: &Path,
+    gate: &Mutex<u64>,
+) -> io::Result<bool> {
+    let mut written = gate.lock().unwrap_or_else(|e| e.into_inner());
+    if revision <= *written {
+        return Ok(false);
+    }
+    settings.save(data_dir)?;
+    *written = revision;
+    Ok(true)
+}
+
 fn flush_latest(cx: &mut App) {
     let Some(store) = cx.try_global::<SettingsStore>() else {
         return;
@@ -961,10 +1010,10 @@ fn flush_latest(cx: &mut App) {
     }
     let (settings, revision) = store.snapshot();
     let data_dir = store.data_dir.clone();
-    match settings.save(&data_dir) {
-        Ok(()) => {
-            let current = cx.global_mut::<SettingsStore>().mark_saved(revision);
-            debug_assert!(current, "foreground settings write cannot be overtaken");
+    let gate = store.disk_write_gate.clone();
+    match save_revision(settings, revision, &data_dir, &gate) {
+        Ok(_) => {
+            let _ = cx.global_mut::<SettingsStore>().mark_saved(revision);
         }
         Err(err) => tracing::warn!(error = %err, revision, "failed to persist ui settings"),
     }
@@ -2637,11 +2686,14 @@ impl UiSettings {
     pub fn save(&self, data_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = Self::path(data_dir);
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &path)
+        let result = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
 
     fn migrated(mut self) -> Self {
@@ -2891,15 +2943,23 @@ mod tests {
 /// Commit language only after the complete current preference snapshot is durable.
 /// A failed write leaves both the selected language and pending settings intact.
 pub fn set_language(preference: zuse_i18n::LanguagePreference, cx: &mut App) -> io::Result<()> {
-    let store = cx
-        .try_global::<SettingsStore>()
-        .ok_or_else(|| io::Error::other("settings are not initialized"))?;
-    let mut candidate = store.current.clone();
+    let (mut candidate, data_dir, gate) = {
+        let store = cx
+            .try_global::<SettingsStore>()
+            .ok_or_else(|| io::Error::other("settings are not initialized"))?;
+        (
+            store.current.clone(),
+            store.data_dir.clone(),
+            store.disk_write_gate.clone(),
+        )
+    };
     candidate.language = preference;
-    candidate.save(&store.data_dir)?;
+    let mut written = gate.lock().unwrap_or_else(|e| e.into_inner());
+    candidate.save(&data_dir)?;
     let store = cx.global_mut::<SettingsStore>();
     drop(store.save_task.take());
     store.update_current(|settings| settings.language = preference);
     store.mark_saved(store.revision);
+    *written = (*written).max(store.revision);
     Ok(())
 }

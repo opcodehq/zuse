@@ -514,6 +514,7 @@ async fn application_tools_retain_host_identity_and_read_only_policy() {
         uploads: crate::Uploads::from_root(&root.path().join("uploads")),
     };
     use zuse_harness::Host;
+    assert!(!app.tools().contains_key("zuse_zapper_review_pr"));
     let context = zuse_harness::ToolContext {
         agent_id: "child".into(),
         call_id: "call".into(),
@@ -1019,4 +1020,111 @@ async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalo
     let catalog = harness.model_catalog(false).await.unwrap();
     assert_eq!(catalog.models.len(), 1);
     assert_eq!(catalog.models[0].id, "local/codex/fixture");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_zapper_command_reaches_authorization_after_native_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![output(
+        "Updating",
+        vec![call(
+            "digest",
+            "zuse_zapper_command",
+            json!({
+                "commandId":"digest-v2", "zapperId":"board",
+                "action":{"type":"writeFile","path":"DIGEST.md","content":"ready","expectedVersion":1}
+            }),
+        )],
+    )]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut req = request(root.path());
+    req.mcp = Some(McpServer {
+        name: "zuse".into(),
+        env: [
+            ("ZUSE_IPC_PORT".into(), "9".into()),
+            ("ZUSE_CHAT_ID".into(), "parent-chat".into()),
+            ("ZUSE_DEVICE_ID".into(), "device".into()),
+            ("ZUSE_ZAPPER_ID".into(), "board".into()),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    });
+    // Stop while the call is signed and persisted but before dispatch.
+    let (mut controls, _steering, _) = run_controls();
+    let stop = controls.turn.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    controls.request_input = Box::new(move |questions| {
+        let (reply, result) = oneshot::channel();
+        tx.send((questions, reply)).unwrap();
+        result
+    });
+    let mut stream = harness.run(req.clone(), controls).await.unwrap();
+    let (questions, _pending) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(questions[0].question.contains("digest-v2"));
+    stop.stop_turn();
+    let events = turn(&mut stream).await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            status: DoneStatus::Interrupted,
+            ..
+        })
+    ));
+    req.resume = Some(
+        events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            })
+            .unwrap(),
+    );
+    drop(stream);
+    retired(&fixture).await;
+
+    // Deny the resumed call at the normal permission boundary. This proves
+    // recovery crossed both native host wrappers without making a live RPC.
+    let (mut controls, _steering, _) = run_controls();
+    let expected = questions[0].question.clone();
+    controls.request_input = Box::new(move |questions| {
+        assert_eq!(questions[0].question, expected);
+        let (tx, rx) = oneshot::channel();
+        tx.send(vec![zuse_protocol::UserInputAnswer {
+            question_id: questions[0].id.clone(),
+            labels: vec!["Deny".into()],
+        }])
+        .unwrap();
+        rx
+    });
+    req.prompt = "Continue".into();
+    let mut resumed = harness.run(req, controls).await.unwrap();
+    assert!(matches!(
+        turn(&mut resumed).await.last(),
+        Some(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            ..
+        })
+    ));
+    assert!(
+        lock(&fixture.seen)
+            .last()
+            .unwrap()
+            .tools
+            .iter()
+            .any(|name| name == "zuse_zapper_review_pr")
+    );
+    assert!(
+        lock(&fixture.seen)
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.role == Role::Tool && m.content.to_string().contains("permission denied"))
+    );
+    drop(resumed);
+    retired(&fixture).await;
 }

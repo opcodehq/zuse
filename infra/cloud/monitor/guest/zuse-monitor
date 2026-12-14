@@ -45,6 +45,7 @@ def serve():
                    input=f"add {DISPLAY} . {secrets.token_hex(16)}\n", text=True, check=True)
     password = secrets.token_urlsafe(32)
     children = []
+    compositor = None
 
     def launch(*cmd, env=None):
         children.append(subprocess.Popen(cmd, env=env))
@@ -73,6 +74,9 @@ def serve():
         from desktop_style import configure
         configure()
         launch("openbox" if shutil.which("openbox") else "metacity")
+        # Keep the session alive if the optional compositor exits.
+        if shutil.which("picom") and os.getenv("POOF_COMPOSITOR", "1") != "0":
+            compositor = subprocess.Popen(["picom", "--config", "/usr/local/lib/poof/desktop/picom.conf"])
         launch("zuse-apps")
         launch("zuse-display", env={**os.environ, "ZUSE_DISPLAY_PASSWORD": password,
                                    "ZUSE_DISPLAY_PORT": str(PORT)})
@@ -86,6 +90,8 @@ def serve():
         (STATE / "control-password").unlink(missing_ok=True)
         (STATE / "serve.pid").unlink(missing_ok=True)
         (STATE / "session-bus").unlink(missing_ok=True)
+        if compositor is not None:
+            children.append(compositor)
         for child in reversed(children):
             child.terminate()
             try:

@@ -71,24 +71,42 @@ struct PulseClock {
 
 struct PulseLease {
     until: Instant,
-    stride: u64,
+    base_stride: u64,
+    next_due: u64,
 }
 
 impl PulseLease {
-    fn renew(&mut self, now: Instant, stride: u64) {
-        self.until = now + PULSE_LEASE;
-        self.stride = self.stride.min(stride);
-    }
-
-    fn take_tick(&mut self, tick: u64) -> bool {
-        if !tick.is_multiple_of(self.stride) {
-            return false;
+    fn renew(
+        &mut self,
+        now: Instant,
+        tick: u64,
+        base_stride: u64,
+        effective_stride: u64,
+        lease_window: Duration,
+    ) {
+        self.until = now + lease_window;
+        self.base_stride = self.base_stride.min(base_stride);
+        let desired_due = tick.saturating_add(effective_stride);
+        if self.next_due > desired_due {
+            self.next_due = desired_due;
         }
-        // Each paint re-establishes the fastest mounted animation. A retired
-        // 30Hz animation must not permanently pull a 15Hz loader up to 30Hz.
-        self.stride = u64::MAX;
-        true
     }
+}
+
+pub(crate) fn effective_pulse_stride(base_stride: u64, active: bool, low_power: bool) -> u64 {
+    let mut stride = base_stride.max(1);
+    if !active {
+        stride = stride.saturating_mul(4);
+    }
+    if low_power {
+        stride = stride.saturating_mul(2);
+    }
+    stride.clamp(1, 8)
+}
+
+fn pulse_power_state(cx: &App) -> (bool, bool) {
+    cx.try_global::<MotionState>()
+        .map_or((true, false), |state| (state.active, state.low_power_mode))
 }
 
 impl Global for PulseClock {}
@@ -199,6 +217,12 @@ pub fn pulse_lease(view: EntityId, cx: &mut App) {
     pulse_lease_every(view, 1, cx);
 }
 
+/// Coarser lease on the 15Hz clock (scaled further when backgrounded or on
+/// macOS Low Power Mode).
+pub fn pulse_lease_slow(view: EntityId, cx: &mut App) {
+    pulse_lease_every(view, 2, cx);
+}
+
 fn pulse_lease_every(view: EntityId, stride: u64, cx: &mut App) {
     if cx.reduce_motion() {
         return;
@@ -206,17 +230,24 @@ fn pulse_lease_every(view: EntityId, stride: u64, cx: &mut App) {
     schedule_pulse_every(view, stride, cx);
 }
 
-fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
+fn schedule_pulse_every(view: EntityId, base_stride: u64, cx: &mut App) {
+    let base_stride = base_stride.max(1);
+    let (active, low_power) = pulse_power_state(cx);
+    let effective_stride = effective_pulse_stride(base_stride, active, low_power);
+    let lease_window =
+        PULSE_LEASE.max(PULSE_TICK.saturating_mul((effective_stride as u32).saturating_mul(3)));
     let clock = cx.default_global::<PulseClock>();
     let now = Instant::now();
+    let tick = clock.tick;
     clock
         .leases
         .entry(view)
         .or_insert(PulseLease {
-            until: now + PULSE_LEASE,
-            stride,
+            until: now + lease_window,
+            base_stride,
+            next_due: tick.saturating_add(effective_stride),
         })
-        .renew(now, stride);
+        .renew(now, tick, base_stride, effective_stride, lease_window);
     if !clock.running {
         clock.running = true;
         cx.spawn(async move |cx| {
@@ -234,7 +265,7 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                 // an OS thread cannot schedule its thread-local tasks safely.
                 None
             };
-            let mut next_stride = 1u64;
+            let mut next_stride = effective_stride;
             loop {
                 #[cfg(windows)]
                 let precise_tick = if let Some(clock) = precise_clock.as_mut() {
@@ -257,6 +288,7 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                         .await;
                 }
                 let next = cx.update(|cx| {
+                    let (active, low_power) = pulse_power_state(cx);
                     let clock = cx.default_global::<PulseClock>();
                     let now = Instant::now();
                     clock.leases.retain(|_, lease| lease.until > now);
@@ -264,19 +296,33 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                         clock.running = false;
                         return None;
                     }
-                    clock.tick = clock.tick.wrapping_add(next_stride);
+                    clock.tick = clock.tick.saturating_add(next_stride);
                     let tick = clock.tick;
                     let mut fastest_next = u64::MAX;
                     let views: Vec<EntityId> = clock
                         .leases
                         .iter_mut()
                         .filter_map(|(view, lease)| {
-                            let lease_stride = lease.stride;
-                            if lease.take_tick(tick) {
-                                fastest_next = fastest_next.min(lease_stride);
+                            if lease.next_due <= tick {
+                                if lease.base_stride != u64::MAX {
+                                    let eff = effective_pulse_stride(
+                                        lease.base_stride,
+                                        active,
+                                        low_power,
+                                    );
+                                    fastest_next = fastest_next.min(eff);
+                                }
+                                // Each paint re-establishes the fastest mounted animation. A
+                                // retired 30Hz animation must not permanently pull a 15Hz
+                                // loader up to 30Hz, and an unmounted view stops renewing.
+                                lease.base_stride = u64::MAX;
+                                lease.next_due = u64::MAX;
                                 Some(*view)
                             } else {
-                                fastest_next = fastest_next.min(lease_stride);
+                                if lease.next_due != u64::MAX {
+                                    let remaining = lease.next_due.saturating_sub(tick).max(1);
+                                    fastest_next = fastest_next.min(remaining);
+                                }
                                 None
                             }
                         })
@@ -284,7 +330,7 @@ fn schedule_pulse_every(view: EntityId, stride: u64, cx: &mut App) {
                     for view in views {
                         cx.notify(view);
                     }
-                    Some(fastest_next.clamp(1, 4))
+                    Some(fastest_next.clamp(1, 8))
                 });
                 let Some(stride) = next else {
                     break;
@@ -931,6 +977,11 @@ impl HoverFades {
         }
     }
 
+    /// Whether `key` is hovered, or on its way there.
+    pub fn target(&self, key: &str) -> bool {
+        self.entries.get(key).is_some_and(|e| e.target > 0.0)
+    }
+
     /// Once-per-frame bookkeeping: advance the frame counter, prune entries
     /// that settled back to rest or went a full frame unread (unmounted), and
     /// report whether any fade is still mid-flight (→ keep frames coming).
@@ -963,6 +1014,11 @@ thread_local! {
 /// Hover progress (0..1) for `key` this frame.
 pub fn hover_t(key: &str) -> f32 {
     HOVER_FADES.with(|fades| fades.borrow_mut().value_at(key, Instant::now()))
+}
+
+/// The last hover state recorded for `key`.
+pub fn hover_target(key: &str) -> bool {
+    HOVER_FADES.with(|fades| fades.borrow().target(key))
 }
 
 /// Record a hover flip for `key` (reduced motion snaps).
@@ -1187,6 +1243,7 @@ struct MotionState {
     pause_in_background: bool,
     system: bool,
     active: bool,
+    low_power_mode: bool,
 }
 
 impl Global for MotionState {}
@@ -1204,6 +1261,7 @@ pub fn init(preference: ReduceMotion, pause_in_background: bool, cx: &mut App) {
         pause_in_background,
         system: false,
         active: true,
+        low_power_mode: false,
     });
     refresh_system(cx);
     apply(cx);
@@ -1266,6 +1324,8 @@ pub fn window_activation_changed(active: bool, cx: &mut App) {
     }
     if active {
         refresh_system(cx);
+    } else {
+        refresh_low_power_mode(cx);
     }
     set_window_active(active, cx);
 }
@@ -1276,6 +1336,13 @@ fn set_window_active(active: bool, cx: &mut App) {
     };
     state.active = active;
     apply(cx);
+}
+
+fn set_low_power_mode(low_power: bool, cx: &mut App) {
+    let Some(state) = state_mut(cx) else {
+        return;
+    };
+    state.low_power_mode = low_power;
 }
 
 fn set_system(system: bool, cx: &mut App) {
@@ -1301,6 +1368,33 @@ fn apply(cx: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
+fn read_macos_low_power_mode() -> bool {
+    use objc::runtime::{NO, Object};
+    use objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let process_info: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
+        if process_info.is_null() {
+            return false;
+        }
+        let responds: objc::runtime::BOOL =
+            msg_send![process_info, respondsToSelector: sel!(isLowPowerModeEnabled)];
+        if responds == NO {
+            return false;
+        }
+        let enabled: objc::runtime::BOOL = msg_send![process_info, isLowPowerModeEnabled];
+        enabled != NO
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_low_power_mode(cx: &mut App) {
+    set_low_power_mode(read_macos_low_power_mode(), cx);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn refresh_low_power_mode(_cx: &mut App) {}
+
+#[cfg(target_os = "macos")]
 fn refresh_system(cx: &mut App) {
     use objc::runtime::{NO, Object};
     use objc::{class, msg_send, sel, sel_impl};
@@ -1310,6 +1404,7 @@ fn refresh_system(cx: &mut App) {
             msg_send![workspace, accessibilityDisplayShouldReduceMotion];
         reduce != NO
     };
+    set_low_power_mode(read_macos_low_power_mode(), cx);
     set_system(reduce, cx);
 }
 
@@ -1395,5 +1490,23 @@ mod state_transition_tests {
             );
             assert!(!states.tick_at(now));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_pulse_stride;
+
+    #[test]
+    fn effective_pulse_stride_scales_with_background_and_low_power() {
+        assert_eq!(effective_pulse_stride(0, true, false), 1);
+        assert_eq!(effective_pulse_stride(1, true, false), 1);
+        assert_eq!(effective_pulse_stride(2, true, false), 2);
+        assert_eq!(effective_pulse_stride(1, true, true), 2);
+        assert_eq!(effective_pulse_stride(2, true, true), 4);
+        assert_eq!(effective_pulse_stride(1, false, false), 4);
+        assert_eq!(effective_pulse_stride(2, false, false), 8);
+        assert_eq!(effective_pulse_stride(1, false, true), 8);
+        assert_eq!(effective_pulse_stride(2, false, true), 8);
     }
 }

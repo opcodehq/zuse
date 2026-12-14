@@ -770,6 +770,7 @@ enum MutateParams {
 
 #[derive(Clone)]
 pub struct EngineRpc {
+    website_connector: std::sync::Arc<dyn crate::website::Connector>,
     analytics: Option<zuse_analytics::Analytics>,
     archives: crate::archives::Archives,
     code_reviews: crate::code_reviews::CodeReviews,
@@ -848,6 +849,7 @@ impl EngineRpc {
         let archives = crate::archives::Archives::new(repos.data_dir());
         let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
         Self {
+            website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,
             archives,
             code_reviews,
@@ -923,11 +925,7 @@ impl EngineRpc {
     }
 
     pub fn with_desktop_import(mut self, profile: std::path::PathBuf) -> Self {
-        use sha2::{Digest, Sha256};
-        self.engine_info.profile_id = Some(format!(
-            "{:x}",
-            Sha256::digest(profile.to_string_lossy().as_bytes())
-        ));
+        self.engine_info.profile_id = Some(crate::profile::desktop_profile_id(&profile));
         self.desktop_import_profile = Some(profile);
         self
     }
@@ -2711,6 +2709,7 @@ impl EngineRpc {
         if matches!(
             method,
             methods::LIST_PAIR_REQUESTS
+                | methods::WATCH_PAIR_REQUESTS
                 | methods::ANSWER_PAIR_REQUEST
                 | methods::DISCOVER_TAILNET_HOSTS
                 | methods::ASK_TAILNET_HOST
@@ -2737,6 +2736,9 @@ impl EngineRpc {
             }
             return match method {
                 methods::LIST_PAIR_REQUESTS => RpcReply::value(&access.waiting_requests()),
+                methods::WATCH_PAIR_REQUESTS => Ok(RpcReply::Stream(watch_stream(
+                    access.watch_waiting_requests(),
+                ))),
                 methods::ANSWER_PAIR_REQUEST => {
                     let answer: Answer = parse_params(params)?;
                     access
@@ -2912,12 +2914,40 @@ impl EngineRpc {
                     if let Some(object) = params.as_object_mut() {
                         object.remove("targetDeviceId");
                     }
-                    let options = parse_params(params)?;
-                    let status = access
-                        .start(options, std::sync::Arc::new(self.clone()))
-                        .await
+                    let open_mcp = params
+                        .as_object_mut()
+                        .and_then(|object| object.remove("openMcp"))
+                        == Some(serde_json::Value::Bool(true));
+                    let status = if open_mcp && access.status().await.running {
+                        access.status().await
+                    } else {
+                        let options = if open_mcp {
+                            crate::browser_access::Start {
+                                listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                                public_origin: None,
+                                tls_cert: None,
+                                tls_key: None,
+                                assets: None,
+                            }
+                        } else {
+                            parse_params(params)?
+                        };
+                        access
+                            .start(options, std::sync::Arc::new(self.clone()))
+                            .await
+                            .map_err(|error| RpcError::Failed(error.to_string()))?
+                    };
+                    let mut reply = serde_json::to_value(status)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
-                    RpcReply::value(&status)
+                    if open_mcp {
+                        reply["mcpManagementUrl"] = serde_json::json!(
+                            access
+                                .mcp_management_url()
+                                .await
+                                .map_err(|error| RpcError::Failed(error.to_string()))?
+                        );
+                    }
+                    RpcReply::value(&reply)
                 }
             };
         }
@@ -3086,6 +3116,9 @@ impl EngineRpc {
                         && args.get("zapperId").and_then(|v| v.as_str()) != Some(zapper.id.as_str())
                     {
                         return Err(denied());
+                    }
+                    if operation == zuse_protocol::control::ZAPPER_WEBSITE {
+                        return self.zapper_website(zapper, args).await;
                     }
                     if operation == zuse_protocol::control::ZAPPER_COMMAND {
                         let mut command = zuse_protocol::zappers::parse_command(args)
@@ -5327,11 +5360,7 @@ impl EngineRpc {
                 }
             }
             methods::LOCAL_DEVICE => {
-                use sha2::{Digest, Sha256};
-                let profile_id = self
-                    .desktop_import_profile
-                    .as_ref()
-                    .map(|path| format!("{:x}", Sha256::digest(path.to_string_lossy().as_bytes())));
+                let profile_id = &self.engine_info.profile_id;
                 RpcReply::value(
                     &serde_json::json!({ "deviceId": self.doc_host.device_id(),"profileId":profile_id,"workspaceScope":self.engine_info.workspace_scope }),
                 )

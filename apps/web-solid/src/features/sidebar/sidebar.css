@@ -75,8 +75,17 @@
 .sb-vitem { position: absolute; left: 0; right: 0; top: 0; }
 .sb-note { padding: 0 10px; color: var(--text-faint); display: flex; align-items: center; height: 100%; }
 .sb-note[data-drop="true"] { border: 1px dashed var(--border-strong); border-radius: var(--sb-row-radius); color: var(--text-muted); }
+.sb-item { position: relative; }
+/* Rows take drops on the whole list item, gap included. Draw the marks on the item edge and the row box, not on the gap. */
+.sb-item.sb-drop-before, .sb-item.sb-drop-after, .sb-item.sb-drop-into { box-shadow: none; background: none; }
+.sb-item.sb-drop-into::after { content: ""; position: absolute; inset: var(--sb-gap, 0) 0 0 0; border-radius: var(--sb-row-radius); background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none; }
+.sb-item.sb-drop-before::after, .sb-item.sb-drop-after::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
+.sb-item.sb-drop-before::after { top: -1px; }
+.sb-item.sb-drop-after::after { bottom: -1px; }
 .sb-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .sb-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+/* The whole unsectioned list lights up together: a drop there has no place in an order. */
+.sb-drop-zone { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .sb-drop-into { background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: var(--sb-row-radius); }
 
 /* Disclosure headers: Pinned, custom sections, device groups. */

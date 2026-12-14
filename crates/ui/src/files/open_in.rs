@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct FileOpenIn {
-    menu: popover::Popup<PathBuf>,
+    pub(super) menu: popover::Popup<PathBuf>,
     targets: Vec<OpenTarget>,
     detected: bool,
     detection: Option<Task<()>>,
@@ -133,8 +133,10 @@ impl FilesSurface {
             .debug_selector(|| "files-open-in-trigger".into())
             .relative()
             .w(gpui::Length::Auto)
-            .min_w(px(78.0))
-            .px(px(8.0))
+            .h(px(super::chrome::BUTTON))
+            .rounded_full()
+            .pl(px(10.0))
+            .pr(px(8.0))
             .gap(px(5.0))
             .text_size(crate::typography::text_sm())
             .text_color(theme.text_muted)

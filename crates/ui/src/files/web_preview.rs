@@ -1,8 +1,9 @@
 //! Per-document loopback origin for local media and web documents.
-//! Local assets stay under the workspace or an external document's containing directory;
-//! archive entries are never extracted.
+//! Local assets stay under the workspace or an external document's containing directory.
 //! A page on another machine (a cloud computer) is served from memory, its
 //! assets read through the workspace file service, never from this disk.
+mod presentation;
+
 use gpui::AppContext;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
@@ -19,6 +20,18 @@ pub(super) fn is_html(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
     })
+}
+
+/// Listed natively by [`super::archive_preview`], not as a page.
+pub(super) fn is_archive(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
+}
+
+/// Whether a remote page's text response cannot stand in for the file: it was
+/// cut off, or its encoding has no text form.
+pub(super) fn needs_bytes(file: &zuse_protocol::WorkspaceFileText) -> bool {
+    file.truncated || file.text.is_none()
 }
 
 pub(super) fn supported(path: &str) -> bool {
@@ -42,6 +55,7 @@ pub(super) fn supported(path: &str) -> bool {
             | "aac"
             | "flac"
             | "zip"
+            | "pptx"
     )
 }
 pub(crate) struct WebPreview {
@@ -93,6 +107,12 @@ fn mime(path: &Path) -> &'static str {
         "webp" => "image/webp",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "vtt" => "text/vtt",
         _ => "application/octet-stream",
     }
 }
@@ -112,12 +132,8 @@ impl WebPreview {
             resized(height.clamp(32.0, 2048.0));
             Some(Vec::new())
         });
-        let (url, stop) = serve_remote("index.html", html, fetch)?;
-        let preview = Self::open(url, stop, None, window, cx);
-        preview
-            .browser
-            .update(cx, |browser, _| browser.hide_toolbar());
-        Ok(preview)
+        let (url, stop) = serve_remote("index.html", Arc::new(html.into_bytes()), fetch)?;
+        Ok(Self::open(url, stop, None, window, cx))
     }
 
     pub fn new(
@@ -136,7 +152,7 @@ impl WebPreview {
     #[allow(clippy::too_many_arguments)]
     pub fn remote(
         entry: &str,
-        html: String,
+        bytes: Arc<Vec<u8>>,
         content_hash: Option<String>,
         fetch: RemoteFetch,
         missing_assets: Arc<AtomicBool>,
@@ -144,7 +160,7 @@ impl WebPreview {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Result<Self, String> {
-        let (url, stop) = serve_remote(entry, html, fetch)?;
+        let (url, stop) = serve_remote(entry, bytes, fetch)?;
         let mut preview = Self::open(url, stop, Some(bridge), window, cx);
         preview.source = Some((entry.to_owned(), content_hash));
         preview.missing_assets = missing_assets;
@@ -161,6 +177,7 @@ impl WebPreview {
         let browser =
             cx.new(|cx| crate::browser::BrowserSurface::new(Default::default(), false, window, cx));
         browser.update(cx, |view, cx| {
+            view.hide_toolbar();
             view.set_presentation(crate::browser::model::Presentation::Live, cx);
             view.navigate(&url, window, cx);
         });
@@ -171,6 +188,13 @@ impl WebPreview {
             missing_assets: Arc::new(AtomicBool::new(false)),
             _bridge: bridge,
         }
+    }
+
+    /// Whether this remote preview was opened for `entry`.
+    pub fn opened(&self, entry: &str) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|(served, _)| served == entry)
     }
 
     /// Whether a remote page asked for a file that could not be read.
@@ -200,7 +224,7 @@ enum Source {
     /// other file is read through `fetch`. Nothing touches this disk.
     Remote {
         entry: String,
-        html: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
         fetch: RemoteFetch,
     },
 }
@@ -228,7 +252,7 @@ fn serve(root: &Path, path: &Path) -> Result<(String, Arc<AtomicBool>), String> 
 
 fn serve_remote(
     entry: &str,
-    html: String,
+    bytes: Arc<Vec<u8>>,
     fetch: RemoteFetch,
 ) -> Result<(String, Arc<AtomicBool>), String> {
     // External documents use their containing directory as the preview root,
@@ -256,7 +280,7 @@ fn serve_remote(
         segments,
         Source::Remote {
             entry,
-            html: html.into_bytes(),
+            bytes,
             fetch,
         },
     )
@@ -285,11 +309,14 @@ pub(super) fn remote_relative_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// A remote page's text files arrive as UTF-8 strings from the workspace
-/// file service, so they say so; binary types keep their plain type.
-fn remote_content_type(path: &str) -> String {
+/// Most of a remote page's text files arrive as UTF-8 strings from the
+/// workspace file service, so they say so. Text in another encoding is left
+/// for the page to declare, and binary types keep their plain type.
+fn remote_content_type(path: &str, body: &[u8]) -> String {
     let mime = mime(Path::new(path));
-    if mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml" {
+    if (mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml")
+        && std::str::from_utf8(body).is_ok()
+    {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_owned()
@@ -316,9 +343,16 @@ fn serve_source(
         .unwrap()
         .pop_if_empty()
         .extend(relative);
+    // Navigate to an HTML player, not a top-level media resource. WebKit
+    // otherwise reports the plug-in takeover as a failed page navigation.
+    let media = mime(Path::new(url.path()));
+    if media.starts_with("video/") || media.starts_with("audio/") {
+        url.set_query(Some("player"));
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::spawn(move || {
+        let mut media_snapshots = MediaSnapshots::default();
         while !stopped.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
@@ -363,30 +397,34 @@ fn serve_source(
                         Source::Local(root) => {
                             respond_local(&mut stream, &request, root, &decoded, &token)
                         }
-                        Source::Remote { entry, html, fetch } => {
+                        Source::Remote {
+                            entry,
+                            bytes,
+                            fetch,
+                        } => {
                             let Some(path) = remote_relative_path(&decoded) else {
                                 not_found(&mut stream);
                                 continue;
                             };
                             let fetched;
                             let body = if &path == entry {
-                                html.as_slice()
-                            } else if let Some(bytes) = fetch(&path) {
+                                bytes.as_slice()
+                            } else if let Some(bytes) = media_snapshots.read(&path, fetch) {
                                 fetched = bytes;
                                 fetched.as_slice()
                             } else {
                                 not_found(&mut stream);
                                 continue;
                             };
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: zuse_preview_{token}=1; Path=/; HttpOnly; SameSite=Strict\r\n\r\n",
-                                remote_content_type(&path),
-                                body.len()
+                            respond_file(
+                                &mut stream,
+                                &request,
+                                Path::new(&path),
+                                &token,
+                                std::io::Cursor::new(body),
+                                body.len() as u64,
+                                &remote_content_type(&path, body),
                             );
-                            if !request.starts_with("HEAD ") {
-                                let _ = stream.write_all(body);
-                            }
                         }
                     }
                 }
@@ -397,6 +435,36 @@ fn serve_source(
     Ok((url.into(), stop))
 }
 
+/// The media a remote page is playing. A player reads one file through many
+/// range requests, and each must come from the same revision of it.
+#[derive(Default)]
+struct MediaSnapshots(std::collections::VecDeque<(String, Arc<Vec<u8>>)>);
+
+impl MediaSnapshots {
+    /// Room for two of the largest files the transfer service sends.
+    const MAX_BYTES: usize = 2 * zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES;
+
+    fn read(&mut self, path: &str, fetch: &RemoteFetch) -> Option<Arc<Vec<u8>>> {
+        let kind = mime(Path::new(path));
+        if !kind.starts_with("video/") && !kind.starts_with("audio/") {
+            return fetch(path).map(Arc::new);
+        }
+        let kept = self.0.iter().position(|(kept, _)| kept == path);
+        let snapshot = match kept.and_then(|index| self.0.remove(index)) {
+            Some(snapshot) => snapshot,
+            None => (path.to_owned(), Arc::new(fetch(path)?)),
+        };
+        let bytes = snapshot.1.clone();
+        self.0.push_back(snapshot);
+        while self.0.len() > 1
+            && self.0.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > Self::MAX_BYTES
+        {
+            self.0.pop_front();
+        }
+        Some(bytes)
+    }
+}
+
 fn respond_local(
     stream: &mut std::net::TcpStream,
     request: &str,
@@ -405,6 +473,7 @@ fn respond_local(
     token: &str,
 ) {
     let Ok(mut file_path) = root.join(decoded).canonicalize() else {
+        not_found(stream);
         return;
     };
     if file_path.is_dir() {
@@ -418,44 +487,64 @@ fn respond_local(
         not_found(stream);
         return;
     }
-    let Ok(mut file) = std::fs::File::open(&file_path) else {
+    let Ok(file) = std::fs::File::open(&file_path) else {
+        not_found(stream);
         return;
     };
-    if file_path
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    respond_file(
+        stream,
+        request,
+        &file_path,
+        token,
+        file,
+        len,
+        mime(&file_path),
+    );
+}
+
+fn respond_file(
+    stream: &mut std::net::TcpStream,
+    request: &str,
+    file_path: &Path,
+    token: &str,
+    mut file: impl Read + Seek,
+    len: u64,
+    content_type: &str,
+) {
+    let extension = file_path
         .extension()
-        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("zip"))
-    {
-        let body = match zip::ZipArchive::new(file) {
-            Ok(mut archive) => {
-                let mut rows = String::new();
-                for i in 0..archive.len().min(10000) {
-                    if rows.len() > 2 * 1024 * 1024 {
-                        break;
-                    }
-                    if let Ok(entry) = archive.by_index(i) {
-                        rows.push_str(&format!(
-                            "<tr><td>{}</td><td>{} bytes</td></tr>",
-                            escape(entry.name()),
-                            entry.size()
-                        ));
-                    }
-                }
-                format!(
-                    "<!doctype html><meta charset=utf-8><style>body{{font:14px system-ui;background:#181818;color:#ddd;padding:24px}}td{{padding:6px 20px}}table{{width:100%}}</style><h2>Archive contents</h2><p>{} entries (showing up to 10,000)</p><table>{rows}</table>",
-                    archive.len()
-                )
-            }
-            Err(e) => escape(&e.to_string()),
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let player = request
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|url| url.ends_with("?player"));
+    let page = if extension.eq_ignore_ascii_case("pptx") {
+        Some(presentation::render(&mut file))
+    } else if player && (content_type.starts_with("video/") || content_type.starts_with("audio/")) {
+        let tag = if content_type.starts_with("video/") {
+            "video"
+        } else {
+            "audio"
         };
+        Some(include_str!("web_preview/player.html").replace("$media", tag))
+    } else {
+        None
+    };
+    if let Some(body) = page {
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: zuse_preview_{token}=1; Path=/; HttpOnly; SameSite=Strict\r\n\r\n{}",
             body.len(),
-            body
+            if request.starts_with("HEAD ") {
+                ""
+            } else {
+                &body
+            }
         );
         return;
     }
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let range = request.lines().find_map(|l| {
         l.split_once(':')
             .filter(|(k, _)| k.eq_ignore_ascii_case("range"))
@@ -480,7 +569,7 @@ fn respond_local(
         } else {
             "200 OK"
         },
-        mime(&file_path),
+        content_type,
         count
     );
     if range.is_some() {
@@ -493,9 +582,11 @@ fn respond_local(
     }
 }
 
-/// How long a remote page's asset may take to arrive before it counts as
-/// missing.
+/// How long a remote page's asset may take to arrive, once its transfer
+/// starts, before it counts as missing.
 const REMOTE_ASSET_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long it may wait for other previews of the same computer first.
+const REMOTE_QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 
 type AssetRequest = (String, std::sync::mpsc::SyncSender<Option<Vec<u8>>>);
 
@@ -514,19 +605,16 @@ pub(super) fn remote_fetch(
     let fetch: RemoteFetch = Arc::new(move |path: &str| {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         requests.unbounded_send((path.to_owned(), reply)).ok()?;
-        answer.recv_timeout(REMOTE_ASSET_TIMEOUT).ok().flatten()
+        // The reader below enforces the deadlines, and dropping the preview
+        // drops `reply`.
+        answer.recv().ok().flatten()
     });
     let task = cx.spawn(async move |this, cx| {
         while let Some((path, reply)) = incoming.next().await {
-            let bytes = read_remote_asset(&client, &context, &path).await;
+            let bytes = read_remote_asset(&client, &context, &path, cx.background_executor()).await;
             let found = bytes.is_some();
-            // A reply nobody waits for any more (the page's request timed
-            // out) is as missing as a file that could not be read.
-            let delivered = reply.send(bytes).is_ok();
-            if (!found || !delivered)
-                && path != "favicon.ico"
-                && !missing.swap(true, Ordering::Relaxed)
-            {
+            let _ = reply.send(bytes);
+            if !found && path != "favicon.ico" && !missing.swap(true, Ordering::Relaxed) {
                 let _ = this.update(cx, |_, cx| cx.notify());
             }
         }
@@ -534,38 +622,76 @@ pub(super) fn remote_fetch(
     (fetch, task)
 }
 
-/// Read one workspace-relative asset of a remote page through the
-/// workspace file service: images as bytes, everything else as text.
+/// Restart a dropped transfer once, never mixing chunks from different reads.
+pub(super) async fn read_bytes(
+    client: &super::client::WorkspaceFilesClient,
+    path: &str,
+    checkout: Option<String>,
+) -> Result<Vec<u8>, super::client::FilesClientError> {
+    let read = || client.read_preview_file(path.to_owned(), checkout.clone());
+    let result = match read().await {
+        Err(error) if error.retryable() => read().await,
+        other => other,
+    };
+    result.map(|(_, bytes)| bytes)
+}
+
+/// `read`, cancelled once `limit` passes.
+async fn within<T>(
+    executor: &gpui::BackgroundExecutor,
+    limit: Duration,
+    read: impl Future<Output = T>,
+) -> Option<T> {
+    match futures::future::select(Box::pin(read), Box::pin(executor.timer(limit))).await {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
+/// Preserve decoded text on older hosts. Fonts, media and large scripts need
+/// the byte transfer service rather than the editor's text representation.
 pub(super) async fn read_remote_asset(
     client: &super::client::WorkspaceFilesClient,
     context: &super::client::FilesRequestContext,
     path: &str,
+    executor: &gpui::BackgroundExecutor,
 ) -> Option<Vec<u8>> {
     let request = zuse_protocol::ReadWorkspaceFileRequest {
         target: context.target.clone(),
         path: path.to_owned(),
     };
     if super::image_preview::is_image(path) {
-        let checkout = match context.checkout_id.clone().filter(|id| !id.is_empty()) {
-            Some(id) => Some(id),
-            None => client
-                .read_file(request.clone())
-                .await
-                .ok()
-                .map(|file| file.checkout_id),
-        };
-        if let Some(checkout) = checkout.filter(|id| !id.is_empty())
-            && let Ok((_, bytes)) = client.read_image(path.to_owned(), checkout).await
-        {
+        let client = within(executor, REMOTE_QUEUE_TIMEOUT, client.in_turn()).await?;
+        let read = client.read_preview_image(path.to_owned());
+        if let Ok((_, bytes)) = within(executor, REMOTE_ASSET_TIMEOUT, read).await? {
             return Some(bytes);
         }
     }
-    client
-        .read_file(request)
-        .await
-        .ok()?
-        .text
-        .map(String::into_bytes)
+    let mut checkout = context
+        .checkout_id
+        .clone()
+        .filter(|id| !id.is_empty() && !super::path_is_outside(path));
+    let kind = mime(Path::new(path));
+    if kind.starts_with("text/")
+        || matches!(
+            kind,
+            "application/json" | "image/svg+xml" | "application/octet-stream"
+        )
+    {
+        match within(executor, REMOTE_ASSET_TIMEOUT, client.read_file(request)).await? {
+            Ok(file) => {
+                if let Some(text) = file.text.filter(|_| !file.truncated) {
+                    return Some(text.into_bytes());
+                }
+                checkout = Some(file.checkout_id);
+            }
+            Err(error) if !error.retryable() => return None,
+            Err(_) => (),
+        }
+    }
+    let client = within(executor, REMOTE_QUEUE_TIMEOUT, client.in_turn()).await?;
+    let read = read_bytes(&client, path, checkout);
+    within(executor, REMOTE_ASSET_TIMEOUT, read).await?.ok()
 }
 
 fn byte_range(header: Option<&str>, len: u64) -> Result<(u64, u64), ()> {
@@ -680,6 +806,51 @@ mod tests {
     }
 
     #[test]
+    fn remote_video_serves_ranges_from_one_snapshot() {
+        let (address, stop) = serve_remote(
+            "demo clip.mp4",
+            Arc::new(b"abcdef".to_vec()),
+            Arc::new(|_| None),
+        )
+        .unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.query(), Some("player"));
+        let player = get(&address, &format!("{}?player", url.path()), "");
+        assert!(player.contains("<video "));
+        let response = get(&address, url.path(), "Range: bytes=1-3\r\n");
+        assert!(response.starts_with("HTTP/1.1 206"));
+        assert!(response.contains("Content-Type: video/mp4"));
+        assert!(response.contains("Content-Range: bytes 1-3/6"));
+        assert!(response.ends_with("bcd"));
+        assert!(get(&address, url.path(), "Range: bytes=9-\r\n").starts_with("HTTP/1.1 416"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn remote_page_resolves_nested_and_root_assets_on_its_owner() {
+        let fetch: RemoteFetch = Arc::new(|path| match path {
+            "/remote/site/style.css" => Some(b"body{}".to_vec()),
+            "/remote/site/font.woff2" => Some(b"font".to_vec()),
+            _ => None,
+        });
+        let (address, stop) =
+            serve_remote("/remote/site/index.html", Arc::new(b"home".to_vec()), fetch).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let token = url.path().split('/').nth(1).unwrap();
+        assert!(get(&address, url.path(), "").ends_with("home"));
+        assert!(get(&address, &format!("/{token}/style.css"), "").ends_with("body{}"));
+        assert!(get(&address, "/font.woff2", "").starts_with("HTTP/1.1 404"));
+        let response = get(
+            &address,
+            "/font.woff2",
+            &format!("Cookie: zuse_preview_{token}=1\r\n"),
+        );
+        assert!(response.contains("Content-Type: font/woff2"));
+        assert!(response.ends_with("font"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
     fn external_page_cannot_escape_its_directory() {
         let workspace = tempfile::tempdir().unwrap();
         let external = tempfile::tempdir().unwrap();
@@ -706,5 +877,109 @@ mod tests {
             assert!(get(&address, "/outside/secret.txt", &cookie).starts_with("HTTP/1.1 404"));
         }
         stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn media_ranges_keep_one_revision_while_the_page_is_open() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        // The file changes after every read.
+        let fetch: RemoteFetch = Arc::new(move |_| {
+            let revision = counted.fetch_add(1, Ordering::Relaxed) as u8;
+            Some(vec![b'a' + revision; 6])
+        });
+        let (address, stop) =
+            serve_remote("index.html", Arc::new(b"page".to_vec()), fetch).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        let token = url.path().split('/').nth(1).unwrap();
+        let clip = format!("/{token}/clip.mp4");
+        assert!(get(&address, &clip, "Range: bytes=0-2\r\n").ends_with("\r\naaa"));
+        assert!(get(&address, &clip, "Range: bytes=3-\r\n").ends_with("\r\naaa"));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        // Anything else is read again, so a reload shows its current version.
+        let style = format!("/{token}/style.css");
+        assert!(get(&address, &style, "").ends_with("bbbbbb"));
+        assert!(get(&address, &style, "").ends_with("cccccc"));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn only_utf8_text_is_labelled_as_such() {
+        assert_eq!(
+            remote_content_type("a.html", "caf\u{e9}".as_bytes()),
+            "text/html; charset=utf-8"
+        );
+        // Windows-1252: the page's own <meta charset> has to decide.
+        assert_eq!(remote_content_type("a.html", b"caf\xe9"), "text/html");
+    }
+
+    /// Answers every chunk request with a whole file, or never.
+    struct Chunks {
+        hang: bool,
+    }
+    #[async_trait::async_trait]
+    impl super::super::client::WorkspaceFilesTransport for Chunks {
+        async fn call(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            Ok(serde_json::json!({
+                "name": "a.png", "checkoutId": "checkout", "contentHash": "hash",
+                "mimeType": "image/png", "data": "YWI=", "nextOffset": 2, "size": 2, "done": true,
+            }))
+        }
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
+            unreachable!()
+        }
+    }
+
+    #[gpui::test]
+    async fn an_asset_deadline_starts_with_its_transfer(cx: &mut gpui::TestAppContext) {
+        use super::super::client::{FilesRequestContext, WorkspaceFilesClient};
+        let context = FilesRequestContext {
+            profile_id: None,
+            target: zuse_protocol::WorkspaceTarget {
+                chat_id: Some("chat".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            target_device_id: Some("asset-deadline-host".into()),
+            cwd: "/remote".into(),
+            checkout_id: Some("checkout".into()),
+        };
+        let executor = cx.executor();
+        let read = |hang| {
+            let client =
+                WorkspaceFilesClient::with_transport(Arc::new(Chunks { hang }), context.clone());
+            let (context, background) = (context.clone(), executor.clone());
+            executor.spawn(async move {
+                read_remote_asset(&client, &context, "a.png", &background).await
+            })
+        };
+        let busy =
+            WorkspaceFilesClient::with_transport(Arc::new(Chunks { hang: false }), context.clone());
+        let turn = busy.in_turn().await;
+        let queued = read(false);
+        executor.advance_clock(REMOTE_ASSET_TIMEOUT * 2);
+        cx.run_until_parked();
+        drop(turn);
+        assert_eq!(queued.await.as_deref(), Some(b"ab".as_slice()));
+
+        // A stalled transfer is cancelled, which frees the next one to start.
+        let stalled = read(true);
+        cx.run_until_parked();
+        let next = read(false);
+        cx.run_until_parked();
+        executor.advance_clock(REMOTE_ASSET_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(stalled.await, None);
+        assert_eq!(next.await.as_deref(), Some(b"ab".as_slice()));
     }
 }

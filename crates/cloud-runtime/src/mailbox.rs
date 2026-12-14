@@ -310,8 +310,17 @@ pub struct Mailbox {
     generation: i64,
     organization: Option<String>,
     canonical: bool,
+    swap_token: std::sync::Mutex<Option<String>>,
     push: Arc<zuse_rpc::cloud::CommandPush>,
 }
+// Captured by the guest's single-threaded main, before it clears the environment.
+static STARTUP_SWAP_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+pub fn initialize_swap_token(token: Option<String>) {
+    let _ = STARTUP_SWAP_TOKEN.set(std::sync::Mutex::new(token));
+}
+
 impl Mailbox {
     pub fn new(
         path: &Path,
@@ -320,6 +329,11 @@ impl Mailbox {
         executor: Arc<dyn Executor>,
     ) -> Result<Self> {
         Ok(Self {
+            swap_token: std::sync::Mutex::new(
+                STARTUP_SWAP_TOKEN
+                    .get()
+                    .and_then(|slot| slot.lock().unwrap().take()),
+            ),
             canonical: bootstrap.extra.get("commandAdmissionVersion") == Some(&json!(2))
                 && bootstrap.extra.get("commandDeliveryMode")
                     == Some(&json!(zuse_protocol::cloud_task_commands::MODE)),
@@ -587,7 +601,7 @@ impl Mailbox {
             // The pacer may have slept across a credential renewal; a lease
             // must present the credential the identity holds now.
             let boot = bootstrap.borrow().clone();
-            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms});
+            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
             let page = tokio::select! {_=cancel.cancelled()=>return Ok(()),page=authority.post(&self.workspace,&["runtime","commands","lease"],&boot.runtime_credential,&request)=>page};
             let page: LeasePage = match page {
                 Ok(page) => serde_json::from_value(page)
@@ -601,7 +615,9 @@ impl Mailbox {
             if page.fence_required {
                 bail!("runtime_mailbox_fence_required");
             }
+            self.swap_token.lock().unwrap().take();
             pacer.leased(page.leases.len());
+            pacer.swap_retry(page.swap_retry_after_ms);
             for lease in page.leases {
                 if cancel.is_cancelled() {
                     return Ok(());
@@ -711,7 +727,7 @@ impl Mailbox {
             // The pacer may have slept across a credential renewal; a lease
             // must present the credential the identity holds now.
             let boot = bootstrap.borrow().clone();
-            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available});
+            let request = json!({"storageIncarnationId":self.incarnation,"waitMs":plan.wait_ms,"controlOnly":control_only,"maxItems":available,"completeSwapToken":self.swap_token.lock().unwrap().clone()});
             // Keep the same lease HTTP future alive while preparing earlier
             // commands: dropping its response could lose a committed lease.
             let page = authority.post(
@@ -738,7 +754,9 @@ impl Mailbox {
                 }
                 Err(error) => return Err(error),
             };
+            self.swap_token.lock().unwrap().take();
             pacer.leased(page.leases.len());
+            pacer.swap_retry(page.swap_retry_after_ms);
             if finished_meanwhile {
                 pacer.wake();
             }

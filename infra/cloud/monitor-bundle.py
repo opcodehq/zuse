@@ -42,6 +42,7 @@ MEMBERS = {
     'lib/desktop/max.xbm': ('/usr/local/lib/poof/desktop/max.xbm', 0o644, 'guest/desktop/max.xbm'),
     'lib/desktop/max_toggled.xbm': ('/usr/local/lib/poof/desktop/max_toggled.xbm', 0o644, 'guest/desktop/max_toggled.xbm'),
     'lib/desktop/openbox.xml': ('/usr/local/lib/poof/desktop/openbox.xml', 0o644, 'guest/desktop/openbox.xml'),
+    'lib/desktop/picom.conf': ('/usr/local/lib/poof/desktop/picom.conf', 0o644, 'guest/desktop/picom.conf'),
     'lib/desktop/themerc': ('/usr/local/lib/poof/desktop/themerc', 0o644, 'guest/desktop/themerc'),
     'share/wallpaper.jpg': ('/usr/local/share/zuse-monitor/wallpaper.jpg', 0o644, 'guest/assets/wallpaper.jpg'),
 }

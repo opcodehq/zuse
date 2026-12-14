@@ -78,10 +78,19 @@ pub(crate) fn context(
         }
         _ => vec![],
     };
+    // Legacy standalone servers reject --version. Use the verified installation
+    // metadata before canonicalization changes the path spelling on Windows.
+    let managed = if id == HarnessId::Antigravity {
+        crate::acp::managed_antigravity_version(binary)
+    } else {
+        None
+    };
     let binary = binary
         .canonicalize()
         .unwrap_or_else(|_| binary.to_path_buf());
-    let version = crate::executable::binary_version(&binary).map(|v| v.to_string());
+    let version = managed
+        .or_else(|| crate::executable::binary_version(&binary))
+        .map(|v| v.to_string());
     let mut hash = Sha256::new();
     field(&mut hash, binary.as_os_str().as_encoded_bytes());
     field(

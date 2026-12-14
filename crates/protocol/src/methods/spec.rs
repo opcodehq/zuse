@@ -879,6 +879,7 @@ pub const METHODS: &[Method] = &[
     m(START_DIRECT_ACCESS).feature("direct access started"),
     m(STOP_DIRECT_ACCESS).feature("direct access stopped"),
     m(LIST_PAIR_REQUESTS).read(),
+    m(WATCH_PAIR_REQUESTS).stream().read(),
     m(ANSWER_PAIR_REQUEST),
     m(DISCOVER_TAILNET_HOSTS).read(),
     m(ASK_TAILNET_HOST),
@@ -1020,6 +1021,7 @@ pub const METHODS: &[Method] = &[
     m(control::CALL),
     m(SET_ZAPPER_REACTION).device(),
     m(control::ZAPPER_COMMAND).device().legacy("ZotCommand"),
+    m(control::ZAPPER_WEBSITE).device(),
     m(control::WATCH_ZAPPERS)
         .device()
         .stream()

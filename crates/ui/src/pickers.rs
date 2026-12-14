@@ -226,6 +226,7 @@ pub fn reasoning_label(level: ReasoningLevel) -> &'static str {
         ReasoningLevel::XHigh => "X-High",
         ReasoningLevel::Max => "Max",
         ReasoningLevel::Ultra => "Ultra",
+        ReasoningLevel::Persistent => "Persistent (24h)",
         ReasoningLevel::Ultracode => "Ultracode",
         ReasoningLevel::Ultrathink => "Ultrathink",
     }
@@ -893,6 +894,96 @@ struct SettingGroup {
     choices: Vec<SettingChoice>,
 }
 
+#[derive(Clone, PartialEq)]
+struct PickersObservedState {
+    selected_chat: Option<String>,
+    selected_chat_meta: Option<(String, String, Option<String>, Option<ChatConfig>)>,
+    selected_chat_is_zapper_coordinator: bool,
+    side_chat_harness_editable: bool,
+    conversation_provider_editable: bool,
+    selected_space: Option<String>,
+    selected_device: Option<String>,
+    effective_device: Option<String>,
+    local_device_id: Option<String>,
+    no_project: bool,
+    engine_attached: bool,
+    computer_offline: bool,
+    cloud_project: Option<serde_json::Value>,
+    missing_repository: Option<crate::state::MissingRepository>,
+    canvas_target: crate::state::CanvasTarget,
+    cloud_user_id: Option<String>,
+    cloud_organization_id: Option<String>,
+    cloud_offers_cloud: bool,
+    hosted_on_cloud_computer: bool,
+    spaces: Vec<(String, String, String, Option<String>, bool)>,
+    devices: Vec<(String, String, String, bool)>,
+    configuration_saving: bool,
+    configuration_blocked: bool,
+    configuration_notice: Option<(String, String)>,
+}
+
+impl PickersObservedState {
+    fn capture(state: &AppState) -> Self {
+        let now = chrono::Utc::now();
+        Self {
+            selected_chat: state.selected_chat.clone(),
+            selected_chat_meta: state.selected_chat_row().map(|c| {
+                (
+                    c.id.clone(),
+                    c.device_id.clone(),
+                    c.space_id.clone(),
+                    c.config.clone(),
+                )
+            }),
+            selected_chat_is_zapper_coordinator: state.selected_chat_is_zapper_coordinator(),
+            side_chat_harness_editable: state.side_chat_harness_editable(),
+            conversation_provider_editable: state.conversation_provider_editable(),
+            selected_space: state.selected_space.clone(),
+            selected_device: state.selected_device.clone(),
+            effective_device: state.effective_device_id(),
+            local_device_id: state.local_device_id.clone(),
+            no_project: state.no_project,
+            engine_attached: state.engine().is_some(),
+            computer_offline: state.computer_offline(),
+            cloud_project: state.cloud_project.clone(),
+            missing_repository: state.missing_repository.clone(),
+            canvas_target: state.current_canvas_target(),
+            cloud_user_id: state.cloud_user_id().map(str::to_owned),
+            cloud_organization_id: state.cloud_organization_id().map(str::to_owned),
+            cloud_offers_cloud: state.cloud_access().offers_cloud(),
+            hosted_on_cloud_computer: state.hosted_on_cloud_computer,
+            spaces: state
+                .spaces
+                .iter()
+                .map(|s| {
+                    (
+                        s.id.clone(),
+                        s.device_id.clone(),
+                        s.path.clone(),
+                        s.name.clone(),
+                        s.git_detected,
+                    )
+                })
+                .collect(),
+            devices: state
+                .devices
+                .iter()
+                .map(|d| {
+                    (
+                        d.id.clone(),
+                        d.name.clone(),
+                        d.platform.clone(),
+                        state.device_online(&d.id, now),
+                    )
+                })
+                .collect(),
+            configuration_saving: state.configuration_saving(),
+            configuration_blocked: state.configuration_blocked(),
+            configuration_notice: state.configuration_notice(),
+        }
+    }
+}
+
 pub struct Pickers {
     cloud: cloud::Cloud,
     computers: Vec<ComputerChoice>,
@@ -1039,6 +1130,7 @@ pub struct Pickers {
     switch_error: Option<String>,
     _search_events: Subscription,
     _state_observe: Subscription,
+    last_state_snapshot: Option<PickersObservedState>,
     _catalog_observe: Subscription,
 }
 
@@ -1131,6 +1223,11 @@ impl Pickers {
                 cx.notify();
                 return;
             }
+            let snapshot = PickersObservedState::capture(state.read(cx));
+            if this.last_state_snapshot.as_ref() == Some(&snapshot) {
+                return;
+            }
+            this.last_state_snapshot = Some(snapshot);
             let selected = state.read(cx).selected_chat.clone();
             if selected != this.draft_owner {
                 this.draft_owner = selected;
@@ -1252,6 +1349,7 @@ impl Pickers {
             .read(cx)
             .selected_space_row()
             .is_some_and(|s| s.git_detected);
+        let initial_snapshot = PickersObservedState::capture(state.read(cx));
         Self {
             cloud: Default::default(),
             computers: Vec::new(),
@@ -1338,6 +1436,7 @@ impl Pickers {
             switch_error: None,
             _search_events: search_events,
             _state_observe: state_observe,
+            last_state_snapshot: Some(initial_snapshot),
             _catalog_observe: catalog_observe,
         }
     }
@@ -4338,7 +4437,7 @@ impl Pickers {
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(kind, window, cx)))
             .child(
                 crate::icons::icon(icon_path)
-                    .size(px(if icon_path == crate::icons::DITHER_CLOUD {
+                    .size(px(if icon_path == crate::icons::CLOUD {
                         16.
                     } else {
                         14.
@@ -4430,7 +4529,7 @@ impl Pickers {
                 PickerKind::Device,
                 "picker-device",
                 if self.state.read(cx).cloud_project.is_some() {
-                    crate::icons::DITHER_CLOUD
+                    crate::icons::CLOUD
                 } else {
                     let state = self.state.read(cx);
                     let platform = state.effective_device_id().and_then(|device| {
@@ -4454,7 +4553,7 @@ impl Pickers {
         let project_chip = self.tray_chip(
             PickerKind::Space,
             "picker-project",
-            crate::icons::DITHER_FOLDER,
+            crate::icons::FOLDER,
             project_label,
             &theme,
             cx,
@@ -6856,7 +6955,10 @@ pub(crate) fn harness_display_name(harness: HarnessId) -> &'static str {
 
 pub(crate) fn harness_brand_icon(harness: HarnessId) -> (&'static str, Option<gpui::Hsla>) {
     match harness {
-        HarnessId::Zuse => (crate::icons::ZUSE_LOGO, Some(gpui::rgb(0x89ca21).into())),
+        HarnessId::Zuse => (
+            crate::icons::ZUSE_LOGO,
+            Some(zuse_viewport::palette::rgb(0x89ca21).into()),
+        ),
         HarnessId::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         HarnessId::Kiro => (crate::icons::KIRO_MARK, Some(gpui::rgb(0x9b6df3).into())),
         HarnessId::CustomAcp(id) if id.as_str() == "acp-gemini" => {

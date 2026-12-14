@@ -23,16 +23,18 @@ documents.mkdir(exist_ok=True)
 workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace")).absolute()
 if not workspace.is_dir():
     workspace = documents
-browser = shutil.which("chromium") or shutil.which("google-chrome")
+chromium = shutil.which("chromium") or shutil.which("google-chrome")
+firefox = shutil.which("firefox-esr") or shutil.which("firefox")
+if firefox and (not chromium or os.getenv("POOF_DOCKER_DEMO") == "1"):
+    browser = [firefox, "--new-window", "about:home"]
+else:
+    browser = [chromium, "--no-first-run", "--user-data-dir=" + str(home / ".local/share/zuse-monitor/chromium")]
 files = shutil.which("thunar") or shutil.which("nautilus")
-editor = shutil.which("mousepad")
 apps = [
-    ("Browser", "web-browser-symbolic", "browser", {"chromium", "chromium-browser", "google-chrome"},
-     [browser, "--no-first-run", "--user-data-dir=" + str(home / ".local/share/zuse-monitor/chromium")]),
-    ("Files", "folder-symbolic", "files", {"thunar", "nautilus", "org.gnome.nautilus"}, [files, str(workspace)]),
-    ("Editor", "document-edit-symbolic", "editor", {"mousepad", "org.xfce.mousepad"},
-     [editor] if editor else ["xterm", "-T", "Editor", "-e", "nano"]),
-    ("Terminal", "utilities-terminal-symbolic", "terminal", {"xterm"}, ["xterm", "-T", "Terminal"]),
+    ("Browser", Path(browser[0]).name if browser[0] else "web-browser",
+     {"chromium", "chromium-browser", "google-chrome", "firefox", "firefox-esr"}, browser),
+    ("Files", "folder", {"thunar", "nautilus", "org.gnome.nautilus"}, [files, str(workspace)]),
+    ("Terminal", "utilities-terminal", {"xterm"}, ["xterm", "-T", "Terminal"]),
 ]
 screen = Gdk.Screen.get_default()
 width, height = screen.get_width(), screen.get_height()
@@ -43,32 +45,31 @@ if resources.exists() and shutil.which("xrdb"):
     subprocess.run(["xrdb", "-merge", str(resources)], check=True)
 clients_atom = x11.intern_atom("_NET_CLIENT_LIST")
 active_atom = x11.intern_atom("_NET_ACTIVE_WINDOW")
-root.change_attributes(event_mask=X.PropertyChangeMask)
+frame_extents = x11.intern_atom("_NET_FRAME_EXTENTS")
+root.change_attributes(event_mask=X.PropertyChangeMask | X.SubstructureNotifyMask)
 x11.flush()
 
 style = Gtk.CssProvider()
 style.load_from_data(b"""
-#desktop-bar { background: #111a26; color: #becbdd; }
-#desktop-bar box { padding: 0 22px; }
-#desktop-bar label { font-family: Inter, Sans; font-size: 12px; }
-#desktop-bar #brand { font-size: 15px; font-weight: 700; color: #edf3fc; }
-#desktop-bar #app-title { color: #a3b5cc; }
-#desktop-bar #environment { color: #92a6c1; }
-#dock { background: #17212e; border: 1px solid #41516a; border-radius: 18px; }
-#apps { padding: 10px 12px 8px; }
-#apps button { background: transparent; border: 1px solid transparent;
-  box-shadow: none; border-radius: 12px; padding: 7px 13px 4px; color: #c5d1e2; }
-#apps button:hover, #apps button:focus { background: #29394d; border-color: #415674; }
-#apps button:active, #apps button.active { background: #2d4058; border-color: #536e93; }
-#apps label { font-family: Inter, Sans; font-size: 11px; font-weight: 500; }
-#apps .app-icon { border-radius: 10px; min-width: 42px; min-height: 38px; }
-#apps .browser-icon { background: #234247; color: #9cd3dd; }
-#apps .files-icon { background: #2b3e59; color: #adc9fa; }
-#apps .editor-icon { background: #3b3351; color: #d1bcf5; }
-#apps .terminal-icon { background: #453e33; color: #ebc995; }
-#apps #indicator { min-width: 4px; min-height: 4px; border-radius: 2px; background: transparent; }
-#apps .running #indicator { background: #a5b9d5; }
-#apps .active #indicator { background: #c2d9ff; }
+#desktop-bar { background: linear-gradient(to right, #242237, #463044 67%, #513346);
+  color: #fffafd; font: 13px Inter, Sans; }
+#desktop-bar > box { padding: 0 16px; }
+#desktop-bar button { padding: 0 8px; min-height: 24px; color: #fffafd;
+  border: none; background: transparent; box-shadow: none; }
+#desktop-bar button:hover { background: alpha(white, 0.14); }
+#desktop-bar #brand { font-weight: 700; font-size: 15px; }
+#desktop-bar #app-title { font-weight: 600; }
+#dock { background: linear-gradient(to bottom, #363443, #232330);
+  border: 1px solid #777483; border-radius: 24px; }
+#apps { padding: 7px 12px 4px; }
+#apps button { background: transparent; border: none; min-width: 0;
+  box-shadow: none; border-radius: 16px; padding: 3px 7px 2px; }
+#apps button:hover, #apps button:focus { background: alpha(white, 0.12); }
+#apps button:active { background: alpha(black, 0.22); }
+#apps image { -gtk-icon-shadow: 0 2px 3px alpha(black, 0.32); }
+#apps #indicator { min-width: 5px; min-height: 5px; border-radius: 3px; background: transparent; }
+#apps .running #indicator { background: #b5b4c4; }
+#apps .active #indicator { background: white; }
 """)
 Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -99,36 +100,56 @@ wallpaper_path = Path("/usr/local/share/zuse-monitor/wallpaper.jpg")
 # Running the launcher directly from a checkout uses the same packaged artwork.
 if not wallpaper_path.exists():
     wallpaper_path = Path(__file__).with_name("assets") / "wallpaper.jpg"
-wallpaper = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wallpaper_path), width, height, False)
+# Scale to cover both supported aspect ratios without stretching the artwork.
+_, source_w, source_h = GdkPixbuf.Pixbuf.get_file_info(str(wallpaper_path))
+scale = max(width / source_w, height / source_h)
+wallpaper = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+    str(wallpaper_path), math.ceil(source_w * scale), math.ceil(source_h * scale), False)
+wallpaper = wallpaper.new_subpixbuf((wallpaper.get_width() - width) // 2,
+                                    (wallpaper.get_height() - height) // 2, width, height)
 desktop.add(Gtk.Image.new_from_pixbuf(wallpaper))
 desktop.move(0, 0)
 desktop.show_all()
 
 bar = shell_window("Workspace bar", "desktop-bar", Gdk.WindowTypeHint.DOCK)
 bar.set_keep_above(True)
-bar.set_size_request(width, 36)
-header = Gtk.Box(spacing=18)
-brand = Gtk.Label(label="poof")
+bar.set_size_request(width, 32)
+header = Gtk.Box(spacing=14)
+brand = Gtk.MenuButton(label="Poof")
+brand.set_valign(Gtk.Align.CENTER)
 brand.set_name("brand")
 header.pack_start(brand, False, False, 0)
-app_title = Gtk.Label(label="Workspace")
+app_title = Gtk.Label(label="Desktop")
 app_title.set_name("app-title")
 app_title.set_ellipsize(Pango.EllipsizeMode.END)
 app_title.set_max_width_chars(32)
 header.pack_start(app_title, False, False, 0)
-environment = Gtk.Label(label="Cloud desktop")
-environment.set_name("environment")
-header.pack_end(environment, False, False, 0)
 clock = Gtk.Label()
 header.pack_end(clock, False, False, 0)
+
+
+def toggle_desktop(_):
+    atom = x11.intern_atom("_NET_SHOWING_DESKTOP")
+    state = root.get_full_property(atom, X.AnyPropertyType)
+    show = int(not (state and state.value[0]))
+    event = protocol.event.ClientMessage(window=root, client_type=atom, data=(32, [show, 0, 0, 0, 0]))
+    root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    x11.flush()
+
+
+show_desktop = Gtk.Button.new_from_icon_name("view-restore-symbolic", Gtk.IconSize.MENU)
+show_desktop.set_valign(Gtk.Align.CENTER)
+show_desktop.set_tooltip_text("Show or restore windows")
+show_desktop.connect("clicked", toggle_desktop)
+header.pack_end(show_desktop, False, False, 0)
 bar.add(header)
 bar.move(0, 0)
 bar.show_all()
-reserve(bar, top=36)
+reserve(bar, top=32)
 
 
 def update_clock():
-    clock.set_text(datetime.now().strftime("%a, %d %b  ·  %H:%M"))
+    clock.set_text(datetime.now().strftime("%a %d %b   %H:%M"))
     return True
 
 
@@ -154,27 +175,29 @@ def launch(_, index):
         root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
         x11.flush()
     else:
-        subprocess.Popen(apps[index][4], cwd=workspace, start_new_session=True)
+        subprocess.Popen(apps[index][3], cwd=workspace, start_new_session=True)
 
 
-for index, (name, icon, palette, classes, command) in enumerate(apps):
+# Prefer the installed browser's artwork over an icon pack's replacement.
+vendor_icons = Gtk.IconTheme.new()
+vendor_icons.set_custom_theme("hicolor")
+menu = Gtk.Menu()
+for index, (name, icon, classes, command) in enumerate(apps):
     if not command[0] or not shutil.which(command[0]):
         continue
+    item = Gtk.MenuItem(label=name)
+    item.connect("activate", launch, index)
+    menu.append(item)
     button = Gtk.Button()
     button.get_accessible().set_name(name)
     button.set_tooltip_text(name + " · Shift-click for a new window")
-    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-    tile.set_size_request(62, -1)
-    icon_box = Gtk.Box()
-    icon_box.set_halign(Gtk.Align.CENTER)
-    icon_box.get_style_context().add_class("app-icon")
-    icon_box.get_style_context().add_class(palette + "-icon")
-    glyph = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR)
-    glyph.set_pixel_size(25)
-    glyph.set_halign(Gtk.Align.CENTER)
-    icon_box.set_center_widget(glyph)
-    tile.pack_start(icon_box, False, False, 0)
-    tile.pack_start(Gtk.Label(label=name), False, False, 0)
+    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    if name == "Browser" and vendor_icons.has_icon(icon):
+        glyph = Gtk.Image.new_from_pixbuf(vendor_icons.load_icon(icon, 64, Gtk.IconLookupFlags.FORCE_SIZE))
+    else:
+        glyph = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
+        glyph.set_pixel_size(64)
+    tile.pack_start(glyph, False, False, 0)
     indicator = Gtk.Box()
     indicator.set_name("indicator")
     indicator.set_halign(Gtk.Align.CENTER)
@@ -183,21 +206,81 @@ for index, (name, icon, palette, classes, command) in enumerate(apps):
     button.connect("clicked", launch, index)
     row.add(button)
     buttons.append((index, button))
+menu.show_all()
+brand.set_popup(menu)
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
 w, h = window.get_size()
 left = (width - w) // 2
-window.move(left, height - h - 18)
-# X11 shape clipping gives the dock rounded corners without a compositor.
-rectangles = []
-radius = 18
-for y in range(h):
-    distance = max(radius - y - 0.5, y - (h - radius) + 0.5, 0)
-    inset = math.ceil(radius - math.sqrt(max(radius * radius - distance * distance, 0))) if distance else 0
-    rectangles.append((inset, y, max(w - 2 * inset, 1), 1))
-x11.create_resource_object("window", window.get_window().get_xid()).shape_rectangles(
-    shape.SO.Set, shape.SK.Bounding, X.YXBanded, 0, 0, rectangles)
-reserve(window, bottom=h + 36, left=left, right=left + w - 1)
+window.move(left, height - h - 12)
+
+
+def round_window(native, w, h, radius):
+    # Only the top and bottom strips need per-row clipping.
+    radius = min(radius, w // 2, h // 2)
+    edges = []
+    for y in range(radius):
+        inset = round(radius - math.sqrt(radius ** 2 - (radius - y - 0.5) ** 2))
+        edges.append((inset, y, w - 2 * inset, 1))
+    rectangles = edges.copy()
+    if h > 2 * radius:
+        rectangles.append((0, radius, w, h - 2 * radius))
+    rectangles.extend((x, h - 1 - y, span, 1) for x, y, span, _ in reversed(edges))
+    native.shape_rectangles(shape.SO.Set, shape.SK.Bounding, X.YXBanded, 0, 0, rectangles)
+
+
+# Shape the window-manager frame once per size. Applying the same mask in
+# the XRender compositor would blend every pixel on every move.
+frame_sizes = {}
+frame_checks = {}
+
+
+def cancel_frame_check(xid):
+    pending = frame_checks.pop(xid, None)
+    if pending is not None:
+        GLib.source_remove(pending)
+
+
+def check_frame(frame):
+    # Openbox can reset the mask after ConfigureNotify. Check once when
+    # resizing settles, without polling idle windows or tracking moves.
+    frame_checks.pop(frame.id, None)
+    try:
+        if len(frame.shape_get_rectangles(shape.SK.Bounding).rectangles) == 1:
+            round_window(frame, *frame_sizes[frame.id], 15)
+            x11.flush()
+    except XError:
+        pass  # The window closed during the resize.
+    desktop_events(None, None)
+    return False
+
+
+def resize_frame(frame, w, h):
+    if frame_sizes.get(frame.id) == (w, h):
+        return
+    cancel_frame_check(frame.id)
+    if w >= width:
+        frame.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, X.NONE)
+    else:
+        round_window(frame, w, h, 15)
+        frame_checks[frame.id] = GLib.timeout_add(80, check_frame, frame)
+    frame_sizes[frame.id] = (w, h)
+    x11.flush()
+
+
+def track_frame(client):
+    extents = client.get_full_property(frame_extents, Xatom.CARDINAL)
+    if not extents or not any(extents.value):
+        return
+    frame = client.query_tree().parent
+    if frame == root or frame.id in frame_sizes or frame.shape_query_extents().bounding_shaped:
+        return
+    size = frame.get_geometry()
+    resize_frame(frame, size.width, size.height)
+
+
+round_window(x11.create_resource_object("window", window.get_window().get_xid()), w, h, 24)
+reserve(window, bottom=h + 24, left=left, right=left + w - 1)
 
 
 def update_windows():
@@ -205,13 +288,16 @@ def update_windows():
     active = root.get_full_property(active_atom, X.AnyPropertyType)
     active_id = int(active.value[0]) if active is not None and len(active.value) else 0
     clients = root.get_full_property(clients_atom, X.AnyPropertyType)
-    title = "Workspace"
+    title = "Desktop"
     for xid in clients.value if clients is not None else []:
         try:
             candidate = x11.create_resource_object("window", int(xid))
+            track_frame(candidate)
             classes = {name.lower() for name in candidate.get_wm_class() or []}
+            if int(xid) == active_id and classes:
+                title = (candidate.get_wm_class()[-1] or "Desktop").capitalize()
             for index, app in enumerate(apps):
-                if classes & app[3]:
+                if classes & app[2]:
                     windows.setdefault(index, []).append(int(xid))
                     if int(xid) == active_id:
                         title = app[0]
@@ -234,6 +320,11 @@ def desktop_events(source, condition):
             event = x11.next_event()
             if event.type == X.PropertyNotify and event.atom in (clients_atom, active_atom):
                 refresh = True
+            elif event.type == X.ConfigureNotify and event.window.id in frame_sizes:
+                resize_frame(event.window, event.width, event.height)
+            elif event.type == X.DestroyNotify:
+                cancel_frame_check(event.window.id)
+                frame_sizes.pop(event.window.id, None)
         if not refresh:
             return True
         update_windows()

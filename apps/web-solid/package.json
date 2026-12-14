@@ -20,6 +20,8 @@
     "gen:methods": "python3 scripts/gen-methods.py",
     "e2e": "node e2e/smoke.mjs",
     "e2e:sidebar-section-move": "node e2e/sidebar-section-move.mjs",
+    "e2e:sidebar-drop-gap": "node e2e/sidebar-drop-gap.mjs",
+    "e2e:sidebar-drop-stay": "node e2e/sidebar-drop-stay.mjs",
     "test:edge": "node --test cloudflare/worker.test.mjs"
   },
   "dependencies": {

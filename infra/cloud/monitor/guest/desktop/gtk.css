@@ -1,33 +1,100 @@
-/* Shared surfaces for the guest's GTK applications. */
-@define-color theme_bg_color #1c2531;
-@define-color theme_fg_color #e2e9f2;
-@define-color theme_base_color #17202b;
-@define-color theme_text_color #e2e9f2;
-@define-color theme_selected_bg_color #344e70;
-@define-color theme_selected_fg_color #f4f7fc;
-@define-color borders #303d4e;
-textview { padding: 8px; }
+/* Graphite surfaces with bright selection and quiet, inset controls. */
+@define-color theme_bg_color #2e2d36;
+@define-color theme_fg_color #f2f1f7;
+@define-color theme_base_color #202029;
+@define-color theme_text_color #ececf4;
+@define-color theme_selected_bg_color #366cdb;
+@define-color theme_selected_fg_color white;
+@define-color borders #42414e;
+@define-color secondary #bcbaca;
 window, dialog { background-color: @theme_bg_color; color: @theme_fg_color; }
 .view, textview text { background-color: @theme_base_color; color: @theme_text_color; }
-.view:selected, .view:selected:focus { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
-menubar, toolbar, .primary-toolbar { background: #202b39; border-color: @borders; }
-menubar { padding: 3px 6px; }
-toolbar, .primary-toolbar { padding: 6px; }
-button { background-image: none; box-shadow: none; border-color: transparent; border-radius: 6px; }
-button:hover { background-color: #303e50; }
-button:checked, button:active { background-color: #344e70; color: #f4f7fc; }
-button:checked label, button:active label { color: #f4f7fc; }
-entry { background: #141d28; color: #e2e9f2; border: 1px solid #354357; border-radius: 6px; padding: 6px 8px; }
-entry:focus { border-color: #8caee0; }
-.sidebar, .sidebar .view { background: #151e29; }
-.sidebar row, .sidebar .view { padding: 4px 6px; }
-treeview.view { -GtkTreeView-vertical-separator: 8; }
-treeview header button { padding: 7px 9px; color: #a6b5c9; background: #202b39; border-bottom: 1px solid #303d4e; }
-notebook > header { background: #202b39; border-color: #303d4e; }
-notebook > header tab { padding: 8px 14px; color: #a6b5c9; }
-notebook > header tab:checked { color: #eef3fa; background: #2a394d; }
-statusbar { padding: 5px 8px; color: #a6b5c9; background: #202b39; }
-menu, popover { background: #202b39; color: #e2e9f2; border-color: #354357; }
-menuitem { padding: 6px 10px; }
-menuitem:hover { background: #344e70; }
-scrollbar slider { min-width: 7px; min-height: 7px; border-radius: 8px; background: #4b5c72; }
+.view:selected, .view:selected:focus, selection { background-color: @theme_selected_bg_color; color: white; }
+menubar, toolbar, .primary-toolbar, headerbar {
+  background: #323139;
+  border: none;
+  box-shadow: none;
+}
+menubar { padding: 2px 10px 6px; font-size: 13px; }
+menubar > menuitem { border-radius: 6px; padding: 4px 9px; }
+menubar > menuitem:hover { background: alpha(white, 0.12); }
+toolbar, .primary-toolbar { padding: 6px 12px 10px; }
+button {
+  background: transparent;
+  box-shadow: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  text-shadow: none;
+}
+button:hover { background-color: alpha(white, 0.10); }
+button:checked, button:active, .suggested-action { background: @theme_selected_bg_color; color: white; }
+button:checked label, button:active label { color: white; }
+toolbar button { min-height: 27px; padding: 2px 7px; }
+toolbar button:checked { background: #51505e; }
+entry {
+  background: #22222b;
+  color: @theme_text_color;
+  border: 1px solid #4b4b59;
+  border-radius: 10px;
+  padding: 5px 10px;
+  box-shadow: inset 0 1px 2px alpha(black, 0.12);
+}
+entry:focus { border-color: #799aff; box-shadow: 0 0 0 2px alpha(#799aff, 0.28); }
+paned > separator { min-width: 1px; background: @borders; }
+scrolledwindow.frame, frame > border { border: none; }
+.sidebar, .sidebar .view, .shortcuts-pane, .shortcuts-pane .view {
+  background-color: #33323e;
+  color: #e7e6f0;
+}
+.sidebar row, .sidebar .view { padding: 6px 8px; }
+treeview.view {
+  -GtkTreeView-vertical-separator: 14;
+  -GtkTreeView-horizontal-separator: 12;
+  -GtkTreeView-grid-line-width: 0;
+  font-size: 14px;
+}
+treeview.view:selected { border-radius: 7px; }
+treeview header button {
+  padding: 7px 10px;
+  color: @secondary;
+  background: #292933;
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid @borders;
+}
+treeview header button:hover { background: #373643; }
+iconview.view { padding: 10px; font-size: 13px; }
+iconview.view:selected { border-radius: 10px; }
+notebook { border: none; }
+notebook > header { background: #2c2b35; border: none; padding: 5px 9px; }
+notebook > header tab {
+  margin: 0 3px;
+  padding: 5px 11px;
+  color: @secondary;
+  border-radius: 8px;
+  box-shadow: none;
+  font-size: 13px;
+}
+notebook > header tab:checked { color: white; background: #474654; }
+notebook > header tab:hover { background: #41404c; }
+textview { padding: 14px 16px; }
+statusbar { padding: 3px 10px; color: @secondary; background: #2b2a34; font-size: 12px; }
+menu, popover { background: #383741; color: @theme_fg_color; border-color: #555463; padding: 5px; }
+menuitem { padding: 6px 10px; border-radius: 6px; }
+menuitem:hover { background: @theme_selected_bg_color; }
+scrollbar, scrollbar trough { background: transparent; border: none; }
+scrollbar slider { min-width: 6px; min-height: 6px; border-radius: 8px; background: #686570; }
+
+/* Keep Files compact without shrinking editor controls or dialogs. */
+.thunar toolbar { padding: 2px 8px 6px; }
+.thunar toolbar button { min-width: 22px; min-height: 24px; padding: 1px 3px; }
+.thunar toolbar entry { min-height: 26px; padding: 1px 8px; font-size: 13px; border-radius: 7px; }
+.thunar treeview.view {
+  -GtkTreeView-vertical-separator: 6;
+  -GtkTreeView-horizontal-separator: 7;
+  padding: 1px 2px;
+  font-size: 13px;
+}
+.thunar iconview.view { padding: 4px; font-size: 12px; }

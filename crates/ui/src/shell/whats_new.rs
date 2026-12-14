@@ -199,7 +199,7 @@ struct Tint {
 const TINTS: [Tint; 4] = [
     Tint {
         name: "olive",
-        rgb: popover::DITHER_KEY_RGB,
+        rgb: [230, 244, 81],
     },
     Tint {
         name: "teal",
@@ -235,7 +235,7 @@ pub(super) fn tint_index(release: &Release) -> usize {
 fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
     let tint = &TINTS[tint_index(release)];
     if tint.name == "olive" {
-        return popover::dither_ink(theme);
+        return popover::action_fill(theme);
     }
     let [r, g, b] = tint.rgb;
     gpui::Rgba {
@@ -352,15 +352,15 @@ fn update_channel_scene(theme: &Theme, k: Scale, cx: &App) -> AnyElement {
                 .text_color(theme.text_muted)
                 .child("App"),
         )
-        .child(nav_item(icons::DITHER_GEAR, general.clone().into(), true))
+        .child(nav_item(icons::SETTINGS, general.clone().into(), true))
         .children(
             [
-                (icons::DITHER_PEN, "Appearance"),
-                (icons::DITHER_BELL, "Notifications"),
-                (icons::DITHER_MIC, "Voice"),
-                (icons::DITHER_KEYBOARD, "Keyboard shortcuts"),
-                (icons::DITHER_FOLDER, "Files"),
-                (icons::DITHER_MONITOR, "Remote access"),
+                (icons::PEN, "Appearance"),
+                (icons::BELL, "Notifications"),
+                (icons::MICROPHONE, "Voice"),
+                (icons::KEYBOARD, "Keyboard shortcuts"),
+                (icons::FOLDER, "Files"),
+                (icons::MONITOR, "Remote access"),
             ]
             .into_iter()
             .map(|(glyph, label)| nav_item(glyph, label.into(), false)),
@@ -477,7 +477,7 @@ fn update_channel_scene(theme: &Theme, k: Scale, cx: &App) -> AnyElement {
 }
 
 /// The composer with the model picker open on its Favorites, the send key
-/// in the primary dither.
+/// in the primary accent.
 fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
     let star = || {
         icon(icons::STAR_BOLD)
@@ -554,7 +554,7 @@ fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
                     .text_color(theme.text_muted),
             )
     };
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .ml_auto()
             .size(k.px(30.0))
@@ -563,14 +563,14 @@ fn model_picker_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(14.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, 436.0, 14.0)
         .px(k.px(12.0))
@@ -654,7 +654,7 @@ fn computer_approval_scene(theme: &Theme, k: Scale) -> AnyElement {
             .text_color(theme.text_muted)
             .child(label)
     };
-    let allow_once = popover::dither_key(
+    let allow_once = popover::solid_key(
         div()
             .flex_none()
             .ml(k.px(4.0))
@@ -665,12 +665,11 @@ fn computer_approval_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(8.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Allow once"));
     let header = div()
         .h(k.px(24.0))
@@ -859,7 +858,7 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child(div().text_color(theme.diff_add).child("+"))
                 .child(div().text_color(theme.text).child("acme/api")),
         );
-    let apply = popover::dither_key(
+    let apply = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(28.0))
@@ -869,12 +868,11 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(8.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Apply & rebuild"));
     let actions = div()
         .mt(k.px(10.0))
@@ -900,7 +898,7 @@ fn machine_setup_scene(theme: &Theme, k: Scale) -> AnyElement {
         .items_center()
         .gap(k.px(8.0))
         .child(
-            icon(icons::DITHER_MONITOR)
+            icon(icons::MONITOR)
                 .flex_none()
                 .size(k.px(15.0))
                 .text_color(theme.text),
@@ -1103,7 +1101,7 @@ fn image_build_scene(theme: &Theme, k: Scale) -> AnyElement {
         .overflow_hidden()
         .child(header)
         .child(steps);
-    let rebuild = popover::dither_key(
+    let rebuild = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(26.0))
@@ -1113,12 +1111,11 @@ fn image_build_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(7.0))
             .text_size(k.px(11.5))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         7.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Rebuild"));
     let bar = scene_panel(theme, k, 436.0, 12.0)
         .flex_none()
@@ -1664,7 +1661,7 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .text_color(theme.text_muted)
             .child(label)
     };
-    let retry = popover::dither_key(
+    let retry = popover::solid_key(
         div()
             .flex_none()
             .h(k.px(26.0))
@@ -1674,12 +1671,11 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .rounded(k.px(7.0))
             .text_size(k.px(11.0))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         7.0 * k.0,
     )
-    // Above the dither fill.
     .child(div().relative().child("Retry"));
     let failed = scene_panel(theme, k, STEADY_WIDTH, 10.0)
         .flex_none()
@@ -1752,7 +1748,7 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .text_color(theme.text_muted)
                 .child("Sends when the computer wakes"),
         );
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .flex_none()
             .size(k.px(28.0))
@@ -1761,14 +1757,14 @@ fn steady_chat_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(13.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, STEADY_WIDTH, 14.0)
         .flex_none()
@@ -2030,7 +2026,7 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .enumerate()
                 .map(|(ix, progress)| thumb(ix, *progress)),
         );
-    let send = popover::dither_key(
+    let send = popover::solid_key(
         div()
             .flex_none()
             .size(k.px(28.0))
@@ -2039,14 +2035,14 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
             .items_center()
             .justify_center(),
         theme,
-        popover::DitherKey::Primary,
+        popover::ActionTone::Primary,
         8.0 * k.0,
     )
     .child(
-        icon(icons::DITHER_SEND)
+        icon(icons::ARROW_UP)
             .relative()
             .size(k.px(13.0))
-            .text_color(gpui::white()),
+            .text_color(popover::action_text(theme)),
     );
     let composer = scene_panel(theme, k, FAST_WIDTH, 14.0)
         .flex_none()
@@ -3845,6 +3841,74 @@ fn running_turn_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Cloud updates prepare in the background while messages keep arriving.
+const BACKGROUND_UPDATES_WIDTH: f32 = 340.0;
+const BACKGROUND_UPDATES_HEIGHT: f32 = 144.0;
+const BACKGROUND_UPDATES_HEADER_HEIGHT: f32 = 30.0;
+const BACKGROUND_UPDATES_MESSAGE_HEIGHT: f32 = 54.0;
+const BACKGROUND_UPDATES_STATUS_HEIGHT: f32 = 38.0;
+
+fn background_updates_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let header = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .text_color(theme.text_strong)
+        .child(icon(icons::CLOUD).size(k.px(12.0)))
+        .child("Cloud computer");
+    let message = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_MESSAGE_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .px(k.px(10.0))
+                .py(k.px(8.0))
+                .rounded(k.px(8.0))
+                .bg(theme.pill_bg())
+                .text_size(k.px(11.0))
+                .text_color(theme.text_strong)
+                .child("Preparing updates in the background…"),
+        );
+    let status = div()
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_STATUS_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.success)
+        .child(icon(icons::CHECK).size(k.px(11.0)))
+        .child("Your message was delivered");
+    let panel = scene_panel(theme, k, BACKGROUND_UPDATES_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(BACKGROUND_UPDATES_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(message)
+        .child(status);
+    div()
+        .w(k.px(BACKGROUND_UPDATES_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3913,6 +3977,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "background-updates" => (
+            background_updates_scene(theme, fit_scale(k, height, BACKGROUND_UPDATES_HEIGHT)),
             None,
         ),
         "running-turn" => (
@@ -4597,7 +4665,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 18] = [
+    const SCENES: [&str; 19] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4616,6 +4684,7 @@ mod tests {
         "local-logins",
         "every-workspace",
         "running-turn",
+        "background-updates",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4787,6 +4856,29 @@ mod tests {
                 + RUNNING_TURN_STATUS_HEIGHT
                 + 10.0
                 <= RUNNING_TURN_HEIGHT
+        );
+    }
+
+    #[test]
+    fn background_updates_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, BACKGROUND_UPDATES_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            BACKGROUND_UPDATES_HEIGHT,
+        )
+        .0;
+        assert!((BACKGROUND_UPDATES_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(BACKGROUND_UPDATES_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            BACKGROUND_UPDATES_HEADER_HEIGHT
+                + BACKGROUND_UPDATES_MESSAGE_HEIGHT
+                + BACKGROUND_UPDATES_STATUS_HEIGHT
+                + 10.0
+                <= BACKGROUND_UPDATES_HEIGHT
         );
     }
 }

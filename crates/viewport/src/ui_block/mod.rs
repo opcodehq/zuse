@@ -85,6 +85,7 @@ pub struct UiBlockView {
     status: Status,
     /// Field values per Form path.
     forms: HashMap<String, Vec<(String, FieldValue)>>,
+    submitted_form: Option<String>,
     text_fields: HashMap<String, form::TextField>,
     tabs: HashMap<String, usize>,
     open_select: Option<String>,
@@ -122,6 +123,7 @@ impl EventEmitter<UiBlockEvent> for UiBlockView {}
 pub struct UiBlockMemory {
     status: Status,
     forms: HashMap<String, Vec<(String, FieldValue)>>,
+    submitted_form: Option<String>,
     tabs: HashMap<String, usize>,
     chosen_follow_up: Option<(String, usize)>,
 }
@@ -152,6 +154,7 @@ impl UiBlockView {
             padded: true,
             status: Status::Idle,
             forms: HashMap::new(),
+            submitted_form: None,
             text_fields: HashMap::new(),
             tabs: HashMap::new(),
             open_select: None,
@@ -211,6 +214,7 @@ impl UiBlockView {
         UiBlockMemory {
             status: self.status,
             forms: self.forms.clone(),
+            submitted_form: self.submitted_form.clone(),
             tabs: self.tabs.clone(),
             chosen_follow_up: self.chosen_follow_up.clone(),
         }
@@ -225,6 +229,9 @@ impl UiBlockView {
             status => status,
         };
         self.forms = memory.forms;
+        if self.status == Status::Sent {
+            self.submitted_form = memory.submitted_form;
+        }
         self.tabs = memory.tabs;
         self.chosen_follow_up = memory.chosen_follow_up;
         cx.notify();
@@ -285,8 +292,13 @@ impl UiBlockView {
         if self.status == Status::Sending {
             self.status = Status::Idle;
             self.chosen_follow_up = None;
+            self.submitted_form = None;
             cx.notify();
         }
+    }
+
+    fn form_sent(&self, path: &str) -> bool {
+        self.status == Status::Sent && self.submitted_form.as_deref() == Some(path)
     }
 
     fn disabled(&self) -> bool {

@@ -28,8 +28,13 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 6))
         .unwrap_or(4);
+    // Cap the blocking pool and retire idle threads quickly: Tokio's default
+    // limit (512) paired with 16 MiB stacks and macOS mimalloc thread arenas
+    // kept 140+ idle blocking threads and hundreds of MiB alive after boot.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
+        .max_blocking_threads(32)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
         .build()
@@ -124,6 +129,7 @@ pub mod uploads;
 pub mod usage;
 mod visuals;
 pub mod voice;
+pub mod website;
 pub mod workspace_files;
 pub mod workspace_folders;
 pub mod workspace_host;
@@ -269,6 +275,7 @@ pub struct EngineCore {
     profile_selection: Option<(String, String)>,
     workspace_account_profile: Option<(String, String)>,
     desktop_import_profile: PathBuf,
+    _website_desktop: Arc<website::Desktop>,
     /// Auth service (attached by [`Engine::run`]; a lazy dev-mode instance otherwise).
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
@@ -817,6 +824,12 @@ impl EngineCore {
             sessions.clone(),
         );
         let core = Self {
+            _website_desktop: website::Desktop::register(
+                profile.store_root(),
+                &device_id,
+                account.clone(),
+                zappers.clone(),
+            ),
             analytics,
             pr_watches,
             usage,

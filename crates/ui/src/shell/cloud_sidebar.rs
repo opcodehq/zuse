@@ -37,7 +37,7 @@ impl Shell {
         let state = self.state.read(cx);
         matches!(state.connection, ConnectionStatus::Failed(_))
             && state.engine().is_some()
-            && !state.cloud_sidebar_projects(cx).is_empty()
+            && state.has_cloud_sidebar_projects(cx)
     }
 
     /// Account navigation stays available while the local execution lane fails.
@@ -63,7 +63,7 @@ impl Shell {
                 .px(px(8.))
                 .py(px(8.))
                 .child(
-                    icon(icons::DITHER_CLOUD)
+                    icon(icons::CLOUD)
                         .size(px(14.))
                         .text_color(theme.text_muted),
                 )

@@ -1293,6 +1293,28 @@ impl Tools {
                 )
             });
         }
+        all.push(ToolDef {
+            name: "zapper_website",
+            description: "Ask the user to fill a public HTTPS POST form privately in Zuse. Match real field names and HTML types or autocomplete purposes. The site supplies all purchase terms. Never supply values, prices, selectors or scripts. Submitted or uncertain does not mean completed. Never retry a purchase.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["zapperId","purpose","url","kind"],
+                "properties":{
+                    "zapperId":{"type":"string"},
+                    "purpose":{"type":"string","minLength":1,"maxLength":160},
+                    "url":{"type":"string","description":"Exact public HTTPS form URL without a query or fragment"},
+                    "kind":{"type":"string","enum":["login","fields","checkout"]},
+                    "fields":{"type":"array","maxItems":12,"items":{
+                        "type":"object","additionalProperties":false,"required":["name","type","label"],
+                        "properties":{
+                            "name":{"type":"string","description":"Exact HTML field name"},
+                            "type":{"type":"string","description":"HTML input type or autocomplete purpose"},
+                            "label":{"type":"string","maxLength":64}
+                        }
+                    }}
+                }
+            }),
+        });
         for (name, description) in [
             ("zapper_command", zapper_command_description()),
             (
@@ -1401,6 +1423,14 @@ impl Tools {
                     .as_deref()
                     .ok_or("Private secrets require an originating chat")?;
                 self.zuse.call_once(zuse_rpc::methods::REQUEST_PRIVATE_OPERATION, json!({"chatId":chat,"targetDeviceId":self.zuse.origin().device_id,"operation":args})).await
+            }
+            "zapper_website" => {
+                if !self.zuse.is_coordinator() || !self.has(name) {
+                    return Err("Private forms require a Zapper coordinator".into());
+                }
+                self.zuse
+                    .control(zuse_protocol::control::ZAPPER_WEBSITE, args)
+                    .await
             }
             "zapper_command" => self.zapper_command(args).await,
             "zapper_files" => {

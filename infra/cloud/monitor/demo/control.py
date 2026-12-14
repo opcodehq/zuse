@@ -5,7 +5,7 @@ import os
 import secrets
 from pathlib import Path
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, ClientTimeout, web
 from Xlib import X, XK, display
 from Xlib.ext import xtest
 
@@ -93,7 +93,10 @@ async def control(request):
 
 
 async def client(app):
-    async with ClientSession(auto_decompress=False) as session:
+    # Live responses last for the whole session. Capture sends a heartbeat
+    # every five seconds even on an idle desktop.
+    timeout = ClientTimeout(total=None, sock_connect=5, sock_read=15)
+    async with ClientSession(auto_decompress=False, timeout=timeout) as session:
         app["client"] = session
         yield
 
@@ -107,4 +110,6 @@ app.cleanup_ctx.append(client)
 app.router.add_get("/control.js", script)
 app.router.add_get("/control", control)
 app.router.add_get("/{path:.*}", video)
-web.run_app(app, host="127.0.0.1", port=6912)
+# Only the Docker demo needs to accept traffic from the bridge.
+bind = "0.0.0.0" if os.getenv("POOF_DOCKER_DEMO") == "1" else "127.0.0.1"
+web.run_app(app, host=bind, port=6912)

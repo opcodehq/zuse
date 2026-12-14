@@ -39,6 +39,21 @@ enum Verdict {
 }
 const NOT_HTTP_INITIAL_BACKOFF: Duration = Duration::from_secs(4);
 const NOT_HTTP_MAX_BACKOFF: Duration = Duration::from_secs(60);
+const ACTIVE_SCAN_CADENCE: Duration = Duration::from_secs(5);
+const IDLE_WARM_SCAN_CADENCE: Duration = Duration::from_secs(15);
+const IDLE_DEEP_SCAN_CADENCE: Duration = Duration::from_secs(30);
+const IDLE_WARM_SCANS: u32 = 3;
+const ROOTS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+pub(crate) fn scan_cadence(active_servers: bool, consecutive_empty_scans: u32) -> Duration {
+    if active_servers {
+        ACTIVE_SCAN_CADENCE
+    } else if consecutive_empty_scans <= IDLE_WARM_SCANS {
+        IDLE_WARM_SCAN_CADENCE
+    } else {
+        IDLE_DEEP_SCAN_CADENCE
+    }
+}
 
 /// (servers already confirmed HTTP, listeners to probe this cycle)
 type Planned<T> = (Vec<(T, discovery::Listener)>, Vec<(T, discovery::Listener)>);
@@ -257,41 +272,64 @@ impl PreviewService {
         let stop = self.0.stop.clone();
         let scanner = tokio::spawn(async move {
             let mut memory = ProbeMemory::default();
+            let mut discovery_cache = discovery::DiscoveryCache::default();
+            let mut cached_roots: Option<(Vec<PathBuf>, Vec<PathBuf>, Instant)> = None;
+            let mut empty_scans: u32 = 0;
             loop {
                 let memory = &mut memory;
-                let scan = async {
+                let blocking = {
                     let projects = projects.clone();
-                    let candidates = tokio::task::spawn_blocking(move || {
-                        let mut roots: Vec<_> = projects()
+                    tokio::task::spawn_blocking(move || {
+                        let raw: Vec<_> = projects()
                             .into_iter()
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .into_iter()
-                            .filter_map(|p| p.canonicalize().ok())
                             .collect::<std::collections::BTreeSet<_>>()
                             .into_iter()
                             .collect();
-                        if roots.is_empty() {
-                            return Vec::new();
-                        }
-                        roots.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-                        discovery::listeners()
-                            .into_iter()
-                            .filter(|l| {
-                                l.address.port() != zuse_protocol::PREVIEW_PROXY_PORT
-                                    && l.pid != std::process::id()
-                                    && !l.is_authentication_command()
-                            })
-                            .filter_map(|listener| {
-                                roots
+                        let roots = match cached_roots {
+                            Some((prev_raw, prev_roots, checked_at))
+                                if prev_raw == raw && checked_at.elapsed() < ROOTS_CACHE_TTL =>
+                            {
+                                cached_roots = Some((prev_raw, prev_roots.clone(), checked_at));
+                                prev_roots
+                            }
+                            _ => {
+                                let mut roots: Vec<_> = raw
                                     .iter()
-                                    .find(|root| listener.belongs_to(root))
-                                    .cloned()
-                                    .map(|root| (root, listener))
-                            })
-                            .collect::<Vec<_>>()
+                                    .filter_map(|p| p.canonicalize().ok())
+                                    .collect::<std::collections::BTreeSet<_>>()
+                                    .into_iter()
+                                    .collect();
+                                roots.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+                                cached_roots = Some((raw, roots.clone(), Instant::now()));
+                                roots
+                            }
+                        };
+                        let candidates =
+                            discovery::listeners_for_roots(&roots, &mut discovery_cache)
+                                .into_iter()
+                                .filter(|l| {
+                                    l.address.port() != zuse_protocol::PREVIEW_PROXY_PORT
+                                        && l.pid != std::process::id()
+                                        && !l.is_authentication_command()
+                                })
+                                .filter_map(|listener| {
+                                    roots
+                                        .iter()
+                                        .find(|root| listener.belongs_to(root))
+                                        .cloned()
+                                        .map(|root| (root, listener))
+                                })
+                                .collect::<Vec<_>>();
+                        (candidates, discovery_cache, cached_roots)
                     })
-                    .await
-                    .unwrap_or_default();
+                };
+                let (candidates, next_cache, next_roots) = tokio::select! {
+                    _ = stop.cancelled() => break,
+                    out = blocking => out.unwrap_or_default(),
+                };
+                discovery_cache = next_cache;
+                cached_roots = next_roots;
+                let scan = async {
                     let (mut servers, probe) = memory.plan(candidates, Instant::now());
                     let probed: Vec<_> = stream::iter(probe)
                         .map(|(root, listener)| async move {
@@ -316,11 +354,12 @@ impl PreviewService {
                 };
                 let active_servers =
                     tokio::select! { _ = stop.cancelled() => break, active = scan => active };
-                let cadence = if active_servers {
-                    Duration::from_secs(2)
+                empty_scans = if active_servers {
+                    0
                 } else {
-                    Duration::from_secs(5)
+                    empty_scans.saturating_add(1)
                 };
+                let cadence = scan_cadence(active_servers, empty_scans);
                 tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(cadence) => {} }
             }
         });
@@ -488,6 +527,17 @@ mod workspace_tests {
             !parent.is_cancelled(),
             "ending one preview never revokes the actor"
         );
+    }
+
+    #[test]
+    fn scan_cadence_backs_off_when_no_servers_are_active() {
+        assert_eq!(scan_cadence(true, 0), ACTIVE_SCAN_CADENCE);
+        assert_eq!(scan_cadence(true, 10), ACTIVE_SCAN_CADENCE);
+        assert_eq!(scan_cadence(false, 1), IDLE_WARM_SCAN_CADENCE);
+        assert_eq!(scan_cadence(false, 2), IDLE_WARM_SCAN_CADENCE);
+        assert_eq!(scan_cadence(false, 3), IDLE_WARM_SCAN_CADENCE);
+        assert_eq!(scan_cadence(false, 4), IDLE_DEEP_SCAN_CADENCE);
+        assert_eq!(scan_cadence(false, 50), IDLE_DEEP_SCAN_CADENCE);
     }
 
     #[tokio::test]

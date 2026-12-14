@@ -105,8 +105,8 @@
 .cx-btn[data-size="add"] { height: 24px; padding: 0 13px; font-size: var(--text-xs); }
 .cx-btn[data-size="lg"] { height: 36px; padding: 0 16px; font-size: var(--text-md); font-weight: 500; }
 .cx-btn[data-tone="danger"] { border-color: transparent; color: var(--danger); }
-.cx-btn[data-tone="solid"] { background: var(--solid); color: var(--on-solid); border-color: transparent; }
-.cx-btn[data-tone="solid"]:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--solid) 88%, var(--bg)); }
+.cx-btn[data-tone="solid"] { background: var(--action-fill); color: var(--action-text); border-color: transparent; }
+.cx-btn[data-tone="solid"]:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--action-fill) 88%, var(--bg)); }
 .cx-btn[data-tone="quiet"] { background: transparent; border-color: transparent; color: var(--text-muted); }
 .cx-btn[data-tone="quiet"]:hover:not(:disabled, [aria-disabled="true"]) { background: var(--hover); color: var(--text); }
 

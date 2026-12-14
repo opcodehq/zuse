@@ -32,6 +32,8 @@ pub const RELEASE_SIGNING_PUBLIC_KEY: &str = "CTEMp+P0mILHcWFjITtV0yipAeHMNdlho7
 /// to gain a feature the message needs. The message did not run; the app keeps
 /// it and resends once [`UpdateStatus`] reports `committed`. A client that
 /// sends [`QUEUE_WHILE_WAITING`] gets the message queued on the server instead.
+pub const CODEX_UPDATING: &str = "cloud_computer_codex_updating";
+pub const CODEX_UPDATE_REQUIRED: &str = "cloud_task_codex_update_required";
 pub const RUNTIME_UPDATING: &str = "cloud_computer_runtime_updating";
 /// The computer cannot update in place (no update support, repeated rollbacks,
 /// or a rollback barrier). The app offers "Update computer" (recreation onto
@@ -63,7 +65,7 @@ pub const QUEUE_WHILE_WAITING: &str = "queueWhileWaiting";
 pub fn waits_for_computer(code: &str) -> bool {
     matches!(
         code,
-        RUNTIME_UPDATING | RUNTIME_UPDATE_UNAVAILABLE | RECREATING
+        CODEX_UPDATING | RUNTIME_UPDATING | RUNTIME_UPDATE_UNAVAILABLE | RECREATING
     )
 }
 
@@ -207,4 +209,55 @@ mod tests {
             fixture["signingBytes"].as_str().unwrap()
         );
     }
+}
+
+/// One cheap wake poll carries the real CLI bindings and returns both update offers.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePoll {
+    /// Rechecked on the running root disk, never inferred from a server flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_verified: Option<bool>,
+    pub harness: Option<crate::cloud_harness_updates::HarnessPoll>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUpdates {
+    pub runtime: UpdateOffer,
+    pub harness: crate::cloud_harness_updates::HarnessOffer,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProgressPhase {
+    Downloading,
+    Staged,
+    Swapped,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub component: String,
+    pub update_id: String,
+    pub bytes_downloaded: u64,
+    pub phase: ProgressPhase,
+}
+impl UpdateProgress {
+    pub fn valid(&self) -> bool {
+        (self.component == "runtime"
+            || crate::cloud_harness_updates::AGENTS.contains(&self.component.as_str()))
+            && !self.update_id.is_empty()
+            && self.update_id.len() <= 128
+            && self
+                .update_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            && self.bytes_downloaded <= 1024 * 1024 * 1024
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapLease {
+    pub token: String,
+    pub expires_at: i64,
 }

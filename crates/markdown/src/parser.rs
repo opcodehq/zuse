@@ -179,7 +179,13 @@ pub fn fold_details(tree: BlockTree) -> BlockTree {
     BlockTree {
         blocks: blocks
             .into_iter()
-            .map(|(range, block)| Arc::new(TopBlock { range, block }))
+            .map(|(range, block)| {
+                Arc::new(TopBlock {
+                    range,
+                    block,
+                    centered: false,
+                })
+            })
             .collect(),
     }
 }
@@ -403,6 +409,8 @@ pub enum TableAlign {
 pub struct TopBlock {
     pub range: Range<usize>,
     pub block: Block,
+    /// Laid out centred, from HTML `align="center"` (README headers).
+    pub centered: bool,
 }
 
 /// The parse result: top-level blocks in document order.
@@ -469,6 +477,7 @@ fn parse_at(source: &str, offset: usize) -> BlockTree {
                 blocks.push(Arc::new(TopBlock {
                     range,
                     block: Block::Rule,
+                    centered: false,
                 }));
             }
             Event::Start(_) => {
@@ -476,6 +485,7 @@ fn parse_at(source: &str, offset: usize) -> BlockTree {
                     blocks.push(Arc::new(TopBlock {
                         range: range.clone(),
                         block,
+                        centered: false,
                     }));
                 }
             }

@@ -7,9 +7,7 @@ import { type JSX } from "@solidjs/web";
 const local = import.meta.glob("../../../../crates/ui/assets/icons/*.svg", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 export { iconStyle };
 
-/** gpui rasterizes an icon at twice its device size and samples it down, so the 16-cell dither glyphs
- *  read as smooth tones there; crisp edges at 14px drop whole cells instead. The SVG's own size gives
- *  way to the box the Icon sets. */
+/** Let the control size its glyph. */
 const prepare = (svg: string) =>
   svg.replace(/<svg[^>]*>/, (tag) => tag.replace(/\s(?:width|height|shape-rendering)="[^"]*"/g, "").replace("<svg", '<svg width="100%" height="100%"'));
 

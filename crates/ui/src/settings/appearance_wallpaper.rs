@@ -175,7 +175,7 @@ impl AppearancePage {
                     .child("Ask anything…")
                     .child(
                         div().flex().justify_end().child(
-                            crate::popover::dither_key(
+                            crate::popover::solid_key(
                                 div()
                                     .size(px(18.0))
                                     .rounded(px(4.0))
@@ -183,14 +183,14 @@ impl AppearancePage {
                                     .items_center()
                                     .justify_center(),
                                 theme,
-                                crate::popover::DitherKey::Primary,
+                                crate::popover::ActionTone::Primary,
                                 4.0,
                             )
                             .child(
-                                crate::icons::icon(crate::icons::DITHER_SEND)
+                                crate::icons::icon(crate::icons::ARROW_UP)
                                     .relative()
                                     .size(px(10.0))
-                                    .text_color(gpui::white()),
+                                    .text_color(crate::popover::action_text(theme)),
                             ),
                         ),
                     )

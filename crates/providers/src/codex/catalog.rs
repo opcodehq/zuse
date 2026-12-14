@@ -7,8 +7,8 @@
 
 use zuse_protocol::{Model, ModelOption, ModelOptionChoice, ReasoningLevel, SandboxLevel};
 
-/// The unified reasoning ladder Codex accepts (`minimal` is offered but clamped
-/// on the wire — see [`to_effort`]).
+/// Fallback when a model has no advertised ladder. Keep `persistent` opt-in
+/// via `model/list` rather than offering it on unknown models.
 pub(crate) const REASONING_LEVELS: &[ReasoningLevel] = &[
     ReasoningLevel::Minimal,
     ReasoningLevel::Low,
@@ -32,6 +32,7 @@ pub(crate) fn to_effort(reasoning: Option<ReasoningLevel>) -> Option<&'static st
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => "xhigh",
         ReasoningLevel::Max => "max",
         ReasoningLevel::Ultra => "ultra",
+        ReasoningLevel::Persistent => "persistent",
     })
 }
 

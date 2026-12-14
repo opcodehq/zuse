@@ -78,11 +78,8 @@ use normalize::{
     route_child_notification, turn_error_message, turn_id, usage_event,
 };
 
-/// Locate the device's installed Codex CLI: `CODEX_EXECUTABLE`, then our own
-/// PATH, then the login-shell PATH snapshot (the user's shell init shapes
-/// PATH in ways a GUI/service launch never sees — see [`crate::shell_env`]),
-/// then known install locations as a last resort. Resolved per call — cheap
-/// after the snapshot is cached.
+/// Honor `CODEX_EXECUTABLE` or select the newest CLI from the process PATH,
+/// login-shell PATH, and known install locations.
 pub fn resolve_codex_executable() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CODEX_EXECUTABLE").filter(|p| !p.is_empty()) {
         return crate::executable::validate_native_override(&PathBuf::from(p)).ok();
@@ -95,6 +92,15 @@ pub fn resolve_codex_executable() -> Option<PathBuf> {
     }
     extra.push(PathBuf::from("/opt/homebrew/bin/codex"));
     extra.push(PathBuf::from("/usr/local/bin/codex"));
+    // The shared daemon can update independently of the CLI on PATH.
+    // Only consider the selected package, never retained rollback releases.
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::executable::home_dir().map(|home| home.join(".codex")));
+    if let Some(root) = codex_home {
+        extra.push(root.join("packages/app-server-daemon/current/bin/codex"));
+    }
     crate::executable::find_on_paths("codex", extra)
 }
 
@@ -345,7 +351,8 @@ impl CodexHarness {
         resolve_codex_executable().ok_or_else(|| {
             HarnessError::NotInstalled(
                 "codex (searched PATH, the login shell's PATH, ~/.local/bin, \
-                 ~/.codex/bin, ~/.npm-global/bin, /opt/homebrew/bin, /usr/local/bin, \
+                 ~/.codex/bin, the managed Codex daemon package, ~/.npm-global/bin, \
+                 /opt/homebrew/bin, /usr/local/bin, \
                  and fnm/nvm/volta/pnpm/bun install dirs; Windows also checks USERPROFILE \
                  and explicit NVM_SYMLINK/VOLTA_HOME/PNPM_HOME; set CODEX_EXECUTABLE \
                  to override)"
@@ -557,6 +564,7 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
         "xhigh" => ReasoningLevel::XHigh,
         "max" => ReasoningLevel::Max,
         "ultra" => ReasoningLevel::Ultra,
+        "persistent" => ReasoningLevel::Persistent,
         "ultracode" => ReasoningLevel::Ultracode,
         "ultrathink" => ReasoningLevel::Ultrathink,
         _ => return None,
@@ -2911,6 +2919,23 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn persistent_effort_round_trips_only_when_advertised() {
+        let (models, _) = parse_model_list_page(&json!({"data": [
+            {"model":"gpt-6.3-astra", "supportedReasoningEfforts":[
+                "max", {"reasoningEffort":"persistent"}, "unknown"
+            ]},
+            {"model":"gpt-6.2-astra", "supportedReasoningEfforts":["max"]},
+            {"model":"future-model", "supportedReasoningEfforts":["persistent"]}
+        ]}));
+        let levels = &models[0].0.reasoning_levels;
+        assert_eq!(levels, &[ReasoningLevel::Max, ReasoningLevel::Persistent]);
+        assert_eq!(models[1].0.reasoning_levels, [ReasoningLevel::Max]);
+        assert_eq!(json!(levels[1]), "persistent");
+        assert_eq!(models[2].0.reasoning_levels, [ReasoningLevel::Persistent]);
+        assert_eq!(to_effort(Some(levels[1])), Some("persistent"));
+    }
 
     #[test]
     fn current_schema_and_legacy_visibility_are_compatible() {

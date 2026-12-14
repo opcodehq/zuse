@@ -1512,7 +1512,7 @@ impl PreviewImage {
     }
 }
 
-/// Shared image viewer over a dim scrim. Escape and a click close it;
+/// Shared image viewer over a dim scrim. Escape and a backdrop click close it;
 /// dragging and zoom controls are consumed by the viewer.
 pub fn lightbox(
     window: &mut gpui::Window,
@@ -1590,8 +1590,8 @@ pub(crate) fn lightbox_gallery(
         )
     } else {
         (
-            px(view_width * 0.75),
-            px((view_height * 0.75 - strip).max(0.0)),
+            px(view_width * 0.84),
+            px((view_height * 0.84 - strip).max(0.0)),
         )
     };
     let natural_size = natural_size.or_else(|| {
@@ -1613,7 +1613,7 @@ pub(crate) fn lightbox_gallery(
             natural,
             None,
             preview.plate,
-            window,
+            px(16.),
             cx,
         ),
         None => div()
@@ -1624,6 +1624,7 @@ pub(crate) fn lightbox_gallery(
     let on_close: std::rc::Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)> =
         std::rc::Rc::new(on_close);
     let close_on_key = on_close.clone();
+    let key_viewer = preview.viewer.clone();
     let press_state = preview.viewer.clone();
     let click_state = preview.viewer.clone();
     let (key_nav, wheel_nav) = (nav.clone(), nav.clone());
@@ -1738,6 +1739,9 @@ pub(crate) fn lightbox_gallery(
                     .items_center()
                     .justify_center()
                     .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                        if key_viewer.key(event, cx) {
+                            return;
+                        }
                         match event.keystroke.key.as_str() {
                             "escape" => {
                                 cx.stop_propagation();
@@ -1807,7 +1811,7 @@ fn preview_close_button(
         .into_any_element()
 }
 
-const GALLERY_THUMB_HEIGHT: f32 = 52.0;
+const GALLERY_THUMB_HEIGHT: f32 = 60.0;
 /// The strip and the gap above it.
 const GALLERY_STRIP_HEIGHT: f32 = GALLERY_THUMB_HEIGHT + 24.0;
 
@@ -1824,7 +1828,7 @@ fn gallery_strip(nav: &LightboxNav, max_w: gpui::Pixels, cx: &gpui::App) -> AnyE
             .flex_none()
             .w(px(GALLERY_THUMB_HEIGHT * 4.0 / 3.0))
             .h(px(GALLERY_THUMB_HEIGHT))
-            .rounded(px(6.0))
+            .rounded(px(11.0))
             .overflow_hidden()
             .border_2()
             .border_color(if current {
@@ -1850,6 +1854,7 @@ fn gallery_strip(nav: &LightboxNav, max_w: gpui::Pixels, cx: &gpui::App) -> AnyE
             .children(thumb.clone().map(|image| {
                 gpui::img(image)
                     .size_full()
+                    .rounded(px(9.0))
                     .object_fit(gpui::ObjectFit::Cover)
             }))
     });

@@ -1,4 +1,5 @@
 name: Cloud runtime release
+run-name: Cloud runtime release ${{ inputs.ship_id || github.sha }}
 
 # Builds the guest runtime exactly as infra/cloud/runtime.Dockerfile does,
 # packages it as a signed, content-addressed release and uploads it to R2.
@@ -8,10 +9,13 @@ name: Cloud runtime release
 on:
   workflow_dispatch:
     inputs:
+      ship_id:
+        description: Operator release correlation ID
+        type: string
       environment:
         description: Release channel to publish to (each GitHub environment holds its own signing key and R2 secrets)
         type: choice
-        options: [staging, production]
+        options: [staging]
         default: staging
   push:
     branches: [main]
@@ -27,16 +31,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-runtime-release-${{ inputs.environment || 'staging' }}-${{ github.ref }}
+  group: cloud-runtime-release-staging-${{ github.ref }}
   # Never cancel a release halfway through an upload.
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # Pushes to main publish to staging; production is an explicit manual run.
-    # Secrets are environment-scoped with the same names in both environments.
-    environment: ${{ inputs.environment || 'staging' }}
+    # Production uses only the separate approved promotion workflow.
+    environment: staging
     # Must equal the build stage of infra/cloud/runtime.Dockerfile (checked
     # below) so released runtimes link against the same glibc as base runtimes.
     container: rust:1.99-bookworm
@@ -109,3 +113,14 @@ jobs:
           name: cloud-runtime-release-${{ steps.package.outputs.sha256 }}
           path: out/release.json
           retention-days: 90
+      - if: inputs.ship_id != ''
+        run: test "$HAS_SIGNING_KEY:$HAS_R2:$GITHUB_REF" = true:true:refs/heads/main
+      - uses: actions/upload-artifact@v4
+        if: inputs.ship_id != ''
+        with:
+          name: signed-staging
+          path: |
+            out/release.json
+            out/*.zst
+          retention-days: 90
+          compression-level: 0

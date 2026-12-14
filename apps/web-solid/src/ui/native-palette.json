@@ -1,21 +1,21 @@
 {
   "zuse-dark": {
     "accent": {
-      "activity": "#89ca21",
-      "caret": "#89ca21",
+      "activity": "#e6f451",
+      "caret": "#e6f451",
       "glyph": [
-        "#aad95f",
-        "#89ca21",
-        "#70a61b"
+        "#edf782",
+        "#e6f451",
+        "#bdc842"
       ],
       "on": "#0c170f",
-      "primary": "#89ca21",
-      "selection": "#89ca2159",
-      "strong": "#89ca21",
-      "wash": "#89ca2138"
+      "primary": "#e6f451",
+      "selection": "#e6f45159",
+      "strong": "#e6f451",
+      "wash": "#e6f45138"
     },
     "colors": {
-      "active": "#89ca212e",
+      "active": "#e6f4512e",
       "background": "#101010",
       "border": "#282828",
       "borderStrong": "#333333",
@@ -26,7 +26,7 @@
       "dialog": "#1e1e1e",
       "diffAdd": "#34d399",
       "diffDelete": "#f87171",
-      "diffHunk": "#89ca2114",
+      "diffHunk": "#e6f45114",
       "hover": "#ffffff1c",
       "input": "#2e2e2e",
       "onSolid": "#000000",
@@ -97,21 +97,21 @@
   },
   "zuse-light": {
     "accent": {
-      "activity": "#6ea219",
-      "caret": "#6ea219",
+      "activity": "#707609",
+      "caret": "#707609",
       "glyph": [
-        "#88b342",
-        "#6ea219",
-        "#517813"
+        "#8a8f35",
+        "#707609",
+        "#535707"
       ],
-      "on": "#0c170f",
-      "primary": "#81bf1d",
-      "selection": "#6ea2193d",
-      "strong": "#81bf1d",
-      "wash": "#6ea2191f"
+      "on": "#ffffff",
+      "primary": "#707609",
+      "selection": "#7076093d",
+      "strong": "#707609",
+      "wash": "#7076091f"
     },
     "colors": {
-      "active": "#6ea2191a",
+      "active": "#7076091a",
       "background": "#ffffff",
       "border": "#ebebeb",
       "borderStrong": "#dcdcdc",
@@ -122,7 +122,7 @@
       "dialog": "#ffffff",
       "diffAdd": "#15803d",
       "diffDelete": "#dc2626",
-      "diffHunk": "#6ea21912",
+      "diffHunk": "#70760912",
       "hover": "#f3f3f3",
       "input": "#ededed",
       "onSolid": "#ffffff",

@@ -325,7 +325,7 @@ impl PluginSetup {
                             })),
                     )
                     .child(
-                        crate::styling::dither_action(
+                        crate::styling::solid_action(
                             "submit-plugin-setup",
                             "Connect",
                             enabled,

@@ -463,7 +463,7 @@ impl BedtimePage {
                                 "The whole window is covered by a lock screen until morning, even if you restart the app.",
                             ))
                             .child(point(
-                                crate::icons::DITHER_KEY,
+                                crate::icons::KEY_MINIMALISTIC,
                                 "A passcode someone else keeps",
                                 "Ask a parent or friend to type it. It's needed to unlock early, change the times or turn the lock off.",
                             ))
@@ -726,7 +726,7 @@ impl BedtimePage {
                                 .rounded(px(8.))
                                 .bg(theme.wash(0.04))
                                 .child(
-                                    crate::icons::icon(crate::icons::DITHER_KEY)
+                                    crate::icons::icon(crate::icons::KEY_MINIMALISTIC)
                                         .size(px(14.))
                                         .mt(px(1.))
                                         .text_color(theme.text_muted),
@@ -828,7 +828,7 @@ impl BedtimePage {
                                 .items_center()
                                 .justify_center()
                                 .child(
-                                    crate::icons::icon(crate::icons::DITHER_LOCK)
+                                    crate::icons::icon(crate::icons::ACCESS_ASK)
                                         .size(px(15.))
                                         .text_color(theme.text),
                                 ),

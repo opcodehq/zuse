@@ -40,6 +40,12 @@ pub(in crate::composer) struct State {
     resent: std::collections::VecDeque<String>,
 }
 
+impl State {
+    pub(in crate::composer) fn has_kept(&self) -> bool {
+        !self.kept.is_empty()
+    }
+}
+
 impl Composer {
     /// Keep an admitted message's files until its computer takes it.
     pub(super) fn keep_cloud_files(&mut self, request: &Value, take: DraftTake) {

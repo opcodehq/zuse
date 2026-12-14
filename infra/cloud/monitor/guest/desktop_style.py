@@ -27,8 +27,19 @@ def configure(home=None, assets=None):
     existing_bookmarks = bookmarks.read_text() if bookmarks.exists() else ""
     workspace = Path(os.environ.get("ZUSE_WORKSPACE_DIR", home / "workspace")).absolute()
     bookmark_uris = {line.split(maxsplit=1)[0] for line in existing_bookmarks.splitlines() if line.strip()}
-    if workspace.is_dir() and workspace.as_uri() not in bookmark_uris:
-        bookmarks.write_text(existing_bookmarks.rstrip("\n") + ("\n" if existing_bookmarks else "") + workspace.as_uri() + " Workspace\n")
+    shortcuts = [(workspace, "Workspace")]
+    for name in ("Documents", "Downloads", "Pictures"):
+        folder = home / name
+        folder.mkdir(exist_ok=True)
+        shortcuts.append((folder, name))
+    additions = []
+    for folder, name in shortcuts:
+        if folder.is_dir() and folder.as_uri() not in bookmark_uris:
+            additions.append(f"{folder.as_uri()} {name}\n")
+            bookmark_uris.add(folder.as_uri())
+    if additions:
+        prefix = existing_bookmarks.rstrip("\n") + "\n" if existing_bookmarks else ""
+        bookmarks.write_text(prefix + "".join(additions))
     settings = configparser.ConfigParser()
     settings.optionxform = str
     settings.read(gtk / "settings.ini")
@@ -51,11 +62,12 @@ def configure(home=None, assets=None):
     install("openbox.xml", openbox)
     # Upgrade the original generated defaults without rewriting user bindings.
     updated = (assets / "openbox.xml").read_text()
-    previous = updated
+    previous = updated.replace("CIML", "NLIMC").replace("<popupShow>Never", "<popupShow>Nonpixel")
+    original = previous
     for current, old in [("BRCorner", "BottomRight"), ("BLCorner", "BottomLeft"),
                          ("TRCorner", "TopRight"), ("TLCorner", "TopLeft")]:
         previous = previous.replace(f'name="{current}"', f'name="{old}"')
-    if openbox.read_text() == previous:
+    if openbox.read_text() in (original, previous):
         openbox.write_text(updated)
     install("editor.xml", data / "gtksourceview-4/styles/poof-dark.xml", overwrite=True)
     install("editor.xml", data / "gtksourceview-3.0/styles/poof-dark.xml", overwrite=True)
@@ -74,6 +86,7 @@ def configure(home=None, assets=None):
         },
         "org.xfce.mousepad.preferences.window": {
             "toolbar-visible": False, "statusbar-visible": True,
+            "path-in-title": False,
         },
     }
     for schema_id, values in preferences.items():
@@ -87,16 +100,21 @@ def configure(home=None, assets=None):
                 setter(key, value)
     Gio.Settings.sync()
 
-    # The file manager starts in a readable list, with its normal navigation.
+    # Keep existing view choices when updating the desktop.
     thunar = config / "xfce4/xfconf/xfce-perchannel-xml/thunar.xml"
     if not thunar.exists():
         thunar.parent.mkdir(parents=True, exist_ok=True)
         thunar.write_text('''<?xml version="1.0" encoding="UTF-8"?>
 <channel name="thunar" version="1.0">
-  <property name="default-view" type="string" value="ThunarDetailsView"/>
-  <property name="last-view" type="string" value="ThunarDetailsView"/>
-  <property name="last-location-bar" type="string" value="ThunarLocationButtons"/>
+  <property name="default-view" type="string" value="ThunarIconView"/>
+  <property name="last-view" type="string" value="ThunarIconView"/>
+  <property name="last-location-bar" type="string" value="ThunarLocationEntry"/>
+  <property name="last-separator-position" type="int" value="164"/>
+  <property name="last-menubar-visible" type="bool" value="false"/>
+  <property name="last-statusbar-visible" type="bool" value="false"/>
   <property name="last-side-pane" type="string" value="ThunarShortcutsPane"/>
+  <property name="shortcuts-icon-size" type="string" value="THUNAR_ICON_SIZE_16"/>
+  <property name="last-icon-view-zoom-level" type="string" value="THUNAR_ZOOM_LEVEL_75_PERCENT"/>
   <property name="last-details-view-zoom-level" type="string" value="THUNAR_ZOOM_LEVEL_38_PERCENT"/>
 </channel>
 ''')

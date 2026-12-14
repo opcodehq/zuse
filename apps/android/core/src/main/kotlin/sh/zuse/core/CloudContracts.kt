@@ -86,7 +86,7 @@ data class CloudAgentCatalog(val providers: List<Agent> = emptyList()) {
 
     /** The model picker's catalog for a cloud launch: one provider per agent harness. */
     fun modelProviders(): List<ModelProvider> {
-        val names = listOf("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "ultracode")
+        val names = listOf("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "ultracode")
         return providers.mapNotNull { agent ->
             if (agent.models.isEmpty()) return@mapNotNull null
             val models =
@@ -423,6 +423,7 @@ object CloudErrorText {
     fun reasoningLabel(level: String): String =
         when (level) {
             "xhigh" -> "X-High"
+            "persistent" -> "Persistent (24h)"
             "ultracode" -> "Ultracode"
             else -> level.replaceFirstChar(Char::uppercaseChar)
         }

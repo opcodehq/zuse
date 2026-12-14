@@ -190,7 +190,7 @@ pub(super) async fn exercise(
             &ed25519_dalek::Signature::from_bytes(&signature),
         )
         .unwrap();
-    let codex = for_agent(&offer, "codex").expect("codex offered").clone();
+    assert!(for_agent(&offer, "codex").is_some());
     let bindings: Vec<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT agent,sha256,version FROM zuse_rust_harness_bindings WHERE workspace_id=$1 ORDER BY agent",
     )
@@ -213,6 +213,22 @@ pub(super) async fn exercise(
     assert_eq!(
         for_agent(&again, "claude").unwrap().update_id,
         claude.update_id
+    );
+
+    // Refreshing both URLs cannot move the deadline. Retry with fresh IDs.
+    let deadline = now + crate::runtime::runtime_updates::IN_FLIGHT_DEADLINE_MS;
+    control.expire_runtime_updates(deadline).await.unwrap();
+    let expired: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND state='failed' AND error_code='harness_update_timed_out'").bind(id).fetch_one(pool).await.unwrap();
+    assert_eq!(expired, 2);
+    let retry = control
+        .harness_update_poll(id, CREDENTIAL, agents(), deadline + 1)
+        .await
+        .unwrap();
+    let claude = for_agent(&retry, "claude").unwrap();
+    let codex = for_agent(&retry, "codex").unwrap().clone();
+    assert_ne!(
+        for_agent(&again, "codex").unwrap().update_id,
+        codex.update_id
     );
 
     // 2. Two failures stop offering that bundle to this computer; a stale

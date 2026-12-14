@@ -125,6 +125,10 @@ impl Store {
         let _ = result;
         let _ = std::fs::remove_file(temp);
     }
+    pub(super) fn deactivate(&self) {
+        self.active.store(false, Ordering::SeqCst);
+    }
+
     pub(super) fn purge(&self) {
         self.active.store(false, Ordering::SeqCst);
         let Ok(_guard) = self.gate.lock() else {
