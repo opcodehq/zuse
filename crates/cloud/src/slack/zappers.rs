@@ -107,8 +107,10 @@ impl Slack {
             Err(error) => return Err(error),
         };
         e.persona = Some(Persona {
-            name: zapper.config.name.clone(),
-            avatar: zapper.config.avatar.clone(),
+            name: zapper.config.name.chars().take(80).collect(),
+            avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
+                zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+            })),
         });
         if phase == "finish" {
             let result = e
