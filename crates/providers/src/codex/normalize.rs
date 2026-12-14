@@ -252,6 +252,37 @@ fn file_change_call(changes: &[(String, String)]) -> ToolCall {
     }
 }
 
+/// Only an explicit null from `thread/goal/get` clears a restored goal.
+pub(super) fn goal_snapshot(reply: &Value, parent: &str) -> Option<AgentEvent> {
+    let goal = reply.get("goal")?;
+    if goal.is_null() {
+        return Some(AgentEvent::ThreadGoal { goal: None });
+    }
+    goal_update(goal, parent)
+}
+
+fn goal_update(goal: &Value, parent: &str) -> Option<AgentEvent> {
+    if parent.is_empty() || goal["threadId"].as_str() != Some(parent) {
+        return None;
+    }
+    let goal: zuse_protocol::ThreadGoal = serde_json::from_value(goal.clone()).ok()?;
+    if goal.objective.trim().is_empty() || goal.status.trim().is_empty() {
+        return None;
+    }
+    Some(AgentEvent::ThreadGoal { goal: Some(goal) })
+}
+
+pub(super) fn goal_notification(method: &str, params: &Value, parent: &str) -> Option<AgentEvent> {
+    if parent.is_empty() || params["threadId"].as_str() != Some(parent) {
+        return None;
+    }
+    match method {
+        "thread/goal/updated" => goal_update(&params["goal"], parent),
+        "thread/goal/cleared" => Some(AgentEvent::ThreadGoal { goal: None }),
+        _ => None,
+    }
+}
+
 /// `turn/plan/updated` → the live checklist chip. Steps carry
 /// `pending | inProgress | completed`; like ACP plans the update has no item
 /// id, so it refreshes the singleton [`zuse_protocol::LIVE_PLAN_TOOL_ID`] in place.
@@ -784,6 +815,8 @@ pub(crate) fn route_child_notification(method: &str) -> ChildRoute {
         // explicit table exists for).
         "thread/status/changed"
         | "thread/tokenUsage/updated"
+        | "thread/goal/updated"
+        | "thread/goal/cleared"
         // Child chatter with no consumer on this wire.
         | "item/commandExecution/outputDelta"
         | "item/fileChange/outputDelta"
@@ -808,6 +841,26 @@ pub(crate) fn route_child_notification(method: &str) -> ChildRoute {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn goal_clear_requires_explicit_snapshot_or_parent_clear() {
+        assert!(matches!(
+            goal_snapshot(&json!({"goal":null}), "p"),
+            Some(AgentEvent::ThreadGoal { goal: None })
+        ));
+        assert!(goal_snapshot(&json!({}), "p").is_none());
+        assert!(goal_snapshot(&json!({"goal":{"threadId":"p"}}), "p").is_none());
+        assert!(
+            goal_notification(
+                "thread/goal/updated",
+                &json!({"threadId":"p","goal":null}),
+                "p"
+            )
+            .is_none()
+        );
+        assert!(goal_notification("thread/goal/cleared", &json!({}), "p").is_none());
+        assert!(goal_notification("thread/goal/updated", &json!({"threadId":"p","goal":{"threadId":"child","objective":"child task","status":"active"}}), "p").is_none());
+    }
 
     #[test]
     fn delta_accepts_both_spellings() {

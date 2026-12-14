@@ -2010,7 +2010,7 @@ fn doc_message_envelopes(
             rx,
             None::<crate::doc_host::TranscriptSnapshot>,
             doc,
-            None,
+            (None, None),
             zuse_doc::TranscriptBaseline::default(),
             window,
             None,
@@ -2019,7 +2019,7 @@ fn doc_message_envelopes(
             mut rx,
             mut prev,
             doc,
-            mut previous_usage,
+            (mut previous_usage, mut previous_goal),
             mut opening_baseline,
             mut window,
             mut previous_history,
@@ -2114,14 +2114,17 @@ fn doc_message_envelopes(
                 // No-op commits (a second watcher attaching, command-only
                 // changes) produce empty deltas — skip the frame entirely.
                 let usage = doc.context_usage();
+                let thread_goal = doc.thread_goal();
                 if frame.is_empty_delta()
                     && usage == previous_usage
+                    && thread_goal == previous_goal
                     && replay_baseline.is_none()
                     && history == previous_history
                 {
                     continue;
                 }
                 previous_usage = usage;
+                previous_goal = thread_goal.clone();
                 let outgoing_history = if history == previous_history {
                     None
                 } else {
@@ -2131,6 +2134,7 @@ fn doc_message_envelopes(
                 let value = zuse_doc::TranscriptUpdate {
                     frame,
                     context_usage: usage,
+                    thread_goal,
                     replay_baseline,
                 };
                 return Some((
@@ -2144,7 +2148,7 @@ fn doc_message_envelopes(
                         rx,
                         prev,
                         doc,
-                        previous_usage,
+                        (previous_usage, previous_goal),
                         opening_baseline,
                         window,
                         previous_history,
@@ -2207,6 +2211,7 @@ async fn opening_doc_messages_typed_stream(
             update: zuse_doc::TranscriptUpdate {
                 frame: zuse_doc::TranscriptFrame::reset(&entries),
                 context_usage: handle.doc().context_usage(),
+                thread_goal: handle.doc().thread_goal(),
                 replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
             },
             history_pending: true,
@@ -3184,6 +3189,16 @@ impl EngineRpc {
                 return Err(RpcError::Capability("control.unsupported_operation".into()));
             }
             return Box::pin(self.handle(operation, operation_params)).await;
+        }
+        if matches!(
+            method,
+            zuse_protocol::control::ZAPPER_COMMAND
+                | zuse_protocol::control::ZAPPER_FILES
+                | zuse_protocol::control::ZAPPER_EVENTS
+                | zuse_protocol::control::ZAPPER_ISSUE
+        ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
+        {
+            return self.cloud_zapper(method, params).await;
         }
         if spec.route.forwardable()
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -7205,6 +7220,29 @@ impl EngineRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn thread_goal_changes_reach_watchers_without_new_messages() {
+        let doc = std::sync::Arc::new(zuse_doc::SessionDoc::init("goal-test").unwrap());
+        let (tx, rx) = watch::channel(crate::doc_host::TranscriptSnapshot::default());
+        let mut updates = doc_message_updates(rx, doc.clone());
+        assert_eq!(updates.next().await.unwrap().thread_goal, None);
+        let goal = zuse_protocol::ThreadGoal {
+            objective: "Ship the release".into(),
+            status: "active".into(),
+        };
+        for expected in [Some(goal), None] {
+            doc.set_thread_goal(expected.as_ref()).unwrap();
+            // Wake the watcher without changing entries or replay baseline.
+            tx.send_modify(|_| {});
+            let update = tokio::time::timeout(std::time::Duration::from_secs(1), updates.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(update.frame.is_empty_delta());
+            assert_eq!(update.thread_goal, expected);
+        }
+    }
 
     // Each subprocess has private HOME/PATH/overrides, avoiding process-global test races.
 

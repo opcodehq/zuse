@@ -215,7 +215,9 @@ pub fn render<C: 'static>(
             );
             let mut choices = div().flex().flex_wrap().items_center().gap(px(8.));
             for (i, option) in login_options(data.harness).into_iter().enumerate() {
-                let label = if option.provider.is_some() {
+                let label = if data.harness == HarnessId::Antigravity {
+                    "Connect Antigravity".to_owned()
+                } else if option.provider.is_some() {
                     format!("Sign in with {}", option.label)
                 } else {
                     format!("Sign in to {}", option.label)
@@ -247,7 +249,9 @@ pub fn render<C: 'static>(
         }
         Phase::Waiting { message } => {
             let text = message.clone().unwrap_or_else(|| {
-                if data.url.is_some() {
+                if data.url.is_some() && data.harness == HarnessId::Antigravity {
+                    "Waiting for Google sign-in…".into()
+                } else if data.url.is_some() {
                     "Waiting for browser sign-in…".into()
                 } else {
                     "Starting sign-in…".into()

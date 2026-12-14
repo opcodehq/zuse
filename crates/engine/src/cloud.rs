@@ -4115,6 +4115,7 @@ mod history_1rtt_tests {
                 .into(),
             },
             context_usage: None,
+            thread_goal: None,
             replay_baseline: None,
         };
         let head_value = json!({

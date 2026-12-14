@@ -3181,9 +3181,7 @@ impl ComposerInput {
         }
         if self.dictation.timed_out(Instant::now()) {
             self.complete_dictation(
-                Phase::Failed(
-                    "Dictation took too long. Your draft is safe. Wait a moment, then try a shorter recording.".into(),
-                ),
+                Phase::Failed("Dictation timed out. Try a shorter recording.".into()),
                 cx,
             );
             return false;
@@ -6946,6 +6944,10 @@ pub struct Composer {
     /// Account check the microphone starts on hover or focus.
     dictation_ready: crate::dictation::Readiness,
     dictation_ready_task: Option<Task<()>>,
+    /// A short note above the microphone after a tap, silence or an error;
+    /// it fades on its own.
+    dictation_hint: Option<SharedString>,
+    dictation_hint_task: Option<Task<()>>,
     dictation_button_focus: FocusHandle,
     dictation_button_focused: Option<Subscription>,
     /// Live drag over the queue panel: which row, and where it would land.
@@ -7589,8 +7591,11 @@ impl Composer {
         self.state.clone()
     }
 
+    /// A fresh chat, before anything has been sent.
     const CHAT_HINT: &'static str =
-        "Ask to make changes at the @ mentioned files or run slash commands…";
+        "Describe what you want to build, @ files, / commands or sessions";
+    /// A chat that already has messages.
+    const CHAT_FOLLOWUP_HINT: &'static str = "Ask anything, @ files, / commands or sessions";
     const ZAPPER_HINT: &'static str = "Message your Zapper…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
@@ -7751,7 +7756,10 @@ impl Composer {
         let dictation_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             DictationInputEvent::Press => this.press_dictation(HoldSource::Key, cx),
             DictationInputEvent::Release => this.release_dictation(HoldSource::Key, cx),
-            DictationInputEvent::Changed => cx.notify(),
+            DictationInputEvent::Changed => {
+                this.show_dictation_hint(cx);
+                cx.notify();
+            }
             DictationInputEvent::Submit(generation) => {
                 if this.input.read(cx).dictation.generation == *generation
                     && composer_has_content(
@@ -7900,6 +7908,8 @@ impl Composer {
             dictation_focus: cx.focus_handle(),
             dictation_ready: Default::default(),
             dictation_ready_task: None,
+            dictation_hint: None,
+            dictation_hint_task: None,
             dictation_button_focus: cx.focus_handle(),
             dictation_button_focused: None,
             voice_last: None,
@@ -13630,7 +13640,8 @@ impl Composer {
                 glass::accent(el, &theme, t, glow).hover(|style| style.opacity(0.85))
             })
             .focus_visible(|style| style.border_1().border_color(theme.accent))
-            .tip(tooltip)
+            // The hint already sits where the hover tooltip would.
+            .when(self.dictation_hint.is_none(), |el| el.tip(tooltip))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.press_dictation(HoldSource::Pointer, cx)),
@@ -13701,7 +13712,33 @@ impl Composer {
                     ),
                 )
             });
-        Some(button.into_any_element())
+        let Some(hint) = self.dictation_hint.clone() else {
+            return Some(button.into_any_element());
+        };
+        // Pinned to the microphone's top-right corner and opening upward, so
+        // it sits on top of the mic without leaving the window's right edge.
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(button)
+                .child(
+                    div().absolute().top_0().right_0().child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::BottomRight)
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(
+                                    div()
+                                        .pb(px(crate::tooltip::GAP))
+                                        .child(crate::tooltip::chip(hint, &theme)),
+                                ),
+                        )
+                        .priority(2),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Confirms the account while the pointer is on its way to the
@@ -13743,109 +13780,41 @@ impl Composer {
         cx.notify();
     }
 
-    fn dictation_action_button(
-        &self,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let theme = Theme::of(cx);
-        let action_label = if active {
-            "Cancel dictation"
-        } else {
-            "Dismiss dictation message"
-        };
-        let composer = cx.entity().downgrade();
-        div()
-            .id("dictation-dismiss")
-            .debug_selector(|| "dictation-dismiss".into())
-            .role(Role::Button)
-            .aria_label(action_label)
-            .tab_index(0)
-            .flex_none()
-            .h(px(24.0))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .text_color(theme.text_muted)
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.surface_raised_hover).text_color(theme.text))
-            .focus_visible(|s| s.border_1().border_color(theme.accent))
-            .on_click(cx.listener(|this, _, _, cx| this.dismiss_dictation(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    this.dismiss_dictation(cx);
-                }
-            }))
-            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                composer
-                    .update(cx, |this, cx| this.dismiss_dictation(cx))
-                    .ok();
-            })
-    }
-
-    fn render_dictation_status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        // Live dictation renders inside the composer; only outcomes that
-        // need reading (no speech, errors) appear below it.
+    /// Dictation outcomes that need reading (a tap instead of a hold, no
+    /// speech, errors) appear as a tooltip on top of the microphone, where
+    /// the pointer already is. The input returns to idle once shown.
+    fn show_dictation_hint(&mut self, cx: &mut Context<Self>) {
+        use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
         if phase.active() {
-            return None;
+            // A new hold replaces whatever note was showing.
+            self.dictation_hint = None;
+            self.dictation_hint_task = None;
+            return;
         }
-        let (title, detail) = phase.status()?;
-        let (title, detail) = (title.to_owned(), detail.to_owned());
-        let phase = &phase;
-        let failed = matches!(
-            phase,
-            crate::dictation::Phase::Denied(_)
-                | crate::dictation::Phase::Unavailable(_)
-                | crate::dictation::Phase::Failed(_)
-        );
-        let theme = Theme::of(cx);
-        Some(
-            motion::fade_in(
-                "dictation-message-enter",
-                div()
-                    .id("dictation-status")
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .text_size(px(12.0))
-                    .line_height(px(18.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(6.0))
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(if failed {
-                                theme.warning
-                            } else {
-                                theme.text_faint
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("dictation-live-status")
-                            .role(Role::Status)
-                            .aria_label(format!("{title}. {detail}"))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(8.0))
-                            .child(div().text_color(theme.text).child(title))
-                            .child(div().min_w_0().text_color(theme.text_muted).child(detail)),
-                    )
-                    .child(
-                        self.dictation_action_button(false, cx)
-                            .mt(px(-3.0))
-                            .child(tr(cx, msg::chat::message_row_dismiss)),
-                    ),
-            )
-            .into_any_element(),
-        )
+        // Short enough to read at a glance; errors keep their own reason.
+        let (text, linger): (SharedString, u64) = match &phase {
+            Phase::Tapped => ("Hold to dictate".into(), 1800),
+            Phase::NoSpeech => ("No speech heard".into(), 2200),
+            Phase::Denied(message) | Phase::Unavailable(message) | Phase::Failed(message) => {
+                (message.clone().into(), 4000)
+            }
+            _ => return,
+        };
+        self.input
+            .update(cx, |input, _| input.dictation.phase = Phase::Idle);
+        self.dictation_hint = Some(text);
+        self.dictation_hint_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(linger))
+                .await;
+            this.update(cx, |this, cx| {
+                this.dictation_hint = None;
+                this.dictation_hint_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Advances the dictation morph. Returns its eased progress and the frame
@@ -14263,8 +14232,18 @@ impl Render for Composer {
         const OTHER_HINT: &str = "Choose above or type your own answer…";
         if matches!(
             hint,
-            Self::CHAT_HINT | Self::ZAPPER_HINT | "Do anything…" | ANSWER_HINT | OTHER_HINT
+            Self::CHAT_HINT
+                | Self::CHAT_FOLLOWUP_HINT
+                | Self::ZAPPER_HINT
+                | "Do anything…"
+                | ANSWER_HINT
+                | OTHER_HINT
         ) {
+            let chat_hint = if self.state.read(cx).transcript.is_empty() {
+                Self::CHAT_HINT
+            } else {
+                Self::CHAT_FOLLOWUP_HINT
+            };
             let next = if self.zapper_answering(cx) {
                 if self
                     .zapper_prompt
@@ -14279,8 +14258,15 @@ impl Render for Composer {
                 }
             } else if zapper_coordinator {
                 Self::ZAPPER_HINT
-            } else if matches!(hint, Self::ZAPPER_HINT | ANSWER_HINT | OTHER_HINT) {
+            } else if matches!(
+                hint,
                 Self::CHAT_HINT
+                    | Self::CHAT_FOLLOWUP_HINT
+                    | Self::ZAPPER_HINT
+                    | ANSWER_HINT
+                    | OTHER_HINT
+            ) {
+                chat_hint
             } else {
                 hint
             };
@@ -15175,7 +15161,6 @@ impl Render for Composer {
         } else {
             container
         };
-        let dictation_status = self.render_dictation_status(cx);
         let container = container.child(
             div()
                 .track_focus(&self.dictation_focus)
@@ -15190,8 +15175,7 @@ impl Render for Composer {
                 .flex()
                 .flex_col()
                 .gap(px(Theme::SPACE_SM))
-                .child(pill_surface)
-                .children(dictation_status),
+                .child(pill_surface),
         );
 
         if let Some(preview) = self.file_preview.clone() {

@@ -889,6 +889,26 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // Rendering
 // ---------------------------------------------------------------------------
 
+fn goal_pill(goal: &zuse_protocol::ThreadGoal) -> Option<TrayPill> {
+    let objective = goal.objective.trim();
+    if objective.is_empty() {
+        return None;
+    }
+    let title = match goal.status.as_str() {
+        "complete" => return None,
+        "paused" => "Goal paused",
+        "blocked" => "Goal blocked",
+        "usageLimited" => "Goal · usage limit",
+        "budgetLimited" => "Goal · budget limit",
+        _ => "Goal",
+    };
+    Some(
+        TrayPill::new("tray-thread-goal", title)
+            .glyph(icons::FLAG)
+            .subtitle(objective.to_owned()),
+    )
+}
+
 fn send_failure_detail(mut message: &str) -> &str {
     while let Some(detail) = message.strip_prefix("Couldn't send:") {
         message = detail.trim_start();
@@ -944,6 +964,14 @@ impl Composer {
         rows.extend(sign_in.map(TrayRow::Pill));
         rows.extend(error.map(TrayRow::Pill));
         rows.extend(self.background_work_pill(cx).map(TrayRow::Pill));
+        rows.extend(
+            self.state
+                .read(cx)
+                .thread_goal
+                .as_ref()
+                .and_then(goal_pill)
+                .map(TrayRow::Pill),
+        );
         rows.extend(self.todo_tray_pill(window, cx).map(TrayRow::Pill));
         rows.extend(
             self.render_queue_panel(show_queue_latest_shortcut, window, cx)
@@ -3432,6 +3460,21 @@ pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_goal_is_readable_until_complete() {
+        let mut goal = zuse_protocol::ThreadGoal {
+            objective: "  Finish the release  ".into(),
+            status: "active".into(),
+        };
+        let pill = goal_pill(&goal).unwrap();
+        assert!(pill.can_be_readable());
+        assert_eq!(pill.full_text().as_ref(), "Goal: Finish the release");
+        goal.status = "blocked".into();
+        assert_eq!(goal_pill(&goal).unwrap().title.as_ref(), "Goal blocked");
+        goal.status = "complete".into();
+        assert!(goal_pill(&goal).is_none());
+    }
 
     #[test]
     fn send_failure_title_is_not_repeated_in_its_detail() {

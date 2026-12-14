@@ -32,8 +32,8 @@
 //!   browser login mints. Deliberately SEPARATE from `cursor-agent login`'s
 //!   whole-account session tokens, which zuse never reads.
 //! - **Antigravity** — its ACP server keeps one Google login per
-//!   `GEMINI_HOME`: a token blob in the macOS Keychain (service `gemini`) or
-//!   `antigravity-acp/acp_token.json`, plus the method in `settings.json`.
+//!   `GEMINI_HOME`: a token in the system keyring (service `gemini`) or
+//!   a file fallback, plus the method in `settings.json`.
 //!   The blob carries no identity and is never read — the login is listed
 //!   from the method and the token's PRESENCE only, active and unswitchable.
 //!
@@ -94,6 +94,7 @@ use zuse_protocol::{
 use crate::repos::home_dir;
 use crate::{EngineError, new_id, now_ms};
 
+mod antigravity;
 mod connection;
 mod dictation;
 mod login_status;
@@ -185,7 +186,7 @@ pub struct AgentAccountsConfig {
     pub claude_keychain_service: Option<String>,
     /// Antigravity's `GEMINI_HOME` (`None`: unresolvable — no Antigravity row).
     pub antigravity_home: Option<PathBuf>,
-    /// Whether Antigravity's Keychain token counts (macOS production); tests
+    /// Whether Antigravity's system keyring token counts (macOS and Linux); tests
     /// look at the temp token files only.
     pub antigravity_keychain: bool,
     /// Grok's `GROK_HOME` (default `~/.grok`) — holds `auth.json`.
@@ -226,7 +227,7 @@ impl AgentAccountsConfig {
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
             cursor_sdk_auth_file: home_dir().join(".cursor").join("sdk").join("auth.json"),
             antigravity_home: zuse_providers::acp::antigravity_home().ok(),
-            antigravity_keychain: cfg!(target_os = "macos")
+            antigravity_keychain: cfg!(any(target_os = "macos", target_os = "linux"))
                 && std::env::var_os("AGY_ACP_FORCE_FILE_STORAGE")
                     .is_none_or(|v| !matches!(v.to_str(), Some("1" | "true"))),
             grok_home: stores::default_grok_home(),
@@ -1426,14 +1427,23 @@ impl AgentAccounts {
             }
             HarnessId::Devin => remove_if_exists(&self.inner.config.devin_credentials_file)?,
             HarnessId::Antigravity => {
+                let legacy = self
+                    .inner
+                    .config
+                    .antigravity_home
+                    .as_deref()
+                    .and_then(|home| legacy_antigravity_token(home, expected_account_key));
                 self.acp_harness(harness)
                     .unwrap()
                     .sign_out()
                     .await
                     .map_err(|error| EngineError::Other(error.to_string()))?;
+                if let Some(token) = legacy {
+                    token.remove_if_unchanged()?;
+                }
                 if self.detect_antigravity().await.is_some() {
                     return Err(EngineError::Other(
-                        "Antigravity reported sign-out, but a login is still saved. Try again."
+                        "Antigravity still has a saved login. Refresh accounts and check the active Google account."
                             .into(),
                     ));
                 }
@@ -1943,7 +1953,7 @@ impl AgentAccounts {
         .await
     }
 
-    /// Antigravity: its ACP server's own Google sign-in. The start replies at
+    /// Antigravity: native CLI sign-in on Linux, ACP on other hosts. The start replies at
     /// once — a first sign-in may download a large server — and polls carry
     /// the browser url once the server prints it. A server that already holds
     /// a valid token answers `authenticate` without any browser at all, which
@@ -1955,42 +1965,12 @@ impl AgentAccounts {
             requester: requester.map(str::to_string),
             ..Default::default()
         }));
-        #[cfg(unix)]
-        let browser = {
-            self.inner
-                .config
-                .private_root()
-                .ok()
-                .and_then(|root| ensure_noop_browser(&root))
-        };
-        #[cfg(not(unix))]
-        let browser = None;
-        let home = self.inner.config.antigravity_home.clone();
-        let keychain = self.inner.config.antigravity_keychain;
-        let task_state = state.clone();
-        let handle = tokio::spawn(async move {
-            let progress_state = task_state.clone();
-            let mut outcome = zuse_providers::AcpHarness::antigravity()
-                .sign_in(browser, move |progress| match progress {
-                    zuse_providers::acp::SignInProgress::OpenBrowser(url) => {
-                        lock(&progress_state).url = Some(url);
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string());
-            // A success the list can't show would drop the user back at
-            // "Connect" with no word why — say where the login went missing.
-            if outcome.is_ok()
-                && let Some(home) = &home
-                && detect_antigravity_login(home, keychain).await.is_none()
-            {
-                outcome = Err(format!(
-                    "Antigravity reported a successful sign-in, but no login was saved in {}.",
-                    home.join("antigravity-acp").display()
-                ));
-            }
-            lock(&task_state).outcome = Some(outcome);
-        });
+        let acp = self.acp_harness(HarnessId::Antigravity).unwrap();
+        let handle = tokio::spawn(antigravity::sign_in(
+            acp,
+            self.inner.config.clone(),
+            state.clone(),
+        ));
         lock(&self.inner.flows).insert(
             login_id.clone(),
             LoginFlow::Task {
@@ -3397,6 +3377,46 @@ impl AntigravityLogin {
     }
 }
 
+// Newer agy versions can acknowledge logout without clearing an older
+// ACP token. Only clean up the selected method's pre-existing file, never
+// the shared CLI login or a token replaced during the logout request.
+struct LegacyAntigravityToken {
+    path: PathBuf,
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl LegacyAntigravityToken {
+    fn remove_if_unchanged(self) -> Result<(), EngineError> {
+        if let Ok(meta) = self.path.symlink_metadata()
+            && meta.is_file()
+            && meta.modified().ok() == Some(self.modified)
+            && meta.len() == self.len
+        {
+            remove_if_exists(&self.path)?;
+        }
+        Ok(())
+    }
+}
+
+fn legacy_antigravity_token(home: &Path, method: &str) -> Option<LegacyAntigravityToken> {
+    let name = match method {
+        "oauth-personal" => "acp_token.json",
+        "oauth-business" => "acp_business_token.json",
+        _ => return None,
+    };
+    let path = home.join("antigravity-acp").join(name);
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(LegacyAntigravityToken {
+        path,
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+    })
+}
+
 /// Detect Antigravity's login under `home` without reading any secret: the
 /// method its server saves on every successful sign-in (`settings.json`
 /// `auth.type`), and for Google sign-ins the PRESENCE of the token it stores —
@@ -3414,7 +3434,7 @@ async fn detect_antigravity_login(home: &Path, keychain: bool) -> Option<Antigra
                 "antigravity-acp/antigravity-oauth-token",
                 "antigravity-cli/antigravity-oauth-token",
             ],
-            &["antigravity-acp", "antigravity-cli"],
+            &["antigravity", "antigravity-acp", "antigravity-cli"],
         ),
         "oauth-business" => (
             &[
@@ -3448,7 +3468,31 @@ async fn antigravity_keychain_item(account: &str) -> bool {
     keychain::has_account_item("gemini", account).await
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+async fn antigravity_keychain_item(account: &str) -> bool {
+    // Secret Service SearchItems returns only object paths (including locked
+    // items). Never unlock the collection or request the stored secret.
+    if account != "antigravity" && account != "antigravity-acp-business" {
+        return false;
+    }
+    let mut cmd = tokio::process::Command::new("gdbus");
+    cmd.kill_on_drop(true).args([
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.secrets",
+        "--object-path",
+        "/org/freedesktop/secrets",
+        "--method",
+        "org.freedesktop.Secret.Service.SearchItems",
+        &format!("{{'service': 'gemini', 'username': '{account}'}}"),
+    ]);
+    matches!(tokio::time::timeout(Duration::from_secs(2), cmd.output()).await,
+        Ok(Ok(out)) if out.status.success() &&
+            String::from_utf8_lossy(&out.stdout).contains("/org/freedesktop/secrets/"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn antigravity_keychain_item(_account: &str) -> bool {
     false
 }
@@ -4529,6 +4573,26 @@ fn stage_file_atomic(
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn antigravity_logout_clears_only_the_unchanged_legacy_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let acp = home.join("antigravity-acp");
+        std::fs::create_dir(&acp).unwrap();
+        let personal = acp.join("acp_token.json");
+        let business = acp.join("acp_business_token.json");
+        std::fs::write(&personal, "old").unwrap();
+        std::fs::write(&business, "business").unwrap();
+        let snapshot = || legacy_antigravity_token(home, "oauth-personal").unwrap();
+        let old = snapshot();
+        std::fs::write(&personal, "new login").unwrap();
+        old.remove_if_unchanged().unwrap();
+        assert!(detect_antigravity_login(home, false).await.is_some());
+        snapshot().remove_if_unchanged().unwrap();
+        assert!(detect_antigravity_login(home, false).await.is_none());
+        assert!(business.is_file());
+    }
 
     #[test]
     fn remote_login_tunnels_only_forward_the_redirect_port() {
