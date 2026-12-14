@@ -519,7 +519,10 @@ impl FilesSurface {
                     div()
                         .h(px(27.0))
                         .flex_none()
-                        .px(px(10.0))
+                        // The message starts where the header's title and the
+                        // tree's labels do; the action sits on the right edge.
+                        .pl(px(8.0))
+                        .pr(px(4.0))
                         .border_b_1()
                         .border_color(theme.warning.opacity(0.22))
                         .bg(theme.warning.opacity(0.045))
@@ -528,11 +531,6 @@ impl FilesSurface {
                         .gap(px(6.0))
                         .text_size(px(10.0))
                         .text_color(theme.warning_muted)
-                        .child(
-                            crate::icons::icon(crate::icons::REFRESH)
-                                .size(px(10.5))
-                                .flex_none(),
-                        )
                         .child(div().min_w_0().flex_1().truncate().child(error))
                         .child(
                             div()

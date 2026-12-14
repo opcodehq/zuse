@@ -6,6 +6,10 @@ use zuse_i18n::messages as msg;
 
 const RIGHT_PANE_HEADER_CONTROLS_MIN_WIDTH: f32 = 8.0 + 4.0 + 4.0 + 28.0;
 
+/// The widest a titlebar tab grows. Below it every tab ends where its title
+/// does, as the side pane's tabs do, so short titles leave no empty space.
+const CONVERSATION_TAB_WIDTH: f32 = 172.0;
+
 pub(super) fn active_tab_text_color(theme: &Theme) -> gpui::Hsla {
     crate::theme::mix(theme.text, theme.text_muted, 0.3)
 }
@@ -24,8 +28,8 @@ pub(super) fn conversation_tab_chip(
         .aria_selected(active)
         .cursor_pointer()
         .flex_none()
-        .w(px(172.))
-        .h(px(32.))
+        .max_w(px(CONVERSATION_TAB_WIDTH))
+        .h(px(crate::surface_chrome::TAB_CHIP_HEIGHT))
         .px(px(12.))
         .flex()
         .items_center()
@@ -36,6 +40,15 @@ pub(super) fn conversation_tab_chip(
                 .font_weight(gpui::FontWeight::MEDIUM)
         })
         .when(!active, |d| d.text_color(theme.text_muted))
+}
+
+/// A [`conversation_tab_chip`]'s title, sized to its text rather than
+/// stretched, so the chip ends with its name and fades only at the cap.
+pub(super) fn fitted_tab_title(id: impl Into<SharedString>, title: impl IntoElement) -> gpui::Div {
+    div()
+        .min_w_0()
+        .flex()
+        .child(super::sidebar_faded_label(id.into(), false, title))
 }
 
 /// The × every closable tab shares, revealing its space on hover.
@@ -1021,12 +1034,7 @@ impl ChatSurface {
                         })
                     })
                     .child(leading)
-                    .child(div().flex_1().min_w_0().flex().child(
-                        crate::surface_chrome::faded_tab_title(
-                            format!("main-tab-title-{key}"),
-                            title,
-                        ),
-                    ))
+                    .child(fitted_tab_title(format!("main-tab-title-{key}"), title))
                     .child(close)
                     .on_mouse_down(
                         MouseButton::Middle,
@@ -1177,14 +1185,7 @@ impl Shell {
                 })
                 .child(match rename {
                     Some(input) => div().w(px(120.)).child(input).into_any_element(),
-                    None => div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .child(crate::surface_chrome::faded_tab_title(
-                            format!("side-chat-tab-title-{id}"),
-                            title,
-                        ))
+                    None => fitted_tab_title(format!("side-chat-tab-title-{id}"), title)
                         .into_any_element(),
                 })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
