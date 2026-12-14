@@ -27,10 +27,11 @@ impl EngineRpc {
         } else { workspace.unwrap_or_default() };
         let workspace = workspace.as_str().filter(|id| !id.is_empty())
             .ok_or_else(|| RpcError::BadParams("Select a cloud computer".into()))?;
-        let value = crate::cloud::environment::call_when_ready(
+        let mut value = crate::cloud::environment::call_when_ready(
             crate::cloud::CloudApi::shared().map_err(failed)?, &self.cloud,
             workspace, method, params, std::time::Duration::from_secs(180),
         ).await.map_err(failed)?;
+        if value.is_object() { value["cloudWorkspaceId"] = serde_json::json!(workspace); }
         RpcReply::value(&value)
     }
 

@@ -1111,6 +1111,9 @@ pub struct AppState {
     pub workspace_content_revoked: bool,
     pub zappers: Vec<zuse_protocol::zappers::Zapper>,
     zapper_watches: HashMap<String, Task<()>>,
+    pub(crate) cloud_zapper_workspaces: HashMap<String, String>,
+    pub(crate) cloud_zapper_snapshots: HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
+    cloud_zapper_watch: Option<Task<()>>,
     /// Devices whose Zapper list has arrived since the runtime started.
     zappers_loaded: HashSet<String>,
     /// When the Zapper watches started, bounding how long unloaded lists
@@ -1453,6 +1456,9 @@ impl AppState {
         Self {
             zappers: Vec::new(),
             zapper_watches: HashMap::new(),
+            cloud_zapper_workspaces: HashMap::new(),
+            cloud_zapper_snapshots: HashMap::new(),
+            cloud_zapper_watch: None,
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
@@ -2450,6 +2456,44 @@ impl AppState {
             .supports(zuse_protocol::zappers::CAPABILITY)
         {
             return;
+        }
+        if self.cloud_zapper_watch.is_none() && self.zappers_enabled(cx) {
+            let engine = handle.clone();
+            self.cloud_zapper_watch = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let Ok((scope, rows)) = this.update(cx, |state, cx| {
+                        (state.experiment_scope(), state.cloud_sidebar_workspaces(cx))
+                    }) else { return; };
+                    for row in rows {
+                        let Some(workspace) = row["workspaceId"].as_str() else { continue; };
+                        let Ok(value) = engine.client().call(
+                            zuse_protocol::methods::CLOUD_ZAPPERS,
+                            serde_json::json!({"workspaceId": workspace}),
+                        ).await else { continue; };
+                        let Ok(snapshots) = serde_json::from_value::<Vec<zuse_protocol::zappers::ZapperSnapshot>>(value["zappers"].clone()) else { continue; };
+                        let _ = this.update(cx, |state, cx| {
+                            if state.experiment_scope() != scope || !state.zappers_enabled(cx) { return; }
+                            let old: Vec<String> = state.cloud_zapper_workspaces.iter()
+                                .filter(|(_, owner)| owner.as_str() == workspace)
+                                .map(|(id, _)| id.clone()).collect();
+                            state.zappers.retain(|z| !old.contains(&z.id));
+                            for id in old {
+                                state.cloud_zapper_workspaces.remove(&id);
+                                state.cloud_zapper_snapshots.remove(&id);
+                            }
+                            for snapshot in snapshots {
+                                let id = snapshot.zapper.id.clone();
+                                state.zappers.retain(|z| z.id != id);
+                                state.zappers.push(snapshot.zapper.clone());
+                                state.cloud_zapper_workspaces.insert(id.clone(), workspace.to_owned());
+                                state.cloud_zapper_snapshots.insert(id, snapshot);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+                }
+            }));
         }
         let local = handle.engine_info().device_id.clone();
         let mut devices: Vec<String> = self.devices.iter().map(|d| d.id.clone()).collect();

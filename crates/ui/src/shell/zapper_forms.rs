@@ -79,6 +79,7 @@ pub(super) struct Form {
     /// The project a new thread starts in, when the Zapper has several.
     space: Option<String>,
     home: String,
+    cloud: bool,
     worker_device: String,
     avatar: ZapperAvatar,
     /// The user's own picture as a `data:` URL; shown instead of `avatar`.
@@ -500,6 +501,7 @@ impl Shell {
             repositories,
             space: None,
             home,
+            cloud: false,
             worker_device,
             avatar,
             image,
@@ -908,6 +910,22 @@ impl Shell {
                 return;
             }
         }
+        let cloud_create = if matches!(after, ZapperAfter::Created)
+            && self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud) {
+            let space = self.zapper_ui.page.as_ref().and_then(|f| f.repositories.first())
+                .and_then(|repo| self.zapper_state(cx).read(cx).spaces.iter().find(|s| s.id == repo.space_id).cloned());
+            let pickers = self.chat.composer().read(cx).pickers().clone();
+            match pickers.update(cx, |pickers, cx| pickers.cloud_handoff_request(space.as_ref(), None, cx)) {
+                Ok(mut request) => {
+                    let state = self.state.read(cx);
+                    request["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
+                    request["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
+                    Some(request)
+                }
+                Err(error) => { self.show_notice(crate::toast::ToastKind::Error, error, cx); return; }
+            }
+        } else { None };
+        let cloud_workspace = self.state.read(cx).cloud_zapper_workspaces.get(&id).cloned();
         let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() else {
             return;
         };
@@ -925,6 +943,11 @@ impl Shell {
                     .filter(|page| page.id == id)
                     .map(|page| page.home.clone())
             });
+        let mut action = action;
+        if let (Some(create), ZapperAction::Create { config }) = (&cloud_create, &mut action) {
+            config.coordinator_model.harness = create["agent"].as_str().unwrap_or("claude-code").to_owned();
+            config.coordinator_model.model = create["model"].as_str().map(str::to_owned);
+        }
         let mut command = ZapperCommand {
             command_id: uuid::Uuid::new_v4().to_string(),
             zapper_id: id,
@@ -959,7 +982,11 @@ impl Shell {
         if matches!(after, ZapperAfter::Created) {
             params["introduce"] = true.into();
         }
-        if let Some(home) = home {
+        if let Some(create) = cloud_create {
+            params["cloudCreate"] = create;
+        } else if let Some(workspace) = cloud_workspace {
+            params["cloudWorkspaceId"] = workspace.into();
+        } else if let Some(home) = home {
             params["targetDeviceId"] = serde_json::json!(home);
         }
         self.zapper_ui.pending = true;
@@ -985,6 +1012,16 @@ impl Shell {
                             panel.update(cx, |p, cx| p.committed(cx));
                         }
                         this.zapper_ui.loaded = None;
+                        if let Some(workspace) = value["cloudWorkspaceId"].as_str() {
+                            if let Ok(zapper) = serde_json::from_value::<Zapper>(value.clone()) {
+                                this.state.update(cx, |state, cx| {
+                                    state.cloud_zapper_workspaces.insert(zapper.id.clone(), workspace.to_owned());
+                                    state.zappers.retain(|z| z.id != zapper.id);
+                                    state.zappers.push(zapper);
+                                    cx.notify();
+                                });
+                            }
+                        }
                         let coordinator = serde_json::from_value::<Option<Zapper>>(value)
                             .ok()
                             .flatten()
@@ -1059,6 +1096,7 @@ impl Shell {
             ZapperAfter::Created => {
                 self.zapper_ui.page = None;
                 if let Some(chat) = coordinator.filter(|_| matches!(self.route, Route::Zapper)) {
+                    if self.open_cloud_zapper_chat(&chat, cx) { return; }
                     let computer = &self.zapper_ui.computer;
                     let entry = if computer.is_empty() || computer == crate::computers::LOCAL {
                         NavEntry::Chat(chat)
@@ -1616,6 +1654,14 @@ impl Shell {
                     .text_color(theme.text_muted),
             )
             .child(widgets::field_label(theme, "Run on"));
+        let cloud = self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud);
+        row = row.child(chip("new-zapper-cloud".to_owned(), "Cloud".to_owned(), cloud, theme)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.zapper_ui.pending {
+                    if let Some(form) = this.zapper_ui.page.as_mut() { form.cloud = true; }
+                    cx.notify();
+                }
+            })));
         let choices = self.zapper_computer_choices(cx);
         if choices.is_empty()
             || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1)
@@ -1623,7 +1669,7 @@ impl Shell {
             return row.child(self.zapper_device_chips(home, true, false, theme, cx));
         }
         for choice in choices {
-            let active = choice.device_id == home;
+            let active = !cloud && choice.device_id == home;
             let key = choice.key;
             let device = choice.device_id;
             let label = if choice.online {
@@ -1641,6 +1687,7 @@ impl Shell {
                         }
                         this.zapper_ui.computer = key.clone();
                         if let Some(form) = this.zapper_ui.page.as_mut() {
+                            form.cloud = false;
                             form.home = device.clone();
                             form.worker_device = device.clone();
                             form.repositories.clear();

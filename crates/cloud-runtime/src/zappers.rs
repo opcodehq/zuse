@@ -59,17 +59,10 @@ fn copies(core: &EngineCore) -> Result<Vec<ZapperSnapshot>> {
         .list()?
         .into_iter()
         .map(|zapper| {
-            // Files on the Drive are read there; only files still on this
-            // computer ride in the copy.
-            let files = if core.zappers.files_are_remote() {
-                vec![]
-            } else {
-                core.zappers
-                    .files(&zapper.id, false)?
-                    .into_iter()
-                    .filter(|f| !f.deleted && f.content.len() <= SNAPSHOT_FILE_BYTES)
-                    .collect()
-            };
+            // Small previews let clients browse Drive while this computer sleeps.
+            // Drive remains authoritative for writes and version checks.
+            let files = core.zappers.files(&zapper.id, false)?
+                .into_iter().filter(|f| !f.deleted && f.content.len() <= SNAPSHOT_FILE_BYTES).collect();
             let events = core
                 .zappers
                 .events(&zapper.id)?

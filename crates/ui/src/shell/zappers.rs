@@ -688,7 +688,8 @@ impl Shell {
         let zappers: Vec<_> = state
             .zappers
             .iter()
-            .filter(|z| self.sidebar_owns_device(state, &z.config.home_device_id))
+            .filter(|z| self.sidebar_owns_device(state, &z.config.home_device_id)
+                || state.cloud_zapper_workspaces.contains_key(&z.id))
             .cloned()
             .collect();
         // A Zapper page owns the main area, so no conversation reads as current.
@@ -1732,6 +1733,12 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         self.sync_zapper_tabs(&zapper.id, cx);
         let key = (zapper.id.clone(), zapper.revision, zapper.activity_revision);
+        if let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id) {
+            self.zapper_ui.files = snapshot.files.clone();
+            self.zapper_ui.events = snapshot.events.clone();
+            self.zapper_ui.files_zapper = Some(zapper.id.clone());
+            self.zapper_ui.loaded = Some(key.clone());
+        }
         if self.zapper_ui.loaded.as_ref() != Some(&key) && !self.zapper_ui.loading {
             if let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() {
                 self.zapper_ui.loading = true;
@@ -3459,6 +3466,22 @@ impl Shell {
         }
     }
 
+    /// Cloud conversations retain their saved history and wake through the cloud queue.
+    pub(super) fn open_cloud_zapper_chat(&mut self, chat: &str, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let Some(zapper) = state.zappers.iter().find(|z| z.coordinator_chat_id == chat
+            || z.previous_coordinator_chats.iter().any(|id| id == chat)
+            || z.workers.iter().any(|worker| worker.chat_id == chat)) else { return false; };
+        let Some(workspace) = state.cloud_zapper_workspaces.get(&zapper.id).cloned() else { return false; };
+        let Some(subject) = state.cloud_user_id().map(str::to_owned) else { return false; };
+        let organization = state.cloud_organization_id().map(str::to_owned);
+        let row = state.cloud_sidebar_workspace(&workspace, cx).cloned().unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
+        let Some(controller) = crate::computers::local_engine(cx) else { return false; };
+        let target = crate::state::CloudTarget { controller, subject, organization, workspace, initial_session: chat.to_owned() };
+        self.open_cloud_conversation(target, row, serde_json::json!({}), cx);
+        true
+    }
+
     /// Open a Zapper's chat (its coordinator or a thread) on its computer,
     /// bringing that computer to the front.
     pub(super) fn open_zapper_chat_on(
@@ -3467,6 +3490,7 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
+        if self.open_cloud_zapper_chat(&chat_id, cx) { return; }
         if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }
