@@ -4463,7 +4463,7 @@ fn sync_segment<'a>(
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
-    if !message.starts_with("cloud-slack-") && !doc.read_entries().ok().is_some_and(|entries| {
+    if !message.starts_with("cloud-slack-") && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry.id == message
                 && entry
