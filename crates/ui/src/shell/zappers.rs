@@ -10,6 +10,7 @@ use zuse_protocol::zappers::*;
 #[derive(Default)]
 pub(super) struct ZapperUi {
     pub(super) enabled_scope: Option<String>,
+    snapshot: bool,
     /// The key of the computer the Zapper pages, dialogs and panel act on:
     /// the one a Zapper menu or the new Zapper picker named, else the
     /// computer in front ("" is this computer).
@@ -1740,7 +1741,10 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         self.sync_zapper_tabs(&zapper.id, cx);
         let key = (zapper.id.clone(), zapper.revision, zapper.activity_revision);
-        if let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id) {
+        self.zapper_ui.snapshot = false;
+        if !self.zapper_history_view()
+            && let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id) {
+            self.zapper_ui.snapshot = true;
             self.zapper_ui.files = snapshot.files.clone();
             self.zapper_ui.events = snapshot.events.clone();
             self.zapper_ui.files_zapper = Some(zapper.id.clone());
@@ -1976,6 +1980,7 @@ impl Shell {
                 }
             })
             .child(tab_bar)
+            .when(self.zapper_ui.snapshot, |card| card.child(muted("Saved snapshot", theme).px(px(18.)).py(px(4.))))
             .child(body);
         div()
             .size_full()

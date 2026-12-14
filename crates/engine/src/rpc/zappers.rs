@@ -30,6 +30,7 @@ impl EngineRpc {
         object.remove("expectedOrganizationId");
         let create = object.remove("cloudCreate");
         let workspace = object.remove("cloudWorkspaceId");
+        let mut computer = None;
         let workspace = if let Some(mut create) = create {
             if method != zuse_protocol::control::ZAPPER_COMMAND {
                 return Err(RpcError::BadParams("Cloud creation requires a new Zapper".into()));
@@ -39,6 +40,7 @@ impl EngineRpc {
                 .await
                 .map_err(failed)?;
             params["cloudInitialize"] = true.into();
+            computer = Some(result["workspace"].clone());
             result["workspace"]["workspaceId"].clone()
         } else {
             workspace.unwrap_or_default()
@@ -59,6 +61,7 @@ impl EngineRpc {
         .map_err(failed)?;
         if value.is_object() {
             value["cloudWorkspaceId"] = serde_json::json!(workspace);
+            if let Some(computer) = computer { value["cloudComputer"] = computer; }
         }
         RpcReply::value(&value)
     }

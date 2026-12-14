@@ -827,6 +827,10 @@ impl Pickers {
         self.cloud_request_for_project(project, config, cx)
     }
 
+    pub(crate) fn prepare_cloud_zapper(&mut self, cx: &mut Context<Self>) {
+        self.ensure_cloud(cx);
+    }
+
     pub(crate) fn cloud_zapper_request(&mut self, project: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         self.ensure_cloud(cx);
         let project = self.cloud.rows.iter().find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)

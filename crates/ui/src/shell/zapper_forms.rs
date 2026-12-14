@@ -1040,6 +1040,9 @@ impl Shell {
                         if let Some(workspace) = value["cloudWorkspaceId"].as_str() {
                             if let Ok(zapper) = serde_json::from_value::<Zapper>(value.clone()) {
                                 this.state.update(cx, |state, cx| {
+                                    if value["cloudComputer"].is_object() {
+                                        state.note_created_cloud_workspace(&value["cloudComputer"], &serde_json::json!({}), cx);
+                                    }
                                     state.cloud_zapper_workspaces.insert(zapper.id.clone(), workspace.to_owned());
                                     state.zappers.retain(|z| z.id != zapper.id);
                                     state.zappers.push(zapper);
@@ -1694,6 +1697,8 @@ impl Shell {
                     if let Some(form) = this.zapper_ui.page.as_mut() {
                         form.cloud = true;
                     }
+                    let pickers = this.chat(cx).composer().read(cx).pickers().clone();
+                    pickers.update(cx, |pickers, cx| pickers.prepare_cloud_zapper(cx));
                     cx.notify();
                 }
             })),
