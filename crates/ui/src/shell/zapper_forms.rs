@@ -80,6 +80,7 @@ pub(super) struct Form {
     space: Option<String>,
     home: String,
     cloud: bool,
+    cloud_project: Option<serde_json::Value>,
     worker_device: String,
     avatar: ZapperAvatar,
     /// The user's own picture as a `data:` URL; shown instead of `avatar`.
@@ -502,6 +503,7 @@ impl Shell {
             space: None,
             home,
             cloud: false,
+            cloud_project: None,
             worker_device,
             avatar,
             image,
@@ -911,21 +913,37 @@ impl Shell {
             }
         }
         let cloud_create = if matches!(after, ZapperAfter::Created)
-            && self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud) {
-            let space = self.zapper_ui.page.as_ref().and_then(|f| f.repositories.first())
-                .and_then(|repo| self.zapper_state(cx).read(cx).spaces.iter().find(|s| s.id == repo.space_id).cloned());
+            && self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud)
+        {
+            let projects = self.state.read(cx).cloud_sidebar_projects(cx);
+            let project = self.zapper_ui.page.as_ref().and_then(|f| f.cloud_project.clone())
+                .or_else(|| (projects.len() == 1).then(|| projects[0].clone()));
+            let Some(project) = project else {
+                self.show_notice(crate::toast::ToastKind::Error, "Choose a Cloud project", cx); return;
+            };
             let pickers = self.chat.composer().read(cx).pickers().clone();
-            match pickers.update(cx, |pickers, cx| pickers.cloud_handoff_request(space.as_ref(), None, cx)) {
+            match pickers.update(cx, |pickers, cx| pickers.cloud_zapper_request(&project, cx)) {
                 Ok(mut request) => {
                     let state = self.state.read(cx);
                     request["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
-                    request["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
+                    request["expectedOrganizationId"] =
+                        serde_json::json!(state.cloud_organization_id());
                     Some(request)
                 }
-                Err(error) => { self.show_notice(crate::toast::ToastKind::Error, error, cx); return; }
+                Err(error) => {
+                    self.show_notice(crate::toast::ToastKind::Error, error, cx);
+                    return;
+                }
             }
-        } else { None };
-        let cloud_workspace = self.state.read(cx).cloud_zapper_workspaces.get(&id).cloned();
+        } else {
+            None
+        };
+        let cloud_workspace = self
+            .state
+            .read(cx)
+            .cloud_zapper_workspaces
+            .get(&id)
+            .cloned();
         let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() else {
             return;
         };
@@ -945,7 +963,8 @@ impl Shell {
             });
         let mut action = action;
         if let (Some(create), ZapperAction::Create { config }) = (&cloud_create, &mut action) {
-            config.coordinator_model.harness = create["agent"].as_str().unwrap_or("claude-code").to_owned();
+            config.coordinator_model.harness =
+                create["agent"].as_str().unwrap_or("claude-code").to_owned();
             config.coordinator_model.model = create["model"].as_str().map(str::to_owned);
         }
         let mut command = ZapperCommand {
@@ -988,6 +1007,11 @@ impl Shell {
             params["cloudWorkspaceId"] = workspace.into();
         } else if let Some(home) = home {
             params["targetDeviceId"] = serde_json::json!(home);
+        }
+        if params.get("cloudCreate").is_some() || params.get("cloudWorkspaceId").is_some() {
+            let state = self.state.read(cx);
+            params["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
+            params["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
         }
         self.zapper_ui.pending = true;
         cx.spawn(async move |this, cx| {
@@ -1096,7 +1120,9 @@ impl Shell {
             ZapperAfter::Created => {
                 self.zapper_ui.page = None;
                 if let Some(chat) = coordinator.filter(|_| matches!(self.route, Route::Zapper)) {
-                    if self.open_cloud_zapper_chat(&chat, cx) { return; }
+                    if self.open_cloud_zapper_chat(&chat, cx) {
+                        return;
+                    }
                     let computer = &self.zapper_ui.computer;
                     let entry = if computer.is_empty() || computer == crate::computers::LOCAL {
                         NavEntry::Chat(chat)
@@ -1655,16 +1681,25 @@ impl Shell {
             )
             .child(widgets::field_label(theme, "Run on"));
         let cloud = self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud);
-        row = row.child(chip("new-zapper-cloud".to_owned(), "Cloud".to_owned(), cloud, theme)
+        row = row.child(
+            chip(
+                "new-zapper-cloud".to_owned(),
+                "Cloud".to_owned(),
+                cloud,
+                theme,
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.zapper_ui.pending {
-                    if let Some(form) = this.zapper_ui.page.as_mut() { form.cloud = true; }
+                    if let Some(form) = this.zapper_ui.page.as_mut() {
+                        form.cloud = true;
+                    }
                     cx.notify();
                 }
-            })));
+            })),
+        );
         let choices = self.zapper_computer_choices(cx);
-        if choices.is_empty()
-            || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1)
+        if !cloud && (choices.is_empty()
+            || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1))
         {
             return row.child(self.zapper_device_chips(home, true, false, theme, cx));
         }
@@ -1701,6 +1736,19 @@ impl Shell {
                         cx.notify();
                     })),
             );
+        }
+        if cloud {
+            for project in self.state.read(cx).cloud_sidebar_projects(cx) {
+                let id = project["projectId"].as_str().unwrap_or_default().to_owned();
+                let label = project["repositoryIdentity"].as_str().unwrap_or(&id).to_owned();
+                let selected = self.zapper_ui.page.as_ref().and_then(|f| f.cloud_project.as_ref())
+                    .is_some_and(|p| p["projectId"] == project["projectId"]);
+                row = row.child(chip(format!("zapper-cloud-project-{id}"), label, selected, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = this.zapper_ui.page.as_mut() { form.cloud_project = Some(project.clone()); }
+                        cx.notify();
+                    })));
+            }
         }
         row
     }

@@ -3185,10 +3185,13 @@ impl EngineRpc {
             }
             return Box::pin(self.handle(operation, operation_params)).await;
         }
-        if matches!(method, zuse_protocol::control::ZAPPER_COMMAND
-            | zuse_protocol::control::ZAPPER_FILES | zuse_protocol::control::ZAPPER_EVENTS
-            | zuse_protocol::control::ZAPPER_ISSUE)
-            && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
+        if matches!(
+            method,
+            zuse_protocol::control::ZAPPER_COMMAND
+                | zuse_protocol::control::ZAPPER_FILES
+                | zuse_protocol::control::ZAPPER_EVENTS
+                | zuse_protocol::control::ZAPPER_ISSUE
+        ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
         {
             return self.cloud_zapper(method, params).await;
         }
