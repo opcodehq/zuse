@@ -1139,6 +1139,16 @@ impl Onboarding {
             Step::Anywhere => self.anywhere_body(cx),
             Step::FirstTask => column(),
         };
+        // A sign-in dialog takes the step's place: no title or buttons
+        // behind it, and nothing over the art panel.
+        if step == Step::CloudAgents
+            && self
+                .repositories
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).agent_dialog_open())
+        {
+            return column().w_full().max_w(px(look::FORM_WIDTH)).child(body);
+        }
         // Right after joining or creating, the next steps say where you are.
         let arrived = self
             .team

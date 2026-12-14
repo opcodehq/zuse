@@ -654,8 +654,11 @@ mod tests {
                 panel.receive_agents("agent-operation", operation("connected"), cx);
                 assert!(panel.agents.edit.is_none());
                 assert_eq!(panel.agents.connected, Some(AgentId::Codex));
+                // Onboarding keeps the dialog in the step's place until Done.
+                assert!(panel.agent_dialog_open());
                 panel.dismiss_agent_connected(cx);
                 assert!(panel.agents.connected.is_none());
+                assert!(!panel.agent_dialog_open());
             })
             .unwrap();
         let sent = sent.borrow();

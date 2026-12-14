@@ -36,7 +36,7 @@ pub fn hairline() -> Hsla {
     s::card_border()
 }
 pub fn scrim() -> Hsla {
-    palette::tone(hsla(0., 0., 0., 0.9), hsla(80. / 360., 0.05, 0.62, 0.84))
+    palette::tone(hsla(0., 0., 0., 0.55), hsla(80. / 360., 0.05, 0.12, 0.28))
 }
 
 pub fn title(label: impl Into<SharedString>) -> Div {
