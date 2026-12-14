@@ -74,6 +74,9 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         .is_some_and(|files| !files.is_empty());
     let too_large = text.len() > 40_000;
     Some(Event {
+        result_message: None,
+        zapper: None,
+        persona: None,
         team,
         id,
         channel,
@@ -162,10 +165,11 @@ pub(super) async fn events(
         return Ok(Json(json!({})));
     };
     // Replies in a linked chat's thread go to that chat, not a new Slack task.
-    if s.intercept_linked_reply(&value, &bot).await? {
+    let zapper_event = s.zapper_event(&value, &bot).await?;
+    if zapper_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
         return Ok(Json(json!({})));
     }
-    if let Some(mut event) = event(&value, &bot) {
+    if let Some(mut event) = zapper_event.or_else(|| event(&value, &bot)) {
         event.generation = generation;
         event.revision = sqlx::query_scalar(
             "SELECT revision FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2",

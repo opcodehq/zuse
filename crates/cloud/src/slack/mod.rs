@@ -5,6 +5,7 @@ mod links;
 #[cfg(test)]
 mod tests;
 mod worker;
+mod zappers;
 use crate::{
     access::{Access, AccessKind},
     auth::Principal,
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
+pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");
@@ -104,6 +106,11 @@ impl Slack {
             scoped,
             "Apply 0104_slack_workspaces.sql before enabling Slack"
         );
+        let zappers: bool = sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_threads' AND column_name='zapper_id')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            zappers,
+            "Apply 0105_slack_cloud_zappers.sql before enabling Slack"
+        );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,
@@ -133,6 +140,10 @@ impl Slack {
             .route("/v1/cloud/slack/disconnect", post(http::disconnect))
             .route("/v1/cloud/slack/confirm", post(http::confirm))
             .route("/v1/cloud/slack/channels", get(links::channels))
+            .route(
+                "/v1/cloud/slack/zappers",
+                get(zappers::get).post(zappers::change),
+            )
             .route(
                 "/v1/cloud/slack/links",
                 get(links::get_link).post(links::create),
@@ -292,6 +303,12 @@ struct Member {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {
+    #[serde(default)]
+    result_message: Option<String>,
+    #[serde(default)]
+    zapper: Option<String>,
+    #[serde(default)]
+    persona: Option<zuse_protocol::slack::Persona>,
     team: String,
     id: String,
     channel: String,

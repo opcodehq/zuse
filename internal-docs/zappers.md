@@ -623,3 +623,12 @@ serialize snapshots without the new worker-location field. No new database
 migration is required. Cloud stays subject to its existing kill switches (`ZUSE_CLOUD=0` and
 `ZUSE_CLOUD_BETA=0`); neither needs enabling in a normal native build. Zappers
 remain off until the user opts in.
+
+Cloud Zappers can bind a Slack channel from the Zapper menu's Slack control.
+The submenu shows the channel and provides Unlink. The install and Zapper must
+belong to the same workspace; teammates connect their own Slack accounts.
+Mention Zuse to start, then reply in that thread. Requests wake the coordinator
+through the server queue, and coordinator/worker-report replies return under
+the Zapper's name and mascot with every desktop closed. Changing a channel
+requires unlinking first. Existing Slack task threads keep their task identity;
+start a new thread for the Zapper. See `slack-app.md` for release requirements.

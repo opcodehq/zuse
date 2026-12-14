@@ -123,6 +123,8 @@ async fn fixture() -> (
         include_str!("../../tests/fixtures/creation.sql"),
         MIGRATION,
         LINKS_MIGRATION,
+        include_str!("../../migrations/0092_zapper_snapshots.sql"),
+        include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
@@ -1003,5 +1005,221 @@ async fn shared_event_url_preserves_legacy_automation_admission() {
     .unwrap();
     assert_eq!(count, 1);
     drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    let snapshot = json!({"zapper":{"id":"team-bot","revision":1,"config":{
+        "name":"Team Bot","purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
+        "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
+        "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
+        "status":"active","coordinatorChatId":"coordinator","previousCoordinatorChats":[],"workers":[],"decisions":[]},
+        "files":[],"events":[]});
+    let sealed = slack
+        .master
+        .seal_api(
+            "zapper-snapshot\nuser-bob\nws-bob\nteam-bot",
+            &snapshot.to_string(),
+        )
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob','team-bot',$1,1)")
+        .bind(sealed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    // The same API request is safe to retry.
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                &slack.clone().router(),
+                "/v1/cloud/slack/zappers",
+                Some(body.clone())
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    sqlx::query("UPDATE zuse_rust_slack_installs SET scope_owner='organization:other'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(
+            &slack.clone().router(),
+            "/v1/cloud/slack/zappers",
+            Some(body.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE zuse_rust_slack_installs SET scope_owner='user-bob'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event"]["channel"] = json!("C_TASKS");
+    ingress(&slack, &mention.to_string()).await;
+    ingress(&slack, &mention.to_string()).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    slack.work_once().await.unwrap();
+    let payload: String = sqlx::query_scalar("SELECT payload FROM zuse_rust_slack_jobs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let e: Event = slack
+        .open(
+            &job_context("T_WORKSPACE", mention["event_id"].as_str().unwrap()),
+            &payload,
+        )
+        .unwrap();
+    assert_eq!(e.workspace.as_deref(), Some("ws-bob"));
+    assert_eq!(e.session.as_deref(), Some("coordinator"));
+    assert!(e.text.contains(&e.thread));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "enqueue"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_inbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    // A worker report is associated with its creating coordinator turn, then
+    // persisted once even if report delivery restarts before deleting its row.
+    sqlx::raw_sql(include_str!("../../migrations/0094_zapper_threads.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,session_id text,message_id text,created_at bigint)").execute(&pool).await.unwrap();
+    let origin = format!(
+        "cloud-slack-{}-message",
+        hash(&format!("{}:{}", e.team, e.id))
+    );
+    sqlx::query(
+        "INSERT INTO zuse_rust_task_command_execution VALUES('ws-bob','coordinator',$1,$2)",
+    )
+    .bind(&origin)
+    .bind(now())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','team-bot','worker','Worker', $1)").bind(now()+1).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        queue_worker_reply(
+            &pool,
+            &slack.master,
+            "ws-alice",
+            "turn:completed",
+            "cloud-slack-report-message",
+            now(),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    let payload: String = sqlx::query_scalar(
+        "SELECT payload FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let report_id = format!("zapper-update-{}", hash("ws-alice:turn:completed"));
+    let report: Event = slack
+        .open(&job_context("T_WORKSPACE", &report_id), &payload)
+        .unwrap();
+    assert_eq!(report.thread, e.thread);
+    assert_eq!(
+        report.result_message.as_deref(),
+        Some("cloud-slack-report-message")
+    );
+    // A worker created by a non-Slack turn cannot post into a nearby Slack thread.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET message_id='desktop-message'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    queue_worker_reply(
+        &pool,
+        &slack.master,
+        "ws-alice",
+        "other:completed",
+        "other-message",
+        now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_slack_jobs WHERE event_id LIKE 'zapper-update-%'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    let mut reply = mention.clone();
+    reply["event_id"] = json!("reply-event");
+    reply["event"]["type"] = json!("message");
+    reply["event"]["channel_type"] = json!("channel");
+    reply["event"]["thread_ts"] = mention["event"]["ts"].clone();
+    reply["event"]["ts"] = json!("1793296802.000001");
+    reply["event"]["text"] = json!("Continue");
+    assert!(
+        slack
+            .zapper_event(&reply, "U_ZUSE")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    reply["event"]["thread_ts"] = json!("unrelated-thread");
+    assert!(
+        slack
+            .zapper_event(&reply, "U_ZUSE")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    reply["event"]["type"] = json!("app_mention");
+    reply["event"]["user"] = json!("U_UNLINKED");
+    ingress(&slack, &reply.to_string()).await;
+    // Keep the admitted member's pending job out of this authorization check.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=$1 WHERE event_id<> 'reply-event'")
+        .bind(now() + 60000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    slack.work_once().await.unwrap();
+    assert!(calls.lock().unwrap().iter().any(|(m, b)| {
+        m == "chat.postMessage"
+            && b["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Connect your Slack account")
+    }));
     finish(admin, pool, schema).await;
 }

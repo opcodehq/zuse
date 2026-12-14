@@ -215,3 +215,39 @@ Slack images remain usable; organization tasks require a rebuilt v2 image/base.
 Personal account deletion removes its tenant installation after member links.
 A personal-to-team workspace migration carries the installation binding with the
 workspace; reconnect Slack to refresh the linked member's organization identity.
+
+### Cloud Zapper channels
+
+A cloud Zapper's Slack menu links one channel to its published coordinator.
+`GET/POST /v1/cloud/slack/zappers` takes `workspaceId` and `zapperId`; creation
+also takes `teamId`/`channelId`, and unlinking takes `remove: true`. The caller
+must have computer access; linking also requires a confirmed Slack member in
+an installation whose scope owner equals the computer's owner. Bindings are
+workspace records, independent of the member who made them.
+
+Mentions in a bound channel and replies in its registered Zapper threads enter
+the existing durable Slack worker. Each sender's linked account and current
+workspace access are checked again before delivery. Requests include the
+Slack display name and team/channel/thread reference. The worker queues the
+coordinator message with `ExplicitResume`; no desktop inbox is involved.
+Unbound channels retain Slack task behavior. Existing task threads cannot be
+converted into Zapper conversations: start a new thread after linking.
+
+Results use saved completion receipts and the Slack worker's stable message
+IDs/retry handling, under the Zapper's name and mascot. Worker reports wake the
+coordinator as usual; its response is mirrored into the originating Slack
+thread. Correlation uses the coordinator execution which created the worker,
+not whichever Slack conversation happened most recently. No tool streams are
+posted. Unlinking stops outstanding deliveries. One Zapper currently binds one
+channel. Delivery jobs expire after 48 hours (status polling times out at 24).
+
+Release order: apply **0105_slack_cloud_zappers.sql** and deploy the cloud
+server; release a runtime/base with the engine's `cloud-slack-` completion
+receipts (update existing coordinator computers); release desktop with the
+cloud channel menu forwarding. The server handles channel bindings, ingress,
+ExplicitResume admission, worker-report correlation and outbound posting. The
+runtime/base change is required for replies, including on sleeping computers.
+The desktop release is required only for configuring links through the UI.
+No new Slack scopes are needed beyond the existing channel events/read scopes,
+`users:read`, and `chat:write.customize`. Verify the app's channel message event
+subscriptions for public/private thread replies and its reachable avatar URL.

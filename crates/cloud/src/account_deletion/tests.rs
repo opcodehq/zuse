@@ -284,6 +284,7 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
             include_str!("../../migrations/0088_cloud_phones.sql"),
             include_str!("../../migrations/0091_drive.sql"),
             include_str!("../../migrations/0103_github_mentions.sql"),
+            include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
         ];
         let target = format!("%I.{table}");
         let granted_by_migration = later.iter().flat_map(|sql| sql.lines()).any(|line| {
