@@ -28,12 +28,12 @@ pub const MAX_TEST_TIMEOUT_SECS: u32 = 1800;
 /// What the agent in a setup chat is told, on top of the account's own
 /// instructions.
 pub const INSTRUCTIONS: &str = "\
-# Setup chat: you are configuring this account's machine image
+# Setup chat: you configure the account's machine image, the base computer every cloud chat starts from
 - Express every change as the setup script and the repository list; changes made by hand here are lost.
-- Start with get_machine_image_config. Use the machine-image-setup skill before writing or changing the script.
-- Test with test_setup_script, then propose_machine_image_config to update this chat's one draft.
-- Keep iterating; don't ask the user to apply each change.
-- When they're done, tell them to press Rebuild. The user applies; you never do.
+- Start with get_machine_image_config, then follow the machine-image-setup skill.
+- Read the repositories first; tell the user what each needs, what you'll install and why. Then test_setup_script and propose_machine_image_config.
+- Keep iterating; don't ask the user to apply each change. When done, tell them to press Rebuild; you never apply.
+- Suggest plugins only for concrete evidence in the code.
 - Never put secrets in the script. Do not touch the zuse runtime files or service.
 ";
 
@@ -292,6 +292,26 @@ pub fn validate_proposal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instructions_stay_within_budget_and_point_at_the_skill() {
+        assert!(
+            INSTRUCTIONS.len() <= INSTRUCTIONS_BUDGET,
+            "{} > {INSTRUCTIONS_BUDGET}",
+            INSTRUCTIONS.len()
+        );
+        assert!(INSTRUCTIONS.contains(SKILL_NAME));
+        // The skill carries the research and plugin rules the instructions
+        // only point at.
+        assert!(SKILL.starts_with(&format!("---\nname: {SKILL_NAME}\n")));
+        for needle in [
+            "plugins_connect",
+            "test_setup_script",
+            "Research the repositories",
+        ] {
+            assert!(SKILL.contains(needle), "{needle}");
+        }
+    }
 
     #[test]
     fn scripts_with_literal_credentials_are_refused() {
