@@ -609,7 +609,12 @@ fn status_dot(theme: &Theme, online: bool) -> gpui::Div {
 /// A row's muted second line: an optional status dot, then fragments split
 /// by middle dots.
 fn meta(theme: &Theme, dot: Option<bool>, fragments: Vec<AnyElement>) -> AnyElement {
-    let mut line = s::description_text(SharedString::default())
+    // A bare container: `description_text` would add an empty text child,
+    // and the gap after it pushed the line right of the title above.
+    let mut line = div()
+        .text_size(px(s::DESCRIPTION_SIZE))
+        .line_height(px(16.))
+        .text_color(theme.text_muted)
         .flex()
         .flex_wrap()
         .items_center()

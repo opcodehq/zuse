@@ -394,93 +394,101 @@ impl BedtimePage {
             .child(input_box(theme, input))
     }
 
+    /// The page before a schedule exists: a compact intro with the setup
+    /// button, the suggested night on a 24-hour bar, then how it works.
     fn hero(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let point = |icon: &'static str, title: &str, copy: &str| {
+        let intro = widgets::section_card(theme).mt_0().child(
             div()
+                .p(px(16.))
                 .flex()
-                .items_start()
-                .gap(px(10.))
+                .items_center()
+                .gap(px(14.))
+                .child(night_badge(40.))
                 .child(
                     div()
-                        .flex_none()
-                        .size(px(26.))
-                        .rounded(px(7.))
-                        .bg(theme.wash(0.06))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .justify_center()
+                        .flex_col()
+                        .gap(px(2.))
                         .child(
-                            crate::icons::icon(icon)
-                                .size(px(13.))
-                                .text_color(theme.text_muted),
+                            div()
+                                .text_size(crate::typography::ui_rems(14.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.text_strong)
+                                .child("Put Zuse to bed on time"),
+                        )
+                        .child(
+                            div()
+                                .text_size(crate::typography::ui_rems(12.))
+                                .line_height(crate::typography::ui_rems(17.))
+                                .text_color(theme.text_muted)
+                                .child("Zuse locks itself at bedtime and opens again on its own in the morning."),
                         ),
                 )
-                .child(widgets::row_copy(theme, title, copy))
-        };
-        widgets::section_card(theme)
-            .mt_0()
-            .child(
+                .child(
+                    primary_button(theme, crate::icons::MOON, "Set up bedtime lock")
+                        .id("bedtime-setup")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Setup, cx))),
+                ),
+        )
+        .child(
+            widgets::card_row(theme, false).child(
                 div()
-                    .p(px(20.))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(18.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(14.))
-                            .child(night_badge(52.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.))
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::ui_rems(15.))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(theme.text_strong)
-                                            .child("Put Zuse to bed on time"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(crate::typography::ui_rems(12.))
-                                            .line_height(crate::typography::ui_rems(17.))
-                                            .text_color(theme.text_muted)
-                                            .child("Pick a bedtime. Zuse locks itself then, and opens again on its own in the morning."),
-                                    ),
-                            ),
+                            .justify_between()
+                            .gap(px(8.))
+                            .text_size(crate::typography::ui_rems(11.))
+                            .text_color(theme.text_muted)
+                            .child("Suggested night")
+                            .child(SharedString::from(format!(
+                                "{} – {} · {}",
+                                self.lock_at.label(),
+                                self.unlock_at.label(),
+                                Self::duration_label(self.lock_at, self.unlock_at)
+                            ))),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(point(
-                                crate::icons::MOON,
-                                "Locks at bedtime",
-                                "The whole window is covered by a lock screen until morning, even if you restart the app.",
-                            ))
-                            .child(point(
-                                crate::icons::KEY_MINIMALISTIC,
-                                "A passcode someone else keeps",
-                                "Ask a parent or friend to type it. It's needed to unlock early, change the times or turn the lock off.",
-                            ))
-                            .child(point(
-                                crate::icons::CHECK_CIRCLE,
-                                "Nothing gets lost",
-                                "Running agents keep working and your chats are right where you left them.",
-                            )),
-                    )
-                    .child(
-                        div().flex().child(
-                            widgets::text_action(theme, ActionTone::Solid, "Set up bedtime lock")
-                                .id("bedtime-setup")
-                                .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Setup, cx))),
-                        ),
-                    ),
-            )
+                    .child(timeline(theme, self.lock_at, self.unlock_at)),
+            ),
+        );
+        let point = |first: bool, icon: &'static str, title: &str, copy: &str| {
+            widgets::card_row(theme, first)
+                .child(point_tile(theme, icon))
+                .child(widgets::row_copy(theme, title, copy))
+        };
+        let how = widgets::section_card(theme)
+            .mt_0()
+            .child(point(
+                true,
+                crate::icons::MOON,
+                "Locks at bedtime",
+                "A lock screen covers the window until morning, even after a restart.",
+            ))
+            .child(point(
+                false,
+                crate::icons::KEY_MINIMALISTIC,
+                "A passcode someone else keeps",
+                "A parent or friend types it. It's needed to unlock early, change the times or turn it off.",
+            ))
+            .child(point(
+                false,
+                crate::icons::CHECK_CIRCLE,
+                "Nothing gets lost",
+                "Running agents keep working and your chats stay where you left them.",
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(intro)
+            .child(widgets::section(theme, "How it works", how))
     }
 
     fn status(
@@ -536,11 +544,11 @@ impl BedtimePage {
         };
         widgets::section_card(theme).mt_0().child(
             div()
-                .p(px(18.))
+                .p(px(14.))
                 .flex()
                 .items_center()
-                .gap(px(14.))
-                .child(night_badge(44.))
+                .gap(px(12.))
+                .child(night_badge(36.))
                 .child(
                     div()
                         .flex_1()
@@ -550,7 +558,7 @@ impl BedtimePage {
                         .gap(px(3.))
                         .child(
                             div()
-                                .text_size(crate::typography::ui_rems(15.))
+                                .text_size(crate::typography::ui_rems(14.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
                                 .child(SharedString::from(headline)),
@@ -588,8 +596,13 @@ impl BedtimePage {
         };
         widgets::section_card(theme)
             .mt_0()
+            .child(widgets::card_row(theme, true).child(timeline(
+                theme,
+                config.lock_at,
+                config.unlock_at,
+            )))
             .child(row(
-                true,
+                false,
                 "Locks at",
                 "The lock screen covers Zuse.",
                 config.lock_at.label(),
@@ -650,21 +663,29 @@ impl BedtimePage {
             .child(
                 widgets::card_row(theme, false).child(
                     div()
+                        .w_full()
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .gap(px(8.))
-                        .text_size(crate::typography::ui_rems(12.))
-                        .text_color(theme.text_muted)
+                        .child(timeline(theme, self.lock_at, self.unlock_at))
                         .child(
-                            crate::icons::icon(crate::icons::MOON)
-                                .size(px(13.))
-                                .text_color(theme.text_muted),
-                        )
-                        .child(SharedString::from(format!(
-                            "{} · Locked for {} each night",
-                            Self::nights_summary(&self.nights),
-                            Self::duration_label(self.lock_at, self.unlock_at)
-                        ))),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(crate::typography::ui_rems(12.))
+                                .text_color(theme.text_muted)
+                                .child(
+                                    crate::icons::icon(crate::icons::MOON)
+                                        .size(px(13.))
+                                        .text_color(theme.text_muted),
+                                )
+                                .child(SharedString::from(format!(
+                                    "{} · Locked for {} each night",
+                                    Self::nights_summary(&self.nights),
+                                    Self::duration_label(self.lock_at, self.unlock_at)
+                                ))),
+                        ),
                 ),
             )
     }
@@ -858,6 +879,87 @@ impl BedtimePage {
                 ),
         )
     }
+}
+
+/// The page's commit button: the Pull Requests Merge button's face and size
+/// (solid, 26px tall, 13px leading glyph).
+fn primary_button(theme: &Theme, icon: &'static str, label: &'static str) -> gpui::Div {
+    widgets::action_button(theme, ActionTone::Solid)
+        .flex_none()
+        .min_h(px(26.))
+        .px(px(10.))
+        .py_0()
+        .child(
+            crate::icons::icon(icon)
+                .size(px(13.))
+                .text_color(theme.on_solid),
+        )
+        .child(label)
+}
+
+/// A small glyph tile leading a "How it works" row.
+fn point_tile(theme: &Theme, icon: &'static str) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(28.))
+        .rounded(px(7.))
+        .bg(theme.wash(0.06))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            crate::icons::icon(icon)
+                .size(px(14.))
+                .text_color(theme.text_muted),
+        )
+}
+
+/// One day on a bar from noon to noon, so a night reads as one unbroken
+/// stretch, with the locked hours filled in and the hours marked below.
+fn timeline(theme: &Theme, lock_at: TimeOfDay, unlock_at: TimeOfDay) -> gpui::Div {
+    const DAY: i32 = 24 * 60;
+    const NOON: i32 = 12 * 60;
+    let start = (i32::from(lock_at.minutes()) - NOON).rem_euclid(DAY);
+    let length = (i32::from(unlock_at.minutes()) - i32::from(lock_at.minutes())).rem_euclid(DAY);
+    // A window that runs past the bar's end continues from its start.
+    let mut spans = vec![(start, (start + length).min(DAY))];
+    if start + length > DAY {
+        spans.push((0, start + length - DAY));
+    }
+    let night = gpui::rgb(0xf4e3b5);
+    let fraction = |minutes: i32| minutes as f32 / DAY as f32;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(8.))
+                .rounded_full()
+                .bg(theme.wash(0.07))
+                .overflow_hidden()
+                .children(spans.into_iter().filter(|(a, b)| b > a).map(|(a, b)| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(gpui::relative(fraction(a)))
+                        .w(gpui::relative(fraction(b - a)))
+                        .rounded_full()
+                        .bg(gpui::Hsla::from(night).opacity(0.75))
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .text_size(crate::typography::ui_rems(10.))
+                .text_color(theme.text_muted.opacity(0.8))
+                .children(["Noon", "6 PM", "Midnight", "6 AM", "Noon"]),
+        )
 }
 
 /// A passcode field's frame, matching the settings select controls.

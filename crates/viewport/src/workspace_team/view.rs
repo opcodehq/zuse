@@ -38,6 +38,45 @@ fn member_name(member: &Value) -> String {
         .to_owned()
 }
 
+/// "Switch" and the workspace shortcut as keycaps, beside the list's title.
+fn switch_shortcut() -> Div {
+    let keys: &[&str] = if cfg!(target_os = "macos") {
+        &["⌘", "⌥", "W"]
+    } else {
+        &["Cmd", "Option", "W"]
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(look::muted())
+        .child("Switch with")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .children(keys.iter().map(|key| {
+                    div()
+                        .min_w(px(20.))
+                        .h(px(20.))
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(look::hairline())
+                        .bg(s::frame_bg())
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(look::text())
+                        .child(*key)
+                })),
+        )
+}
+
 /// A card holding one row per element.
 fn rows_card(rows: Vec<AnyElement>) -> Div {
     look::card(rows)
@@ -188,8 +227,8 @@ impl TeamCard {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(16.))
-            .child(avatar(&seed, &name, 56.))
+            .gap(px(14.))
+            .child(avatar(&seed, &name, 44.))
             .child(
                 div()
                     .flex_1()
@@ -200,8 +239,8 @@ impl TeamCard {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(22.))
-                            .line_height(px(28.))
+                            .text_size(px(18.))
+                            .line_height(px(24.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(look::text())
                             .child(name),
@@ -759,15 +798,22 @@ impl TeamCard {
                 role.to_owned()
             };
             let trailing = if active {
+                // Same box as the "Switch" button so the right edge lines up.
                 div()
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(13.))
-                    .text_color(look::muted())
+                    .rounded(px(7.))
+                    .bg(kit::accent().opacity(0.1))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look::text())
                     .child(
                         crate::assets::icon("check")
-                            .size(px(14.))
+                            .size(px(12.))
                             .text_color(kit::accent()),
                     )
                     .child("Current")
@@ -804,8 +850,9 @@ impl TeamCard {
                     .aria_label("Create workspace")
                     .tab_index(0)
                     .w_full()
-                    .h(px(52.))
+                    .min_h(px(60.))
                     .px(px(14.))
+                    .py(px(10.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -819,6 +866,7 @@ impl TeamCard {
                             .flex()
                             .items_center()
                             .justify_center()
+                            // The workspace avatars' corner (`avatar`: 28% of 32).
                             .rounded(px(9.))
                             .border_1()
                             .border_dashed()
@@ -832,6 +880,7 @@ impl TeamCard {
                     .child(
                         div()
                             .text_size(px(14.))
+                            .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(look::muted())
                             .child("Create workspace"),
@@ -842,7 +891,7 @@ impl TeamCard {
         }
         section(
             "Your workspaces",
-            Some(look::note("Switch with Cmd+Option+W").into_any_element()),
+            Some(switch_shortcut().into_any_element()),
             rows_card(rows),
         )
     }
