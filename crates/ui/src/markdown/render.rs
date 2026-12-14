@@ -36,6 +36,11 @@ pub const MD_TEXT_SIZE: f32 = crate::typography::TEXT_MD;
 pub const MD_LINE_HEIGHT: f32 = 22.0;
 pub(crate) const TRANSCRIPT_BLOCK_GAP: f32 = 13.0;
 pub(crate) const ZAPPER_TEXT_SIZE: f32 = 15.0;
+/// Space between a Zapper reply's paragraphs, and above a heading.
+pub(crate) const ZAPPER_BLOCK_GAP: f32 = 10.0;
+pub(crate) const ZAPPER_HEADING_GAP: f32 = 16.0;
+/// Where a Zapper reply's list text starts, whatever its marker.
+const ZAPPER_LIST_INDENT: f32 = 20.0;
 pub(crate) const TRANSCRIPT_TEXT_SIZE: f32 = 14.0;
 pub(crate) const TRANSCRIPT_LINE_HEIGHT: f32 = 22.0;
 /// Default code block metrics; the rendered size comes from the theme.
@@ -635,17 +640,15 @@ pub fn render_block(
         ),
         Block::Heading { level, runs } => {
             let (size, line) = heading_metrics(*level);
-            let adjustment = if opts.transcript { 1.0 } else { 0.0 };
-            text_element(
-                runs,
-                size - adjustment,
-                line - adjustment,
-                true,
-                top_ix,
-                ix,
-                opts,
-                theme,
-            )
+            let (size, line) = if opts.zapper_reply {
+                // A heading never reads smaller than the text under it.
+                (size.clamp(ZAPPER_TEXT_SIZE, 17.0), TRANSCRIPT_LINE_HEIGHT)
+            } else if opts.transcript {
+                (size - 1.0, line - 1.0)
+            } else {
+                (size, line)
+            };
+            text_element(runs, size, line, true, top_ix, ix, opts, theme)
         }
         Block::CodeBlock { language, code } => render_code_block(
             language.as_deref(),
@@ -662,6 +665,12 @@ pub fn render_block(
             .border_l_2()
             .border_color(theme.accent.opacity(0.6))
             .bg(theme.accent.opacity(0.05))
+            // Inside a chat bubble a quiet rail is enough.
+            .when(opts.zapper_reply, |d| {
+                d.border_color(theme.text_faint)
+                    .bg(gpui::transparent_black())
+                    .py(px(0.0))
+            })
             .rounded_tr(px(6.0))
             .rounded_br(px(6.0))
             .pl(px(12.0))
@@ -852,7 +861,9 @@ pub fn render_block(
             .flex_col()
             .gap(px(4.0))
             .children(items.iter().enumerate().map(|(item_ix, item)| {
-                let marker_color = if opts.transcript {
+                let marker_color = if opts.zapper_reply && ordered_start.is_none() {
+                    theme.text_faint
+                } else if opts.transcript {
                     theme.text_muted
                 } else {
                     theme.accent
@@ -931,7 +942,11 @@ pub fn render_block(
                     match ordered_start {
                         Some(start) => div()
                             .flex_none()
-                            .min_w(px(18.0))
+                            .min_w(px(if opts.zapper_reply {
+                                ZAPPER_LIST_INDENT - 4.0
+                            } else {
+                                18.0
+                            }))
                             .text_size(crate::typography::ui_rems(opts.prose_text_size()))
                             .line_height(line_height)
                             .text_color(marker_color)
@@ -939,14 +954,18 @@ pub fn render_block(
                             .into_any_element(),
                         None => div()
                             .flex_none()
-                            .min_w(px(18.0))
+                            .min_w(px(if opts.zapper_reply {
+                                ZAPPER_LIST_INDENT - 4.0
+                            } else {
+                                18.0
+                            }))
                             // Center the disc on the first text line's cap band.
                             .h(line_height)
                             .flex()
                             .items_center()
                             .child(
                                 div()
-                                    .ml(px(1.0))
+                                    .ml(px(if opts.zapper_reply { 7.0 } else { 1.0 }))
                                     .w(px(5.0))
                                     .h(px(5.0))
                                     .rounded_full()
@@ -955,37 +974,42 @@ pub fn render_block(
                             .into_any_element(),
                     }
                 };
-                div().flex().flex_row().gap(px(8.0)).child(marker).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .children(item.iter().enumerate().map(|(ci, child)| {
-                            let task_body;
-                            let child = if ci == 0 && task.is_some() {
-                                let Block::Paragraph { runs } = child else {
-                                    unreachable!()
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(if opts.zapper_reply { 4.0 } else { 8.0 }))
+                    .child(marker)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(item.iter().enumerate().map(|(ci, child)| {
+                                let task_body;
+                                let child = if ci == 0 && task.is_some() {
+                                    let Block::Paragraph { runs } = child else {
+                                        unreachable!()
+                                    };
+                                    task_body = Block::Paragraph {
+                                        runs: runs.iter().skip(1).cloned().collect(),
+                                    };
+                                    &task_body
+                                } else {
+                                    child
                                 };
-                                task_body = Block::Paragraph {
-                                    runs: runs.iter().skip(1).cloned().collect(),
-                                };
-                                &task_body
-                            } else {
-                                child
-                            };
-                            render_block(
-                                child,
-                                top_ix,
-                                list_child_ix(ix, item_ix, ci),
-                                opts,
-                                theme,
-                                window,
-                                None,
-                            )
-                        })),
-                )
+                                render_block(
+                                    child,
+                                    top_ix,
+                                    list_child_ix(ix, item_ix, ci),
+                                    opts,
+                                    theme,
+                                    window,
+                                    None,
+                                )
+                            })),
+                    )
             }))
             .into_any_element(),
         Block::Table {
@@ -1469,7 +1493,8 @@ fn flatten_cached(
             runs,
             theme,
             base_weight,
-            opts.transcript,
+            // A bubble already sets the text apart, so it stays at full strength.
+            opts.transcript && !opts.zapper_reply,
         ))
     };
     match &opts.cache {
