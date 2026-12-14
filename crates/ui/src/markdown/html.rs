@@ -25,30 +25,45 @@ const IMAGE_HINT: char = '\u{F8F2}';
 const CENTER: char = '\u{F8F5}';
 
 /// State that spans the separate HTML events of one document: an inline
-/// `<a href>` and its `</a>` arrive as two events with Markdown between.
+/// `<a href>` and its `</a>` arrive as two events with Markdown between,
+/// and so can a `<script>` and its `</script>`, or a `<picture>`'s
+/// `<source>` and `<img>`.
 #[derive(Default)]
 struct Carry {
     /// Destinations of the open `<a>` tags, innermost last; `None` for an
     /// anchor without an `href`, which only shows its text.
     links: Vec<Option<String>>,
+    /// The open `<script>`, `<style>` or `<iframe>` whose content is dropped.
+    hidden: Option<String>,
+    /// Inside `<picture>`: the source its dark appearance uses.
+    dark_source: Option<String>,
 }
 
 #[derive(Default)]
 struct HtmlSink {
     text: RefCell<String>,
     carry: RefCell<Carry>,
-    hidden: RefCell<Option<String>>,
     /// A `<details>` opened and its `<summary>` hasn't come yet.
     awaiting_summary: Cell<bool>,
-    /// Inside `<picture>`: the source its dark appearance uses.
-    dark_source: RefCell<Option<String>>,
     /// Where the last image's Markdown ended, to tell whether the output
     /// ends with one (with or without hints).
     image_end: Cell<Option<usize>>,
     /// Open `<ul>`/`<ol>` lists, innermost last: `true` when ordered.
     lists: RefCell<Vec<bool>>,
-    /// Inside `<pre>`: text keeps its whitespace and Markdown characters.
-    pre: Cell<bool>,
+    /// Inside `<pre>`: its text, held until `</pre>` so the fence can be
+    /// longer than any backtick run in it.
+    pre: RefCell<Option<String>>,
+    /// Where converted blocks start: offset in `text`, and the 1-based line
+    /// of the HTML they came from. Maps each block back to its own line.
+    marks: RefCell<Vec<(usize, u64)>>,
+}
+
+/// Content indentation of an item in `lists`: past every marker above it.
+fn item_indent(lists: &[bool]) -> usize {
+    lists
+        .iter()
+        .map(|ordered| if *ordered { 3 } else { 2 })
+        .sum()
 }
 
 impl HtmlSink {
@@ -65,23 +80,78 @@ impl HtmlSink {
             out.push_str("Details\n\n");
         }
     }
+
+    /// Ends a block and notes where the next one starts. Inside a list item
+    /// the item's first block stays on its marker line and later ones are
+    /// indented to continue the item.
+    fn block_break(&self, out: &mut String, line: u64) {
+        let lists = self.lists.borrow();
+        if lists.is_empty() {
+            push_break(out);
+        } else {
+            let line_start = out.rfind('\n').map_or(0, |ix| ix + 1);
+            let current = out[line_start..].trim_start();
+            if current == "- " || current == "1. " {
+                return;
+            }
+            push_break(out);
+            out.push_str(&" ".repeat(item_indent(&lists)));
+        }
+        self.marks.borrow_mut().push((out.len(), line));
+    }
+
+    /// Flush a `<pre>` as a fenced code block that its text can't close.
+    fn flush_pre(&self, out: &mut String) {
+        let Some(code) = self.pre.borrow_mut().take() else {
+            return;
+        };
+        // Browsers drop the line break right after `<pre>`.
+        let code = code.strip_prefix('\n').unwrap_or(&code);
+        let mut longest = 0;
+        let mut run = 0;
+        for ch in code.chars() {
+            run = if ch == '`' { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        let fence = "`".repeat((longest + 1).max(3));
+        out.push_str(&fence);
+        out.push('\n');
+        out.push_str(code);
+        if !code.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&fence);
+        out.push_str("\n\n");
+    }
 }
 
 /// Whether `out` sits at the start of a line or a block marker, where HTML
-/// layout whitespace would otherwise become Markdown indentation.
+/// layout whitespace would otherwise become Markdown indentation and a
+/// leading `#` or `-` would start a block. Looks only at the end of `out`.
 fn at_line_start(out: &str) -> bool {
-    let line = out.rsplit('\n').next().unwrap_or("");
-    line.trim_end().is_empty()
-        || line.ends_with("# ")
-        || line.ends_with("- ")
-        || line.ends_with(". ")
-        || line.ends_with('[')
-        || line.ends_with(parser::DETAILS_SUMMARY_START)
+    let trimmed = out.trim_end_matches(' ');
+    trimmed.is_empty()
+        || trimmed.ends_with('\n')
+        || out.ends_with("# ")
+        || out.ends_with("- ")
+        || out.ends_with(". ")
+        || out.ends_with('[')
+        || out.ends_with(parser::DETAILS_SUMMARY_START)
+        || out.ends_with(CENTER)
+}
+
+/// Characters Markdown reads as inline syntax.
+fn inline_syntax(ch: char) -> bool {
+    matches!(
+        ch,
+        '\\' | '*' | '_' | '[' | ']' | '`' | '<' | '>' | '&' | '~'
+    )
 }
 
 /// HTML text as Markdown text: layout whitespace collapses to one space, as
 /// a browser shows it, and characters Markdown would read as syntax are
-/// escaped. Entities are already decoded, so `&lt;b&gt;` stays literal.
+/// escaped, including block starters like `#` or `1.` at a line's start.
+/// Entities are already decoded, so `&lt;b&gt;` stays literal.
 fn push_text(out: &mut String, text: &str) {
     for ch in text.chars() {
         if ch.is_whitespace() {
@@ -90,14 +160,55 @@ fn push_text(out: &mut String, text: &str) {
             }
             continue;
         }
-        if matches!(
-            ch,
-            '\\' | '*' | '_' | '[' | ']' | '`' | '<' | '>' | '&' | '~'
-        ) {
+        let block_start = || match ch {
+            '#' | '>' | '-' | '+' | '=' => at_line_start(out),
+            // An ordered list marker: up to nine digits opening the line.
+            '.' | ')' => {
+                let digits = out.bytes().rev().take_while(u8::is_ascii_digit).count();
+                (1..=9).contains(&digits) && at_line_start(&out[..out.len() - digits])
+            }
+            _ => false,
+        };
+        if inline_syntax(ch) || block_start() {
             out.push('\\');
         }
         out.push(ch);
     }
+}
+
+/// An attribute value as Markdown text (an image's alt).
+fn escape_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            ch if inline_syntax(ch) => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+/// An attribute value inside a `<…>` link destination or a `"…"` title.
+/// The value is already entity-decoded; Markdown decodes entities and
+/// escapes again, so `&`, `\`, the delimiters and line breaks are escaped
+/// to arrive unchanged.
+fn escape_destination(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.trim().chars() {
+        match ch {
+            '\r' | '\n' => {}
+            '\\' | '&' | '<' | '>' | '"' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Ends a block: trailing spaces would read as a hard break.
@@ -110,23 +221,23 @@ fn push_break(out: &mut String) {
 impl TokenSink for HtmlSink {
     type Handle = ();
 
-    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+    fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<()> {
         let mut out = self.text.borrow_mut();
         match token {
             Token::TagToken(tag) => {
                 let name = tag.name.as_ref();
                 let start = tag.kind == TagKind::StartTag;
-                if let Some(hidden) = self.hidden.borrow().as_ref()
+                let mut carry = self.carry.borrow_mut();
+                if let Some(hidden) = carry.hidden.as_ref()
                     && (start || name != hidden)
                 {
                     return TokenSinkResult::Continue;
                 }
                 if matches!(name, "script" | "style" | "iframe") {
-                    *self.hidden.borrow_mut() =
-                        (start && !tag.self_closing).then(|| name.to_owned());
+                    carry.hidden = (start && !tag.self_closing).then(|| name.to_owned());
                     return TokenSinkResult::Continue;
                 }
-                if self.pre.get() && name != "pre" {
+                if self.pre.borrow().is_some() && name != "pre" {
                     return TokenSinkResult::Continue;
                 }
                 if name == "details" {
@@ -164,21 +275,17 @@ impl TokenSink for HtmlSink {
                         .unwrap_or("")
                 };
                 match name {
-                    "picture" if !start => *self.dark_source.borrow_mut() = None,
+                    "picture" if !start => carry.dark_source = None,
                     // `<source media="(prefers-color-scheme: dark)" srcset="…">`
                     "source" if start && attr("media").contains("dark") => {
                         let first = attr("srcset").split([' ', ',']).next().unwrap_or("");
                         if !first.is_empty() {
-                            *self.dark_source.borrow_mut() = Some(first.to_owned());
+                            carry.dark_source = Some(first.to_owned());
                         }
                     }
                     "img" if start => {
-                        let src = attr("src").replace('<', "%3C").replace('>', "%3E");
-                        let alt = attr("alt")
-                            .replace('\\', "\\\\")
-                            .replace('[', "\\[")
-                            .replace(']', "\\]")
-                            .replace(['\r', '\n'], " ");
+                        let src = escape_destination(attr("src"));
+                        let alt = escape_text(attr("alt"));
                         let size = |key: &str| {
                             attr(key)
                                 .trim_end_matches("px")
@@ -187,13 +294,16 @@ impl TokenSink for HtmlSink {
                                 .filter(|n| (1..=4096).contains(n))
                         };
                         let (width, height) = (size("width"), size("height"));
-                        let dark = self.dark_source.borrow().clone().unwrap_or_default();
+                        let dark = carry
+                            .dark_source
+                            .as_deref()
+                            .map(escape_destination)
+                            .unwrap_or_default();
                         let hint = if width.is_some() || height.is_some() || !dark.is_empty() {
                             format!(
-                                " \"{IMAGE_HINT}{};{};{}\"",
+                                " \"{IMAGE_HINT}{};{};{dark}\"",
                                 width.map(|n| n.to_string()).unwrap_or_default(),
                                 height.map(|n| n.to_string()).unwrap_or_default(),
-                                dark.replace(['"', '\\'], "")
                             )
                         } else {
                             String::new()
@@ -207,19 +317,18 @@ impl TokenSink for HtmlSink {
                         }
                     }
                     "a" if start => {
-                        let href = attr("href").trim();
-                        let href = (!href.is_empty())
-                            .then(|| href.replace('<', "%3C").replace('>', "%3E"));
+                        let href = escape_destination(attr("href"));
+                        let href = (!href.is_empty()).then_some(href);
                         if href.is_some() {
                             if !out.is_empty() && !out.ends_with([' ', '\n', '[']) {
                                 out.push(' ');
                             }
                             out.push('[');
                         }
-                        self.carry.borrow_mut().links.push(href);
+                        carry.links.push(href);
                     }
                     "a" => {
-                        if let Some(Some(href)) = self.carry.borrow_mut().links.pop() {
+                        if let Some(Some(href)) = carry.links.pop() {
                             let trimmed = out.trim_end().len();
                             out.truncate(trimmed);
                             if out.ends_with('[') {
@@ -254,7 +363,7 @@ impl TokenSink for HtmlSink {
                         }
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                        push_break(&mut out);
+                        self.block_break(&mut out, line);
                         if start {
                             let level = name[1..].parse::<usize>().unwrap_or(1);
                             out.push_str(&"#".repeat(level));
@@ -270,6 +379,7 @@ impl TokenSink for HtmlSink {
                         if start {
                             if lists.is_empty() {
                                 push_break(&mut out);
+                                self.marks.borrow_mut().push((out.len(), line));
                             }
                             lists.push(name == "ol");
                         } else if lists.pop().is_some() && lists.is_empty() {
@@ -285,46 +395,35 @@ impl TokenSink for HtmlSink {
                         }
                         // Nested items indent past their parents' markers.
                         let depth = lists.len().saturating_sub(1);
-                        let indent: usize = lists[..depth]
-                            .iter()
-                            .map(|ordered| if *ordered { 3 } else { 2 })
-                            .sum();
-                        out.push_str(&" ".repeat(indent));
+                        out.push_str(&" ".repeat(item_indent(&lists[..depth])));
                         out.push_str(if lists.last() == Some(&true) {
                             "1. "
                         } else {
                             "- "
                         });
                     }
-                    "pre" => {
-                        self.pre.set(start);
-                        if start {
-                            push_break(&mut out);
-                            out.push_str("```\n");
-                        } else {
-                            if !out.ends_with('\n') {
-                                out.push('\n');
-                            }
-                            out.push_str("```\n\n");
-                        }
+                    "pre" if start => {
+                        self.block_break(&mut out, line);
+                        *self.pre.borrow_mut() = Some(String::new());
                     }
+                    "pre" => self.flush_pre(&mut out),
                     "hr" => {
-                        push_break(&mut out);
+                        self.block_break(&mut out, line);
                         out.push_str("---\n\n");
                     }
                     // Only a paragraph: a centred `<div>` wraps whole sections,
                     // which stay in the reading column.
                     "p" if start && attr("align").eq_ignore_ascii_case("center") => {
-                        push_break(&mut out);
+                        self.block_break(&mut out, line);
                         out.push(CENTER);
                     }
-                    "p" | "div" | "br" | "table" | "blockquote" => push_break(&mut out),
+                    "p" | "div" | "br" | "table" | "blockquote" => self.block_break(&mut out, line),
                     _ => {}
                 }
             }
-            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => {
-                if self.pre.get() {
-                    out.push_str(&text);
+            Token::CharacterTokens(text) if self.carry.borrow().hidden.is_none() => {
+                if let Some(code) = self.pre.borrow_mut().as_mut() {
+                    code.push_str(&text);
                 } else {
                     if !text.trim().is_empty() {
                         self.settle_summary(&mut out);
@@ -388,6 +487,21 @@ impl SourceMap {
     }
 }
 
+/// Whether Markdown text between two HTML events holds a blank line, which
+/// ends the paragraph an unclosed `<script>` was hiding.
+fn has_blank_line(text: &str) -> bool {
+    let mut lines = text.split('\n');
+    lines.next();
+    let mut lines = lines.peekable();
+    while let Some(line) = lines.next() {
+        // The last piece runs into the next HTML: not a whole line.
+        if lines.peek().is_some() && line.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The Markdown `source`'s HTML converted to Markdown, with the map back to
 /// `source`; `None` when it has no HTML.
 fn convert(source: &str) -> Option<(String, SourceMap)> {
@@ -413,31 +527,74 @@ fn convert(source: &str) -> Option<(String, SourceMap)> {
     let mut carry = Carry::default();
     let mut end = 0;
     for range in ranges {
+        // A tag that converts to nothing (`<picture>`, `<source>`) on a line
+        // of its own would leave an empty line, splitting the paragraph.
+        if result.trim_end_matches([' ', '\t']).ends_with('\n')
+            && segments
+                .last()
+                .is_some_and(|last: &Segment| !last.verbatim && last.converted == result.len())
+        {
+            if source[end..range.start].starts_with('\n') {
+                end += 1;
+            } else if source[end..range.start].starts_with("\r\n") {
+                end += 2;
+            }
+        }
+        let between = &source[end..range.start];
+        // Text between a hidden element's tags belongs to it, as far as
+        // the paragraph goes.
+        if carry.hidden.is_some() && has_blank_line(between) {
+            carry.hidden = None;
+        }
+        let hidden = carry.hidden.is_some();
         segments.push(Segment {
             converted: result.len(),
             source: end..range.start,
-            verbatim: true,
+            verbatim: !hidden,
         });
-        result.push_str(&source[end..range.start]);
+        if !hidden {
+            result.push_str(between);
+        }
         let input = BufferQueue::default();
         input.push_back(source[range.clone()].into());
         let tokenizer = Tokenizer::new(HtmlSink::new(carry), Default::default());
         let _ = tokenizer.feed(&input);
         tokenizer.end();
-        segments.push(Segment {
-            converted: result.len(),
-            source: range.clone(),
-            verbatim: false,
-        });
-        let converted = tokenizer.sink.text.take();
+        let sink = &tokenizer.sink;
+        sink.flush_pre(&mut sink.text.borrow_mut());
+        let converted = sink.text.take();
+        // Each converted block cites the line its HTML started on.
+        let html = &source[range.clone()];
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(html.match_indices('\n').map(|(ix, _)| ix + 1))
+            .collect();
+        let base = result.len();
+        let mut points = vec![(base, range.start)];
+        for (offset, line) in sink.marks.take() {
+            let at = base + offset.min(converted.len());
+            let line = (line.max(1) as usize - 1).min(line_starts.len() - 1);
+            let from = range.start + line_starts[line];
+            let &(last_at, last_from) = points.last().expect("starts with the range");
+            if at >= last_at && from >= last_from {
+                points.push((at, from));
+            }
+        }
+        for (ix, &(at, from)) in points.iter().enumerate() {
+            let to = points.get(ix + 1).map_or(range.end, |&(_, next)| next);
+            segments.push(Segment {
+                converted: at,
+                source: from..to,
+                verbatim: false,
+            });
+        }
         result.push_str(&converted);
         // An image renders as its own block, so the line break after it
         // would otherwise open the next line with a space.
-        let ends_with_image = tokenizer.sink.image_end.get() == Some(converted.len());
+        let ends_with_image = sink.image_end.get() == Some(converted.len());
         if ends_with_image && source[range.end..].starts_with(['\r', '\n']) {
             result.push_str("\n\n");
         }
-        carry = tokenizer.sink.carry.take();
+        carry = sink.carry.take();
         end = range.end;
     }
     segments.push(Segment {
@@ -720,6 +877,135 @@ mod tests {
                 ("Section".to_owned(), false),
             ]
         );
+    }
+
+    fn first_runs(tree: &BlockTree) -> &[InlineRun] {
+        match &tree.blocks[0].block {
+            Block::Paragraph { runs } | Block::Heading { runs, .. } => runs,
+            other => panic!("not text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn html_prose_never_starts_a_markdown_block() {
+        for text in [
+            "# Title", "- item", "+ item", "> quote", "1. one", "12) two", "===",
+        ] {
+            let tree = parse(&format!("<p>{text}</p>"));
+            assert!(
+                matches!(&tree.blocks[..], [top] if matches!(top.block, Block::Paragraph { .. })),
+                "{text}: {:?}",
+                tree.blocks
+            );
+            assert_eq!(texts(&tree), [text]);
+        }
+        // Mid-line text keeps its characters unescaped.
+        assert_eq!(markdown("<p>a # b - c 1. d</p>"), "\n\na # b - c 1. d\n\n");
+    }
+
+    #[test]
+    fn destinations_survive_entity_decoding() {
+        let tree = parse(
+            r#"<a href="https://example.com/?q=&amp;copy;&amp;x=\y"><img src="https://img.example/?a=1&amp;copy=2" alt="A &amp; B" /></a>"#,
+        );
+        let image = first_runs(&tree)[0].style.image.as_ref().unwrap();
+        assert_eq!(
+            image.link.as_deref(),
+            Some(r"https://example.com/?q=&copy;&x=\y")
+        );
+        assert_eq!(image.source, "https://img.example/?a=1&copy=2");
+        assert_eq!(image.alt, "A & B");
+        let tree = parse(
+            r#"<picture><source media="(prefers-color-scheme: dark)" srcset="d.png?a&amp;copy" /><img src="l.png" /></picture>"#,
+        );
+        let image = first_runs(&tree)[0].style.image.as_ref().unwrap();
+        assert_eq!(image.dark_source.as_deref(), Some("d.png?a&copy"));
+    }
+
+    #[test]
+    fn pre_fence_outlasts_backticks_inside() {
+        let tree = parse("<pre>\nalpha\n```\nbeta\n````\n</pre>\n\nAfter");
+        assert!(matches!(
+            &tree.blocks[0].block,
+            Block::CodeBlock { code, .. } if code == "alpha\n```\nbeta\n````"
+        ));
+        assert_eq!(texts(&tree)[1..], ["After"]);
+    }
+
+    #[test]
+    fn paragraphs_stay_inside_their_list_items() {
+        let tree = parse("<ul><li><p>First</p><p>More</p></li><li>Second</li></ul>");
+        let [top] = &tree.blocks[..] else {
+            panic!("one list: {:?}", tree.blocks);
+        };
+        let Block::List { items, .. } = &top.block else {
+            panic!("list");
+        };
+        assert_eq!(items.len(), 2);
+        let item_texts: Vec<Vec<String>> = items
+            .iter()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .map(|block| match block {
+                        Block::Paragraph { runs } => {
+                            runs.iter().map(|run| run.text.as_str()).collect()
+                        }
+                        other => format!("{other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(item_texts, [vec!["First", "More"], vec!["Second"]]);
+    }
+
+    #[test]
+    fn each_block_cites_its_own_line() {
+        let source = "<h1>One</h1>\n<h2>Two</h2>\n<p>Three</p>\n\n<ul>\n<li>Four</li>\n</ul>";
+        let tree = parse(source);
+        let starts: Vec<&str> = tree
+            .blocks
+            .iter()
+            .map(|top| &source[top.range.start..top.range.start + 4])
+            .collect();
+        assert_eq!(starts, ["<h1>", "<h2>", "<p>T", "<ul>"]);
+    }
+
+    #[test]
+    fn hidden_elements_stay_hidden_across_markdown_text() {
+        let tree = parse("Before <script>alert(1)</script> after");
+        let text = texts(&tree).join(" ");
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Before", "after"]
+        );
+        // An unclosed `<style>` hides only to the end of its paragraph.
+        let tree = parse("Use <style> here\n\nNext paragraph");
+        assert_eq!(texts(&tree).last().unwrap(), "Next paragraph");
+    }
+
+    #[test]
+    fn picture_dark_source_spans_separate_events() {
+        let tree = parse(
+            "Logo <picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\">\n<img src=\"light.png\" alt=\"Logo\"></picture>",
+        );
+        let image = first_runs(&tree)
+            .iter()
+            .find_map(|run| run.style.image.as_ref())
+            .expect("image");
+        assert_eq!(image.source, "light.png");
+        assert_eq!(image.dark_source.as_deref(), Some("dark.png"));
+    }
+
+    #[test]
+    fn long_single_line_html_converts_in_linear_time() {
+        let words = 200_000;
+        let source = format!("<p>{}</p>", "x ".repeat(words));
+        let started = std::time::Instant::now();
+        let (text, _) = convert(&source).unwrap();
+        assert_eq!(text.split_whitespace().count(), words);
+        // Quadratic scanning took minutes here; linear work is milliseconds.
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

@@ -22,6 +22,22 @@ use std::{
 use zuse_i18n::messages as msg;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+/// The variant of `image` the preview draws: a `<picture>`'s dark source
+/// in dark appearances once it has loaded, the default image otherwise.
+fn shown_media<'a>(
+    images: &'a HashMap<String, Result<crate::image_media::MediaImage, String>>,
+    image: &parser::InlineImage,
+    dark: bool,
+) -> Option<&'a Result<crate::image_media::MediaImage, String>> {
+    image
+        .dark_source
+        .as_ref()
+        .filter(|_| dark)
+        .and_then(|source| images.get(source))
+        .filter(|state| state.is_ok())
+        .or_else(|| images.get(&image.source))
+}
+
 /// Tallest image drawn inline at its natural size, like a badge or icon.
 const BADGE_MAX_HEIGHT: f32 = 48.0;
 
@@ -1039,12 +1055,13 @@ impl MarkdownPreview {
         id: gpui::SharedString,
         name: String,
         plate: Option<gpui::Hsla>,
+        fill: bool,
         weak: gpui::WeakEntity<Self>,
     ) -> AnyElement {
         let mut preview = crate::attachments::PreviewImage::new(name, loaded.image.clone());
         preview.plate = plate;
         let source = loaded.clone();
-        crate::image_media::preview_element(loaded, id, move |window, cx| {
+        let zoom = move |window: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |view, cx| {
                 view.close_media_preview(cx);
                 view.zoom_source = Some(source.clone());
@@ -1053,7 +1070,12 @@ impl MarkdownPreview {
                 window.focus(&view.preview_focus, cx);
                 cx.notify();
             });
-        })
+        };
+        if fill {
+            crate::image_media::filling_preview_element(loaded, id, zoom)
+        } else {
+            crate::image_media::preview_element(loaded, id, zoom)
+        }
     }
 
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1156,11 +1178,13 @@ impl MarkdownPreview {
                 let image_allowed = self.image_allowed.clone();
                 let diagram_allowed = self.diagram_allowed.clone();
                 let inline_images = self.image_snapshot.clone();
+                let dark = theme.appearance.is_dark();
                 opts.media = Some(render::MediaUi {
                     // Badges flow like text: loaded ones at their natural
                     // size, web ones still loading (or failed) as labels.
+                    // Judged on the variant the image callback draws.
                     inline: Some(Rc::new(move |image| {
-                        match inline_images.get(&image.source) {
+                        match shown_media(&inline_images, image, dark) {
                             Some(Ok(loaded)) => {
                                 image.width.is_none() && image.height.is_none() && is_badge(loaded)
                             }
@@ -1179,6 +1203,7 @@ impl MarkdownPreview {
                                 format!("{id}-image").into(),
                                 "Mermaid diagram".into(),
                                 Some(crate::markdown::mermaid::Palette::plate(theme)),
+                                false,
                                 diagram_owner.clone(),
                             ),
                             Some(Err(error)) => div()
@@ -1212,16 +1237,7 @@ impl MarkdownPreview {
                         })
                     })),
                     image: Some(Rc::new(move |image, id, theme| {
-                        // A `<picture>`'s dark variant in dark appearances,
-                        // the default image until that one loads.
-                        let shown = image
-                            .dark_source
-                            .as_ref()
-                            .filter(|_| theme.appearance.is_dark())
-                            .and_then(|dark| images.get(dark))
-                            .filter(|state| state.is_ok())
-                            .or_else(|| images.get(&image.source));
-                        match shown {
+                        match shown_media(&images, image, theme.appearance.is_dark()) {
                             Some(Ok(loaded)) => {
                                 // HTML `width`/`height` set the drawn size. The
                                 // box gets both sides explicitly: a percentage
@@ -1287,6 +1303,7 @@ impl MarkdownPreview {
                                         id,
                                         alt,
                                         None,
+                                        declared.is_some(),
                                         image_owner.clone(),
                                     ));
                                 if let Some(target) = image.link.clone() {
