@@ -7173,6 +7173,7 @@ fn fast_mode_values(option: &zuse_protocol::ModelOption) -> Option<(&str, &str)>
 /// Attach the model menu to the trigger's trailing edge.
 fn attach_overlay_end(
     chip: gpui::Stateful<gpui::Div>,
+    split: bool,
     overlay: &mut Option<(PickerKind, AnyElement)>,
     kind: PickerKind,
     id: &'static str,
@@ -7181,11 +7182,9 @@ fn attach_overlay_end(
     if overlay.as_ref().is_some_and(|(k, _)| *k == kind)
         && let Some((_, element)) = overlay.take()
     {
-        return chip.relative().child(if closing.1 {
-            popover::anchored_menu_below_end(id, element, closing.0)
-        } else {
-            popover::anchored_menu_above_end(id, element, closing.0)
-        });
+        return chip.relative().child(popover::anchored_menu_end(
+            id, element, closing.0, closing.1, !split,
+        ));
     }
     chip
 }
@@ -7503,6 +7502,7 @@ impl Render for Pickers {
         // Both presentations align to the chip's trailing edge beside Send.
         let model_chip = attach_overlay_end(
             model_chip,
+            self.compact_model_picker(cx) && self.split_model_menu(window),
             &mut overlay,
             PickerKind::HarnessModel,
             "model-popover",

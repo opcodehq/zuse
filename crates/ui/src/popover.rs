@@ -582,29 +582,7 @@ pub fn anchored_menu_below_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
-    let exit = closing.map(exit_progress);
-    let content = frosted_menu(exit, content);
-    div()
-        .absolute()
-        .bottom_0()
-        .right_0()
-        .size_0()
-        .child(
-            gpui::deferred(
-                gpui::anchored()
-                    .anchor(Anchor::TopRight)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(menu_motion_from(
-                        id.into(),
-                        exit,
-                        div().occlude().pt(px(6.0)).child(content),
-                        -MENU_TRAVEL,
-                    )),
-            )
-            .priority(1)
-            .into_any_element(),
-        )
-        .into_any_element()
+    anchored_menu_end(id, content, closing, true, true)
 }
 
 /// Open a top-level menu beside the trigger, clamped to the window.
@@ -862,29 +840,56 @@ pub fn anchored_menu_above_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
+    anchored_menu_end(id, content, closing, false, true)
+}
+
+/// Multi-card menus leave their shared frame clear between the cards.
+pub(crate) fn anchored_menu_end(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    closing: Option<std::time::Instant>,
+    below: bool,
+    frost_frame: bool,
+) -> AnyElement {
     let exit = closing.map(exit_progress);
-    let content = frosted_menu(exit, content);
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
-        .size_0()
-        .child(
-            gpui::deferred(
-                gpui::anchored()
-                    .anchor(Anchor::BottomRight)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(menu_motion_from(
-                        id.into(),
-                        exit,
-                        div().occlude().pb(px(6.0)).child(content),
-                        MENU_TRAVEL,
-                    )),
-            )
-            .priority(1)
-            .into_any_element(),
+    let content = if frost_frame {
+        frosted_menu(exit, content)
+    } else {
+        content
+    };
+    let pin = div().absolute().right_0().size_0();
+    let layer = div().occlude();
+    let (pin, anchor, layer, travel) = if below {
+        (
+            pin.bottom_0(),
+            Anchor::TopRight,
+            layer.pt(px(6.0)),
+            -MENU_TRAVEL,
         )
-        .into_any_element()
+    } else {
+        (
+            pin.top_0(),
+            Anchor::BottomRight,
+            layer.pb(px(6.0)),
+            MENU_TRAVEL,
+        )
+    };
+    pin.child(
+        gpui::deferred(
+            gpui::anchored()
+                .anchor(anchor)
+                .snap_to_window_with_margin(px(8.0))
+                .child(menu_motion_from(
+                    id.into(),
+                    exit,
+                    layer.child(content),
+                    travel,
+                )),
+        )
+        .priority(1)
+        .into_any_element(),
+    )
+    .into_any_element()
 }
 
 /// A floating menu at an explicit window position (context menus). Occludes

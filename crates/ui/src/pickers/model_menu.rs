@@ -1109,6 +1109,12 @@ impl Pickers {
         }
     }
 
+    pub(super) fn split_model_menu(&self, window: &Window) -> bool {
+        !self.is_settings_model()
+            && f32::from(window.viewport_size().width) - 16.
+                >= MENU_WIDTH + DETAIL_GAP + model_detail::CARD_WIDTH
+    }
+
     pub(super) fn render_reference_menu(
         &mut self,
         window: &mut Window,
@@ -1389,7 +1395,7 @@ impl Pickers {
         let available = (f32::from(window.viewport_size().width) - 16.).max(0.);
         let detail_width = DETAIL_GAP + model_detail::CARD_WIDTH;
         let panel_width = MENU_WIDTH + if expanded && rail.is_some() { 60. } else { 0. };
-        if !self.is_settings_model() && available >= MENU_WIDTH + detail_width {
+        if self.split_model_menu(window) {
             self.model_menu.card_left = false;
             let width = panel_width.min(available - detail_width);
             let height = self.compact_motion.frame_height;

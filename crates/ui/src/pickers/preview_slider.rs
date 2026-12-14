@@ -90,7 +90,7 @@ impl RenderOnce for PreviewTrack {
             });
         let position = position.clamp(0., 1.);
         let steps = self.steps.max(2);
-        let accent = popover::action_fill(&self.theme);
+        let accent = gpui::white();
         // A tall rounded track; the filled span is a dither ramp that turns
         // solid at the thumb. A faint tick marks every level past it.
         let track = div()
