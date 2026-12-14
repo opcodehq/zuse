@@ -175,6 +175,9 @@ impl Slack {
             Err(error) => return Err(error),
         };
         if e.zapper.is_some() {
+            if phase == "queued" {
+                e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
+            }
             return self.process_zapper(e, &access, token, phase).await;
         }
         if phase == "finish" {

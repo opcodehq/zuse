@@ -6,7 +6,6 @@ mod links;
 mod tests;
 mod worker;
 mod zappers;
-pub(crate) use zappers::queue_worker_reply;
 use crate::{
     access::{Access, AccessKind},
     auth::Principal,
@@ -24,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
+pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");
@@ -105,6 +105,11 @@ impl Slack {
         anyhow::ensure!(
             scoped,
             "Apply 0104_slack_workspaces.sql before enabling Slack"
+        );
+        let zappers: bool = sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_threads' AND column_name='zapper_id')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            zappers,
+            "Apply 0105_slack_cloud_zappers.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")

@@ -118,6 +118,19 @@ impl Slack {
             self.progress(e, token, &result).await?;
             return self.save(e, "done", 0).await;
         }
+        if phase != "finish"
+            && sqlx::query_scalar::<_, i64>(
+                "SELECT created_at FROM zuse_rust_slack_jobs WHERE team_id=$1 AND event_id=$2",
+            )
+            .bind(&e.team)
+            .bind(&e.id)
+            .fetch_one(&self.pool)
+            .await?
+                < now() - 24 * 60 * 60 * 1000
+        {
+            e.result = Some("Status delivery timed out. Open Zuse to follow the task.".into());
+            return self.save(e, "finish", 0).await;
+        }
         if e.too_large || e.unsupported_files {
             e.result = Some("Send a shorter text request without attachments.".into());
             return self.save(e, "finish", 0).await;
@@ -247,7 +260,11 @@ pub(super) async fn change(
         let inserted = sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
             .bind(team).bind(channel).bind(c["name"].as_str().unwrap_or(channel)).bind(&access.owner_id).bind(&q.workspace_id).bind(&q.zapper_id).execute(&s.pool).await?.rows_affected();
         if inserted == 0 {
-            return Err(ApiError::conflict("slack_channel_already_linked"));
+            let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND account_id=$5)")
+                .bind(team).bind(channel).bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).fetch_one(&s.pool).await?;
+            if !same {
+                return Err(ApiError::conflict("slack_channel_already_linked"));
+            }
         }
     }
     Ok(Json(s.binding_view(&access, &q).await?))
