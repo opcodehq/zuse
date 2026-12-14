@@ -93,6 +93,7 @@ struct CachedTranscript {
     chat_id: String,
     entries: Vec<SessionMessageEntry>,
     context_usage: Option<zuse_protocol::ContextUsage>,
+    thread_goal: Option<zuse_protocol::ThreadGoal>,
     bytes: usize,
     history: NativeHistory,
 }
@@ -1111,6 +1112,10 @@ pub struct AppState {
     pub workspace_content_revoked: bool,
     pub zappers: Vec<zuse_protocol::zappers::Zapper>,
     zapper_watches: HashMap<String, Task<()>>,
+    pub(crate) cloud_zapper_workspaces: HashMap<String, String>,
+    pub(crate) cloud_zapper_snapshots: HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
+    cloud_zapper_watch: Option<Task<()>>,
+    cloud_zapper_scope: Option<(String, Option<String>)>,
     /// Devices whose Zapper list has arrived since the runtime started.
     zappers_loaded: HashSet<String>,
     /// When the Zapper watches started, bounding how long unloaded lists
@@ -1286,6 +1291,7 @@ pub struct AppState {
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
+    pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
     /// (including a retained reset from an earlier visit). An
     /// empty transcript is otherwise indistinguishable from the pre-replay
@@ -1453,6 +1459,10 @@ impl AppState {
         Self {
             zappers: Vec::new(),
             zapper_watches: HashMap::new(),
+            cloud_zapper_workspaces: HashMap::new(),
+            cloud_zapper_snapshots: HashMap::new(),
+            cloud_zapper_watch: None,
+            cloud_zapper_scope: None,
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
@@ -1516,6 +1526,7 @@ impl AppState {
             dispatched_queued: HashMap::new(),
             queue_paused: None,
             context_usage: None,
+            thread_goal: None,
             transcript_replayed: false,
             transcript_history: NativeHistory::default(),
             transcript_baselines: HashMap::new(),
@@ -2182,6 +2193,7 @@ impl AppState {
             self.restore_canvas_target();
             self.transcript.clear();
             self.context_usage = None;
+            self.thread_goal = None;
             self.transcript_revision = self.transcript_revision.wrapping_add(1);
             self.transcript_replayed = false;
             self.transcript_history = NativeHistory::default();
@@ -2436,7 +2448,17 @@ impl AppState {
         true
     }
 
-    fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+        let scope = self
+            .experiment_scope()
+            .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        if self.cloud_zapper_scope != scope {
+            self.zappers
+                .retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
+            self.cloud_zapper_workspaces.clear();
+            self.cloud_zapper_snapshots.clear();
+            self.cloud_zapper_scope = scope;
+        }
         if self.sidebar_only || self.single_chat_only {
             self.zapper_watches.clear();
             self.zappers_watching_since = None;
@@ -2450,6 +2472,107 @@ impl AppState {
             .supports(zuse_protocol::zappers::CAPABILITY)
         {
             return;
+        }
+        if self.cloud_zapper_watch.is_none()
+            && self.zappers_enabled(cx)
+            && crate::computers::is_this_computer(cx.entity_id(), cx)
+        {
+            let engine = handle.clone();
+            self.cloud_zapper_watch = Some(cx.spawn(async move |this, cx| {
+                let mut previous_scope = None;
+                loop {
+                    let Ok((scope, rows)) = this.update(cx, |state, cx| {
+                        let scope = (
+                            state.experiment_scope(),
+                            state.cloud_organization_id().map(str::to_owned),
+                        );
+                        if previous_scope.as_ref().is_some_and(|old| old != &scope) {
+                            state
+                                .zappers
+                                .retain(|z| !state.cloud_zapper_workspaces.contains_key(&z.id));
+                            state.cloud_zapper_workspaces.clear();
+                            state.cloud_zapper_snapshots.clear();
+                            cx.notify();
+                        }
+                        previous_scope = Some(scope.clone());
+                        let rows = if state.zappers_enabled(cx) {
+                            state.cloud_sidebar_workspaces(cx)
+                        } else {
+                            vec![]
+                        };
+                        (scope, rows)
+                    }) else {
+                        return;
+                    };
+                    for row in rows {
+                        let Some(workspace) = row["workspaceId"].as_str() else {
+                            continue;
+                        };
+                        let Ok(value) = engine
+                            .client()
+                            .call(
+                                zuse_protocol::methods::CLOUD_ZAPPERS,
+                                serde_json::json!({"workspaceId": workspace}),
+                            )
+                            .await
+                        else {
+                            continue;
+                        };
+                        let Ok(snapshots) = serde_json::from_value::<
+                            Vec<zuse_protocol::zappers::ZapperSnapshot>,
+                        >(value["zappers"].clone()) else {
+                            continue;
+                        };
+                        let _ = this.update(cx, |state, cx| {
+                            if (
+                                state.experiment_scope(),
+                                state.cloud_organization_id().map(str::to_owned),
+                            ) != scope
+                                || value["accountId"].as_str() != state.cloud_user_id()
+                                || !state.zappers_enabled(cx)
+                            {
+                                return;
+                            }
+                            let old: Vec<String> = state
+                                .cloud_zapper_workspaces
+                                .iter()
+                                .filter(|(_, owner)| owner.as_str() == workspace)
+                                .map(|(id, _)| id.clone())
+                                .collect();
+                            let incoming: std::collections::HashSet<_> =
+                                snapshots.iter().map(|s| s.zapper.id.clone()).collect();
+                            state
+                                .zappers
+                                .retain(|z| !old.contains(&z.id) || incoming.contains(&z.id));
+                            for id in old {
+                                state.cloud_zapper_workspaces.remove(&id);
+                                state.cloud_zapper_snapshots.remove(&id);
+                            }
+                            for snapshot in snapshots {
+                                let id = snapshot.zapper.id.clone();
+                                if state.zappers.iter().find(|z| z.id == id).is_none_or(|z| {
+                                    (z.revision, z.activity_revision)
+                                        <= (
+                                            snapshot.zapper.revision,
+                                            snapshot.zapper.activity_revision,
+                                        )
+                                }) {
+                                    state.zappers.retain(|z| z.id != id);
+                                    state.zappers.push(snapshot.zapper.clone());
+                                }
+                                state
+                                    .cloud_zapper_workspaces
+                                    .insert(id.clone(), workspace.to_owned());
+                                state.cloud_zapper_snapshots.insert(id, snapshot);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(15))
+                        .await;
+                }
+            }));
         }
         let local = handle.engine_info().device_id.clone();
         let mut devices: Vec<String> = self.devices.iter().map(|d| d.id.clone()).collect();
@@ -3032,6 +3155,10 @@ impl AppState {
         if let (Some(doc_id), Some(baseline)) = (&self.selected_chat, update.replay_baseline) {
             self.transcript_baselines
                 .insert(doc_id.clone(), Arc::new(baseline));
+        }
+        if self.thread_goal != update.thread_goal {
+            self.thread_goal = update.thread_goal;
+            cx.notify();
         }
         if self.context_usage != update.context_usage {
             self.context_usage = update.context_usage;
@@ -4602,6 +4729,7 @@ impl AppState {
                 self.echoes.clear();
                 self.pending_sends.clear();
                 self.context_usage = None;
+                self.thread_goal = None;
                 self.upload_progress = None;
                 self.transfers.clear();
                 self.chat_changes.clear();
@@ -4618,6 +4746,9 @@ impl AppState {
                 self.project_creations.clear();
                 self.zappers.clear();
                 self.zapper_watches.clear();
+                self.cloud_zapper_watch = None;
+                self.cloud_zapper_workspaces.clear();
+                self.cloud_zapper_snapshots.clear();
                 self.auto_selected = false;
                 true
             }
@@ -4641,6 +4772,9 @@ impl AppState {
         self.workspace_content_revoked = false;
         self.zappers.clear();
         self.zapper_watches.clear();
+        self.cloud_zapper_watch = None;
+        self.cloud_zapper_workspaces.clear();
+        self.cloud_zapper_snapshots.clear();
         self.zappers_loaded.clear();
         self.zappers_watching_since = None;
         self.engine = None;
@@ -4689,6 +4823,7 @@ impl AppState {
         self.transcript_cache.clear();
         self.prepared_transcripts.clear();
         self.context_usage = None;
+        self.thread_goal = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -5704,6 +5839,7 @@ impl AppState {
                     chat_id: previous.clone(),
                     entries,
                     context_usage: self.context_usage,
+                    thread_goal: self.thread_goal.take(),
                     history: self.transcript_history.clone(),
                     bytes,
                 });
@@ -5740,6 +5876,7 @@ impl AppState {
         self.auto_selected = true;
         self.transcript.clear();
         self.context_usage = None;
+        self.thread_goal = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -5761,6 +5898,7 @@ impl AppState {
             self.transcript_history.loading = false;
             self.transcript = cached.entries;
             self.context_usage = cached.context_usage;
+            self.thread_goal = cached.thread_goal;
             self.transcript_replayed = true;
         }
         self.transcript_task = None;
@@ -7424,6 +7562,7 @@ mod tests {
             let update = |id: &str| zuse_doc::TranscriptUpdate {
                 frame: TranscriptFrame::reset(&[user_entry(id)]),
                 context_usage: None,
+                thread_goal: None,
                 replay_baseline: None,
             };
             state.select_chat(Some("whale".into()), cx);
@@ -8079,6 +8218,7 @@ mod tests {
                         remove: Vec::new(),
                         count: 1,
                     },
+                    thread_goal: None,
                     context_usage: Some(zuse_protocol::ContextUsage {
                         tokens: Some(1200),
                         window: Some(100_000),

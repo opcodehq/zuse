@@ -47,7 +47,7 @@
 ### Added
 
 - Export a whole chat from the web app as Markdown, JSON, HTML, PDF or a zip.
-- Connect chats and Zappers to Slack channels in Cloud settings. Replies stay in threads and messages from Slack return to the chat.
+- Add chat and Zapper links to Slack channels. The Cloud settings panel was hidden in this preview.
 - Turn off the composer's runner game in Settings → General → Composer.
 
 ### Changed

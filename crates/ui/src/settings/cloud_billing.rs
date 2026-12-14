@@ -1204,11 +1204,9 @@ impl Render for CloudBillingPage {
                     })
                     // Slack connections start cloud tasks, so they sit with the
                     // computer overview, once first-run setup is out of the way.
-                    .when(
-                        zuse_viewport::slack_settings::SHOW_SLACK_SETTINGS
-                            && self.view == CloudView::Overview,
-                        |d| d.child(div().mt(px(24.)).child(self.slack_panel.clone())),
-                    )
+                    .when(self.view == CloudView::Overview, |d| {
+                        d.child(div().mt(px(24.)).child(self.slack_panel.clone()))
+                    })
             }
         };
         body = body.child(content.mt(px(if self.view == CloudView::Compute {

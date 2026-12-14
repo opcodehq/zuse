@@ -257,7 +257,7 @@ INSERT INTO zuse_rust_github_users(actor_id,updated_at) VALUES('{account}',1);
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn every_account_table_is_deleted_or_kept_on_purpose() {
     let f = Fixture::new().await;
-    let owned = f.names("SELECT DISTINCT table_name::text FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('account_id','owner_id','actor_id','subject','tenant_id','credential_owner_id','creator_user_id')").await;
+    let owned = f.names("SELECT DISTINCT table_name::text FROM information_schema.columns WHERE table_schema=$1 AND column_name IN ('account_id','owner_id','actor_id','subject','tenant_id','credential_owner_id','creator_user_id','scope_owner')").await;
     let listed: BTreeSet<String> = ACCESS
         .iter()
         .chain(RECORDS)
@@ -294,11 +294,86 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
         let workspace_installer = include_str!("../../../../infra/cloud/database.py");
         let granted_by_workspace_installer = table.starts_with("zuse_workspace_")
             && workspace_installer.contains(r"tablename LIKE 'zuse\\_workspace\\_%'");
+        let slack_migration = include_str!("../../migrations/0104_slack_workspaces.sql");
+        let granted_by_slack_migration = table.starts_with("zuse_rust_slack_")
+            && slack_migration.contains("starts_with(tablename,'zuse_rust_slack_')")
+            && slack_migration.contains("GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.%I");
         assert!(
             MIGRATION.contains(&format!("'{table}'"))
                 || granted_by_workspace_installer
+                || granted_by_slack_migration
                 || granted_by_migration,
             "The schema installer must let the app role delete from {table}"
+        );
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn slack_access_is_removed_but_workspace_installations_stay() {
+    let f = Fixture::new().await;
+    f.run("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation,scope_owner) VALUES
+        ('personal','Personal','bot','sealed','generation','user-alice'),
+        ('other','Other','bot','sealed','generation','user-bob'),
+        ('shared','Shared','bot','sealed','generation','organization:team');
+        INSERT INTO zuse_rust_slack_members(team_id,user_id,account_id,actor_id,settings,revision) VALUES
+        ('personal','alice','user-alice','user-alice','{}','revision'),
+        ('other','bob','user-bob','user-bob','{}','revision'),
+        ('shared','alice','organization:team','user-alice','{}','revision'),
+        ('shared','bob','organization:team','user-bob','{}','revision');
+        INSERT INTO zuse_rust_slack_pending(pending_id,team_id,user_id,account_id,actor_id,payload,expires_at)
+        SELECT team_id||user_id,team_id,user_id,account_id,actor_id,'sealed',1 FROM zuse_rust_slack_members;
+        INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,creation_request)
+        SELECT team_id,'channel',user_id,account_id,actor_id,'sealed' FROM zuse_rust_slack_members;
+        INSERT INTO zuse_rust_slack_links(link_id,account_id,actor_id,chat_key,team_id,channel_id,channel_name,thread_ts,created_at)
+        SELECT team_id||user_id,account_id,actor_id,team_id||user_id,team_id,'channel','Channel',user_id,1 FROM zuse_rust_slack_members;
+        INSERT INTO zuse_rust_slack_link_posts(link_id,message_id,created_at)
+        SELECT link_id,'message',1 FROM zuse_rust_slack_links;
+        INSERT INTO zuse_rust_slack_inbox(link_id,event_id,message_ts,payload,created_at)
+        SELECT link_id,'event','timestamp','sealed',1 FROM zuse_rust_slack_links;").await;
+    // Repeated cleanup removes personal credentials and the departing member's
+    // access inside a workspace, while retaining that workspace's installation.
+    for _ in 0..2 {
+        f.deletions
+            .revoke_access("user-alice", now())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_rust_slack_installs WHERE scope_owner='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(f.count("SELECT count(*) FROM zuse_rust_slack_installs WHERE scope_owner IN ('user-bob','organization:team')").await, 2);
+    for table in [
+        "zuse_rust_slack_members",
+        "zuse_rust_slack_pending",
+        "zuse_rust_slack_threads",
+        "zuse_rust_slack_links",
+    ] {
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM {table} WHERE actor_id='user-alice'"
+            ))
+            .await,
+            0,
+            "{table}"
+        );
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM {table} WHERE actor_id='user-bob'"
+            ))
+            .await,
+            2,
+            "{table}"
+        );
+    }
+    for table in ["zuse_rust_slack_link_posts", "zuse_rust_slack_inbox"] {
+        assert_eq!(
+            f.count(&format!("SELECT count(*) FROM {table}")).await,
+            2,
+            "{table} follows its link"
         );
     }
     f.close().await;

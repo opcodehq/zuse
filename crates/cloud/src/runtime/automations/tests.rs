@@ -756,6 +756,7 @@ async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
     let mut zapper = zapper;
     zapper.id = "z".repeat(160);
     let snapshot = |zapper: Zapper, notes: &str| ZapperSnapshot {
+        threads: Default::default(),
         zapper,
         files: vec![ZapperFile {
             item_id: None,

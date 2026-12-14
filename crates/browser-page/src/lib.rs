@@ -5,9 +5,8 @@
 //! has a choice to make.
 //!
 //! Pages carry no external resources except GitHub account avatars on card
-//! rows (see [`Row::avatar`]). The only scripts are the inline mascot and
-//! form-feedback scripts, admitted by hash in [`content_security_policy`];
-//! serve every page with it.
+//! rows (see [`Row::avatar`]). Serve pages with [`content_security_policy`]
+//! unless they return their own script policy, as [`antigravity_sign_in`] does.
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -194,11 +193,16 @@ const CROSS: &str = "<svg viewBox=\"0 0 18 18\" fill=\"none\" aria-hidden=\"true
 /// The mascot for a result, drawn in its still pose so the page reads without
 /// script or with reduced motion; `mascot.js` animates it from there. Success
 /// smiles, then settles into looking around; failure looks worried.
-fn mascot(outcome: Outcome) -> String {
-    let (mood, mood_name, then, color) = if outcome.ok() {
-        (Mood::Done, "done", " data-then=\"awake\"", "lime")
+fn mascot(outcome: Option<Outcome>) -> String {
+    let (mood, mood_name, then, color, seal) = match outcome {
+        Some(Outcome::Success) => (Mood::Done, "done", " data-then=\"awake\"", "lime", CHECK),
+        Some(Outcome::Failure) => (Mood::Blocked, "blocked", "", "coral", CROSS),
+        None => (Mood::Awake, "awake", "", "lime", ""),
+    };
+    let seal = if seal.is_empty() {
+        String::new()
     } else {
-        (Mood::Blocked, "blocked", "", "coral")
+        format!("<span class=\"seal\">{seal}</span>")
     };
     let (mascot, color) = zapper::resolve(&ZapperAvatar {
         mascot: MASCOT.into(),
@@ -237,14 +241,13 @@ fn mascot(outcome: Outcome) -> String {
         "<div class=\"hero\"><svg class=\"mascot\" viewBox=\"0 0 {grid} {grid}\" width=\"{size}\" height=\"{size}\" \
          shape-rendering=\"crispEdges\" data-mood=\"{mood_name}\"{then} data-mascot=\"{data}\" aria-hidden=\"true\">\
          <path fill=\"#{body_color:06x}\" d=\"{body_path}\"/><path fill=\"#{eye_color:06x}\" d=\"{eye_path}\"/></svg>\
-         <span class=\"seal\">{seal}</span></div>",
+         {seal}</div>",
         size = MASCOT_SIZE,
         data = escape(&data),
         body_color = color.body,
         body_path = cell_path(&cells, grid, Cell::Body),
         eye_color = zapper::EYE,
         eye_path = cell_path(&cells, grid, Cell::Eye),
-        seal = if outcome.ok() { CHECK } else { CROSS },
     )
 }
 
@@ -254,7 +257,7 @@ fn result(title: &str, outcome: Outcome, headline: &str, copy: &str) -> String {
     let body = format!(
         "<main class=\"stage result\">{}<h1>{headline}</h1><p class=\"copy\">{copy}</p>\
          <p class=\"note\" role=\"status\">{}</p></main>",
-        mascot(outcome),
+        mascot(Some(outcome)),
         if outcome.ok() {
             "Close this tab · Return to Zuse"
         } else {
@@ -570,6 +573,43 @@ fn action_html(action: &Action<'_>, class: &str, aria: Option<&str>) -> String {
 
 pub fn card(card: &Card<'_>) -> String {
     card_with_head(card, "")
+}
+
+/// Local Antigravity handoff and its dedicated CSP. Only this page can
+/// query the same-origin status endpoint. The engine validates the URL.
+pub fn antigravity_sign_in(url: &str) -> (String, String) {
+    const WATCH: &str = include_str!("../assets/connection.js");
+    const STYLE: &str = include_str!("../assets/connection.css");
+    let policy = format!(
+        "default-src 'none'; style-src 'unsafe-inline'; script-src {} {}; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        script_source(WATCH),
+        script_source(MASCOT_JS)
+    );
+    let button = action_html(
+        &Action::Link {
+            label: "Continue with Google",
+            href: url,
+            external: true,
+        },
+        "button",
+        None,
+    );
+    let body = format!(
+        r#"<main class="stage result connect">{}
+        <h1>Connect Antigravity to Zuse</h1>
+        <p class="copy">Choose the Google account you want to use on this device.</p>
+        <div class="buttons">{button}</div>
+        <p class="hint" role="status">Keep this tab open. Zuse will confirm when you’re connected.</p></main>"#,
+        mascot(None)
+    );
+    let html = document_with_head(
+        "Connect Antigravity",
+        &format!("{RESULT_CSS}{STYLE}"),
+        &body,
+        Some(MASCOT_JS),
+        &format!("<script type=module>{WATCH}</script>"),
+    );
+    (html, policy)
 }
 
 /// A [`card`] that also asks the browser to open a `zuse://` link as soon as

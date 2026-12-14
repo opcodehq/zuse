@@ -482,8 +482,8 @@ At start the guest moves files kept on the computer to the Drive (the current
 version of each live file and every folder) under the admission lock, then
 switches; a failed move leaves everything local and retries. Older local
 versions are not carried over. History reads open the newest 10 versions of
-each file. A deleted file can't be restored on a cloud Zapper yet. Read-only
-copies (`CloudZappers`) no longer carry files once they live on the Drive.
+each file. A deleted file can't be restored on a cloud Zapper yet. Read-only copies (`CloudZappers`) include small current file previews from Drive.
+Drive remains authoritative; history reads connect to the owning computer.
 
 ## Cloud Zapper threads
 
@@ -495,6 +495,9 @@ inherits the project, agent and access; message and stop go to that computer.
 The mapping from worker chat to thread computer lives in
 `zapper_remote_threads`. A cloud computer holds Zapper deliveries until it
 has said where threads run (`set_remote_threads` or `keep_threads_here`).
+Cloud worker launch and follow-up messages carry the current `WORKERS.md` rules
+and linked issue briefs from the coordinator's Drive-backed store. Their final
+reply is reported to the coordinator, which updates the issues.
 
 The thread is linked to the Zapper at creation (`zuse_rust_zapper_threads`).
 When one of its turns ends or waits for input, the server queues a report
@@ -595,3 +598,28 @@ the derived grant. Revocation does not undo accepted work.
 Paired computers that only the desktop app connects to, and cloud computers, are
 not reachable through an external connection yet: this engine holds no route to
 them.
+
+## Desktop cloud creation
+
+Enable **Settings → Experimental → Zappers**, then use **New Zapper → Run on →
+Cloud** and choose a configured Cloud project. A connected Cloud agent is required.
+The account engine creates a default-size computer with `purpose: "zapper"`, then
+creates the Zapper on that computer's engine. Stable computer and command IDs
+repair interrupted launches without creating another coordinator. Existing local
+Zappers stay on their original computer.
+
+The desktop merges `CloudZappers` snapshots into its existing Zappers list every
+15 seconds without waking computers. The inspector labels these as saved
+snapshots. Commands connect to the Zapper's own computer; conversation sends use
+the existing Cloud queue and wake policy. Snapshot worker locations open each
+thread's actual computer and session, rather than the logical worker chat ID.
+History reads explicitly connect to the computer. Files over the snapshot preview
+limit require the live history view. The hosted web creation flow is unchanged.
+
+These paths need the desktop build, a cloud guest release containing cloud
+initialization, Drive previews and worker locations, and a cloud server build
+containing the extended snapshot protocol. Older servers deserialize and then
+serialize snapshots without the new worker-location field. No new database
+migration is required. Cloud stays subject to its existing kill switches (`ZUSE_CLOUD=0` and
+`ZUSE_CLOUD_BETA=0`); neither needs enabling in a normal native build. Zappers
+remain off until the user opts in.

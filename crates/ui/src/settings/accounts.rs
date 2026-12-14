@@ -277,8 +277,7 @@ fn login_copy(harness: HarnessId, provider: Option<&str>) -> &'static str {
              you can revoke any time from Cursor's dashboard."
         }
         (HarnessId::Antigravity, _) => {
-            "Finish signing in to Google in your browser. Antigravity keeps one login on \
-             this device; if it is already signed in, this just confirms it."
+            "Choose your Google account in the browser. Zuse will confirm when Antigravity is connected."
         }
         (HarnessId::Grok, _) => {
             "Finish signing in to Grok in your browser — approve the code shown below. The \

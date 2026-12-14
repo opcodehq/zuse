@@ -1,0 +1,12 @@
+.connect .hero{width:104px;height:104px;margin-bottom:1.25rem}
+.connect .copy{max-width:22rem;font-size:1rem;text-wrap:balance}
+.connect .button{
+	display:inline-flex;align-items:center;gap:.625rem;margin-top:1.5rem;
+	padding:.875rem 1.25rem;border-radius:.75rem;background:var(--accent);
+	color:#181713;font-size:.9375rem;font-weight:600;text-decoration:none;
+	box-shadow:inset 0 0 0 1px rgb(24 23 19 / 9%);
+}
+.connect .button:hover{filter:brightness(.94)}
+.connect .button:focus-visible{outline:2px solid var(--fg);outline-offset:4px}
+.connect .button svg{width:14px;height:14px}
+.connect .hint{margin:1rem 0 0;max-width:22rem;color:var(--muted);font-size:.8125rem;line-height:1.5;text-wrap:balance}

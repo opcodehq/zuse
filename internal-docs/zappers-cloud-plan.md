@@ -339,3 +339,10 @@ on each other.
 - 2026-12-11: No transfer of existing local Zappers. Each Zapper stays where it was created; a user picks local or cloud when creating one. The planned freeze/export/import step is dropped.
 - 2026-12-11: Web app work for cloud Zappers (a create flow, the read-only view while asleep) moves to a later release. The server routes and the `CloudZappers` method stay for when it comes back.
 - 2026-12-11: A brief may name files the Zapper already found relevant, as Links, so the thread doesn't repeat that reading. It still doesn't prescribe the files to change.
+
+- 2026-12-14: Desktop creation and opening are implemented on the cloud Zappers
+  desktop branch. Creation chooses local or Cloud; Cloud provisions a dedicated
+  default-size computer and initializes its engine through the account transport.
+  Read-only snapshots populate the existing desktop list without waking compute.
+  Worker snapshots include their separate computer/session locations. This needs
+  new desktop, cloud guest and cloud server builds; hosted web creation stays deferred.

@@ -152,6 +152,7 @@ impl SlackLinks {
     ) -> Result<Value> {
         self.attach(identity.clone());
         let account = identity.user_id();
+        let organization = identity.state().org_id().map(str::to_owned);
         let data = match method {
             methods::SLACK_CHANNELS => {
                 crate::cloud::slack_link_request(
@@ -223,7 +224,7 @@ impl SlackLinks {
             _ => anyhow::bail!("Unknown Slack operation."),
         };
         self.inner.wake.notify_one();
-        Ok(json!({ "accountId": account, "organizationId": Value::Null, "data": data }))
+        Ok(json!({ "accountId": account, "organizationId": organization, "data": data }))
     }
 
     async fn create(

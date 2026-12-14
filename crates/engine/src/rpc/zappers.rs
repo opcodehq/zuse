@@ -2,6 +2,78 @@ use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
 impl EngineRpc {
+    /// Provision through the account authority, then use the computer's engine.
+    /// Stable create and command identities let retries repair a partial launch.
+    pub(super) async fn cloud_zapper(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+            .with_account(self.account.clone());
+        let account = auth.user_id();
+        let organization = auth.state().org_id().map(str::to_owned);
+        if params["expectedAccountId"].as_str() != account.as_deref()
+            || params["expectedOrganizationId"].as_str() != organization.as_deref()
+            || params.get("_zapperActor").is_some()
+            || params.get("_zapperWorkerChatId").is_some()
+        {
+            return Err(RpcError::BadParams(
+                "Select the cloud destination again".into(),
+            ));
+        }
+        let object = params
+            .as_object_mut()
+            .ok_or_else(|| RpcError::BadParams("Invalid Zapper request".into()))?;
+        object.remove("targetDeviceId");
+        object.remove("expectedAccountId");
+        object.remove("expectedOrganizationId");
+        let create = object.remove("cloudCreate");
+        let workspace = object.remove("cloudWorkspaceId");
+        let mut computer = None;
+        let workspace = if let Some(mut create) = create {
+            if method != zuse_protocol::control::ZAPPER_COMMAND {
+                return Err(RpcError::BadParams(
+                    "Cloud creation requires a new Zapper".into(),
+                ));
+            }
+            create = cloud_create_request(&params, create)?;
+            let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
+                .await
+                .map_err(failed)?;
+            params["cloudInitialize"] = true.into();
+            computer = Some(result["workspace"].clone());
+            result["workspace"]["workspaceId"].clone()
+        } else {
+            workspace.unwrap_or_default()
+        };
+        let workspace = workspace
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| RpcError::BadParams("Select a cloud computer".into()))?;
+        let mut value = crate::cloud::environment::call_when_ready(
+            crate::cloud::CloudApi::shared().map_err(failed)?,
+            &auth,
+            workspace,
+            method,
+            params,
+            std::time::Duration::from_secs(180),
+        )
+        .await
+        .map_err(failed)?;
+        if value.is_object() {
+            value["cloudWorkspaceId"] = serde_json::json!(workspace);
+            if let Some(computer) = computer {
+                value["cloudComputer"] = computer;
+            }
+        }
+        RpcReply::value(&value)
+    }
+
     pub fn set_website_connector(
         &mut self,
         connector: std::sync::Arc<dyn crate::website::Connector>,
@@ -100,8 +172,12 @@ impl EngineRpc {
 
     pub(super) async fn zapper_command(
         &self,
-        params: serde_json::Value,
+        mut params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        let initialize = params["cloudInitialize"] == true;
+        if let Some(object) = params.as_object_mut() {
+            object.remove("cloudInitialize");
+        }
         let actor = params["_zapperActor"].as_str().map(str::to_owned);
         let worker = params["_zapperWorkerChatId"].as_str().map(str::to_owned);
         let introduce = actor.is_none() && worker.is_none() && params["introduce"] == true;
@@ -137,6 +213,26 @@ impl EngineRpc {
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
         if let ZapperAction::Create { config } = &mut command.action {
+            if initialize {
+                if self.doc_host.native_provider_import_allowed() || actor.is_some() {
+                    return Err(RpcError::BadParams(
+                        "Cloud initialization requires a cloud computer".into(),
+                    ));
+                }
+                config.home_device_id = self.doc_host.device_id().to_owned();
+                config.worker_device_id = config.home_device_id.clone();
+                config.repositories = self
+                    .workspace
+                    .watch_spaces()
+                    .borrow()
+                    .iter()
+                    .filter(|space| space.device_id == config.home_device_id)
+                    .map(|space| zuse_protocol::zappers::ZapperRepository {
+                        device_id: space.device_id.clone(),
+                        space_id: space.id.clone(),
+                    })
+                    .collect();
+            }
             claude_model(&mut config.coordinator_model, None)?;
         }
         match &mut command.action {
@@ -373,6 +469,30 @@ impl EngineRpc {
     }
 }
 
+fn cloud_create_request(
+    command: &serde_json::Value,
+    mut create: serde_json::Value,
+) -> Result<serde_json::Value, RpcError> {
+    let command =
+        zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::BadParams)?;
+    if command.zapper_id.is_empty()
+        || !matches!(command.action, ZapperAction::Create { .. })
+        || !create.is_object()
+    {
+        return Err(RpcError::BadParams(
+            "Cloud creation requires a new Zapper".into(),
+        ));
+    }
+    create["purpose"] = serde_json::json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+    create["firstMessage"] = serde_json::Value::Null;
+    create["sizeId"] = serde_json::Value::Null;
+    create["forkSource"] = serde_json::Value::Null;
+    create["attachments"] = serde_json::json!([]);
+    create["pendingAttachments"] = serde_json::json!([]);
+    create["idempotencyKey"] = serde_json::json!(format!("zapper:{}", command.zapper_id));
+    Ok(create)
+}
+
 fn claude_model(
     model: &mut zuse_protocol::zappers::ZapperModel,
     chat: Option<&zuse_protocol::ChatConfig>,
@@ -402,6 +522,80 @@ mod tests {
     use super::*;
     use crate::{EngineCore, EngineProfile};
     use zuse_protocol::zappers::*;
+
+    #[test]
+    fn cloud_creation_has_one_computer_and_no_chat_turn_or_size_override() {
+        let command = serde_json::to_value(crate::zappers::tests::command(
+            "captain",
+            "attempt-one",
+            ZapperAction::Create {
+                config: crate::zappers::tests::config(),
+            },
+        ))
+        .unwrap();
+        let launch = serde_json::json!({"projectId":"repo", "agent":"mock", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
+        let first = cloud_create_request(&command, launch.clone()).unwrap();
+        let mut retry = command.clone();
+        retry["commandId"] = serde_json::json!("attempt-two");
+        let second = cloud_create_request(&retry, launch).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first["purpose"], "zapper");
+        assert_eq!(first["idempotencyKey"], "zapper:captain");
+        assert!(first["firstMessage"].is_null());
+        assert!(first["sizeId"].is_null());
+        assert!(first["forkSource"].is_null());
+        assert_eq!(first["attachments"], serde_json::json!([]));
+        retry["action"] = serde_json::json!({"type":"delete"});
+        assert!(cloud_create_request(&retry, serde_json::json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn cloud_initialization_uses_the_guest_authority_and_retries_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        let command = crate::zappers::tests::command(
+            "cloud",
+            "create-cloud",
+            ZapperAction::Create {
+                config: crate::zappers::tests::config(),
+            },
+        );
+        let mut params = serde_json::to_value(command).unwrap();
+        params["cloudInitialize"] = true.into();
+        // A local engine cannot accept the guest-only initialization marker.
+        assert!(
+            service
+                .handle(zuse_protocol::control::ZAPPER_COMMAND, params.clone())
+                .await
+                .is_err()
+        );
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("coordinator-computer");
+        for _ in 0..2 {
+            service
+                .handle(zuse_protocol::control::ZAPPER_COMMAND, params.clone())
+                .await
+                .unwrap();
+        }
+        let zapper = core.zappers.get("cloud").unwrap();
+        assert_eq!(zapper.config.home_device_id, core.device_id);
+        assert_eq!(zapper.config.worker_device_id, core.device_id);
+        assert!(
+            zapper
+                .config
+                .repositories
+                .iter()
+                .all(|r| r.device_id == core.device_id)
+        );
+        assert_eq!(core.zappers.list().unwrap().len(), 1);
+    }
 
     #[tokio::test]
     async fn a_new_zapper_opens_its_own_conversation_once() {
