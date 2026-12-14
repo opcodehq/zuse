@@ -10454,7 +10454,7 @@ impl Transcript {
                 .flex_none()
                 .flex()
                 .items_center()
-                .h(px(32.))
+                .when(!joins_below, |d| d.h(px(32.)))
                 .when(own_bubble, |d| d.justify_end().pr(px(5.)))
                 .when(!own_bubble, |d| d.pl(px(5.)))
                 .children(strip.take())
@@ -10881,9 +10881,12 @@ impl Transcript {
             div()
                 .w_full()
                 .flex()
-                .items_end()
+                // The bubble fills the row: the controls beside it can be taller
+                // than a one-line paragraph, which would split a joined reply.
+                .items_stretch()
                 .child(
                     div()
+                        .debug_selector(move || format!("zapper-reply-{ix}"))
                         .min_w_0()
                         .max_w(width)
                         .when(joins_above || joins_below, |d| d.w(width))
@@ -10894,7 +10897,7 @@ impl Transcript {
                         .when(!joins_below, |d| d.rounded_b(px(12.)).pb(px(8.)))
                         .child(inner),
                 )
-                .children(side_actions)
+                .children(side_actions.map(|actions| actions.self_end()))
                 .into_any_element()
         } else {
             inner
@@ -14870,6 +14873,57 @@ mod tests {
             1,
             "repainting the same first message must not page twice"
         );
+    }
+
+    #[gpui::test]
+    fn a_long_zapper_reply_is_one_unbroken_bubble(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "zapper-host");
+        state.update(cx, |state, _| {
+            state.zappers = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id":"seo","revision":1,"status":"active",
+                    "config":{"name":"seo","purpose":"","homeDeviceId":"zapper-host",
+                        "repositories":[],"coordinatorModel":{"harness":"mock"},
+                        "workerDeviceId":"zapper-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                    "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
+                    "workers":[],"decisions":[]
+                }))
+                .unwrap(),
+            ];
+            let long = "The pages already have titles, sitemaps and structured data. ".repeat(6);
+            state.apply_transcript(vec![assistant(
+                "answer",
+                MessageStatus::Complete,
+                vec![text_part(
+                    "body",
+                    &format!(
+                        "Short start.\n\n{long}\n\n## Priorities\n\n### 1. Homepage\n\n{long}\n\nI would test:\n\n> A clearer title\n\n- One\n- Two\n\nSource: `page.json`"
+                    ),
+                )],
+            )])
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(1400.)));
+        cx.run_until_parked();
+        let count = view.read_with(cx, |view, _| view.row_model.rows().len());
+        assert!(count > 7, "the reply spans several rows: {count}");
+        let bubbles: Vec<_> = (0..count)
+            .map(|ix| {
+                let selector: &'static str = format!("zapper-reply-{ix}").leak();
+                cx.debug_bounds(selector).expect("every row is on screen")
+            })
+            .collect();
+        for (ix, pair) in bubbles.windows(2).enumerate() {
+            let gap = f32::from(pair[1].top() - pair[0].bottom());
+            assert!(gap.abs() < 0.5, "{gap}px between rows {ix} and {}", ix + 1);
+            assert_eq!(pair[0].size.width, pair[1].size.width);
+        }
     }
 
     #[gpui::test]
