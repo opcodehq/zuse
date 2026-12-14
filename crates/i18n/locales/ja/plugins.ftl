@@ -257,7 +257,7 @@ plugins-plugins_local = ローカルコマンド
 
 plugins-plugins_local_config = MCP 設定（JSON）
 
-plugins-plugins_local_hint = このコンピューターの個人ワークスペースで実行します。command、args、必要に応じて env を含む stdio サーバー設定を1つ貼り付けてください。Paper などのデスクトップアプリは、このコンピューターにインストールする必要があります。
+plugins-plugins_local_hint = このコンピューターで実行します。command、args、必要に応じて env を含む stdio サーバー設定を1つ貼り付けてください。Paper などのデスクトップアプリは、このコンピューターにインストールする必要があります。
 
 plugins-plugins_local_config_invalid = コマンド、args 配列、必要に応じて env の値を含む有効な stdio MCP 設定を入力してください。
 

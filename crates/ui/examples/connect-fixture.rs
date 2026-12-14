@@ -206,6 +206,7 @@ fn build(window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
                     window,
                     cx,
                 );
+                form.workspace_name = Some("Acme Robotics".into());
                 form.fixture_state(&state, cx);
                 form
             });

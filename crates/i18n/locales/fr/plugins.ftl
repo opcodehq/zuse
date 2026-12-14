@@ -257,7 +257,7 @@ plugins-plugins_local = Commande locale
 
 plugins-plugins_local_config = Configuration MCP (JSON)
 
-plugins-plugins_local_hint = S’exécute sur cet ordinateur dans votre espace personnel. Collez la configuration d’un serveur stdio avec command, args et éventuellement env. Les applications comme Paper doivent être installées ici.
+plugins-plugins_local_hint = S’exécute sur cet ordinateur. Collez la configuration d’un serveur stdio avec command, args et éventuellement env. Les applications comme Paper doivent être installées ici.
 
 plugins-plugins_local_config_invalid = Saisissez une configuration MCP stdio valide avec une commande, un tableau args et éventuellement des valeurs env.
 

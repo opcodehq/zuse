@@ -257,7 +257,7 @@ plugins-plugins_local = 本機命令
 
 plugins-plugins_local_config = MCP 配置（JSON）
 
-plugins-plugins_local_hint = 在此電腦的個人工作區中執行。貼上一個 stdio 伺服器配置，包含 command、args 和可選的 env。Paper 等桌面應用程式必須安裝在此電腦上。
+plugins-plugins_local_hint = 在此電腦上執行。貼上一個 stdio 伺服器配置，包含 command、args 和可選的 env。Paper 等桌面應用程式必須安裝在此電腦上。
 
 plugins-plugins_local_config_invalid = 請輸入有效的 stdio MCP 配置，包含一個命令、args 陣列和可選的 env 值。
 

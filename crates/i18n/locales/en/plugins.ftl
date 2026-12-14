@@ -405,7 +405,7 @@ plugins-plugins_local = Local command
 plugins-plugins_local_config = MCP configuration (JSON)
 
 # Source key: plugins:plugins_local_hint
-plugins-plugins_local_hint = Runs on this computer in your personal workspace. Paste one stdio server configuration, including command, args, and optional env. Desktop apps such as Paper must be installed here.
+plugins-plugins_local_hint = Runs on this computer. Paste one stdio server configuration, including command, args, and optional env. Desktop apps such as Paper must be installed here.
 
 # Source key: plugins:plugins_local_config_invalid
 plugins-plugins_local_config_invalid = Enter a valid stdio MCP configuration with one command, an args array, and optional env values.

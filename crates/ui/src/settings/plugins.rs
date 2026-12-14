@@ -350,6 +350,7 @@ impl PluginsCard {
             border: theme.border,
             danger: theme.danger,
         };
+        let name = zuse_viewport::plugin_share::tenant_name(&self.plugins.snapshot, &tenant);
         let form = cx.new(|cx| {
             let mut form = PluginSetup::new(
                 tenant,
@@ -360,6 +361,7 @@ impl PluginsCard {
                 cx,
             );
             form.workspace_plugin_id = workspace_plugin;
+            form.workspace_name = name;
             form
         });
         self.setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {

@@ -15,6 +15,14 @@ const FIELD_HEIGHT: f32 = 40.;
 /// The Remote/Local and authentication switches.
 const TABS_HEIGHT: f32 = 34.;
 
+/// Which workspace the server joins: its name, else "this workspace".
+fn adding_to(workspace: Option<&str>) -> String {
+    match workspace.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("Adding to {name}."),
+        None => "Adding to this workspace.".into(),
+    }
+}
+
 /// A field's label.
 fn label(title: impl Into<SharedString>) -> Div {
     div()
@@ -82,6 +90,8 @@ pub struct PluginSetup {
     pub colors: SetupColors,
     /// The workspace plugin a catalog connection reconnects or signs in for.
     pub workspace_plugin_id: Option<String>,
+    /// The name of the workspace the server is added to, when known.
+    pub workspace_name: Option<String>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -224,6 +234,7 @@ impl PluginSetup {
             menu: None,
             busy: false,
             workspace_plugin_id: None,
+            workspace_name: None,
             colors,
             _inputs: subscriptions,
         }
@@ -783,12 +794,10 @@ impl Render for PluginSetup {
         } else {
             "Connect plugin".to_string()
         };
-        let subtitle = if !server {
-            String::new()
-        } else if self.tenant.starts_with("organization:") {
-            "Adding to your organization workspace.".to_string()
+        let subtitle = if server {
+            adding_to(self.workspace_name.as_deref())
         } else {
-            crate::localization::text("plugins-plugins_add_server_workspace_personal", cx)
+            String::new()
         };
         let submit = if self.busy {
             "Working…"
@@ -951,9 +960,11 @@ impl crate::WorkspaceView {
         } else {
             PluginReturnTo::Web
         };
+        let name = crate::plugin_share::tenant_name(&self.plugin_state.snapshot, &tenant);
         let form = cx.new(|cx| {
             let mut form = PluginSetup::new(tenant, target, return_to, colors, window, cx);
             form.workspace_plugin_id = workspace_plugin;
+            form.workspace_name = name;
             form
         });
         self.plugin_setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
@@ -988,6 +999,25 @@ impl crate::WorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_server_dialog_names_the_workspace_it_adds_to() {
+        assert_eq!(
+            super::adding_to(Some("Acme Robotics")),
+            "Adding to Acme Robotics."
+        );
+        assert_eq!(super::adding_to(Some("  ")), "Adding to this workspace.");
+        assert_eq!(super::adding_to(None), "Adding to this workspace.");
+        let snapshot =
+            serde_json::json!({"tenants":[{"id":"organization:acme","name":"Acme Robotics"}]});
+        assert_eq!(
+            crate::plugin_share::tenant_name(&snapshot, "organization:acme").as_deref(),
+            Some("Acme Robotics")
+        );
+        assert_eq!(
+            crate::plugin_share::tenant_name(&snapshot, "personal:me"),
+            None
+        );
+    }
     use super::*;
     use futures::channel::mpsc;
     use std::prelude::v1::test;

@@ -184,6 +184,20 @@ pub fn workspace_names(snapshot: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The name of `tenant`, the workspace a plugin is added to, when the
+/// snapshot lists it.
+pub fn tenant_name(snapshot: &Value, tenant: &str) -> Option<String> {
+    snapshot["tenants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["id"] == tenant)
+        .and_then(|entry| entry["name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 /// The workspace's display name in a snapshot.
 pub fn workspace_name(snapshot: &Value) -> String {
     let tenant = &snapshot["tenantId"];
