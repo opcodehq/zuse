@@ -232,10 +232,18 @@ impl RpcClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = binding;
     }
     /// Refresh the public host binding after an account sign-in or workspace switch.
+    ///
+    /// The current binding stays in place while the engine answers: other
+    /// requests sent meanwhile keep their workspace stamp, and a failed
+    /// refresh leaves the client bound as it was.
     pub async fn refresh_workspace_profile(&self) -> Result<(), RpcError> {
-        self.bind_workspace_profile(None);
         let info = self
-            .call(crate::methods::ENGINE_INFO, serde_json::json!({}))
+            .call_inner(
+                crate::methods::ENGINE_INFO,
+                serde_json::json!({}),
+                false,
+                false,
+            )
             .await?;
         self.bind_workspace_profile(info["capabilities"].as_array().and_then(|values| {
             values.iter().find_map(|value| {
@@ -384,7 +392,7 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
-        self.call_inner(method, params, false).await
+        self.call_inner(method, params, false, true).await
     }
 
     /// A unary call whose caller may cancel execution by dropping the future.
@@ -394,7 +402,7 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
-        self.call_inner(method, params, true).await
+        self.call_inner(method, params, true, true).await
     }
 
     async fn call_inner(
@@ -402,6 +410,7 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
         cancel_on_drop: bool,
+        stamped: bool,
     ) -> Result<serde_json::Value, RpcError> {
         let session = self.out.snapshot()?;
         let out = session.sender;
@@ -418,7 +427,11 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params: self.profile_params(params),
+                params: if stamped {
+                    self.profile_params(params)
+                } else {
+                    params
+                },
                 cancel: false,
             },
         )
@@ -742,4 +755,80 @@ pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
     )
     .await;
     Ok(client)
+}
+
+#[cfg(test)]
+mod workspace_refresh_tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+
+    async fn next_frame(server: &mut mpsc::Receiver<String>) -> Value {
+        serde_json::from_str(&server.recv().await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn requests_keep_their_workspace_while_a_refresh_is_answered() {
+        let (out, mut server) = mpsc::channel::<String>(16);
+        let (reply, inbound) = mpsc::channel::<String>(16);
+        let client = Arc::new(RpcClient::new(out, inbound));
+        client.bind_workspace_profile(Some("old".into()));
+
+        // A refresh the engine refuses leaves the client bound as it was.
+        let refreshing = tokio::spawn({
+            let client = client.clone();
+            async move { client.refresh_workspace_profile().await }
+        });
+        let info = next_frame(&mut server).await;
+        assert_eq!(info["method"], crate::methods::ENGINE_INFO);
+        assert!(info["params"]["_zuseProfile"].is_null());
+        // Sent while the refresh is in flight: still stamped.
+        let other = tokio::spawn({
+            let client = client.clone();
+            async move { client.call("Other", json!({})).await }
+        });
+        let sent = next_frame(&mut server).await;
+        assert_eq!(sent["params"]["_zuseProfile"], "old");
+        reply
+            .send(json!({"id": info["id"], "err": "down"}).to_string())
+            .await
+            .unwrap();
+        assert!(refreshing.await.unwrap().is_err());
+        reply
+            .send(json!({"id": sent["id"], "ok": null}).to_string())
+            .await
+            .unwrap();
+        other.await.unwrap().unwrap();
+        let _probe = tokio::spawn({
+            let client = client.clone();
+            async move { client.call("Probe", json!({})).await }
+        });
+        assert_eq!(
+            next_frame(&mut server).await["params"]["_zuseProfile"],
+            "old"
+        );
+
+        // A refresh that answers moves the client to the new workspace.
+        let refreshing = tokio::spawn({
+            let client = client.clone();
+            async move { client.refresh_workspace_profile().await }
+        });
+        let info = next_frame(&mut server).await;
+        reply
+            .send(
+                json!({"id": info["id"], "ok": {"capabilities": ["workspace-runtime-binding:new"]}})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        refreshing.await.unwrap().unwrap();
+        let _probe = tokio::spawn({
+            let client = client.clone();
+            async move { client.call("Probe", json!({})).await }
+        });
+        assert_eq!(
+            next_frame(&mut server).await["params"]["_zuseProfile"],
+            "new"
+        );
+    }
 }
