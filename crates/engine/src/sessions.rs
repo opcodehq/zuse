@@ -4626,6 +4626,7 @@ async fn drive_run(
     let run_cwd = request.cwd.clone();
     if request.resume.is_none() {
         let _ = doc.clear_context_usage();
+        let _ = doc.set_thread_goal(None);
     }
     // The host stamps its own MCP server onto every run it drives, so the
     // agent can spawn and talk to side chats through the engine it runs in.
@@ -5746,6 +5747,13 @@ async fn drive_run(
         // Session metadata for `/mcp`; it never reopens a parked turn.
         if let AgentEvent::McpServers { servers } = &event {
             lock(&inner.harness_mcp).insert(chat_id.clone(), (harness_id, servers.clone()));
+            continue;
+        }
+        // Goal notifications also arrive between turns and must not unpark them.
+        if let AgentEvent::ThreadGoal { goal } = &event {
+            if let Err(err) = doc_ref.set_thread_goal(goal.as_ref()) {
+                tracing::warn!(%chat_id, error = %err, "thread goal write failed");
+            }
             continue;
         }
         // Capacity/occupancy can settle after Done; updating it must not reopen a turn.

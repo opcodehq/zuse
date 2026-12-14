@@ -120,6 +120,32 @@ async fn run_to_end(
 }
 
 #[tokio::test]
+async fn thread_goal_restores_and_tracks_only_parent_updates() {
+    for (resume, supported) in [("resume-with-goal", true), ("legacy", false)] {
+        let (controls, _steer, _token) = controls("Yes");
+        let mut req = request("scenario:thread-goal");
+        req.resume = Some(resume.into());
+        let events = run_to_end(&harness(), req, controls).await;
+        let goals: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ThreadGoal { goal } => Some(
+                    goal.as_ref()
+                        .map(|g| (g.objective.as_str(), g.status.as_str())),
+                ),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![];
+        if supported {
+            expected.push(Some(("Ship it", "active")));
+        }
+        expected.extend([Some(("Ship it", "paused")), None]);
+        assert_eq!(goals, expected, "{events:?}");
+    }
+}
+
+#[tokio::test]
 async fn happy_path_maps_deltas_items_usage_and_done() {
     let (controls, _steer, _token) = controls("Yes");
     let mut req = request("scenario:happy");
