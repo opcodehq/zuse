@@ -24,8 +24,8 @@ pub struct AccountMenu {
 fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .px(px(8.))
-        .pt(px(6.))
-        .pb(px(4.))
+        .pt(px(4.))
+        .pb(px(2.))
         .truncate()
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
@@ -167,22 +167,21 @@ impl TeamCard {
         let mut menu = kit::menu_surface()
             .id("workspace-switcher-menu")
             .role(Role::Menu)
-            .w(px(if invitations.is_empty() { 296. } else { 340. }))
-            .max_h(px(520.))
+            .w(px(if invitations.is_empty() { 248. } else { 312. }))
+            .max_h(px(480.))
             .overflow_y_scroll()
-            .p(px(6.));
+            .p(px(4.));
         if let Some(identity) = account.identity.clone().or(account.email.clone()) {
             let email = account.email.clone().filter(|email| *email != identity);
             menu = menu
                 .child(
                     div()
                         .px(px(8.))
-                        .pt(px(6.))
-                        .pb(px(8.))
+                        .py(px(6.))
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .child(person(&identity, &identity, 30.))
+                        .gap(px(8.))
+                        .child(person(&identity, &identity, 26.))
                         .child(
                             div()
                                 .flex_1()
@@ -192,7 +191,8 @@ impl TeamCard {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(13.))
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(look::text())
                                         .child(identity),
@@ -201,7 +201,8 @@ impl TeamCard {
                                     stack.child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.))
+                                            .text_size(px(11.))
+                                            .line_height(px(15.))
                                             .text_color(look::muted())
                                             .child(email),
                                     )
@@ -252,16 +253,16 @@ impl TeamCard {
                     .aria_label(name.clone())
                     .aria_selected(active)
                     .tab_index(0)
-                    .h(px(44.))
+                    .h(px(36.))
                     .px(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .rounded(px(7.))
+                    .gap(px(8.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .when(highlighted, |row| row.bg(s::frame_bg()))
                     .hover(|row| row.bg(s::frame_bg()))
-                    .child(avatar(&id, &name, 26.))
+                    .child(avatar(&id, &name, 22.))
                     .child(
                         div()
                             .flex_1()
@@ -271,7 +272,8 @@ impl TeamCard {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(px(12.))
+                                    .line_height(px(15.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(look::text())
                                     .child(name),
@@ -280,14 +282,15 @@ impl TeamCard {
                                 div()
                                     .truncate()
                                     .text_size(px(11.))
+                                    .line_height(px(14.))
                                     .text_color(look::muted())
                                     .child(subtitle),
                             ),
                     )
-                    .child(div().size(px(16.)).flex_none().when(active, |slot| {
+                    .child(div().size(px(14.)).flex_none().when(active, |slot| {
                         slot.child(
                             crate::assets::icon("check")
-                                .size(px(14.))
+                                .size(px(13.))
                                 .text_color(kit::accent()),
                         )
                     }))
@@ -384,7 +387,6 @@ impl TeamCard {
         menu.when(state.owner.is_some() && state.available, |menu| {
             menu.child(
                 kit::menu_item("workspace-menu-create", "plus", "Create workspace", false)
-                    .h(px(32.))
                     .on_click(move |_, _, cx| {
                         create_entity.update(cx, |view, cx| view.open_create(cx))
                     }),
@@ -399,7 +401,6 @@ impl TeamCard {
                     "Invite people",
                     false,
                 )
-                .h(px(32.))
                 .on_click(move |_, _, cx| {
                     invite_entity.update(cx, |view, cx| {
                         view.open_settings_request(cx);
@@ -415,7 +416,6 @@ impl TeamCard {
                 "Workspace settings",
                 false,
             )
-            .h(px(32.))
             .on_click(move |_, _, cx| {
                 settings_entity.update(cx, |view, cx| view.open_settings_request(cx))
             }),
@@ -428,7 +428,6 @@ impl TeamCard {
                     label,
                     false,
                 )
-                .h(px(32.))
                 .on_click(move |_, window, cx| {
                     plan_entity.update(cx, |view, cx| {
                         view.switcher_open = false;
