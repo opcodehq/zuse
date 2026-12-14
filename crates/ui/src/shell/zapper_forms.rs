@@ -494,6 +494,7 @@ impl Shell {
             .as_ref()
             .map(|z| (z.config.max_concurrent_workers, z.config.max_followups))
             .unwrap_or((zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS, 3));
+        let cloud = zapper.as_ref().is_some_and(|z| self.state.read(cx).cloud_zapper_workspaces.contains_key(&z.id));
         Form {
             id,
             zapper,
@@ -502,7 +503,7 @@ impl Shell {
             repositories,
             space: None,
             home,
-            cloud: false,
+            cloud,
             cloud_project: None,
             worker_device,
             avatar,
@@ -899,7 +900,7 @@ impl Shell {
         if self.zapper_ui.pending {
             return;
         }
-        if matches!(after, ZapperAfter::Created) {
+        if matches!(after, ZapperAfter::Created) && !self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud) {
             let key = &self.zapper_ui.computer;
             if !self.zapper_computer_choices(cx).iter().any(|c| {
                 c.online && (c.key == *key || (key.is_empty() && c.key == crate::computers::LOCAL))
@@ -944,9 +945,10 @@ impl Shell {
             .cloud_zapper_workspaces
             .get(&id)
             .cloned();
-        let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() else {
-            return;
-        };
+        let engine = if cloud_create.is_some() || cloud_workspace.is_some() {
+            crate::computers::local_engine(cx)
+        } else { self.zapper_state(cx).read(cx).engine().cloned() };
+        let Some(engine) = engine else { return; };
         let home = self
             .state
             .read(cx)
@@ -1859,7 +1861,8 @@ impl Shell {
         let editing = form.zapper.is_some();
         let selected = form.repositories.clone();
         let character_open = compact || form.character_open;
-        let projects_open = compact || form.projects_open;
+        let cloud = form.cloud;
+        let projects_open = !cloud && (compact || form.projects_open);
         let (home, worker_device) = (form.home.clone(), form.worker_device.clone());
         let (advanced_open, max_workers, max_followups) =
             (form.advanced_open, form.max_workers, form.max_followups);
@@ -2020,7 +2023,7 @@ impl Shell {
                     .into_any_element(),
                 true,
             ));
-            if multiple_devices {
+            if multiple_devices && !cloud {
                 if editing {
                     let host = self.zapper_device_chips(&home, true, true, &theme, cx);
                     card = card.child(row("Runs on", "Where the Zapper itself lives", host, false));
@@ -2141,7 +2144,7 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .child(project_toggle)
+                    .when(!cloud, |d| d.child(project_toggle))
                     .child(toggle.flex_none()),
             )
             .children(repositories)
