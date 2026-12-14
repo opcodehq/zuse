@@ -721,21 +721,19 @@ impl Pickers {
                 gpui::Toggled::False
             })
             .tab_index(0)
-            .m(px(4.))
-            .h(px(28.))
+            .m(px(5.))
+            .h(px(32.))
             .flex_none()
-            .rounded(px(7.))
+            .rounded(px(8.))
             .bg(theme.surface_raised)
             .hover(|s| s.bg(theme.surface_raised_hover))
             .flex()
             .items_center()
-            // Star and label start on the card's text column.
-            .justify_start()
-            .pl(px(PAD - 4.))
+            .justify_center()
             .gap(px(7.))
             .cursor_pointer()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_size(crate::typography::text_xs())
+            .text_size(crate::typography::text_sm())
             .text_color(theme.text_strong)
             .child(
                 crate::icons::icon(if favorite {
@@ -743,7 +741,7 @@ impl Pickers {
                 } else {
                     crate::icons::STAR
                 })
-                .size(px(16.))
+                .size(px(15.))
                 .text_color(if favorite {
                     theme.accent
                 } else {
