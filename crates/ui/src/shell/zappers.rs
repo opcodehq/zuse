@@ -3510,6 +3510,10 @@ impl Shell {
             .cloud_zapper_snapshots
             .get(&zapper.id)
             .and_then(|s| s.threads.get(chat));
+        if thread.is_none() && zapper.workers.iter().any(|worker| worker.chat_id == chat) {
+            self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
+            return true;
+        }
         let (workspace, session) = thread
             .map(|t| (t.workspace_id.clone(), t.session_id.clone()))
             .unwrap_or_else(|| (workspace, chat.to_owned()));

@@ -9,6 +9,9 @@ impl EngineRpc {
         method: &str,
         mut params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        if !crate::cloud::beta_enabled() {
+            return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
+        }
         let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
         let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
             .with_account(self.account.clone());
@@ -468,6 +471,31 @@ mod tests {
         assert_eq!(first["attachments"], serde_json::json!([]));
         retry["action"] = serde_json::json!({"type":"delete"});
         assert!(cloud_create_request(&retry, serde_json::json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn cloud_initialization_uses_the_guest_authority_and_retries_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()), HarnessId::Mock, None,
+        ).unwrap();
+        let service = core.rpc_service();
+        let command = crate::zappers::tests::command("cloud", "create-cloud", ZapperAction::Create { config: crate::zappers::tests::config() });
+        let mut params = serde_json::to_value(command).unwrap();
+        params["cloudInitialize"] = true.into();
+        // A local engine cannot accept the guest-only initialization marker.
+        assert!(service.handle(zuse_protocol::control::ZAPPER_COMMAND, params.clone()).await.is_err());
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("coordinator-computer");
+        for _ in 0..2 {
+            service.handle(zuse_protocol::control::ZAPPER_COMMAND, params.clone()).await.unwrap();
+        }
+        let zapper = core.zappers.get("cloud").unwrap();
+        assert_eq!(zapper.config.home_device_id, core.device_id);
+        assert_eq!(zapper.config.worker_device_id, core.device_id);
+        assert!(zapper.config.repositories.iter().all(|r| r.device_id == core.device_id));
+        assert_eq!(core.zappers.list().unwrap().len(), 1);
     }
 
     #[tokio::test]
