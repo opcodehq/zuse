@@ -25,6 +25,9 @@ pub struct TranscriptUpdate {
     pub frame: TranscriptFrame,
     #[serde(default)]
     pub context_usage: Option<zuse_protocol::ContextUsage>,
+    /// Current objective even on empty deltas, so a clear needs no message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// Historical content included in this update, independent of reset/delta
     /// encoding. Omitted on ordinary live updates and by older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,6 +587,7 @@ mod context_update_tests {
         let value = serde_json::to_value(TranscriptUpdate {
             frame: TranscriptFrame::reset(&[]),
             replay_baseline: Some(TranscriptBaseline::default()),
+            thread_goal: None,
             context_usage: Some(zuse_protocol::ContextUsage {
                 tokens: Some(0),
                 window: Some(200000),

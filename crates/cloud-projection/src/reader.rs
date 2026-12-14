@@ -433,6 +433,7 @@ mod cache_tests {
                     reset: vec![].into(),
                 },
                 context_usage: None,
+                thread_goal: None,
                 replay_baseline: None,
             },
             queue: json!([]),

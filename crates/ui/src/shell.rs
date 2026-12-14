@@ -6214,6 +6214,7 @@ impl ChatSurface {
                             reset: entries.into(),
                         },
                         context_usage: None,
+                        thread_goal: None,
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()
                         .prepare(&update)

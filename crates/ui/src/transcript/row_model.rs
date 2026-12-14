@@ -866,6 +866,7 @@ mod tests {
             .prepare(&TranscriptUpdate {
                 frame,
                 context_usage: None,
+                thread_goal: None,
                 replay_baseline: baseline,
             })
             .unwrap()

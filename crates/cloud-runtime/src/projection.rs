@@ -173,6 +173,7 @@ impl Publisher {
                         reset: entries.into(),
                     },
                     context_usage: doc.context_usage(),
+                    thread_goal: doc.thread_goal(),
                     replay_baseline: None,
                 },
                 queue: serde_json::to_value(doc.read_queue()?)?,

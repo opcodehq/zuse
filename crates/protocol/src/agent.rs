@@ -1103,6 +1103,13 @@ pub enum DoneStatus {
     Errored,
 }
 
+/// Provider-owned objective, independent of the current turn's checklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadGoal {
+    pub objective: String,
+    pub status: String,
+}
+
 /// The normalized streaming event every harness emits.
 ///
 /// Mirrors zuse's `AgentEvent` tagged enum.
@@ -1184,6 +1191,10 @@ pub enum AgentEvent {
     /// counters. Observational only; never grants execution or billing authority.
     RequestUsage {
         details: serde_json::Value,
+    },
+    /// Full replacement; `None` clears the thread's goal.
+    ThreadGoal {
+        goal: Option<ThreadGoal>,
     },
     /// Latest context occupancy, independent of cumulative billing usage.
     /// Missing fields preserve the previous measurement; zero tokens is valid.
