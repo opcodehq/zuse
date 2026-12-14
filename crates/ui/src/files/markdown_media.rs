@@ -5,8 +5,11 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
     fn runs(runs: &[InlineRun], out: &mut Vec<String>) {
         for run in runs {
             if let Some(image) = &run.style.image {
-                if !out.contains(&image.source) {
-                    out.push(image.source.clone());
+                // A `<picture>`'s dark variant loads alongside its default.
+                for source in std::iter::once(&image.source).chain(&image.dark_source) {
+                    if !out.contains(source) {
+                        out.push(source.clone());
+                    }
                 }
             }
         }

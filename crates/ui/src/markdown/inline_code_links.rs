@@ -115,6 +115,7 @@ fn link_tree(tree: &BlockTree, roots: &[FileLinkRoot], probes: &mut PathProbes) 
                 Some(block) => Arc::new(TopBlock {
                     range: top.range.clone(),
                     block,
+                    centered: top.centered,
                 }),
                 None => top.clone(),
             },

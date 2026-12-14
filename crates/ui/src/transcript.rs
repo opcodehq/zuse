@@ -8385,6 +8385,7 @@ impl Transcript {
                     .map(SharedString::from)
             },
             code: Some(code),
+            centered: false,
         };
         let highlight = self.code_highlight_for(row_id, &tree, None, cx);
         let entity_id = cx.entity_id();
@@ -8704,6 +8705,7 @@ impl Transcript {
         let owner = cx.weak_entity();
         let image_owner = owner.clone();
         let media = self.diagram_media.get_or_insert_with(|| render::MediaUi {
+            inline: None,
             image: Some(Rc::new(move |image, id, theme| {
                 let source = image.source.clone();
                 let owner = image_owner.clone();
@@ -10690,6 +10692,7 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 let highlight = self.code_highlight_for(&row.id, &tree, Some(*block_ix), cx);
                 let el = render::render_block(
@@ -10764,6 +10767,7 @@ impl Transcript {
                     link,
                     workspace_root: workspace_root.clone(),
                     code,
+                    centered: false,
                 };
                 if seed_history && let Some(veil) = &veil {
                     if let Some(RowKind::LiveMarkdown { tree, block_ix }) = self
