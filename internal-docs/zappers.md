@@ -624,8 +624,10 @@ thread's actual computer and session, rather than the logical worker chat ID.
 History reads explicitly connect to the computer. Files over the snapshot preview
 limit require the live history view. The hosted web creation flow is unchanged.
 
-These paths need the desktop build and a cloud guest release containing cloud
-initialization, Drive previews and worker locations. No new database migration is
-required. Cloud stays subject to its existing kill switches (`ZUSE_CLOUD=0` and
+These paths need the desktop build, a cloud guest release containing cloud
+initialization, Drive previews and worker locations, and a cloud server build
+containing the extended snapshot protocol. Older servers deserialize and then
+serialize snapshots without the new worker-location field. No new database
+migration is required. Cloud stays subject to its existing kill switches (`ZUSE_CLOUD=0` and
 `ZUSE_CLOUD_BETA=0`); neither needs enabling in a normal native build. Zappers
 remain off until the user opts in.

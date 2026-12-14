@@ -345,4 +345,4 @@ on each other.
   default-size computer and initializes its engine through the account transport.
   Read-only snapshots populate the existing desktop list without waking compute.
   Worker snapshots include their separate computer/session locations. This needs
-  a new desktop and cloud guest release; hosted web creation stays deferred.
+  new desktop, cloud guest and cloud server builds; hosted web creation stays deferred.
