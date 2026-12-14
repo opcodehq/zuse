@@ -1845,7 +1845,9 @@ impl Shell {
     }
 
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if self.open_cloud_zapper_chat(&chat_id, cx) { return; }
+        if self.open_cloud_zapper_chat(&chat_id, cx) {
+            return;
+        }
         self.with_chat(cx, |chat, cx| chat.open_chat(chat_id, cx))
     }
 

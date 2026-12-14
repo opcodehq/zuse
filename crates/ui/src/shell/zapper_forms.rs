@@ -494,7 +494,12 @@ impl Shell {
             .as_ref()
             .map(|z| (z.config.max_concurrent_workers, z.config.max_followups))
             .unwrap_or((zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS, 3));
-        let cloud = zapper.as_ref().is_some_and(|z| self.state.read(cx).cloud_zapper_workspaces.contains_key(&z.id));
+        let cloud = zapper.as_ref().is_some_and(|z| {
+            self.state
+                .read(cx)
+                .cloud_zapper_workspaces
+                .contains_key(&z.id)
+        });
         Form {
             id,
             zapper,
@@ -900,7 +905,9 @@ impl Shell {
         if self.zapper_ui.pending {
             return;
         }
-        if matches!(after, ZapperAfter::Created) && !self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud) {
+        if matches!(after, ZapperAfter::Created)
+            && !self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud)
+        {
             let key = &self.zapper_ui.computer;
             if !self.zapper_computer_choices(cx).iter().any(|c| {
                 c.online && (c.key == *key || (key.is_empty() && c.key == crate::computers::LOCAL))
@@ -917,10 +924,15 @@ impl Shell {
             && self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud)
         {
             let projects = self.state.read(cx).cloud_sidebar_projects(cx);
-            let project = self.zapper_ui.page.as_ref().and_then(|f| f.cloud_project.clone())
+            let project = self
+                .zapper_ui
+                .page
+                .as_ref()
+                .and_then(|f| f.cloud_project.clone())
                 .or_else(|| (projects.len() == 1).then(|| projects[0].clone()));
             let Some(project) = project else {
-                self.show_notice(crate::toast::ToastKind::Error, "Choose a Cloud project", cx); return;
+                self.show_notice(crate::toast::ToastKind::Error, "Choose a Cloud project", cx);
+                return;
             };
             let pickers = self.chat(cx).composer().read(cx).pickers().clone();
             match pickers.update(cx, |pickers, cx| pickers.cloud_zapper_request(&project, cx)) {
@@ -947,8 +959,12 @@ impl Shell {
             .cloned();
         let engine = if cloud_create.is_some() || cloud_workspace.is_some() {
             crate::computers::local_engine(cx)
-        } else { self.zapper_state(cx).read(cx).engine().cloned() };
-        let Some(engine) = engine else { return; };
+        } else {
+            self.zapper_state(cx).read(cx).engine().cloned()
+        };
+        let Some(engine) = engine else {
+            return;
+        };
         let home = self
             .state
             .read(cx)
@@ -1016,7 +1032,11 @@ impl Shell {
             params["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
             params["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
         }
-        let organization = self.state.read(cx).cloud_organization_id().map(str::to_owned);
+        let organization = self
+            .state
+            .read(cx)
+            .cloud_organization_id()
+            .map(str::to_owned);
         self.zapper_ui.pending = true;
         cx.spawn(async move |this, cx| {
             let result = engine
@@ -1712,8 +1732,9 @@ impl Shell {
             })),
         );
         let choices = self.zapper_computer_choices(cx);
-        if !cloud && (choices.is_empty()
-            || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1))
+        if !cloud
+            && (choices.is_empty()
+                || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1))
         {
             return row.child(self.zapper_device_chips(home, true, false, theme, cx));
         }
@@ -1754,14 +1775,26 @@ impl Shell {
         if cloud {
             for project in self.state.read(cx).cloud_sidebar_projects(cx) {
                 let id = project["projectId"].as_str().unwrap_or_default().to_owned();
-                let label = project["repositoryIdentity"].as_str().unwrap_or(&id).to_owned();
-                let selected = self.zapper_ui.page.as_ref().and_then(|f| f.cloud_project.as_ref())
+                let label = project["repositoryIdentity"]
+                    .as_str()
+                    .unwrap_or(&id)
+                    .to_owned();
+                let selected = self
+                    .zapper_ui
+                    .page
+                    .as_ref()
+                    .and_then(|f| f.cloud_project.as_ref())
                     .is_some_and(|p| p["projectId"] == project["projectId"]);
-                row = row.child(chip(format!("zapper-cloud-project-{id}"), label, selected, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = this.zapper_ui.page.as_mut() { form.cloud_project = Some(project.clone()); }
-                        cx.notify();
-                    })));
+                row = row.child(
+                    chip(format!("zapper-cloud-project-{id}"), label, selected, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(form) = this.zapper_ui.page.as_mut() {
+                                form.cloud_project = Some(project.clone());
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
             }
         }
         row

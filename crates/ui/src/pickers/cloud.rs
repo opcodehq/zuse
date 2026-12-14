@@ -831,14 +831,28 @@ impl Pickers {
         self.ensure_cloud(cx);
     }
 
-    pub(crate) fn cloud_zapper_request(&mut self, project: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+    pub(crate) fn cloud_zapper_request(
+        &mut self,
+        project: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
         self.ensure_cloud(cx);
-        let project = self.cloud.rows.iter().find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)
-            .cloned().ok_or_else(|| "Choose an available Cloud project".to_owned())?;
+        let project = self
+            .cloud
+            .rows
+            .iter()
+            .find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)
+            .cloned()
+            .ok_or_else(|| "Choose an available Cloud project".to_owned())?;
         self.cloud_request_for_project(project, None, cx)
     }
 
-    fn cloud_request_for_project(&self, project: Value, config: Option<&ChatConfig>, cx: &App) -> Result<Value, String> {
+    fn cloud_request_for_project(
+        &self,
+        project: Value,
+        config: Option<&ChatConfig>,
+        cx: &App,
+    ) -> Result<Value, String> {
         let provider = providers::select(&self.cloud.context).unwrap_or_else(|_| {
             project["providerId"]
                 .as_str()

@@ -2445,9 +2445,12 @@ impl AppState {
     }
 
     pub(crate) fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
-        let scope = self.experiment_scope().map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        let scope = self
+            .experiment_scope()
+            .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
         if self.cloud_zapper_scope != scope {
-            self.zappers.retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
+            self.zappers
+                .retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
             self.cloud_zapper_workspaces.clear();
             self.cloud_zapper_snapshots.clear();
             self.cloud_zapper_scope = scope;
@@ -2472,15 +2475,24 @@ impl AppState {
                 let mut previous_scope = None;
                 loop {
                     let Ok((scope, rows)) = this.update(cx, |state, cx| {
-                        let scope = (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned));
+                        let scope = (
+                            state.experiment_scope(),
+                            state.cloud_organization_id().map(str::to_owned),
+                        );
                         if previous_scope.as_ref().is_some_and(|old| old != &scope) {
-                            state.zappers.retain(|z| !state.cloud_zapper_workspaces.contains_key(&z.id));
+                            state
+                                .zappers
+                                .retain(|z| !state.cloud_zapper_workspaces.contains_key(&z.id));
                             state.cloud_zapper_workspaces.clear();
                             state.cloud_zapper_snapshots.clear();
                             cx.notify();
                         }
                         previous_scope = Some(scope.clone());
-                        let rows = if state.zappers_enabled(cx) { state.cloud_sidebar_workspaces(cx) } else { vec![] };
+                        let rows = if state.zappers_enabled(cx) {
+                            state.cloud_sidebar_workspaces(cx)
+                        } else {
+                            vec![]
+                        };
                         (scope, rows)
                     }) else {
                         return;
@@ -2505,9 +2517,13 @@ impl AppState {
                             continue;
                         };
                         let _ = this.update(cx, |state, cx| {
-                            if (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned)) != scope
+                            if (
+                                state.experiment_scope(),
+                                state.cloud_organization_id().map(str::to_owned),
+                            ) != scope
                                 || value["accountId"].as_str() != state.cloud_user_id()
-                                || !state.zappers_enabled(cx) {
+                                || !state.zappers_enabled(cx)
+                            {
                                 return;
                             }
                             let old: Vec<String> = state
@@ -2516,16 +2532,24 @@ impl AppState {
                                 .filter(|(_, owner)| owner.as_str() == workspace)
                                 .map(|(id, _)| id.clone())
                                 .collect();
-                            let incoming: std::collections::HashSet<_> = snapshots.iter().map(|s| s.zapper.id.clone()).collect();
-                            state.zappers.retain(|z| !old.contains(&z.id) || incoming.contains(&z.id));
+                            let incoming: std::collections::HashSet<_> =
+                                snapshots.iter().map(|s| s.zapper.id.clone()).collect();
+                            state
+                                .zappers
+                                .retain(|z| !old.contains(&z.id) || incoming.contains(&z.id));
                             for id in old {
                                 state.cloud_zapper_workspaces.remove(&id);
                                 state.cloud_zapper_snapshots.remove(&id);
                             }
                             for snapshot in snapshots {
                                 let id = snapshot.zapper.id.clone();
-                                if state.zappers.iter().find(|z| z.id == id).is_none_or(|z|
-                                    (z.revision, z.activity_revision) <= (snapshot.zapper.revision, snapshot.zapper.activity_revision)) {
+                                if state.zappers.iter().find(|z| z.id == id).is_none_or(|z| {
+                                    (z.revision, z.activity_revision)
+                                        <= (
+                                            snapshot.zapper.revision,
+                                            snapshot.zapper.activity_revision,
+                                        )
+                                }) {
                                     state.zappers.retain(|z| z.id != id);
                                     state.zappers.push(snapshot.zapper.clone());
                                 }

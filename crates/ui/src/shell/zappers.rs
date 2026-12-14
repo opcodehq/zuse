@@ -536,7 +536,11 @@ impl Shell {
             return None;
         }
         if let Some(view) = self.chat(cx).front.cloud() {
-            return self.state.read(cx).coordinator_for_chat(&view.read(cx).target.initial_session).cloned();
+            return self
+                .state
+                .read(cx)
+                .coordinator_for_chat(&view.read(cx).target.initial_session)
+                .cloned();
         }
         selected_zapper(self.zapper_state(cx).read(cx))
     }
@@ -1743,7 +1747,8 @@ impl Shell {
         let key = (zapper.id.clone(), zapper.revision, zapper.activity_revision);
         self.zapper_ui.snapshot = false;
         if !self.zapper_history_view()
-            && let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id) {
+            && let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id)
+        {
             self.zapper_ui.snapshot = true;
             self.zapper_ui.files = snapshot.files.clone();
             self.zapper_ui.events = snapshot.events.clone();
@@ -1756,10 +1761,13 @@ impl Shell {
                 let requested_history = self.zapper_history_view();
                 let requested_zapper = zapper.id.clone();
                 let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
-                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id) {
+                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id)
+                {
                     request["cloudWorkspaceId"] = serde_json::json!(workspace);
-                    request["expectedAccountId"] = serde_json::json!(self.state.read(cx).cloud_user_id());
-                    request["expectedOrganizationId"] = serde_json::json!(self.state.read(cx).cloud_organization_id());
+                    request["expectedAccountId"] =
+                        serde_json::json!(self.state.read(cx).cloud_user_id());
+                    request["expectedOrganizationId"] =
+                        serde_json::json!(self.state.read(cx).cloud_organization_id());
                 }
                 cx.spawn(async move |this, cx| {
                     let result = engine
@@ -1980,7 +1988,9 @@ impl Shell {
                 }
             })
             .child(tab_bar)
-            .when(self.zapper_ui.snapshot, |card| card.child(muted("Saved snapshot", theme).px(px(18.)).py(px(4.))))
+            .when(self.zapper_ui.snapshot, |card| {
+                card.child(muted("Saved snapshot", theme).px(px(18.)).py(px(4.)))
+            })
             .child(body);
         div()
             .size_full()
@@ -3474,26 +3484,54 @@ fn zapper_thread_phase_in(
 
 /// Resolve a logical worker chat only after its executing computer is known.
 fn cloud_zapper_session(
-    workspace: &str, chat: &str, worker: bool,
+    workspace: &str,
+    chat: &str,
+    worker: bool,
     threads: Option<&std::collections::BTreeMap<String, ZapperCloudThread>>,
 ) -> Option<(String, String)> {
     if worker {
         let thread = threads?.get(chat)?;
         Some((thread.workspace_id.clone(), thread.session_id.clone()))
-    } else { Some((workspace.to_owned(), chat.to_owned())) }
+    } else {
+        Some((workspace.to_owned(), chat.to_owned()))
+    }
 }
 
 #[test]
 fn cloud_workers_open_their_own_session_without_falling_back_to_the_coordinator() {
-    let threads = std::collections::BTreeMap::from([("logical-worker".to_owned(), ZapperCloudThread {
-        workspace_id: "worker-computer".into(), session_id: "actual-session".into(),
-    })]);
-    assert_eq!(cloud_zapper_session("coordinator-computer", "coordinator", false, None),
-        Some(("coordinator-computer".into(), "coordinator".into())));
-    assert_eq!(cloud_zapper_session("coordinator-computer", "logical-worker", true, Some(&threads)),
-        Some(("worker-computer".into(), "actual-session".into())));
-    assert_eq!(cloud_zapper_session("coordinator-computer", "pending-worker", true, Some(&threads)), None);
-    assert_eq!(cloud_zapper_session("coordinator-computer", "logical-worker", true, None), None);
+    let threads = std::collections::BTreeMap::from([(
+        "logical-worker".to_owned(),
+        ZapperCloudThread {
+            workspace_id: "worker-computer".into(),
+            session_id: "actual-session".into(),
+        },
+    )]);
+    assert_eq!(
+        cloud_zapper_session("coordinator-computer", "coordinator", false, None),
+        Some(("coordinator-computer".into(), "coordinator".into()))
+    );
+    assert_eq!(
+        cloud_zapper_session(
+            "coordinator-computer",
+            "logical-worker",
+            true,
+            Some(&threads)
+        ),
+        Some(("worker-computer".into(), "actual-session".into()))
+    );
+    assert_eq!(
+        cloud_zapper_session(
+            "coordinator-computer",
+            "pending-worker",
+            true,
+            Some(&threads)
+        ),
+        None
+    );
+    assert_eq!(
+        cloud_zapper_session("coordinator-computer", "logical-worker", true, None),
+        None
+    );
 }
 
 impl Shell {
@@ -3531,13 +3569,19 @@ impl Shell {
         let Some(controller) = crate::computers::local_engine(cx) else {
             return false;
         };
-        let threads = state.cloud_zapper_snapshots.get(&zapper.id).map(|s| &s.threads);
+        let threads = state
+            .cloud_zapper_snapshots
+            .get(&zapper.id)
+            .map(|s| &s.threads);
         let worker = zapper.workers.iter().any(|worker| worker.chat_id == chat);
-        let Some((workspace, session)) = cloud_zapper_session(&workspace, chat, worker, threads) else {
+        let Some((workspace, session)) = cloud_zapper_session(&workspace, chat, worker, threads)
+        else {
             self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
             return true;
         };
-        let row = state.cloud_sidebar_workspace(&workspace, cx).cloned()
+        let row = state
+            .cloud_sidebar_workspace(&workspace, cx)
+            .cloned()
             .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let target = crate::state::CloudTarget {
             controller,
