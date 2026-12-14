@@ -196,7 +196,7 @@ impl RuntimeControl {
             session_id: coordinator,
             action: wire::Action::Queue {
                 queue_id: id.clone(),
-                message_id: format!("{id}-message"),
+                message_id: format!("cloud-slack-{id}-message"),
                 input: wire::Input {
                     run_selection: None,
                     text,
@@ -220,6 +220,15 @@ impl RuntimeControl {
         };
         match result {
             Ok(()) => {
+                crate::slack::queue_worker_reply(
+                    &self.pool,
+                    &self.master,
+                    &child,
+                    &command,
+                    &format!("cloud-slack-{id}-message"),
+                    now,
+                )
+                .await?;
                 done().await?;
             }
             // The coordinator chat or its access is gone: it can never land.

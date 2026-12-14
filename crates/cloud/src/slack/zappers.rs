@@ -118,6 +118,10 @@ impl Slack {
             self.progress(e, token, &result).await?;
             return self.save(e, "done", 0).await;
         }
+        if e.too_large || e.unsupported_files {
+            e.result = Some("Send a shorter text request without attachments.".into());
+            return self.save(e, "finish", 0).await;
+        }
         if phase == "queued" {
             let author = self
                 .api(token, "users.info", json!({"user":e.user}))
@@ -136,12 +140,21 @@ impl Slack {
                 author, e.team, e.channel, e.thread, e.text
             );
             e.session = Some(zapper.coordinator_chat_id);
+            let conflicting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND (workspace_id IS DISTINCT FROM $4 OR zapper_id IS DISTINCT FROM $5))")
+                .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&workspace).bind(&zapper_id).fetch_one(&self.pool).await?;
+            if conflicting {
+                e.result = Some("Mention Zuse in a new thread to talk to this Zapper.".into());
+                return self.save(e, "finish", 0).await;
+            }
             sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,workspace_id,session_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(&workspace).bind(&e.session).bind(&zapper_id).execute(&self.pool).await?;
             return self.save(e, "enqueue", 0).await;
         }
         let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
-        let message = format!("{command}-message");
+        let message = e
+            .result_message
+            .clone()
+            .unwrap_or_else(|| format!("{command}-message"));
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         if phase == "enqueue" {
             let request = wire::Request {
@@ -238,4 +251,60 @@ pub(super) async fn change(
         }
     }
     Ok(Json(s.binding_view(&access, &q).await?))
+}
+
+/// Queue the coordinator's answer to a worker report into the most recent
+/// Slack conversation that preceded that worker. Called before the runtime
+/// deletes its report, so a server crash can retry this insert safely.
+pub(crate) async fn queue_worker_reply(
+    pool: &PgPool,
+    master: &MasterKey,
+    child: &str,
+    report: &str,
+    message: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    let ready: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zappers') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !ready {
+        return Ok(());
+    }
+    let rows = sqlx::query("SELECT b.team_id,b.channel_id,t.parent_workspace,t.coordinator_chat,t.zapper_id,t.name,j.event_id,j.payload FROM zuse_rust_zapper_threads t JOIN zuse_rust_slack_zappers b ON b.workspace_id=t.parent_workspace AND b.zapper_id=t.zapper_id JOIN LATERAL (SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=b.team_id AND channel_id=b.channel_id AND event_id NOT LIKE 'zapper-update-%' AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) j ON true WHERE t.child_workspace=$1")
+        .bind(child).fetch_all(pool).await?;
+    for row in rows {
+        let team: String = row.get("team_id");
+        let original: String = row.get("event_id");
+        let bytes = master
+            .open(
+                job_context(&team, &original).as_bytes(),
+                &row.get::<String, _>("payload"),
+            )
+            .map_err(|_| unavailable())?;
+        let mut event: Event = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        let workspace: String = row.get("parent_workspace");
+        let zapper: String = row.get("zapper_id");
+        if event.workspace.as_deref() != Some(&workspace)
+            || event.zapper.as_deref() != Some(&zapper)
+        {
+            continue;
+        }
+        event.id = format!("zapper-update-{}", hash(&format!("{child}:{report}")));
+        event.ts = event.id.clone();
+        event.session = Some(row.get("coordinator_chat"));
+        event.progress_ts = None;
+        event.replacement_for = None;
+        event.result = None;
+        event.result_message = Some(message.to_owned());
+        let payload = master
+            .seal(
+                job_context(&team, &event.id).as_bytes(),
+                &serde_json::to_vec(&event).map_err(|_| unavailable())?,
+            )
+            .map_err(|_| unavailable())?;
+        sqlx::query("INSERT INTO zuse_rust_slack_jobs(team_id,event_id,payload,next_at,created_at,channel_id,message_ts,thread_ts,phase) VALUES($1,$2,$3,$4,$4,$5,$6,$7,'poll') ON CONFLICT DO NOTHING")
+            .bind(&team).bind(&event.id).bind(payload).bind(now).bind(&event.channel).bind(&event.ts).bind(&event.thread).execute(pool).await?;
+    }
+    Ok(())
 }

@@ -6,6 +6,7 @@ mod links;
 mod tests;
 mod worker;
 mod zappers;
+pub(crate) use zappers::queue_worker_reply;
 use crate::{
     access::{Access, AccessKind},
     auth::Principal,
@@ -297,6 +298,8 @@ struct Member {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {
+    #[serde(default)]
+    result_message: Option<String>,
     #[serde(default)]
     zapper: Option<String>,
     #[serde(default)]

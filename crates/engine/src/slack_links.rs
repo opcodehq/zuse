@@ -150,6 +150,49 @@ impl SlackLinks {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        if let (Some(workspace), Some(zapper)) = (
+            params["cloudWorkspaceId"].as_str(),
+            params["zapperId"].as_str(),
+        ) {
+            let query = vec![
+                ("workspaceId".into(), workspace.to_owned()),
+                ("zapperId".into(), zapper.to_owned()),
+            ];
+            let (verb, path, body, query) = match method {
+                methods::SLACK_CHANNELS => (
+                    reqwest::Method::GET,
+                    vec!["v1", "cloud", "slack", "channels"],
+                    None,
+                    vec![],
+                ),
+                methods::SLACK_CHAT_LINK => (
+                    reqwest::Method::GET,
+                    vec!["v1", "cloud", "slack", "zappers"],
+                    None,
+                    query,
+                ),
+                methods::SLACK_CHAT_LINK_CREATE
+                | methods::SLACK_CHAT_LINK_REMOVE
+                | methods::SLACK_CHAT_LINK_UPDATE => {
+                    let remove =
+                        method == methods::SLACK_CHAT_LINK_REMOVE || params["sync"] == false;
+                    (
+                        reqwest::Method::POST,
+                        vec!["v1", "cloud", "slack", "zappers"],
+                        Some(
+                            json!({"workspaceId":workspace,"zapperId":zapper,"teamId":params["teamId"],"channelId":params["channelId"],"remove":remove}),
+                        ),
+                        vec![],
+                    )
+                }
+                _ => anyhow::bail!("Unknown Slack operation."),
+            };
+            let data =
+                crate::cloud::slack_link_request(identity, verb, &path, body, &query).await?;
+            return Ok(
+                json!({"accountId":identity.user_id(),"organizationId":identity.state().org_id(),"data":data}),
+            );
+        }
         self.attach(identity.clone());
         let account = identity.user_id();
         let organization = identity.state().org_id().map(str::to_owned);
