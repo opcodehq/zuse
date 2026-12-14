@@ -657,18 +657,23 @@ const TAILSCALE_LINUX_UP: &str = "sudo tailscale up --operator=$USER";
 
 /// A small filled dot; a soft ring around it when live.
 /// The leading column of a Remote access row, wide enough for a glyph or the status dot.
-const ROW_GLYPH_WIDTH: f32 = 20.;
+const ROW_GLYPH_WIDTH: f32 = 28.;
 
+/// A row's glyph on a soft rounded tile, so it reads clearly beside the
+/// row's title instead of fading into the card.
 pub(super) fn row_glyph(theme: &Theme, glyph: &str) -> Div {
     div()
-        .w(px(ROW_GLYPH_WIDTH))
+        .size(px(ROW_GLYPH_WIDTH))
         .flex_none()
         .flex()
+        .items_center()
         .justify_center()
+        .rounded(px(7.))
+        .bg(crate::theme::wash(0.06))
         .child(
             zuse_viewport::remote_access_style::glyph(glyph)
-                .size(px(16.))
-                .text_color(theme.text_muted),
+                .size(px(15.))
+                .text_color(theme.text),
         )
 }
 
@@ -1141,7 +1146,9 @@ impl PairingCard {
                     .child(
                         crate::icons::icon(crate::icons::SMARTPHONE)
                             .size(px(13.))
-                            .text_color(theme.text_strong),
+                            .text_color(zuse_viewport::palette::on_solid(
+                                crate::popover::action_fill(&theme),
+                            )),
                     )
                     .child("Connect device")
                     .when(!reachable || busy, |v| v.opacity(0.5).cursor_default())
@@ -1249,7 +1256,11 @@ impl PairingCard {
             widgets::ActionTone::Quiet,
             "native-open-paired-workspace",
         )
-        .child(crate::icons::icon(crate::icons::PLUS).size(px(13.)))
+        .child(
+            crate::icons::icon(crate::icons::PLUS)
+                .size(px(13.))
+                .text_color(theme.text_muted),
+        )
         .child(crate::localization::message(
             cx,
             zuse_i18n::messages::chat::computer_switcher_add_computer,
@@ -1358,11 +1369,12 @@ impl PairingCard {
             };
             let footer = r::dialog_footer()
                 .child(
-                    r::button("close-remote-dialog", crate::localization::text("settings-organizations_cancel", cx))
+                    row_button(&theme, widgets::ActionTone::Quiet, "close-remote-dialog")
+                        .child(crate::localization::text("settings-organizations_cancel", cx))
                         .track_focus(&self.dialog_focus)
                         .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
                 )
-                .child(r::button("confirm-remote-dialog", caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, window, cx| {
+                .child(row_button(&theme, widgets::ActionTone::Solid, "confirm-remote-dialog").child(caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, window, cx| {
                     if this.busy {
                         return;
                     }

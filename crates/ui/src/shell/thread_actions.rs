@@ -412,7 +412,7 @@ impl Shell {
                                 .flex_none()
                                 .text_color(theme.text_muted),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
+                        .child(div().min_w_0().truncate().child(title.to_owned()))
                         .child(
                             tabs::tab_close_button(
                                 "close-sidebar-thread-tab".into(),
