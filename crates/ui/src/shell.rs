@@ -4588,7 +4588,7 @@ impl Shell {
                 return;
             }
             if self.zapper_ui.panel_chat.take().is_none() {
-                self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
+                self.zapper_ui.panel_chat = self.front_zapper_chat(cx);
             }
             cx.notify();
             return;
@@ -16480,8 +16480,7 @@ impl Render for Shell {
         let zapper_panel_active = on_chat
             && self.zapper_panel_on_right(cx)
             && self.zapper_ui.panel_chat.is_some()
-            && self.zapper_ui.panel_chat.as_ref()
-                == self.front_source(cx).read(cx).selected_chat.as_ref();
+            && self.zapper_ui.panel_chat.as_ref() == self.front_zapper_chat(cx).as_ref();
         let active_zapper_page = zapper_panel_active.then(|| self.zapper_ui.tabs.active().clone());
         let active_zapper_diff = active_zapper_page.as_ref().and_then(|page| match page {
             zuse_protocol::presentation::zapper_panel::ZapperPage::Diff(id) => Some(*id),
@@ -17346,8 +17345,7 @@ impl Render for Shell {
                 }
                 // The Zapper panel replaces the right pane but takes the same room.
                 if !on_chat
-                    || self.zapper_ui.panel_chat.as_ref()
-                        != self.front_source(cx).read(cx).selected_chat.as_ref()
+                    || self.zapper_ui.panel_chat.as_ref() != self.front_zapper_chat(cx).as_ref()
                 {
                     self.zapper_ui.panel_chat = None;
                 }
@@ -17357,8 +17355,8 @@ impl Render for Shell {
                 // Animate the reveal fraction only. A manual resize changes
                 // the full width directly, with no easing behind the pointer.
                 let zapper_reveal = if on_zapper_panel {
-                    let source = self.front_source(cx).read(cx);
-                    let chat = source.selected_chat.as_deref().unwrap_or_default();
+                    let selected = self.front_zapper_chat(cx);
+                    let chat = selected.as_deref().unwrap_or_default();
                     motion::state_t(
                         &format!("zapper-pane-{chat}"),
                         self.zapper_ui.panel_chat.is_some(),

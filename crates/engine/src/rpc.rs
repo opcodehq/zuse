@@ -3190,6 +3190,16 @@ impl EngineRpc {
             }
             return Box::pin(self.handle(operation, operation_params)).await;
         }
+        if matches!(
+            method,
+            zuse_protocol::control::ZAPPER_COMMAND
+                | zuse_protocol::control::ZAPPER_FILES
+                | zuse_protocol::control::ZAPPER_EVENTS
+                | zuse_protocol::control::ZAPPER_ISSUE
+        ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
+        {
+            return self.cloud_zapper(method, params).await;
+        }
         if spec.route.forwardable()
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()

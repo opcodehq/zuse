@@ -10,6 +10,7 @@ use zuse_protocol::zappers::*;
 #[derive(Default)]
 pub(super) struct ZapperUi {
     pub(super) enabled_scope: Option<String>,
+    snapshot: bool,
     /// The key of the computer the Zapper pages, dialogs and panel act on:
     /// the one a Zapper menu or the new Zapper picker named, else the
     /// computer in front ("" is this computer).
@@ -530,9 +531,24 @@ impl ChatSurface {
 }
 
 impl Shell {
+    pub(super) fn front_zapper_chat(&self, cx: &App) -> Option<String> {
+        self.chat(cx)
+            .front
+            .cloud()
+            .map(|view| view.read(cx).target.initial_session.clone())
+            .or_else(|| self.front_source(cx).read(cx).selected_chat.clone())
+    }
+
     pub(super) fn selected_zapper(&self, cx: &App) -> Option<Zapper> {
         if !self.state.read(cx).zappers_enabled(cx) {
             return None;
+        }
+        if let Some(view) = self.chat(cx).front.cloud() {
+            return self
+                .state
+                .read(cx)
+                .coordinator_for_chat(&view.read(cx).target.initial_session)
+                .cloned();
         }
         selected_zapper(self.zapper_state(cx).read(cx))
     }
@@ -608,6 +624,8 @@ impl Shell {
     }
 
     pub(super) fn reconcile_zapper_experiment(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.reconcile_zapper_watches(cx));
         let scope = self
             .state
             .read(cx)
@@ -688,7 +706,10 @@ impl Shell {
         let zappers: Vec<_> = state
             .zappers
             .iter()
-            .filter(|z| self.sidebar_owns_device(state, &z.config.home_device_id))
+            .filter(|z| {
+                self.sidebar_owns_device(state, &z.config.home_device_id)
+                    || state.cloud_zapper_workspaces.contains_key(&z.id)
+            })
             .cloned()
             .collect();
         // A Zapper page owns the main area, so no conversation reads as current.
@@ -1261,7 +1282,7 @@ impl Shell {
             return;
         };
         self.sync_zapper_tabs(&zapper.id, cx);
-        self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
+        self.zapper_ui.panel_chat = self.front_zapper_chat(cx);
         self.show_zapper_page(page, cx);
     }
 
@@ -1732,12 +1753,30 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         self.sync_zapper_tabs(&zapper.id, cx);
         let key = (zapper.id.clone(), zapper.revision, zapper.activity_revision);
+        self.zapper_ui.snapshot = false;
+        if !self.zapper_history_view()
+            && let Some(snapshot) = self.state.read(cx).cloud_zapper_snapshots.get(&zapper.id)
+        {
+            self.zapper_ui.snapshot = true;
+            self.zapper_ui.files = snapshot.files.clone();
+            self.zapper_ui.events = snapshot.events.clone();
+            self.zapper_ui.files_zapper = Some(zapper.id.clone());
+            self.zapper_ui.loaded = Some(key.clone());
+        }
         if self.zapper_ui.loaded.as_ref() != Some(&key) && !self.zapper_ui.loading {
             if let Some(engine) = self.zapper_state(cx).read(cx).engine().cloned() {
                 self.zapper_ui.loading = true;
                 let requested_history = self.zapper_history_view();
                 let requested_zapper = zapper.id.clone();
-                let request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
+                let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
+                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id)
+                {
+                    request["cloudWorkspaceId"] = serde_json::json!(workspace);
+                    request["expectedAccountId"] =
+                        serde_json::json!(self.state.read(cx).cloud_user_id());
+                    request["expectedOrganizationId"] =
+                        serde_json::json!(self.state.read(cx).cloud_organization_id());
+                }
                 cx.spawn(async move |this, cx| {
                     let result = engine
                         .client()
@@ -1957,6 +1996,9 @@ impl Shell {
                 }
             })
             .child(tab_bar)
+            .when(self.zapper_ui.snapshot, |card| {
+                card.child(muted("Saved snapshot", theme).px(px(18.)).py(px(4.)))
+            })
             .child(body);
         div()
             .size_full()
@@ -1992,7 +2034,11 @@ impl Shell {
                         );
                     }
                 }
-                IssueEvent::OpenThread(id) => this.open_chat(id.clone(), cx),
+                IssueEvent::OpenThread(id) => {
+                    if !this.open_cloud_zapper_chat(id, cx) {
+                        this.open_chat(id.clone(), cx);
+                    }
+                }
                 IssueEvent::OpenDocument(file) => {
                     this.show_zapper_page(ZapperPage::File(file.path.clone()), cx);
                 }
@@ -3444,6 +3490,58 @@ fn zapper_thread_phase_in(
     )
 }
 
+/// Resolve a logical worker chat only after its executing computer is known.
+fn cloud_zapper_session(
+    workspace: &str,
+    chat: &str,
+    worker: bool,
+    threads: Option<&std::collections::BTreeMap<String, ZapperCloudThread>>,
+) -> Option<(String, String)> {
+    if worker {
+        let thread = threads?.get(chat)?;
+        Some((thread.workspace_id.clone(), thread.session_id.clone()))
+    } else {
+        Some((workspace.to_owned(), chat.to_owned()))
+    }
+}
+
+#[test]
+fn cloud_workers_open_their_own_session_without_falling_back_to_the_coordinator() {
+    let threads = std::collections::BTreeMap::from([(
+        "logical-worker".to_owned(),
+        ZapperCloudThread {
+            workspace_id: "worker-computer".into(),
+            session_id: "actual-session".into(),
+        },
+    )]);
+    assert_eq!(
+        cloud_zapper_session("coordinator-computer", "coordinator", false, None),
+        Some(("coordinator-computer".into(), "coordinator".into()))
+    );
+    assert_eq!(
+        cloud_zapper_session(
+            "coordinator-computer",
+            "logical-worker",
+            true,
+            Some(&threads)
+        ),
+        Some(("worker-computer".into(), "actual-session".into()))
+    );
+    assert_eq!(
+        cloud_zapper_session(
+            "coordinator-computer",
+            "pending-worker",
+            true,
+            Some(&threads)
+        ),
+        None
+    );
+    assert_eq!(
+        cloud_zapper_session("coordinator-computer", "logical-worker", true, None),
+        None
+    );
+}
+
 impl Shell {
     /// Run a Zapper action on the computer `key` keeps its Zappers on: the
     /// Zapper pages, dialogs and commands act on that computer from here on.
@@ -3459,6 +3557,52 @@ impl Shell {
         }
     }
 
+    /// Cloud conversations retain their saved history and wake through the cloud queue.
+    pub(super) fn open_cloud_zapper_chat(&mut self, chat: &str, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let Some(zapper) = state.zappers.iter().find(|z| {
+            z.coordinator_chat_id == chat
+                || z.previous_coordinator_chats.iter().any(|id| id == chat)
+                || z.workers.iter().any(|worker| worker.chat_id == chat)
+        }) else {
+            return false;
+        };
+        let Some(workspace) = state.cloud_zapper_workspaces.get(&zapper.id).cloned() else {
+            return false;
+        };
+        let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
+            return false;
+        };
+        let organization = state.cloud_organization_id().map(str::to_owned);
+        let Some(controller) = crate::computers::local_engine(cx) else {
+            return false;
+        };
+        let threads = state
+            .cloud_zapper_snapshots
+            .get(&zapper.id)
+            .map(|s| &s.threads);
+        let worker = zapper.workers.iter().any(|worker| worker.chat_id == chat);
+        let Some((workspace, session)) = cloud_zapper_session(&workspace, chat, worker, threads)
+        else {
+            self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
+            return true;
+        };
+        let row = state
+            .cloud_sidebar_workspace(&workspace, cx)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
+        let target = crate::state::CloudTarget {
+            controller,
+            subject,
+            organization,
+            workspace,
+            initial_session: session,
+        };
+        self.zapper_ui.computer = crate::computers::LOCAL.to_owned();
+        self.open_cloud_conversation(target, row, serde_json::json!({}), cx);
+        true
+    }
+
     /// Open a Zapper's chat (its coordinator or a thread) on its computer,
     /// bringing that computer to the front.
     pub(super) fn open_zapper_chat_on(
@@ -3467,6 +3611,9 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
+        if self.open_cloud_zapper_chat(&chat_id, cx) {
+            return;
+        }
         if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }
