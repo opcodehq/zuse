@@ -6944,6 +6944,10 @@ pub struct Composer {
     /// Account check the microphone starts on hover or focus.
     dictation_ready: crate::dictation::Readiness,
     dictation_ready_task: Option<Task<()>>,
+    /// A short note above the microphone after a tap, silence or an error;
+    /// it fades on its own.
+    dictation_hint: Option<SharedString>,
+    dictation_hint_task: Option<Task<()>>,
     dictation_button_focus: FocusHandle,
     dictation_button_focused: Option<Subscription>,
     /// Live drag over the queue panel: which row, and where it would land.
@@ -7750,7 +7754,7 @@ impl Composer {
             DictationInputEvent::Press => this.press_dictation(HoldSource::Key, cx),
             DictationInputEvent::Release => this.release_dictation(HoldSource::Key, cx),
             DictationInputEvent::Changed => {
-                this.toast_dictation_outcome(cx);
+                this.show_dictation_hint(cx);
                 cx.notify();
             }
             DictationInputEvent::Submit(generation) => {
@@ -7901,6 +7905,8 @@ impl Composer {
             dictation_focus: cx.focus_handle(),
             dictation_ready: Default::default(),
             dictation_ready_task: None,
+            dictation_hint: None,
+            dictation_hint_task: None,
             dictation_button_focus: cx.focus_handle(),
             dictation_button_focused: None,
             voice_last: None,
@@ -13631,7 +13637,8 @@ impl Composer {
                 glass::accent(el, &theme, t, glow).hover(|style| style.opacity(0.85))
             })
             .focus_visible(|style| style.border_1().border_color(theme.accent))
-            .tip(tooltip)
+            // The hint already sits where the hover tooltip would.
+            .when(self.dictation_hint.is_none(), |el| el.tip(tooltip))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.press_dictation(HoldSource::Pointer, cx)),
@@ -13702,7 +13709,33 @@ impl Composer {
                     ),
                 )
             });
-        Some(button.into_any_element())
+        let Some(hint) = self.dictation_hint.clone() else {
+            return Some(button.into_any_element());
+        };
+        // Pinned to the microphone's top-right corner and opening upward, so
+        // it sits on top of the mic without leaving the window's right edge.
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(button)
+                .child(
+                    div().absolute().top_0().right_0().child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Anchor::BottomRight)
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(
+                                    div()
+                                        .pb(px(crate::tooltip::GAP))
+                                        .child(crate::tooltip::chip(hint, &theme)),
+                                ),
+                        )
+                        .priority(2),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Confirms the account while the pointer is on its way to the
@@ -13745,25 +13778,40 @@ impl Composer {
     }
 
     /// Dictation outcomes that need reading (a tap instead of a hold, no
-    /// speech, errors) are toasts, not a strip under the composer: the strip
-    /// sat on the new-thread wallpaper. The input returns to idle once shown.
-    fn toast_dictation_outcome(&mut self, cx: &mut Context<Self>) {
+    /// speech, errors) appear as a tooltip on top of the microphone, where
+    /// the pointer already is. The input returns to idle once shown.
+    fn show_dictation_hint(&mut self, cx: &mut Context<Self>) {
         use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
         if phase.active() {
+            // A new hold replaces whatever note was showing.
+            self.dictation_hint = None;
+            self.dictation_hint_task = None;
             return;
         }
         // Short enough to read at a glance; errors keep their own reason.
-        match &phase {
-            Phase::Tapped => crate::toast::info(cx, "Hold the mic to dictate"),
-            Phase::NoSpeech => crate::toast::info(cx, "No speech heard. Check your mic."),
+        let (text, linger): (SharedString, u64) = match &phase {
+            Phase::Tapped => ("Hold to dictate".into(), 1800),
+            Phase::NoSpeech => ("No speech heard".into(), 2200),
             Phase::Denied(message) | Phase::Unavailable(message) | Phase::Failed(message) => {
-                crate::toast::error(cx, message.clone())
+                (message.clone().into(), 4000)
             }
             _ => return,
-        }
+        };
         self.input
             .update(cx, |input, _| input.dictation.phase = Phase::Idle);
+        self.dictation_hint = Some(text);
+        self.dictation_hint_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(linger))
+                .await;
+            this.update(cx, |this, cx| {
+                this.dictation_hint = None;
+                this.dictation_hint_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Advances the dictation morph. Returns its eased progress and the frame
