@@ -12,8 +12,6 @@
 //! - [`shell`] — sidebar + main panel + right-pane scaffold + gate;
 //! - [`loaders`] — zuse pulse loader, gradient spinner, boot splash.
 
-#[cfg(feature = "gpui-fast")]
-mod gpui_compat;
 mod account_usage;
 pub mod app_menus;
 pub mod app_update;
@@ -33,6 +31,8 @@ pub(crate) mod chat_find;
 pub(crate) mod cloud_delivery;
 pub(crate) mod cloud_destination;
 pub(crate) mod computers;
+#[cfg(feature = "gpui-fast")]
+mod gpui_compat;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;

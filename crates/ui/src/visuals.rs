@@ -2217,8 +2217,12 @@ impl VisualFrame {
                 },
                 move |bounds, image, window, _| {
                     if let Some(image) = image {
-                        let _ =
-                            zuse_viewport::assets::paint_image(window, bounds, gpui::Corners::default(), image);
+                        let _ = zuse_viewport::assets::paint_image(
+                            window,
+                            bounds,
+                            gpui::Corners::default(),
+                            image,
+                        );
                     }
                 },
             )
