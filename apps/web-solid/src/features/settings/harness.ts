@@ -155,7 +155,7 @@ export function loginCopy(id: string, provider?: string): string {
     case "cursor":
       return "Finish signing in to Cursor in your browser. This mints a zuse-named API key you can revoke any time from Cursor's dashboard.";
     case "antigravity":
-      return "Finish signing in to Google in your browser. Antigravity keeps one login on this device; if it is already signed in, this just confirms it.";
+      return "Choose your Google account in the browser. Zuse will confirm when Antigravity is connected.";
     case "grok":
       return `Finish signing in to Grok in your browser — approve the code shown below. ${saved}`;
     case "devin":

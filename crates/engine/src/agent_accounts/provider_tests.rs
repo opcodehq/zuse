@@ -564,3 +564,81 @@ async fn a_failed_sign_ins_output_is_redacted_before_the_ui_sees_it() {
         "failed at https://auth.x.ai/device?… with code [code] token=[redacted]"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn antigravity_captures_the_browser_even_when_the_agent_prints_no_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(tmp.path()));
+    let agent = script(
+        tmp.path(),
+        "fake-acp",
+        r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+    id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+    case "$line" in
+        *initialize*) echo "{\"id\":$id,\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"oauth-personal\"}]}}" ;;
+        *authenticate*)
+            xdg-open 'http://127.0.0.1:4567/onboarding?login=true'
+            sleep 1
+            dir="$(dirname "$0")/../gemini/antigravity-acp"
+            mkdir -p "$dir"
+            echo '{}' > "$dir/antigravity-oauth-token"
+            echo "{\"id\":$id,\"result\":{}}" ;;
+    esac
+done
+"#,
+    );
+    accounts.override_cli(HarnessId::Antigravity, agent);
+    let start = accounts.start_login(HarnessId::Antigravity).await.unwrap();
+    let polls = settle(&accounts, &start.login_id).await;
+    let url = polls
+        .iter()
+        .find_map(|p| p.url.as_deref())
+        .expect("Zuse sign-in page");
+    assert!(url.contains("/zuse/antigravity/"));
+    assert_eq!(polls.last().unwrap().status, AgentLoginStatus::Done);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn antigravity_linux_google_login_skips_desktop_onboarding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(tmp.path()));
+    let cli = script(
+        tmp.path(),
+        "agy",
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  "login --help") echo '--status' ;;
+  login)
+    xdg-open 'https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A39451%2Fauth%2Fcallback'
+    sleep 1
+    mkdir -p "$GEMINI_HOME/antigravity-cli"
+    echo '{}' > "$GEMINI_HOME/antigravity-cli/antigravity-oauth-token" ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    accounts.override_cli(HarnessId::Antigravity, cli);
+    let start = accounts.start_login(HarnessId::Antigravity).await.unwrap();
+    let polls = settle(&accounts, &start.login_id).await;
+    assert_eq!(polls.last().unwrap().status, AgentLoginStatus::Done);
+    let url = polls.iter().find_map(|p| p.url.as_deref()).unwrap();
+    let body = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("https://accounts.google.com/o/oauth2/auth?"));
+    assert!(!body.contains("/onboarding"));
+    assert!(accounts.login_status().await[&HarnessId::Antigravity]);
+}

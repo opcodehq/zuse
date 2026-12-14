@@ -540,11 +540,28 @@ pub fn render_toaster_at(
         .fold(0.0_f32, f32::max)
         .max(front_height);
 
+    // Every toast in the stack shares the widest one's width, so stacked
+    // notices line up on both edges instead of peeking out at odd widths.
+    let stack_fit = live
+        .iter()
+        .map(|&ix| {
+            let toast = &store.toasts[ix];
+            if toast.action.is_some() {
+                width
+            } else {
+                (2.0 * PILL_PAD_X
+                    + ICON_SIZE
+                    + 2.0 * ROW_GAP
+                    + DISMISS_SIZE
+                    + 2.0
+                    + text_width(&toast.message, window, &theme))
+                .min(width)
+            }
+        })
+        .fold(0.0_f32, f32::max);
+
     let mut moving = animating;
     let mut children: Vec<AnyElement> = Vec::new();
-    // The stack spans only its widest card, so the space left of a short
-    // pill neither blocks clicks nor holds the countdowns on hover.
-    let mut stack_width = 0.0_f32;
     // Paint oldest first so the front toast lands on top.
     for &ix in order.iter().rev() {
         let toast = &mut store.toasts[ix];
@@ -612,18 +629,8 @@ pub fn render_toaster_at(
         // A notice with no heading or action is a pill sized to its text,
         // right-aligned in the stack like the agent-updates card.
         let pill = action.is_none();
-        let fit = if pill {
-            (2.0 * PILL_PAD_X
-                + ICON_SIZE
-                + 2.0 * ROW_GAP
-                + DISMISS_SIZE
-                + 2.0
-                + text_width(&message, window, &theme))
-            .min(width)
-        } else {
-            width
-        };
-        stack_width = stack_width.max(fit);
+        // A closing toast keeps the stack's width rather than snapping.
+        let fit = if stack_fit > 0.0 { stack_fit } else { width };
         // A plain notice's action (Undo) sits on its row; an error's goes
         // under the message it recovers from.
         let mut action_button = action.map(|action| {
@@ -702,7 +709,11 @@ pub fn render_toaster_at(
                             .id(("toast-message", id as usize))
                             .debug_selector(move || format!("toast-message-{id}").into())
                             .line_height(px(21.0))
-                            .when(pill, |view| view.line_height(px(18.0)))
+                            // Narrower cards behind the front one clip
+                            // their text to one line instead of wrapping.
+                            .when(pill, |view| {
+                                view.line_height(px(18.0)).whitespace_nowrap().truncate()
+                            })
                             .when(compact, |view| {
                                 view.line_clamp(2)
                                     .text_ellipsis()
@@ -856,11 +867,9 @@ pub fn render_toaster_at(
     }
     schedule_wake(window, cx);
 
-    let stack_width = if stack_width > 0.0 {
-        stack_width
-    } else {
-        width
-    };
+    // The stack spans only its (shared) card width, so the space left of
+    // short pills neither blocks clicks nor holds the countdowns on hover.
+    let stack_width = if stack_fit > 0.0 { stack_fit } else { width };
     let left = f32::from(viewport.width) - anchor_right - stack_width;
     // Room under the anchor. A stack taller than this scrolls in place:
     // anchored() would otherwise flip it above the anchor, over the
