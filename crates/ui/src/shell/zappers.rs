@@ -534,6 +534,9 @@ impl Shell {
         if !self.state.read(cx).zappers_enabled(cx) {
             return None;
         }
+        if let Some(view) = self.chat.front.cloud() {
+            return self.state.read(cx).coordinator_for_chat(&view.read(cx).target.initial_session).cloned();
+        }
         selected_zapper(self.zapper_state(cx).read(cx))
     }
 }
@@ -1748,7 +1751,12 @@ impl Shell {
                 self.zapper_ui.loading = true;
                 let requested_history = self.zapper_history_view();
                 let requested_zapper = zapper.id.clone();
-                let request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
+                let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
+                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id) {
+                    request["cloudWorkspaceId"] = serde_json::json!(workspace);
+                    request["expectedAccountId"] = serde_json::json!(self.state.read(cx).cloud_user_id());
+                    request["expectedOrganizationId"] = serde_json::json!(self.state.read(cx).cloud_organization_id());
+                }
                 cx.spawn(async move |this, cx| {
                     let result = engine
                         .client()
@@ -3512,6 +3520,7 @@ impl Shell {
             workspace,
             initial_session: session,
         };
+        self.zapper_ui.computer = crate::computers::LOCAL.to_owned();
         self.open_cloud_conversation(target, row, serde_json::json!({}), cx);
         true
     }

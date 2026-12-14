@@ -308,6 +308,7 @@ impl ChatSurface {
 
     /// Open a session from the sidebar: select it, the main area follows.
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        if self.open_cloud_zapper_chat(&chat_id, cx) { return; }
         if !self.local_state.read(cx).zappers_enabled(cx)
             && self.source().read(cx).is_zapper_chat(&chat_id)
         {

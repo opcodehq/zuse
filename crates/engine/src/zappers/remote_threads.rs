@@ -145,6 +145,7 @@ impl Zappers {
                         "INSERT OR IGNORE INTO zapper_remote_threads VALUES(?1,?2,?3,?4)",
                         params![chat, zapper.id, thread.workspace, thread.session],
                     )?;
+                self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
             }
             ZapperAction::MessageWorker { text, .. } => {
                 let thread = self

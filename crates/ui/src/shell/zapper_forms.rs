@@ -966,6 +966,7 @@ impl Shell {
             config.coordinator_model.harness =
                 create["agent"].as_str().unwrap_or("claude-code").to_owned();
             config.coordinator_model.model = create["model"].as_str().map(str::to_owned);
+            config.coordinator_model.model_options = create["modelOptions"].as_object().cloned();
         }
         let mut command = ZapperCommand {
             command_id: uuid::Uuid::new_v4().to_string(),
