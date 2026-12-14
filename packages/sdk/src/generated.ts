@@ -3,7 +3,15 @@
 export type ZapperRepository = { deviceId: string, spaceId: string, };
 export type ZapperAvatar = { mascot: string, color: string, };
 export type ZapperModel = { harness: string, model: string | null, modelOptions?: { [key in string]?: JsonValue }, };
-export type ZapperConfig = { name: string, purpose: string, homeDeviceId: string, repositories: Array<ZapperRepository>, coordinatorModel: ZapperModel, workerDeviceId: string, maxConcurrentWorkers: number, maxFollowups: number,
+export type ZapperConfig = {
+/**
+ * Owner opt-in. A weekly background turn may use model credits.
+ */
+weeklyReview?: boolean,
+/**
+ * Reciprocal grants on the same home. Only shared/ is readable by peers.
+ */
+collaborators?: Array<string>, name: string, purpose: string, homeDeviceId: string, repositories: Array<ZapperRepository>, coordinatorModel: ZapperModel, workerDeviceId: string, maxConcurrentWorkers: number, maxFollowups: number,
 /**
  * Saved pixel character; absent uses one derived from the Zapper's id.
  */
@@ -28,7 +36,7 @@ export type ZapperDecision = { id: string, workerChatId: string | null, question
 export type ZapperIssueStatus = "backlog" | "todo" | "inProgress" | "needsYou" | "blocked" | "inReview" | "done" | "canceled";
 export type ZapperIssuePriority = "urgent" | "high" | "normal" | "low";
 export type ZapperIssueOwner = { "type": "zapper" } | { "type": "user" } | { "type": "thread", chatId: string, };
-export type ZapperIssueOutcome = "merged" | "dropped";
+export type ZapperIssueOutcome = "completed" | "merged" | "dropped";
 export type ZapperIssueDetails = { title: string, description: string, status: ZapperIssueStatus, priority: ZapperIssuePriority,
 /**
  * The Zapper (or one of its threads) is responsible. Kept in step with
@@ -108,7 +116,7 @@ export type ZapperAction = { "type": "create", config: ZapperConfig, } | { "type
 /**
  * Atomically link the new thread and mark this issue in progress.
  */
-issueId?: string, worker: ZapperWorker, model: ZapperModel, base: string, } | { "type": "messageWorker", chatId: string, text: string, automatic: boolean, } | { "type": "stopWorker", chatId: string, } | { "type": "archiveWorker", chatId: string, } | { "type": "releaseWorker", chatId: string, } | { "type": "decide", decision: ZapperDecision, } | { "type": "writeFile", path: string, content: string, expectedVersion: number, } | { "type": "restoreFile", path: string, version: number, expectedVersion: number, } | { "type": "deleteFile", path: string, expectedVersion: number, } | { "type": "moveFile", path: string, to: string, expectedVersion: number, } | { "type": "createFolder", path: string, } | { "type": "moveFolder", path: string, to: string, files: Array<ZapperFileVersion>, } | { "type": "deleteFolder", path: string, files: Array<ZapperFileVersion>, } | { "type": "createIssue", issueId: string, details: ZapperIssueDetails, } | { "type": "editIssue", issueId: string, details: ZapperIssueDetails, } | { "type": "linkIssueThread", issueId: string, chatId: string, } | { "type": "linkIssuePullRequest", issueId: string, url: string, title: string, } | { "type": "unlinkIssueThread", issueId: string, chatId: string, } | { "type": "unlinkIssuePullRequest", issueId: string, url: string, } | { "type": "commentIssue", issueId: string, text: string,
+issueId?: string, worker: ZapperWorker, model: ZapperModel, base: string, } | { "type": "messageWorker", chatId: string, text: string, automatic: boolean, } | { "type": "stopWorker", chatId: string, } | { "type": "archiveWorker", chatId: string, } | { "type": "releaseWorker", chatId: string, } | { "type": "decide", decision: ZapperDecision, } | { "type": "writeFile", path: string, content: string, expectedVersion: number, } | { "type": "restoreFile", path: string, version: number, expectedVersion: number, } | { "type": "deleteFile", path: string, expectedVersion: number, } | { "type": "moveFile", path: string, to: string, expectedVersion: number, } | { "type": "createFolder", path: string, } | { "type": "moveFolder", path: string, to: string, files: Array<ZapperFileVersion>, } | { "type": "deleteFolder", path: string, files: Array<ZapperFileVersion>, } | { "type": "consult", peer: string, sourceId: string, text: string, } | { "type": "trackWork", requestId: string, outcomes: Array<string>, } | { "type": "recordDecision", key: string, scope: string, decision: string, rationale: string, requestId?: string, expectedVersion: number, } | { "type": "createIssue", issueId: string, details: ZapperIssueDetails, } | { "type": "editIssue", issueId: string, details: ZapperIssueDetails, } | { "type": "linkIssueThread", issueId: string, chatId: string, } | { "type": "linkIssuePullRequest", issueId: string, url: string, title: string, } | { "type": "unlinkIssueThread", issueId: string, chatId: string, } | { "type": "unlinkIssuePullRequest", issueId: string, url: string, } | { "type": "commentIssue", issueId: string, text: string,
 /**
  * Activity entry this comment answers; shown nested under it.
  */

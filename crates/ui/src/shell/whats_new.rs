@@ -3909,6 +3909,118 @@ fn background_updates_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A new Cloud Zapper gives each worker its own computer.
+const CLOUD_ZAPPERS_WIDTH: f32 = 340.0;
+const CLOUD_ZAPPERS_HEIGHT: f32 = 160.0;
+const CLOUD_ZAPPERS_HEADER_HEIGHT: f32 = 30.0;
+const CLOUD_ZAPPERS_RUN_ON_HEIGHT: f32 = 40.0;
+const CLOUD_ZAPPERS_WORKERS_HEIGHT: f32 = 54.0;
+const CLOUD_ZAPPERS_FOOTER_HEIGHT: f32 = 26.0;
+
+fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let header = div()
+        .flex_none()
+        .h(k.px(CLOUD_ZAPPERS_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .text_color(theme.text_strong)
+        .child(icon(icons::FAST_TIER).size(k.px(12.0)))
+        .child("New Zapper");
+    let run_on = div()
+        .flex_none()
+        .h(k.px(CLOUD_ZAPPERS_RUN_ON_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(k.px(11.0))
+        .text_color(theme.text_muted)
+        .child("Run on")
+        .child(
+            div()
+                .px(k.px(10.0))
+                .py(k.px(5.0))
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_color(theme.text_strong)
+                .child(icon(icons::CLOUD).size(k.px(12.0)))
+                .child("Cloud")
+                .child(icon(icons::CHECK).size(k.px(10.0))),
+        );
+    let workers = div()
+        .flex_none()
+        .h(k.px(CLOUD_ZAPPERS_WORKERS_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .gap(k.px(8.0))
+        .children(["Worker 1", "Worker 2"].into_iter().map(|name| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .rounded(k.px(8.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.pill_bg())
+                .px(k.px(8.0))
+                .flex()
+                .items_center()
+                .gap(k.px(8.0))
+                .child(icon(icons::MONITOR).size(k.px(16.0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(k.px(3.0))
+                        .text_size(k.px(10.0))
+                        .text_color(theme.text_strong)
+                        .child(name)
+                        .child(
+                            div()
+                                .text_size(k.px(9.0))
+                                .text_color(theme.text_muted)
+                                .child("Own computer"),
+                        ),
+                )
+        }));
+    let footer = div()
+        .flex_none()
+        .h(k.px(CLOUD_ZAPPERS_FOOTER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(icon(icons::SETTINGS_MINIMALISTIC).size(k.px(10.0)))
+        .child("Settings → Experimental → Zappers");
+    let panel = scene_panel(theme, k, CLOUD_ZAPPERS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(CLOUD_ZAPPERS_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(run_on)
+        .child(workers)
+        .child(footer);
+    div()
+        .w(k.px(CLOUD_ZAPPERS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3977,6 +4089,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "cloud-zappers" => (
+            cloud_zappers_scene(theme, fit_scale(k, height, CLOUD_ZAPPERS_HEIGHT)),
             None,
         ),
         "background-updates" => (
@@ -4665,7 +4781,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 19] = [
+    const SCENES: [&str; 20] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4685,6 +4801,7 @@ mod tests {
         "every-workspace",
         "running-turn",
         "background-updates",
+        "cloud-zappers",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4879,6 +4996,30 @@ mod tests {
                 + BACKGROUND_UPDATES_STATUS_HEIGHT
                 + 10.0
                 <= BACKGROUND_UPDATES_HEIGHT
+        );
+    }
+
+    #[test]
+    fn cloud_zappers_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, CLOUD_ZAPPERS_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            CLOUD_ZAPPERS_HEIGHT,
+        )
+        .0;
+        assert!((CLOUD_ZAPPERS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(CLOUD_ZAPPERS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            CLOUD_ZAPPERS_HEADER_HEIGHT
+                + CLOUD_ZAPPERS_RUN_ON_HEIGHT
+                + CLOUD_ZAPPERS_WORKERS_HEIGHT
+                + CLOUD_ZAPPERS_FOOTER_HEIGHT
+                + 10.0
+                <= CLOUD_ZAPPERS_HEIGHT
         );
     }
 }
