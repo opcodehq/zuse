@@ -17,6 +17,14 @@ extern crate zkit_core as gpui;
 #[cfg(feature = "zkit-renderer")]
 extern crate zkit_platform as gpui_platform;
 
+#[cfg(test)]
+fn draw_test(window: &mut gpui::Window, cx: &mut gpui::App) {
+    #[cfg(feature = "gpui-fast")]
+    window.draw(cx).clear(cx);
+    #[cfg(not(feature = "gpui-fast"))]
+    window.draw(cx).clear();
+}
+
 mod account_usage;
 pub mod app_menus;
 pub mod app_update;

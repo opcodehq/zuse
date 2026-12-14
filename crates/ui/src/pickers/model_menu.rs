@@ -1601,7 +1601,7 @@ mod tests {
         cx.update(|window, cx| {
             picker.update(cx, |picker, _| picker.model_menu.rows_built = 0);
             window.refresh();
-            window.draw(cx).clear();
+            crate::draw_test(window, cx);
         });
         let (items, initial_rows_built) = picker.read_with(cx, |picker, cx| {
             assert_eq!(picker.model_rows(cx).len(), 300);
