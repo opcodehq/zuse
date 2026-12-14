@@ -608,6 +608,8 @@ impl Shell {
     }
 
     pub(super) fn reconcile_zapper_experiment(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.reconcile_zapper_watches(cx));
         let scope = self
             .state
             .read(cx)
@@ -688,8 +690,10 @@ impl Shell {
         let zappers: Vec<_> = state
             .zappers
             .iter()
-            .filter(|z| self.sidebar_owns_device(state, &z.config.home_device_id)
-                || state.cloud_zapper_workspaces.contains_key(&z.id))
+            .filter(|z| {
+                self.sidebar_owns_device(state, &z.config.home_device_id)
+                    || state.cloud_zapper_workspaces.contains_key(&z.id)
+            })
             .cloned()
             .collect();
         // A Zapper page owns the main area, so no conversation reads as current.
@@ -1999,7 +2003,11 @@ impl Shell {
                         );
                     }
                 }
-                IssueEvent::OpenThread(id) => this.open_chat(id.clone(), cx),
+                IssueEvent::OpenThread(id) => {
+                    if !this.open_cloud_zapper_chat(id, cx) {
+                        this.open_chat(id.clone(), cx);
+                    }
+                }
                 IssueEvent::OpenDocument(file) => {
                     this.show_zapper_page(ZapperPage::File(file.path.clone()), cx);
                 }
@@ -3469,15 +3477,41 @@ impl Shell {
     /// Cloud conversations retain their saved history and wake through the cloud queue.
     pub(super) fn open_cloud_zapper_chat(&mut self, chat: &str, cx: &mut Context<Self>) -> bool {
         let state = self.state.read(cx);
-        let Some(zapper) = state.zappers.iter().find(|z| z.coordinator_chat_id == chat
-            || z.previous_coordinator_chats.iter().any(|id| id == chat)
-            || z.workers.iter().any(|worker| worker.chat_id == chat)) else { return false; };
-        let Some(workspace) = state.cloud_zapper_workspaces.get(&zapper.id).cloned() else { return false; };
-        let Some(subject) = state.cloud_user_id().map(str::to_owned) else { return false; };
+        let Some(zapper) = state.zappers.iter().find(|z| {
+            z.coordinator_chat_id == chat
+                || z.previous_coordinator_chats.iter().any(|id| id == chat)
+                || z.workers.iter().any(|worker| worker.chat_id == chat)
+        }) else {
+            return false;
+        };
+        let Some(workspace) = state.cloud_zapper_workspaces.get(&zapper.id).cloned() else {
+            return false;
+        };
+        let Some(subject) = state.cloud_user_id().map(str::to_owned) else {
+            return false;
+        };
         let organization = state.cloud_organization_id().map(str::to_owned);
-        let row = state.cloud_sidebar_workspace(&workspace, cx).cloned().unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
-        let Some(controller) = crate::computers::local_engine(cx) else { return false; };
-        let target = crate::state::CloudTarget { controller, subject, organization, workspace, initial_session: chat.to_owned() };
+        let row = state
+            .cloud_sidebar_workspace(&workspace, cx)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
+        let Some(controller) = crate::computers::local_engine(cx) else {
+            return false;
+        };
+        let thread = state
+            .cloud_zapper_snapshots
+            .get(&zapper.id)
+            .and_then(|s| s.threads.get(chat));
+        let (workspace, session) = thread
+            .map(|t| (t.workspace_id.clone(), t.session_id.clone()))
+            .unwrap_or_else(|| (workspace, chat.to_owned()));
+        let target = crate::state::CloudTarget {
+            controller,
+            subject,
+            organization,
+            workspace,
+            initial_session: session,
+        };
         self.open_cloud_conversation(target, row, serde_json::json!({}), cx);
         true
     }
@@ -3490,7 +3524,9 @@ impl Shell {
         chat_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.open_cloud_zapper_chat(&chat_id, cx) { return; }
+        if self.open_cloud_zapper_chat(&chat_id, cx) {
+            return;
+        }
         if self.front_computer(key, cx) {
             self.open_chat(chat_id, cx);
         }

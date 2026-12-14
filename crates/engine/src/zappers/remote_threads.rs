@@ -82,7 +82,7 @@ impl Zappers {
         self.inner.remote_threads.get()
     }
 
-    pub(super) fn remote_thread(&self, chat: &str) -> Result<Option<RemoteThread>> {
+    pub fn remote_thread(&self, chat: &str) -> Result<Option<RemoteThread>> {
         Ok(self
             .inner
             .db

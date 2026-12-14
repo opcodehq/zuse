@@ -61,15 +61,32 @@ fn copies(core: &EngineCore) -> Result<Vec<ZapperSnapshot>> {
         .map(|zapper| {
             // Small previews let clients browse Drive while this computer sleeps.
             // Drive remains authoritative for writes and version checks.
-            let files = core.zappers.files(&zapper.id, false)?
-                .into_iter().filter(|f| !f.deleted && f.content.len() <= SNAPSHOT_FILE_BYTES).collect();
+            let files = core
+                .zappers
+                .files(&zapper.id, false)?
+                .into_iter()
+                .filter(|f| !f.deleted && f.content.len() <= SNAPSHOT_FILE_BYTES)
+                .collect();
             let events = core
                 .zappers
                 .events(&zapper.id)?
                 .into_iter()
                 .filter(|e| !e.acknowledged)
                 .collect();
+            let mut threads = std::collections::BTreeMap::new();
+            for worker in &zapper.workers {
+                if let Some(thread) = core.zappers.remote_thread(&worker.chat_id)? {
+                    threads.insert(
+                        worker.chat_id.clone(),
+                        zuse_protocol::zappers::ZapperCloudThread {
+                            workspace_id: thread.workspace,
+                            session_id: thread.session,
+                        },
+                    );
+                }
+            }
             Ok(ZapperSnapshot {
+                threads,
                 zapper,
                 files,
                 events,

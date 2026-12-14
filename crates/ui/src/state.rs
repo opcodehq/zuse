@@ -2442,7 +2442,7 @@ impl AppState {
         true
     }
 
-    fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
         if self.sidebar_only || self.single_chat_only {
             self.zapper_watches.clear();
             self.zappers_watching_since = None;
@@ -2463,19 +2463,38 @@ impl AppState {
                 loop {
                     let Ok((scope, rows)) = this.update(cx, |state, cx| {
                         (state.experiment_scope(), state.cloud_sidebar_workspaces(cx))
-                    }) else { return; };
+                    }) else {
+                        return;
+                    };
                     for row in rows {
-                        let Some(workspace) = row["workspaceId"].as_str() else { continue; };
-                        let Ok(value) = engine.client().call(
-                            zuse_protocol::methods::CLOUD_ZAPPERS,
-                            serde_json::json!({"workspaceId": workspace}),
-                        ).await else { continue; };
-                        let Ok(snapshots) = serde_json::from_value::<Vec<zuse_protocol::zappers::ZapperSnapshot>>(value["zappers"].clone()) else { continue; };
+                        let Some(workspace) = row["workspaceId"].as_str() else {
+                            continue;
+                        };
+                        let Ok(value) = engine
+                            .client()
+                            .call(
+                                zuse_protocol::methods::CLOUD_ZAPPERS,
+                                serde_json::json!({"workspaceId": workspace}),
+                            )
+                            .await
+                        else {
+                            continue;
+                        };
+                        let Ok(snapshots) = serde_json::from_value::<
+                            Vec<zuse_protocol::zappers::ZapperSnapshot>,
+                        >(value["zappers"].clone()) else {
+                            continue;
+                        };
                         let _ = this.update(cx, |state, cx| {
-                            if state.experiment_scope() != scope || !state.zappers_enabled(cx) { return; }
-                            let old: Vec<String> = state.cloud_zapper_workspaces.iter()
+                            if state.experiment_scope() != scope || !state.zappers_enabled(cx) {
+                                return;
+                            }
+                            let old: Vec<String> = state
+                                .cloud_zapper_workspaces
+                                .iter()
                                 .filter(|(_, owner)| owner.as_str() == workspace)
-                                .map(|(id, _)| id.clone()).collect();
+                                .map(|(id, _)| id.clone())
+                                .collect();
                             state.zappers.retain(|z| !old.contains(&z.id));
                             for id in old {
                                 state.cloud_zapper_workspaces.remove(&id);
@@ -2485,13 +2504,17 @@ impl AppState {
                                 let id = snapshot.zapper.id.clone();
                                 state.zappers.retain(|z| z.id != id);
                                 state.zappers.push(snapshot.zapper.clone());
-                                state.cloud_zapper_workspaces.insert(id.clone(), workspace.to_owned());
+                                state
+                                    .cloud_zapper_workspaces
+                                    .insert(id.clone(), workspace.to_owned());
                                 state.cloud_zapper_snapshots.insert(id, snapshot);
                             }
                             cx.notify();
                         });
                     }
-                    cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(15))
+                        .await;
                 }
             }));
         }

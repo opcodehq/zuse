@@ -161,6 +161,17 @@ pub struct ZapperSnapshot {
     pub files: Vec<ZapperFile>,
     /// Events not yet acknowledged.
     pub events: Vec<ZapperEvent>,
+    /// Logical worker chat id to the computer and session that execute it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(optional)]
+    pub threads: std::collections::BTreeMap<String, ZapperCloudThread>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperCloudThread {
+    pub workspace_id: String,
+    pub session_id: String,
 }
 /// Largest file a snapshot carries; open bigger ones on the computer.
 pub const SNAPSHOT_FILE_BYTES: usize = 64 * 1024;
