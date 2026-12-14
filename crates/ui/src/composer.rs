@@ -7591,8 +7591,11 @@ impl Composer {
         self.state.clone()
     }
 
+    /// A fresh chat, before anything has been sent.
     const CHAT_HINT: &'static str =
-        "Ask to make changes at the @ mentioned files or run slash commands…";
+        "Describe what you want to build, @ files, / commands or sessions";
+    /// A chat that already has messages.
+    const CHAT_FOLLOWUP_HINT: &'static str = "Ask anything, @ files, / commands or sessions";
     const ZAPPER_HINT: &'static str = "Message your Zapper…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
@@ -14229,8 +14232,18 @@ impl Render for Composer {
         const OTHER_HINT: &str = "Choose above or type your own answer…";
         if matches!(
             hint,
-            Self::CHAT_HINT | Self::ZAPPER_HINT | "Do anything…" | ANSWER_HINT | OTHER_HINT
+            Self::CHAT_HINT
+                | Self::CHAT_FOLLOWUP_HINT
+                | Self::ZAPPER_HINT
+                | "Do anything…"
+                | ANSWER_HINT
+                | OTHER_HINT
         ) {
+            let chat_hint = if self.state.read(cx).transcript.is_empty() {
+                Self::CHAT_HINT
+            } else {
+                Self::CHAT_FOLLOWUP_HINT
+            };
             let next = if self.zapper_answering(cx) {
                 if self
                     .zapper_prompt
@@ -14245,8 +14258,15 @@ impl Render for Composer {
                 }
             } else if zapper_coordinator {
                 Self::ZAPPER_HINT
-            } else if matches!(hint, Self::ZAPPER_HINT | ANSWER_HINT | OTHER_HINT) {
+            } else if matches!(
+                hint,
                 Self::CHAT_HINT
+                    | Self::CHAT_FOLLOWUP_HINT
+                    | Self::ZAPPER_HINT
+                    | ANSWER_HINT
+                    | OTHER_HINT
+            ) {
+                chat_hint
             } else {
                 hint
             };
