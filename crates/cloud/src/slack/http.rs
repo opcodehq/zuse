@@ -74,6 +74,8 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         .is_some_and(|files| !files.is_empty());
     let too_large = text.len() > 40_000;
     Some(Event {
+        zapper: None,
+        persona: None,
         team,
         id,
         channel,
@@ -165,7 +167,11 @@ pub(super) async fn events(
     if s.intercept_linked_reply(&value, &bot).await? {
         return Ok(Json(json!({})));
     }
-    if let Some(mut event) = event(&value, &bot) {
+    if let Some(mut event) = s
+        .zapper_event(&value, &bot)
+        .await?
+        .or_else(|| event(&value, &bot))
+    {
         event.generation = generation;
         event.revision = sqlx::query_scalar(
             "SELECT revision FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2",

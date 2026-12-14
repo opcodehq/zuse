@@ -5,6 +5,7 @@ mod links;
 #[cfg(test)]
 mod tests;
 mod worker;
+mod zappers;
 use crate::{
     access::{Access, AccessKind},
     auth::Principal,
@@ -133,6 +134,10 @@ impl Slack {
             .route("/v1/cloud/slack/disconnect", post(http::disconnect))
             .route("/v1/cloud/slack/confirm", post(http::confirm))
             .route("/v1/cloud/slack/channels", get(links::channels))
+            .route(
+                "/v1/cloud/slack/zappers",
+                get(zappers::get).post(zappers::change),
+            )
             .route(
                 "/v1/cloud/slack/links",
                 get(links::get_link).post(links::create),
@@ -292,6 +297,10 @@ struct Member {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {
+    #[serde(default)]
+    zapper: Option<String>,
+    #[serde(default)]
+    persona: Option<zuse_protocol::slack::Persona>,
     team: String,
     id: String,
     channel: String,

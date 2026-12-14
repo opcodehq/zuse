@@ -154,8 +154,8 @@ struct Queued {
     user: String,
 }
 
-struct Install {
-    token: String,
+pub(super) struct Install {
+    pub(super) token: String,
     team_name: String,
 }
 struct LinkRow {
@@ -215,7 +215,7 @@ impl Slack {
             }
         }
     }
-    async fn install(&self, team: &str) -> Result<Install, ApiError> {
+    pub(super) async fn install(&self, team: &str) -> Result<Install, ApiError> {
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT credentials,team_name FROM zuse_rust_slack_installs WHERE team_id=$1",
         )
@@ -261,7 +261,7 @@ impl Slack {
             .map(str::to_owned)
     }
     /// Slack `username`/`icon_url` overrides; needs `chat:write.customize`.
-    fn persona_fields(&self, persona: Option<&Persona>, body: &mut Value) {
+    pub(super) fn persona_fields(&self, persona: Option<&Persona>, body: &mut Value) {
         let Some(persona) = persona else { return };
         body["username"] = json!(persona.name.trim());
         if let Some(avatar) = &persona.avatar {

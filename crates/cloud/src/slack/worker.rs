@@ -105,9 +105,16 @@ impl Slack {
         result.map(|_| true)
     }
     async fn post_reply(&self, e: &Event, token: &str, text: &str) -> Result<Value, ApiError> {
-        self.api(token,"chat.postMessage",json!({"channel":e.channel,"thread_ts":e.thread,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false,"client_msg_id":message_uuid(&e.team,&format!("{}:{}",e.id,e.replacement_for.as_deref().unwrap_or("")))})).await
+        let mut body = json!({"channel":e.channel,"thread_ts":e.thread,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false,"client_msg_id":message_uuid(&e.team,&format!("{}:{}",e.id,e.replacement_for.as_deref().unwrap_or("")))});
+        self.persona_fields(e.persona.as_ref(), &mut body);
+        self.api(token, "chat.postMessage", body).await
     }
-    async fn progress(&self, e: &mut Event, token: &str, text: &str) -> Result<(), ApiError> {
+    pub(super) async fn progress(
+        &self,
+        e: &mut Event,
+        token: &str,
+        text: &str,
+    ) -> Result<(), ApiError> {
         let reply = if let Some(ts) = e.progress_ts.clone() {
             match self.api(token,"chat.update",json!({"channel":e.channel,"ts":ts,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})).await {
                 Ok(reply)=>reply,
@@ -167,6 +174,9 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
+        if e.zapper.is_some() {
+            return self.process_zapper(e, &access, token, phase).await;
+        }
         if phase == "finish" {
             let result = e.result.clone().unwrap_or_else(|| {
                 "The task ended without a result. Open it in Zuse for details.".into()
@@ -423,6 +433,17 @@ impl Slack {
             ));
             return self.save(e, "finish", 0).await;
         }
+        self.poll_result(e, &access, workspace, session, &message)
+            .await
+    }
+    pub(super) async fn poll_result(
+        &self,
+        e: &mut Event,
+        access: &Access,
+        workspace: &str,
+        session: &str,
+        message: &str,
+    ) -> Result<(), ApiError> {
         let query = crate::transcript::ReadQuery {
             format: Some(zuse_cloud_projection::FORMAT.into()),
             ..Default::default()
@@ -430,7 +451,7 @@ impl Slack {
         let read = self
             .app
             .store
-            .transcript_read(&access, workspace, session, query, false)
+            .transcript_read(access, workspace, session, query, false)
             .await?;
         let checkpoint = &read["checkpoint"];
         if !checkpoint.is_null() {

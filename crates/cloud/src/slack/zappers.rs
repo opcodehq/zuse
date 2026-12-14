@@ -1,0 +1,241 @@
+//! Server-owned channel bindings and coordinator delivery. No engine inbox polling.
+use super::*;
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::HeaderMap,
+};
+use sqlx::Row;
+use zuse_protocol::{
+    slack::{ChatLink, Persona},
+    zappers::Zapper,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Binding {
+    workspace_id: String,
+    zapper_id: String,
+    team_id: Option<String>,
+    channel_id: Option<String>,
+    remove: Option<bool>,
+}
+impl Slack {
+    async fn cloud_zapper(
+        &self,
+        access: &Access,
+        workspace: &str,
+        zapper: &str,
+    ) -> Result<Zapper, ApiError> {
+        self.app
+            .runtime
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .workspace_zappers(workspace, access)
+            .await?
+            .into_iter()
+            .find(|s| s.zapper.id == zapper)
+            .map(|s| s.zapper)
+            .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
+    }
+    async fn binding_view(&self, access: &Access, q: &Binding) -> Result<Value, ApiError> {
+        self.cloud_zapper(access, &q.workspace_id, &q.zapper_id)
+            .await?;
+        let row = sqlx::query("SELECT z.team_id,i.team_name,z.channel_id,z.channel_name FROM zuse_rust_slack_zappers z JOIN zuse_rust_slack_installs i USING(team_id) WHERE z.workspace_id=$1 AND z.zapper_id=$2 AND z.account_id=$3")
+            .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).fetch_optional(&self.pool).await?;
+        let link = row.map(|r| ChatLink {
+            team_id: r.get("team_id"),
+            team_name: r.get("team_name"),
+            channel_id: r.get("channel_id"),
+            channel_name: r.get("channel_name"),
+            thread_ts: String::new(),
+            sync: true,
+            permalink: None,
+        });
+        let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_members WHERE account_id=$1 AND actor_id=$2)")
+            .bind(&access.owner_id).bind(&access.actor.account_id).fetch_one(&self.pool).await?;
+        Ok(json!({"link":link,"connected":connected}))
+    }
+    /// Only mentions and replies in threads already owned by this Zapper route here.
+    pub(super) async fn zapper_event(
+        &self,
+        body: &Value,
+        bot: &str,
+    ) -> Result<Option<Event>, ApiError> {
+        let candidate = http::event(body, bot).or_else(|| {
+            let reply = links::linked_reply(body, bot)?;
+            let mut mention = body.clone();
+            mention["event"]["type"] = json!("app_mention");
+            let mut event = http::event(&mention, bot)?;
+            event.thread = reply.thread;
+            Some(event)
+        });
+        let Some(mut event) = candidate else {
+            return Ok(None);
+        };
+        let row = sqlx::query("SELECT z.workspace_id,z.zapper_id FROM zuse_rust_slack_zappers z WHERE z.team_id=$1 AND z.channel_id=$2 AND ($3 OR EXISTS(SELECT 1 FROM zuse_rust_slack_threads t WHERE t.team_id=z.team_id AND t.channel_id=z.channel_id AND t.thread_ts=$4 AND t.workspace_id=z.workspace_id AND t.zapper_id=z.zapper_id))")
+            .bind(&event.team).bind(&event.channel).bind(body["event"]["type"] == "app_mention").bind(&event.thread).fetch_optional(&self.pool).await?;
+        if let Some(row) = row {
+            event.workspace = Some(row.get("workspace_id"));
+            event.zapper = Some(row.get("zapper_id"));
+            return Ok(Some(event));
+        }
+        Ok(None)
+    }
+    pub(super) async fn process_zapper(
+        &self,
+        e: &mut Event,
+        access: &Access,
+        token: &str,
+        phase: &str,
+    ) -> Result<(), ApiError> {
+        use zuse_protocol::cloud_task_commands as wire;
+        let workspace = e.workspace.clone().ok_or_else(unavailable)?;
+        let zapper_id = e.zapper.clone().ok_or_else(unavailable)?;
+        // Recheck the binding and current computer access before every delivery.
+        let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND account_id=$5)")
+            .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).bind(&access.owner_id).fetch_one(&self.pool).await?;
+        if !bound {
+            return self.save(e, "done", 0).await;
+        }
+        let zapper = match self.cloud_zapper(access, &workspace, &zapper_id).await {
+            Ok(z) => z,
+            Err(error) if error.status.is_client_error() => {
+                self.progress(e,token,"Connect your Slack account from Zuse → Settings → Cloud → Slack, then send this request again.").await?;
+                return self.save(e, "done", 0).await;
+            }
+            Err(error) => return Err(error),
+        };
+        e.persona = Some(Persona {
+            name: zapper.config.name.clone(),
+            avatar: zapper.config.avatar.clone(),
+        });
+        if phase == "finish" {
+            let result = e
+                .result
+                .clone()
+                .unwrap_or_else(|| "The task ended without a result.".into());
+            self.progress(e, token, &result).await?;
+            return self.save(e, "done", 0).await;
+        }
+        if phase == "queued" {
+            let author = self
+                .api(token, "users.info", json!({"user":e.user}))
+                .await
+                .ok()
+                .and_then(|v| {
+                    v["user"]["profile"]["display_name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or(v["user"]["real_name"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| e.user.clone());
+            e.text = format!(
+                "{} in Slack (team {}, channel {}, thread {}):\n\n{}",
+                author, e.team, e.channel, e.thread, e.text
+            );
+            e.session = Some(zapper.coordinator_chat_id);
+            sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,workspace_id,session_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
+                .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(&workspace).bind(&e.session).bind(&zapper_id).execute(&self.pool).await?;
+            return self.save(e, "enqueue", 0).await;
+        }
+        let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+        let message = format!("{command}-message");
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+        if phase == "enqueue" {
+            let request = wire::Request {
+                command_id: command.clone(),
+                session_id: e.session.clone().ok_or_else(unavailable)?,
+                wake: wire::WakePolicy::ExplicitResume,
+                action: wire::Action::Queue {
+                    queue_id: command.clone(),
+                    message_id: message,
+                    input: wire::Input {
+                        run_selection: None,
+                        text: e.text.clone(),
+                        attachments: vec![],
+                        computer_files: vec![],
+                        file_refs: vec![],
+                        skill_refs: vec![],
+                        annotations: vec![],
+                        as_goal: false,
+                    },
+                    hold_for_turn_end: false,
+                },
+            };
+            runtime
+                .task_command_submit(&workspace, access, request, now())
+                .await?;
+            self.progress(e, token, "Task accepted. I’ll post the result here.")
+                .await?;
+            return self.save(e, "poll", 3000).await;
+        }
+        self.poll_result(
+            e,
+            access,
+            &workspace,
+            &e.session.clone().ok_or_else(unavailable)?,
+            &message,
+        )
+        .await
+    }
+}
+pub(super) async fn get(
+    State(s): State<Slack>,
+    headers: HeaderMap,
+    Query(q): Query<Binding>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    Ok(Json(s.binding_view(&access, &q).await?))
+}
+pub(super) async fn change(
+    State(s): State<Slack>,
+    headers: HeaderMap,
+    Json(q): Json<Binding>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    s.cloud_zapper(&access, &q.workspace_id, &q.zapper_id)
+        .await?;
+    if q.remove == Some(true) {
+        sqlx::query("DELETE FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
+            .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).execute(&s.pool).await?;
+    } else {
+        let team = q.team_id.as_deref().ok_or_else(invalid)?;
+        let channel = q.channel_id.as_deref().ok_or_else(invalid)?;
+        let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_installs i JOIN zuse_rust_slack_members m USING(team_id) WHERE i.team_id=$1 AND i.scope_owner=$2 AND m.account_id=$2 AND m.actor_id=$3)")
+            .bind(team).bind(&access.owner_id).bind(&access.actor.account_id).fetch_one(&s.pool).await?;
+        if !allowed {
+            return Err(ApiError::forbidden("slack_member_required"));
+        }
+        let install = s.install(team).await?;
+        let info = s
+            .api(
+                &install.token,
+                "conversations.info",
+                json!({"channel":channel}),
+            )
+            .await?;
+        let c = &info["channel"];
+        if c["is_archived"] == true || c["is_im"] == true || c["is_mpim"] == true {
+            return Err(invalid());
+        }
+        if c["is_member"] != true {
+            if c["is_private"] == true {
+                return Err(ApiError::forbidden("slack_channel_access_unavailable"));
+            }
+            s.api(
+                &install.token,
+                "conversations.join",
+                json!({"channel":channel}),
+            )
+            .await?;
+        }
+        let inserted = sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+            .bind(team).bind(channel).bind(c["name"].as_str().unwrap_or(channel)).bind(&access.owner_id).bind(&q.workspace_id).bind(&q.zapper_id).execute(&s.pool).await?.rows_affected();
+        if inserted == 0 {
+            return Err(ApiError::conflict("slack_channel_already_linked"));
+        }
+    }
+    Ok(Json(s.binding_view(&access, &q).await?))
+}
