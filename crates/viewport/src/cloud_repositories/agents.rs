@@ -2296,6 +2296,16 @@ impl RepositoryPanel {
         let owner = self.owner.clone();
         self.connect_agent(agent, owner, cx);
     }
+    /// Opens `agent`'s form on another way of connecting. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_switch_agent_method(
+        &mut self,
+        agent: AgentId,
+        method: ConnectionMethod,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_agent_method(agent, method, cx);
+    }
     /// Onboarding's AI subscriptions: one card with a row per agent and a
     /// small Connect button, and the sign-in in a centred dialog.
     pub(super) fn onboarding_agents(&self, cx: &mut Context<Self>) -> Div {

@@ -208,6 +208,23 @@ impl PluginSetup {
         self.name
             .update(cx, |input, cx| input.set_value(label, window, cx));
     }
+    /// Puts the form in a review state: `bearer`, `header`, `local` or
+    /// `error`. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_state(&mut self, state: &str, cx: &mut Context<Self>) {
+        match state {
+            "bearer" => self.auth = ServerAuth::Bearer,
+            "header" => self.auth = ServerAuth::Header,
+            "local" => self.local = true,
+            "error" => {
+                self.auth = ServerAuth::Bearer;
+                self.error = Some("Enter a server URL that starts with https://.");
+            }
+            "busy" => self.busy = true,
+            _ => {}
+        }
+        cx.notify();
+    }
     pub fn is_inline(&self) -> bool {
         matches!(self.target, SetupTarget::Catalog(_))
     }

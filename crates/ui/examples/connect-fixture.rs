@@ -1,0 +1,361 @@
+//! Connection dialog review fixture: one "connect an account" dialog in one
+//! state, over the surface that opens it, with scripted Cloud answers.
+//! Nothing here is a live account. Run under Xvfb and capture with
+//! `FIXTURE_OUT=<file.png>`.
+//!
+//! `FIXTURE_SURFACE` picks the surface: `onboarding` (the AI subscriptions
+//! step), `settings` (Cloud → Coding agents) or `plugin-server` (Add MCP
+//! server). `FIXTURE_AGENT` picks the agent (`claude`, `codex`, `grok`,
+//! `antigravity`). `FIXTURE_STATE` picks the state:
+//! - agents: `requesting` (no answer yet), `code` (a device code), `expired`,
+//!   `error`, `mismatch` (a different account signed in), `success`,
+//!   `google` (Google's page is open and wants its code), `finishing`,
+//!   `api-key` (the API key form) or `token` (the agent's default form);
+//! - plugin server: `remote`, `bearer`, `header`, `local`, `error`, `busy`.
+//!
+//! `FIXTURE_THEME=light` uses the light theme; `FIXTURE_WIDTH` and
+//! `FIXTURE_HEIGHT` size the window.
+use gpui::{
+    App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+};
+use serde_json::{Value, json};
+use std::{cell::Cell, rc::Rc};
+use zuse_protocol::{
+    HarnessId, cloud_computers::AgentId, cloud_connections::ConnectionMethod, methods,
+};
+use zuse_ui::icons;
+use zuse_viewport::{
+    cloud_repositories::{self, CloudPage, RepositoryPanel},
+    onboarding::{LocalAgent, Onboarding},
+    palette,
+    plugin_setup::{PluginSetup, SetupColors, SetupTarget},
+};
+
+const OWNER: &str = "fixture-owner";
+// The app's shell colours; `palette::rgb` maps them for the light theme.
+const BG: u32 = 0x151515;
+const RAISED: u32 = 0x191c1a;
+const TEXT: u32 = 0xe8e9e7;
+const MUTED: u32 = 0xa4a8a3;
+
+fn bound(data: Value) -> Value {
+    json!({"accountId": OWNER, "organizationId": null, "data": data})
+}
+
+fn agent_id(name: &str) -> AgentId {
+    match name {
+        "claude" => AgentId::Claude,
+        "grok" => AgentId::Grok,
+        "antigravity" => AgentId::Antigravity,
+        _ => AgentId::Codex,
+    }
+}
+
+/// The sign-in operation the scripted Cloud reports for `state`.
+fn operation(agent: &str, state: &str) -> Value {
+    let (url, code) = match agent {
+        "grok" => ("https://accounts.x.ai/device", "BNAT-8FX7"),
+        "antigravity" => (
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
+            "",
+        ),
+        _ => ("https://auth.openai.com/codex/device", "WDJB-MJHT"),
+    };
+    let (login, error, awaiting) = match state {
+        "expired" => ("expired", None, false),
+        "error" => ("error", None, false),
+        "mismatch" => ("error", Some("auth_account_mismatch"), false),
+        "success" => ("connected", None, false),
+        "google" => ("authorizing", None, true),
+        _ => ("authorizing", None, false),
+    };
+    json!({
+        "operationId": "op-1", "connectionId": format!("{agent}-new"), "agent": agent,
+        "state": login, "verificationUrl": url,
+        "verificationCode": (!code.is_empty()).then_some(code),
+        "expiresAt": 4_102_444_800_000_i64, "errorCode": error, "awaitingCode": awaiting,
+    })
+}
+
+/// What the scripted Cloud answers.
+fn cloud_reply(
+    agent: &str,
+    state: &str,
+    signed_in: &Cell<bool>,
+    method: &str,
+) -> Option<Result<Value, String>> {
+    Some(match method {
+        methods::CLOUD_PROJECTS => Ok(bound(json!({"projects": []}))),
+        methods::CLOUD_GITHUB => Ok(bound(json!({
+            "configured": true, "canManageInstallations": true,
+            "user": {"login": "you", "name": "You", "email": "you@example.com"},
+            "installations": [], "repositories": [],
+        }))),
+        methods::CLOUD_AGENT_CONNECTIONS => {
+            let connections = if signed_in.get() {
+                vec![json!({
+                    "connectionId": format!("{agent}-new"), "agent": agent,
+                    "method": ConnectionMethod::login_for(agent_id(agent))
+                        .unwrap_or(ConnectionMethod::DeviceCode),
+                    "state": "connected", "accountLabel": "you@example.com",
+                    "expiresAt": null, "version": 1,
+                })]
+            } else {
+                vec![]
+            };
+            Ok(bound(json!({
+                "connections": connections,
+                "supportsDeviceReconnect": true,
+                "supportsCredentialReconfiguration": true,
+            })))
+        }
+        methods::CLOUD_AGENT_LOGIN | methods::CLOUD_AGENT_LOGIN_STATUS => {
+            if state == "requesting" {
+                return None;
+            }
+            if state == "success" {
+                signed_in.set(true);
+            }
+            let state = if state == "finishing" { "code" } else { state };
+            let mut op = operation(agent, state);
+            if agent == "antigravity" && state != "google" {
+                op["awaitingCode"] = json!(false);
+            }
+            Ok(bound(op))
+        }
+        _ => Err(format!("fixture has no answer for {method}")),
+    })
+}
+
+struct Fixture {
+    content: gpui::AnyView,
+    overlay: Option<gpui::AnyView>,
+}
+
+impl Render for Fixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .font_family("Geist")
+            .text_size(px(13.))
+            .bg(palette::rgb(BG))
+            .text_color(palette::rgb(TEXT))
+            .child(self.content.clone())
+            .children(self.overlay.clone())
+    }
+}
+
+/// A Cloud panel answering from the script, already bound to the account.
+fn panel(
+    agent: String,
+    state: String,
+    window: &mut Window,
+    cx: &mut Context<Fixture>,
+) -> Entity<RepositoryPanel> {
+    let panel = cx.new(|cx| RepositoryPanel::new(window, cx));
+    let signed_in = Rc::new(Cell::new(false));
+    cx.subscribe(
+        &panel,
+        move |_, panel, request: &cloud_repositories::Request, cx| {
+            if let cloud_repositories::Request::Call { id, method, .. } = request
+                && let Some(reply) = cloud_reply(&agent, &state, &signed_in, method)
+            {
+                let id = *id;
+                panel.update(cx, |panel, cx| panel.receive(id, reply, cx));
+            }
+        },
+    )
+    .detach();
+    panel.update(cx, |panel, cx| {
+        panel.bind_owner(Some((OWNER.into(), None)), cx);
+        panel.refresh(cx);
+    });
+    panel
+}
+
+/// Opens the agent's dialog in the state asked for.
+fn open_agent(panel: &Entity<RepositoryPanel>, agent: &str, state: &str, cx: &mut App) {
+    let id = agent_id(agent);
+    panel.update(cx, |panel, cx| match state {
+        "api-key" => panel.fixture_switch_agent_method(id, ConnectionMethod::ApiKey, cx),
+        _ => panel.fixture_connect_agent(id, cx),
+    });
+}
+
+fn build(window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
+    let surface = std::env::var("FIXTURE_SURFACE").unwrap_or_else(|_| "onboarding".into());
+    let agent = std::env::var("FIXTURE_AGENT").unwrap_or_else(|_| "codex".into());
+    let state = std::env::var("FIXTURE_STATE").unwrap_or_else(|_| "code".into());
+    match surface.as_str() {
+        "plugin-server" => {
+            let colors = SetupColors {
+                text: palette::rgb(TEXT).into(),
+                muted: palette::rgb(MUTED).into(),
+                background: palette::rgb(RAISED).into(),
+                border: zuse_viewport::settings_style::card_border(),
+                danger: palette::rgb(0xf87171).into(),
+            };
+            let form = cx.new(|cx| {
+                let mut form = PluginSetup::new(
+                    "personal:fixture".into(),
+                    SetupTarget::Server,
+                    zuse_protocol::plugins::PluginReturnTo::Web,
+                    colors,
+                    window,
+                    cx,
+                );
+                form.fixture_state(&state, cx);
+                form
+            });
+            let page = cx.new(|_| Backdrop);
+            Fixture {
+                content: page.into(),
+                overlay: Some(form.into()),
+            }
+        }
+        "settings" => {
+            let panel = panel(agent.clone(), state.clone(), window, cx);
+            panel.update(cx, |panel, cx| panel.set_page(CloudPage::Agents, cx));
+            open_agent(&panel, &agent, &state, cx);
+            let page = cx.new(|_| SettingsPage(panel));
+            Fixture {
+                content: page.into(),
+                overlay: None,
+            }
+        }
+        _ => {
+            let panel = panel(agent.clone(), state.clone(), window, cx);
+            let onboarding = cx.new(|cx| Onboarding::new(true, window, cx));
+            let signed_in =
+                json!({"user": {"id": OWNER, "email": "you@example.com", "name": "Ada Lovelace"}});
+            onboarding.update(cx, |view, cx| {
+                view.set_account(&signed_in, cx);
+                view.set_repositories(Some(panel.clone()), cx);
+                view.set_local_agents(
+                    Some(Ok(vec![LocalAgent {
+                        harness: HarnessId::ClaudeCode,
+                        name: "Claude Code".into(),
+                        installed: true,
+                        enabled: true,
+                        signed_in: Some(true),
+                    }])),
+                    cx,
+                );
+                view.open_at(Some("agents"), cx);
+            });
+            open_agent(&panel, &agent, &state, cx);
+            Fixture {
+                content: onboarding.into(),
+                overlay: None,
+            }
+        }
+    }
+}
+
+/// A quiet stand-in for the page behind the plugin dialog.
+struct Backdrop;
+impl Render for Backdrop {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().p(px(48.)).child(
+            div()
+                .text_size(px(22.))
+                .text_color(palette::rgb(TEXT))
+                .child("Plugins"),
+        )
+    }
+}
+
+/// The Coding agents section the way Settings frames it.
+struct SettingsPage(Entity<RepositoryPanel>);
+impl Render for SettingsPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("settings-page")
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .w(px(240.))
+                    .h_full()
+                    .bg(zuse_viewport::settings_style::frame_bg()),
+            )
+            .child(
+                div().flex_1().h_full().child(
+                    div()
+                        .w(px(720.))
+                        .mx_auto()
+                        .pt(px(48.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .text_size(px(22.))
+                                .text_color(palette::rgb(TEXT))
+                                .child("Cloud"),
+                        )
+                        .child(self.0.clone()),
+                ),
+            )
+    }
+}
+
+fn main() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _enter = runtime.enter();
+    let light = std::env::var("FIXTURE_THEME").as_deref() == Ok("light");
+    gpui_platform::application()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            gpui_tokio::init(cx);
+            zuse_viewport::initialize(cx);
+            zuse_viewport::palette::set_light(light);
+            let width: f32 = std::env::var("FIXTURE_WIDTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1440.);
+            let height: f32 = std::env::var("FIXTURE_HEIGHT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(900.);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(width), px(height)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| cx.new(|cx| build(window, cx)),
+                )
+                .unwrap();
+            cx.activate(true);
+            let out = std::env::var("FIXTURE_OUT").ok();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let Some(out) = out else { return };
+                let any: gpui::AnyWindowHandle = window.into();
+                any.update(cx, |_, window, cx| {
+                    window.draw(cx).clear();
+                    window.present_if_needed();
+                    match window.render_to_image() {
+                        Ok(image) => image.save(&out).expect("save"),
+                        Err(_) => {
+                            let status = std::process::Command::new("import")
+                                .args(["-window", "root", &out])
+                                .status()
+                                .expect("import");
+                            assert!(status.success(), "X11 capture failed");
+                        }
+                    }
+                })
+                .unwrap();
+                std::process::exit(0);
+            })
+            .detach();
+        });
+}
