@@ -45,6 +45,8 @@ pub struct FirstRun {
     recorded: Option<Step>,
     harnesses: Option<Result<Vec<HarnessDescriptor>, String>>,
     harness_task: Option<Task<()>>,
+    /// The agent list is being read.
+    harnesses_loading: bool,
     sign_in_task: Option<Task<()>>,
 }
 
@@ -63,11 +65,16 @@ impl FirstRun {
         cx.observe(&desktop, |this, _, cx| this.decide(cx)).detach();
         cx.observe(&state, |this, _, cx| {
             this.decide(cx);
-            // A list refused for a workspace that has since opened is read again.
+            // Read the list once an engine is attached, and again if it was
+            // refused for a workspace that has since opened.
             if this.visible
-                && matches!(&this.harnesses, Some(Err(error)) if is_workspace_changed(error))
+                && !this.harnesses_loading
+                && match &this.harnesses {
+                    None => true,
+                    Some(Err(error)) => is_workspace_changed(error),
+                    Some(Ok(_)) => false,
+                }
             {
-                this.harnesses = None;
                 this.load_harnesses(cx);
             }
             this.sync_view(cx);
@@ -84,6 +91,7 @@ impl FirstRun {
             recorded: None,
             harnesses: None,
             harness_task: None,
+            harnesses_loading: false,
             sign_in_task: None,
         };
         this.decide(cx);
@@ -373,12 +381,14 @@ impl FirstRun {
         let Some(engine) = self.engine(cx) else {
             return;
         };
+        self.harnesses_loading = true;
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             call_in_open_workspace(&engine, methods::LIST_HARNESSES, json!({})).await
         });
         self.harness_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
+                this.harnesses_loading = false;
                 this.harnesses = Some(result.and_then(|v| {
                     serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
                 }));
@@ -397,6 +407,8 @@ impl FirstRun {
             row.enabled = Some(enabled);
         }
         self.sync_view(cx);
+        // Replacing the task below drops any list read still in flight.
+        self.harnesses_loading = false;
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             call_in_open_workspace(
                 &engine,
