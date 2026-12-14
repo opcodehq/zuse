@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 0.28.0-preview.8 - 2026-12-14
+
+### Added
+
+- Run Zappers on Cloud from New Zapper → Run on → Cloud. Each worker gets its own computer. Enable Zappers in Settings → Experimental first.
+- Connect Slack from Settings → Cloud → Slack in personal and team workspaces. Mention @Zuse in Slack to start a cloud chat, or link a chat to a Slack thread.
+- Mention @zuse on a GitHub issue to start a cloud chat and get replies on the issue.
+- See active Codex thread goals and their status above the desktop composer.
+- Markdown file previews render HTML headings, centered text, images and badges.
+
+### Changed
+
+- Onboarding offers a Cloud plan or the option to stay on this computer, then helps eligible workspaces build a base computer and open a setup chat. A skippable tour shows you around.
+- New Zappers greet you with suggested first steps and know their linked projects. Routine work needs fewer permission prompts.
+- Zapper panels are simpler, saved logins and cards move into More, and replies have clearer spacing.
+- Titlebar tabs fit their titles, with a limit for long names.
+- New-chat landing text sits directly on the wallpaper and adjusts for readability. Update notices and toasts share the top-right corner.
+- Composer hints point to @ files, / commands and sessions.
+- Bedtime shows locked hours on a noon-to-noon timeline. Workspace controls, computer status lines and the account menu are more compact.
+
+### Fixed
+
+- Onboarding finds local agents after a workspace switch or connection, and moves on after repositories finish adding.
+- Antigravity sign-in and saved-account detection work on Linux.
+- Web chats keep following new messages after scrolling past the bottom and bouncing back.
+
 ## 0.28.0-preview.7 - 2026-12-13
 
 ### Added

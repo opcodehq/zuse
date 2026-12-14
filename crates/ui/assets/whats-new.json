@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.8": {
+		"summary": "Zappers can run on Cloud",
+		"scene": "cloud-zappers",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Run Zappers on Cloud",
+				"body": "Enable Settings → Experimental → Zappers, then choose New Zapper → Run on → Cloud. Each worker gets its own computer."
+			},
+			{
+				"icon": "chat",
+				"title": "Start from Slack",
+				"body": "Connect personal or team workspaces in Settings → Cloud → Slack. Mention @Zuse to start a cloud chat, or link a chat to a Slack thread."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Ask on GitHub issues",
+				"body": "Mention @zuse on an issue to start a cloud chat and get replies there."
+			},
+			{
+				"icon": "checklist",
+				"title": "Get set up, then take a tour",
+				"body": "Onboarding helps you choose a plan, set up a base computer and open a setup chat, with a skippable tour to show you around."
+			}
+		]
+	},
 	"0.28.0-preview.7": {
 		"summary": "Updates that keep you moving",
 		"scene": "background-updates",
