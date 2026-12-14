@@ -83,7 +83,9 @@ impl Element for GlassMenu {
                 {
                     let mut background = crate::settings_style::card_bg();
                     background.a = 1.;
-                    window.paint_quad(gpui::fill(bounds, background).corner_radii(Corners::all(px(self.radius))));
+                    window.paint_quad(
+                        gpui::fill(bounds, background).corner_radii(Corners::all(px(self.radius))),
+                    );
                 }
                 #[cfg(not(feature = "gpui-fast"))]
                 window.paint_backdrop_blur(bounds, Corners::all(px(self.radius)), px(self.blur));

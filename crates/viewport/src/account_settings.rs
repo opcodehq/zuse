@@ -166,7 +166,11 @@ impl AccountCard {
     fn email(&self, email: String, cx: &mut Context<Self>) -> AnyElement {
         let revealed = self.email_revealed;
         #[cfg(feature = "gpui-fast")]
-        let email = if revealed { email } else { "••••••••••••".to_owned() };
+        let email = if revealed {
+            email
+        } else {
+            "••••••••••••".to_owned()
+        };
         div()
             .id("general-account-email")
             .role(Role::Button)

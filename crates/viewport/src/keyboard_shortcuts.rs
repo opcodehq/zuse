@@ -50,8 +50,7 @@ fn validate(rules: &[Rule], _cx: &gpui::App) -> Result<(), String> {
             let parsed = gpui::Keystroke::parse_with_os(&key, _cx.platform_info().os);
             #[cfg(not(feature = "gpui-fast"))]
             let parsed = gpui::Keystroke::parse(&key);
-            parsed
-                .map_err(|_| "This key combination is not supported.".to_owned())?;
+            parsed.map_err(|_| "This key combination is not supported.".to_owned())?;
             if !taken.insert(key) {
                 return Err("That combination is already assigned to another action.".into());
             }

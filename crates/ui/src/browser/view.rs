@@ -177,7 +177,11 @@ impl BrowserSurface {
             match keystroke.key.as_str() {
                 "escape" => self.close_markup(window, cx),
                 "enter" => self.save_markup(window, cx),
-                "z" if keystroke.modifiers.secondary(#[cfg(feature = "gpui-fast")] cx) => {
+                "z" if keystroke.modifiers.secondary(
+                    #[cfg(feature = "gpui-fast")]
+                    cx,
+                ) =>
+                {
                     if let Some(markup) = &mut self.markup {
                         markup.undo();
                         cx.notify();

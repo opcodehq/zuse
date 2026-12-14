@@ -412,7 +412,8 @@ pub(crate) fn paint_chip(
         }
         ChipIcon::FileTheme(path) => {
             if let Some(image) = crate::file_icons::raster(path, cx) {
-                let _ = zuse_viewport::assets::paint_image(window, bounds, Default::default(), image);
+                let _ =
+                    zuse_viewport::assets::paint_image(window, bounds, Default::default(), image);
             }
         }
         ChipIcon::Favicon(url) => {
@@ -420,7 +421,12 @@ pub(crate) fn paint_chip(
         }
         ChipIcon::PluginLogo(logo) => match logo.clone().use_render_image(window, cx) {
             Some(render) => {
-                let _ = zuse_viewport::assets::paint_image(window, bounds, gpui::Corners::all(px(3.0)), render);
+                let _ = zuse_viewport::assets::paint_image(
+                    window,
+                    bounds,
+                    gpui::Corners::all(px(3.0)),
+                    render,
+                );
             }
             // Still decoding: the plug holds the well meanwhile.
             None => {
