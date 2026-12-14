@@ -118,16 +118,16 @@ loro-protocol = "0.3"
 # Pinned native and browser rendering platform; provenance is in THIRD_PARTY_NOTICES.md.
 gpui = { package = "gpui-fast", version = "=0.1.16" }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.16", features = ["wayland", "x11", "font-kit", "runtime_shaders"] }
-zkit_core = { package = "gpui", git = "https://github.com/opcodehq/zkit", rev = "122c8f1a95114babc5f6f78cbc02a3598fb0a2a9" }
-zkit_platform = { package = "gpui_platform", git = "https://github.com/opcodehq/zkit", rev = "122c8f1a95114babc5f6f78cbc02a3598fb0a2a9", features = [
+zkit_core = { package = "gpui", git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
+zkit_platform = { package = "gpui_platform", git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509", features = [
     "wayland",
     "x11",
     "font-kit",
     "runtime_shaders",
 ] }
-gpui_tokio = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "122c8f1a95114babc5f6f78cbc02a3598fb0a2a9" }
-gpui-base = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "122c8f1a95114babc5f6f78cbc02a3598fb0a2a9" }
-zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "122c8f1a95114babc5f6f78cbc02a3598fb0a2a9" }
+gpui_tokio = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
+gpui-base = { default-features = false, git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
+zkit-dither = { git = "https://github.com/opcodehq/zkit", rev = "173ec72ca2278de523b9653159fa36c4c8ee5509" }
 
 # diffs
 similar = "2"
@@ -206,7 +206,7 @@ codegen-units = 1
 panic = "abort"
 
 [profile.dev]
-# zkit_core is slow unoptimized; match zed's approach for deps
+# gpui is slow unoptimized; match zed's approach for deps
 opt-level = 0
 # Keep agent worktrees small: debug symbols and incremental state otherwise
 # accumulate tens of GB. Opt in per build when debugging compiler output.

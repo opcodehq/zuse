@@ -217,7 +217,15 @@ impl RepositoryPanel {
                 Some("CloudRepositoryPicker"),
             ),
             KeyBinding::new("escape", CloseImageHistory, Some("CloudImageHistory")),
-            KeyBinding::new("secondary-s", SaveChanges, Some("CloudSettingsPanel")),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-s"
+                } else {
+                    "ctrl-s"
+                },
+                SaveChanges,
+                Some("CloudSettingsPanel"),
+            ),
         ]);
         let search = cx.new(|cx| {
             TextInput::new("Search repositories", window, cx).with_single_line_metrics(13., 18.)
