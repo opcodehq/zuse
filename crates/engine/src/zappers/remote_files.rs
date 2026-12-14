@@ -233,6 +233,9 @@ impl Zappers {
             (files::WORKERS_FILE, ""),
             (files::NOTES_FILE, ""),
             (files::DIGEST_FILE, ""),
+            ("SOUL.md", ""),
+            ("USER.md", ""),
+            ("MEMORY.md", ""),
         ] {
             remote.write(
                 &zapper.id,

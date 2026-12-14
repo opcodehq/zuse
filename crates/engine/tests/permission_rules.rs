@@ -121,6 +121,17 @@ async fn run_on(
     harness: HarnessId,
 ) -> (usize, Vec<String>, Vec<Vec<String>>) {
     let chat = uuid::Uuid::new_v4().to_string();
+    run_in(core, cwd, mode, prompt, pick, harness, chat).await
+}
+async fn run_in(
+    core: &EngineCore,
+    cwd: &str,
+    mode: impl Into<RunPosture>,
+    prompt: &str,
+    pick: Option<&str>,
+    harness: HarnessId,
+    chat: String,
+) -> (usize, Vec<String>, Vec<Vec<String>>) {
     core.doc_host.open(&chat).unwrap();
     let (_, mut events) = core.sessions.subscribe(&chat, 0).unwrap();
     let mode = mode.into();
@@ -225,6 +236,48 @@ async fn forged_persistent_answers_cannot_silence_forced_or_native_review_escala
         prompts, 2,
         "a provider's reserved label cannot create a grant"
     );
+}
+
+#[tokio::test]
+async fn a_zapper_does_routine_work_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
+    let cwd = dir.path().to_str().unwrap();
+    let create = zuse_protocol::zappers::parse_command(serde_json::json!({
+        "commandId": "create", "zapperId": "seo", "action": {"type": "create", "config": {
+            "name": "seo agent", "purpose": "", "homeDeviceId": core.device_id,
+            "repositories": [], "coordinatorModel": {"harness": "zuse"},
+            "workerDeviceId": core.device_id, "maxConcurrentWorkers": 1, "maxFollowups": 1
+        }}
+    }))
+    .unwrap();
+    let chat = core
+        .zappers
+        .command(create)
+        .unwrap()
+        .unwrap()
+        .coordinator_chat_id;
+    let in_zapper = |mode: RunPosture| {
+        let (core, chat) = (&core, chat.clone());
+        async move { run_in(core, cwd, mode, "tool", Some("No"), HarnessId::Zuse, chat).await }
+    };
+    let (prompts, replies, _) = in_zapper(SandboxLevel::Auto.into()).await;
+    assert_eq!(prompts, 0);
+    assert_eq!(replies, ["Yes", "Yes"]);
+    // Asking first is still a choice, and other chats keep their behaviour.
+    let (prompts, _, _) = in_zapper(SandboxLevel::WorkspaceWrite.into()).await;
+    assert_eq!(prompts, 2);
+    let (prompts, _, _) = run_on(
+        &core,
+        cwd,
+        SandboxLevel::Auto,
+        "tool",
+        Some("No"),
+        HarnessId::Zuse,
+    )
+    .await;
+    assert_eq!(prompts, 2);
 }
 
 #[tokio::test]

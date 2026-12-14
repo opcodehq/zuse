@@ -175,14 +175,14 @@ when a thread is linked, else `todo`. `delegate` makes the new thread the owner.
 `askUser` (`issueId`, `question`, optional `recommendation`) hands an issue to
 the user with a question entry; a person's comment on a `needsYou` issue hands it
 back to the newest linked thread still in the Zapper, else to the Zapper, and
-wakes it. `closeIssue` (`issueId`, `outcome` merged or dropped, `note`) is the
-only way the coordinator closes work; merged requires a linked PR.
+wakes it. The coordinator closes work with `closeIssue` and a note explaining
+the result. Use `completed` for a delivered outcome such as an SEO audit,
+`merged` for a linked PR that merged, or `dropped` for canceled work.
 
-Coordinator-authored changes need their evidence: new issues start in backlog
-or todo, and todo needs `doneCriteria`; `inProgress` needs a linked thread,
-`inReview` a linked PR; `needsYou` only through `askUser`; done and canceled only
-through `closeIssue`; `doneCriteria` cannot be cleared. People editing in the UI
-are not restricted. A thread report whose first lines say `Status: blocked` (or
+Coordinator-created items start in backlog or todo. A Zapper can work directly
+on its own items. Existing completion criteria must be preserved. Moving to
+`inReview` requires a linked PR and `needsYou` requires a question.
+A thread report whose first lines say `Status: blocked` (or
 `needs…`) marks the issue blocked and hands it back to the Zapper.
 
 The coordinator prompt lists closed issues as one line each. Pending events reach
@@ -281,18 +281,21 @@ unused WebKit helper; it does not verify WebKit integration or macOS rendering.
 ## Rules, notes and files
 
 Each Zapper keeps versioned text files in its home profile (`zapper_files`).
-Five root files have a fixed meaning. People can edit and restore them, but
+Eight root files have a fixed meaning. People can edit and restore them, but
 they can't be deleted, moved or replaced by a folder:
 
 | File | Written by | Reaches |
 | --- | --- | --- |
 | `AGENTS.md` | People only; the engine refuses coordinator writes and restores | The coordinator's brief, as "The user's rules for you" |
-| `INSTRUCTIONS.md` | The coordinator (its purpose doc) and Zapper settings | The coordinator's brief, as its Purpose |
+| `INSTRUCTIONS.md` | People through settings or Drive | The coordinator's brief, as its Purpose |
 | `NOTES.md` | The coordinator and people | The coordinator's turn, after it changes |
-| `WORKERS.md` | The coordinator and people | Every worker prompt, unchanged |
+| `WORKERS.md` | People only | Every worker prompt, unchanged |
 | `DIGEST.md` | The coordinator | Nobody's prompt; the user reads it |
+| `SOUL.md` | People only | Identity in the coordinator brief |
+| `USER.md` | The coordinator and people | Explicit preferences, refreshed when changed |
+| `MEMORY.md` | The coordinator and people | Short index of knowledge and skill paths |
 
-New Zappers start with all five plus empty `handoffs/` and `reports/`
+New Zappers start with all eight plus empty `handoffs/` and `reports/`
 folders. Zappers created earlier keep their files exactly as they were. They
 get no `AGENTS.md` or folders until someone creates them, and Drive shows the
 missing reserved files as "not written" rows. Opening an older profile adds
@@ -344,9 +347,8 @@ Separately, the coordinator's own harness may load an on-disk `AGENTS.md` or
 `CLAUDE.md` from its private working folder if one is there; that is neither
 the Zapper's database `AGENTS.md` nor a repository's rules for workers.
 
-**Reserved names are exact.** Only these five exact ASCII root paths load
-into prompts or count as reserved. Drive shows each one's role ("Coordinator
-rules", "Thread rules", "Notes", "Purpose", "Digest") beside its name. A
+**Reserved names are exact.** Only these eight ASCII root paths are reserved.
+Drive shows their roles beside their names. A
 look-alike name, such as `agents.md`, a Cyrillic `А` or the same name in a
 folder, gets no role and is an ordinary document.
 
@@ -404,76 +406,66 @@ Both trees work from the keyboard, as the workspace explorer does:
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
-## Owner requests, open work and delegation
+## Desktop coordination and memory
 
-Each message the owner sends a coordinator is also stored as an `ownerRequest`
-event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
-because the message is already that turn's input, so it never comes back as an
-activity update. It stays unacknowledged until the coordinator calls
-`zapper_acknowledge`, after answering it or after an issue tracks it.
-`zapper_events` returns the full text, capped at 64 KB. A retry with the same
-message id keeps the first text.
+Creating a Zapper on desktop starts its agent. The engine queues one coordinator
+turn (`zappers/introduction.rs`) with a short opening guide and what is already
+known: the owner's name, the linked projects, the names and purposes of the
+owner's other Zappers, and excerpts of their `USER.md`. Nothing else crosses
+between Zappers. The agent greets the owner and asks its first question with the
+harness question tool, which renders as tappable choices. The message that
+starts the turn stays out of the desktop transcript. A retried creation reuses
+the saved text and command ID. While `INSTRUCTIONS.md` is empty the Zapper may
+write the agreed responsibility there once; later edits belong to the owner.
 
-From the second turn on, each turn also carries:
+Start with the outcome. For “improve Zappers” without a target, find out which
+problem the owner wants solved. A research question can end in chat. A precise
+request to compare two pages can proceed directly. None of these requires a
+ticket, a worker, or a pull request.
 
-- current work: open issues sorted by who needs to act, and open decisions;
-- open requests: a count, the oldest three and the newest three;
-- for harnesses without a system prompt, a line pointing back to `zapper_files`
-  for the brief, AGENTS.md and the purpose.
+The brief lists the linked projects with their folder on this computer, or says
+that a project lives on another computer and needs a thread. The coordinator
+reads those folders itself before it asks, and sends edits to a thread. Codex
+and Claude Code can open them by full path. The native harness keeps its file
+tools inside the Zapper's own workspace, so there it needs a thread or shell.
 
-Compaction or a fresh conversation can drop earlier turns, so these sections
-restate unfinished work from stored state on every turn.
+Zappers and their threads run on Approve for me. Claude Code and Codex apply
+their own automatic reviewer. For an agent without one, the engine approves
+routine work in these chats (`zappers/autonomy.rs`) and records it in the
+permission audit. It still asks before publishing, merging, deploying, pushing
+to a shared branch, deleting outside the working folder, acting as root,
+touching credentials, calling external MCP tools, or changing the Zapper itself.
+Command recognition is a courtesy stop, not a sandbox. Choosing Ask first for
+the chat restores every prompt.
 
-Delegation rules in the brief and guides:
+Every owner message gets a durable `ownerRequest`. After answering, acknowledge
+it with `zapper_acknowledge`. For multiple agreed outcomes, call `trackWork` with
+the open request ID and 1–100 distinct titles. The engine saves the items and
+acknowledgement in one transaction. Each item references its source. Recover
+full text with `zapper_events` and `history: true`. After a lost response, retry
+the same command ID. The desktop Work view uses existing issue records and
+preserves links, comments and history.
 
-- One issue per outcome the user can check. Its steps go in doneCriteria.
-- Related changes go to one thread on one branch. Parallel threads are only for
-  separate areas of code that can merge on their own.
-- The coordinator decides scope and grouping. The thread reads the code and picks
-  files and approach.
-- A brief has a goal, constraints, done criteria and links.
-- `linkIssueThread` on an open issue the Zapper still owns hands it to that
-  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
-  that already works in an area keeps its branch and context.
-- No hard limits decide how many threads start. New Zappers default to the
-  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
-  the guides tell the coordinator to start only as many as the work needs.
+Delegate independent investigations, work requiring a checkout, or an
+independent review when it helps. Reuse a thread for related follow-ups.
+The engine applies concurrency and follow-up limits. Check the evidence in
+worker reports before marking work complete.
 
+Use `recordDecision` with a stable key, scope, decision, rationale and
+`expectedVersion`. Supply the owner request ID when citing owner direction.
+A reversal updates the same `decisions/<key>.md` with a version check. History
+retains the old reasoning. Search via `zapper_files` with `query`. The local
+FTS5 index tracks live Markdown versions and returns up to eight excerpts.
+Search hits cannot change role or permissions. Store verified procedures in
+`skills/<name>/SKILL.md` and link their triggers from `MEMORY.md`.
 
-## Owner requests, open work and delegation
-
-Each message the owner sends a coordinator is also stored as an `ownerRequest`
-event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
-because the message is already that turn's input, so it never comes back as an
-activity update. It stays unacknowledged until the coordinator calls
-`zapper_acknowledge`, after answering it or after an issue tracks it.
-`zapper_events` returns the full text, capped at 64 KB. A retry with the same
-message id keeps the first text.
-
-From the second turn on, each turn also carries:
-
-- current work: open issues sorted by who needs to act, and open decisions;
-- open requests: a count, the oldest three and the newest three;
-- for harnesses without a system prompt, a line pointing back to `zapper_files`
-  for the brief, AGENTS.md and the purpose.
-
-Compaction or a fresh conversation can drop earlier turns, so these sections
-restate unfinished work from stored state on every turn.
-
-Delegation rules in the brief and guides:
-
-- One issue per outcome the user can check. Its steps go in doneCriteria.
-- Related changes go to one thread on one branch. Parallel threads are only for
-  separate areas of code that can merge on their own.
-- The coordinator decides scope and grouping. The thread reads the code and picks
-  files and approach.
-- A brief has a goal, constraints, done criteria and links.
-- `linkIssueThread` on an open issue the Zapper still owns hands it to that
-  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
-  that already works in an area keeps its branch and context.
-- No hard limits decide how many threads start. New Zappers default to the
-  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
-  the guides tell the coordinator to start only as many as the work needs.
+Under Advanced, weekly memory review queues one event per UTC week when the
+Zapper is active and idle. Enabling it can trigger the current week's review
+immediately. It uses model credits. Collaborators must be enabled on both
+Zappers on the same home device. Use `zapper_files` with `peer` for shared
+Markdown, or `consult` before acknowledging the request for one question and
+one reply per peer. A reply cannot trigger another consultation. Both features
+default off.
 
 ## Cloud Zapper files
 

@@ -96,6 +96,8 @@ pub(super) struct Form {
     advanced_open: bool,
     max_workers: u32,
     max_followups: u32,
+    weekly_review: bool,
+    collaborators: Vec<String>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -143,7 +145,7 @@ fn fields(kind: &Kind, zapper: Option<&Zapper>) -> Vec<(&'static str, String, Li
                 if zapper.is_some() {
                     PURPOSE_HINT
                 } else {
-                    "Example: Review new pull requests and flag risky changes."
+                    "What should I take care of? You can also tell me in chat."
                 },
                 zapper.map(|z| z.config.purpose.clone()).unwrap_or_default(),
                 Lines::Prose,
@@ -493,6 +495,11 @@ impl Shell {
             .map(|z| (z.config.max_concurrent_workers, z.config.max_followups))
             .unwrap_or((zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS, 3));
         Form {
+            weekly_review: zapper.as_ref().is_some_and(|z| z.config.weekly_review),
+            collaborators: zapper
+                .as_ref()
+                .map(|z| z.config.collaborators.clone())
+                .unwrap_or_default(),
             id,
             zapper,
             kind,
@@ -717,6 +724,8 @@ impl Shell {
                             max_followups,
                             avatar,
                             avatar_image,
+                            weekly_review: form.weekly_review,
+                            collaborators: form.collaborators.clone(),
                             ..zapper.config
                         },
                     },
@@ -724,6 +733,8 @@ impl Shell {
                         after = ZapperAfter::Created;
                         ZapperAction::Create {
                             config: ZapperConfig {
+                                weekly_review: form.weekly_review,
+                                collaborators: vec![],
                                 name,
                                 purpose,
                                 home_device_id,
@@ -1762,6 +1773,8 @@ impl Shell {
         let (home, worker_device) = (form.home.clone(), form.worker_device.clone());
         let (advanced_open, max_workers, max_followups) =
             (form.advanced_open, form.max_workers, form.max_followups);
+        let weekly_review = form.weekly_review;
+        let collaborators = form.collaborators.clone();
         let zapper = form.zapper.clone();
         let multiple_devices = self.zapper_state(cx).read(cx).devices.len() > 1;
         let identity = div().flex().items_center().gap(px(12.0));
@@ -1948,6 +1961,61 @@ impl Shell {
                 &theme,
                 cx,
             );
+            let review = chip(
+                "zapper-memory-review",
+                if weekly_review { "On" } else { "Off" }.into(),
+                weekly_review,
+                &theme,
+            )
+            .role(gpui::Role::Button)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(form) = this.zapper_ui.page.as_mut() {
+                    form.weekly_review = !form.weekly_review;
+                }
+                cx.notify();
+            }));
+            card = card.child(row(
+                "Weekly memory review",
+                "Review notes and learn reusable skills. Uses model credits.",
+                review.into_any_element(),
+                false,
+            ));
+            if let Some(current) = &zapper {
+                let mut peers = div().flex().flex_wrap().gap(px(6.));
+                let mut count = 0;
+                for other in self.zapper_state(cx).read(cx).zappers.iter().filter(|p| {
+                    p.id != current.id && p.config.home_device_id == current.config.home_device_id
+                }) {
+                    let id = other.id.clone();
+                    let enabled = collaborators.contains(&id);
+                    let label = if enabled && !other.config.collaborators.contains(&current.id) {
+                        format!("{} · pending", other.config.name)
+                    } else {
+                        other.config.name.clone()
+                    };
+                    count += 1;
+                    peers = peers.child(
+                        chip(format!("collaborate-{id}"), label, enabled, &theme)
+                            .role(gpui::Role::Button)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = this.zapper_ui.page.as_mut() {
+                                    if form.collaborators.contains(&id) {
+                                        form.collaborators.retain(|p| p != &id);
+                                    } else {
+                                        form.collaborators.push(id.clone());
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                if count > 0 {
+                    card=card.child(widgets::card_row(&theme,false).flex_col().items_start().gap(px(6.))
+                                .child(widgets::row_title(&theme,"Collaborators"))
+                                .child(hint(&theme,"Enable on both Zappers to exchange questions and read Markdown in each other’s shared/ folder."))
+                                .child(peers));
+                }
+            }
             card.child(row(
                 "Threads at once",
                 "How many threads it runs in parallel",

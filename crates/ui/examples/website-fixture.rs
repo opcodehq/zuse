@@ -94,6 +94,40 @@ impl Scenario {
         }
     }
 
+    /// This window holds the composer alone; the shell opens saved items from
+    /// the Zapper's More menu through the same calls.
+    fn offers_vault(&self, cx: &mut AsyncApp) -> bool {
+        self.window
+            .update(cx, |root, _, cx| {
+                let composer = root.downcast::<Fixture>().unwrap().read(cx).0.clone();
+                composer.read(cx).offers_saved_items(cx)
+            })
+            .unwrap()
+    }
+
+    async fn vault_ready(&self, cx: &mut AsyncApp) {
+        for _ in 0..120 {
+            if self.offers_vault(cx) {
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        panic!("Saved items did not become available");
+    }
+
+    async fn open_vault(&self, cx: &mut AsyncApp) {
+        self.vault_ready(cx).await;
+        self.window
+            .update(cx, |root, window, cx| {
+                let composer = root.downcast::<Fixture>().unwrap().read(cx).0.clone();
+                composer.update(cx, |composer, cx| composer.open_saved_items(window, cx));
+            })
+            .unwrap();
+        self.frame(cx).await;
+    }
+
     async fn wait_for_request(&self, present: bool) {
         let mut changes = watch_requests();
         drop(
@@ -598,9 +632,9 @@ impl Scenario {
 
     async fn run(&self, save: bool, boot: state::EngineBootConfig, cx: &mut AsyncApp) {
         let posts = &self.merchant.posts;
-        assert!(composer::website_target("website-vault").is_none());
+        assert!(!self.offers_vault(cx));
         self.account_frame(cx).await;
-        self.ready("website-vault", cx).await;
+        self.vault_ready(cx).await;
         drop(
             tokio::net::TcpStream::connect(("127.0.0.1", self.port))
                 .await
@@ -765,14 +799,14 @@ impl Scenario {
         self.frame(cx).await;
         let request_count = || self.merchant.request_count();
         let requests = request_count();
-        self.click("website-vault", cx).await;
+        self.open_vault(cx).await;
         self.ready("website-forget-checkout", cx).await;
         self.ready("website-forget-fields", cx).await;
         self.capture("vault.png", cx).await;
         self.click("website-forget-login", cx).await;
         self.ready("website-permanent-login", cx).await;
         self.click("website-close", cx).await;
-        self.key("enter", cx).await;
+        self.open_vault(cx).await;
         self.ready("website-forget-login", cx).await;
         for _ in 0..3 {
             self.key("tab", cx).await;
@@ -803,7 +837,7 @@ impl Scenario {
         assert!(composer::website_target("website-forget-login").is_none());
         self.check_storage();
         self.key("enter", cx).await;
-        self.ready("website-vault", cx).await;
+        self.vault_ready(cx).await;
         assert_eq!(request_count(), requests);
         let reopen = self.open("shop.test", "login", cx).await;
         assert!(composer::website_target("website-unlock").is_none());
@@ -1063,7 +1097,7 @@ impl Scenario {
         self.frame(cx).await;
         assert_eq!(switched.await.unwrap(), "cancelled");
         assert!(composer::website_target("website-confirm").is_none());
-        assert!(composer::website_target("website-vault").is_none());
+        assert!(!self.offers_vault(cx));
         self.account_frame(cx).await;
         let signing_in = self.review("checkout", cx).await;
         self.state.update(cx, |state, cx| {
@@ -1072,12 +1106,12 @@ impl Scenario {
         });
         self.frame(cx).await;
         assert_eq!(signing_in.await.unwrap(), "cancelled");
-        assert!(composer::website_target("website-vault").is_none());
+        assert!(!self.offers_vault(cx));
         self.core.account.fixture_install("other-gardener");
         self.next_turn().await;
         self.account_frame(cx).await;
         assert!(composer::website_target("website-dismiss").is_none());
-        self.click("website-vault", cx).await;
+        self.open_vault(cx).await;
         self.ready("website-empty", cx).await;
         assert!(composer::website_target("website-forget-checkout").is_none());
         self.click("website-close", cx).await;
@@ -1088,7 +1122,7 @@ impl Scenario {
         self.next_turn().await;
         self.account_frame(cx).await;
         assert!(composer::website_target("website-dismiss").is_none());
-        self.click("website-vault", cx).await;
+        self.open_vault(cx).await;
         self.ready("website-forget-checkout", cx).await;
         self.click("website-close", cx).await;
         let changed = self.review("checkout", cx).await;
@@ -1296,7 +1330,7 @@ impl Scenario {
             cx.notify();
         });
         self.frame(cx).await;
-        self.ready("website-vault", cx).await;
+        self.vault_ready(cx).await;
         assert!(composer::website_target("website-dismiss").is_none());
         self.state.update(cx, |state, cx| {
             state.selected_chat = Some(self.chat.clone());
@@ -1304,7 +1338,7 @@ impl Scenario {
         });
         self.frame(cx).await;
         self.ready("website-submitted", cx).await;
-        assert!(composer::website_target("website-vault").is_none());
+        assert!(!self.offers_vault(cx));
         self.click("website-dismiss", cx).await;
         self.ready("website-submitted", cx).await;
         assert_eq!(posts.lock().unwrap().len(), 16);

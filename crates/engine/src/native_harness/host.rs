@@ -218,6 +218,7 @@ fn category(name: &str) -> ToolCategory {
             | "list_models"
             | "list_chats"
             | "get_chat"
+            | "read_chat"
             | "wait_for_turn"
             | "device_list"
             | "device_screenshot"
@@ -242,7 +243,9 @@ fn application_verdict(
     use zuse_protocol::zappers::{ZapperAction, ZapperCommand};
 
     // The RPC layer still enforces actor and board ownership. Decode with
-    // the same schema as execution, including JSON-encoded actions.
+    // the same schema as execution, including JSON-encoded actions. What is
+    // left to ask still passes the session's policy for Zapper chats
+    // (`zappers/autonomy.rs`) before it reaches anyone.
     if runtime == RuntimeMode::Auto && mode != PermissionMode::Plan {
         let routine = match name {
             "zapper_acknowledge" | pr_review::TOOL => true,
@@ -251,9 +254,10 @@ fn application_verdict(
                     match command.action {
                         // Drive writes are versioned and scoped to this Zapper.
                         // Keep changes to standing user and worker rules explicit.
-                        ZapperAction::WriteFile { path, .. } => {
-                            !matches!(path.as_str(), "AGENTS.md" | "WORKERS.md")
-                        }
+                        ZapperAction::WriteFile { path, .. } => !matches!(
+                            path.as_str(),
+                            "AGENTS.md" | "WORKERS.md" | "INSTRUCTIONS.md" | "SOUL.md"
+                        ),
                         // Delegation is restricted to the board's repositories.
                         // Automatic follow-ups also enforce the board's limit.
                         ZapperAction::Delegate { .. }
@@ -262,6 +266,9 @@ fn application_verdict(
                         }
                         | ZapperAction::Create { .. }
                         | ZapperAction::CreateFolder { .. }
+                        | ZapperAction::Consult { .. }
+                        | ZapperAction::TrackWork { .. }
+                        | ZapperAction::RecordDecision { .. }
                         | ZapperAction::CreateIssue { .. }
                         | ZapperAction::EditIssue { .. }
                         | ZapperAction::CommentIssue { .. }
@@ -394,6 +401,11 @@ impl Host for Application {
     async fn save(&self, _: &Checkpoint) -> Result<(), Error> {
         Err(Error::Storage)
     }
+    fn coordinator(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(|tools| tools.has("zapper_issue"))
+    }
     async fn instructions(&self) -> Result<String, Error> {
         let mut result = String::new();
         for name in ["AGENTS.md", "CLAUDE.md"] {
@@ -416,12 +428,8 @@ impl Host for Application {
                 .map_err(|_| Error::Storage)?;
             result.push_str(&format!("\nRepository instructions ({name}):\n{text}\n"));
         }
-        if self
-            .tools
-            .as_ref()
-            .is_some_and(|tools| tools.has("zapper_issue"))
-        {
-            result.push_str("\nUse zuse_zapper_review_pr for public GitHub pull requests linked to issues, changed files, CI checks and status. Do not run shell commands or scripts for those checks. If a read fails, report what remains unverified. Use the Zapper tools for routine issue, file and thread work.\n");
+        if self.coordinator() {
+            result.push_str("\nFor public GitHub PR checks use zuse_zapper_review_pr. Never use shell as a fallback.\n");
         }
         Ok(result)
     }
@@ -812,7 +820,7 @@ mod simulator_tests {
             json!({"type":"delegate","issueId":"a","worker":{"chatId":"zapper-worker-one","deviceId":"local","spaceId":"repo","objective":"Review","followups":0},"model":{"harness":"mock"},"base":"main"}),
             json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":true}),
             json!({"type":"createFolder","path":"reports"}),
-            json!({"type":"writeFile","path":"INSTRUCTIONS.md","content":"Review","expectedVersion":1}),
+            json!({"type":"trackWork","requestId":"request-one","outcomes":["Review"]}),
             json!({"type":"writeFile","path":"DIGEST.md","content":"Ready","expectedVersion":2}),
             json!({"type":"writeFile","path":"task.md","content":"x","expectedVersion":0}),
             json!({"type":"linkIssueThread","issueId":"a","chatId":"thread"}),
@@ -845,6 +853,8 @@ mod simulator_tests {
             }
         }
         for action in [
+            json!({"type":"writeFile","path":"INSTRUCTIONS.md","content":"Review","expectedVersion":1}),
+            json!({"type":"writeFile","path":"SOUL.md","content":"Review","expectedVersion":1}),
             json!({"type":"delete"}),
             json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":false}),
             json!({"type":"deleteFile","path":"task.md","expectedVersion":1}),

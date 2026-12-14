@@ -548,6 +548,9 @@ fn reconcile_with_pending(
         if zapper.status == ZapperStatus::Active
             && !sessions.turn_in_flight(&zapper.coordinator_chat_id)
         {
+            if zapper.config.weekly_review {
+                zappers.queue_review(zapper, chrono::Utc::now().timestamp())?;
+            }
             // Everything that arrived since the last wake goes out as one
             // message, so five finished threads cost one coordinator turn.
             let mut pending = vec![];

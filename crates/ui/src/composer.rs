@@ -6910,7 +6910,6 @@ pub struct Composer {
     website_scope: Option<website::Scope>,
     website_results: Vec<website::Delivery>,
     vault: Option<website::Manager>,
-    vault_focus: FocusHandle,
     _website_watch: Task<()>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
@@ -7821,7 +7820,6 @@ impl Composer {
             website_scope: None,
             website_results: Vec::new(),
             vault: None,
-            vault_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             _website_watch: website_watch,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
@@ -15231,13 +15229,13 @@ impl Render for Composer {
                 cx,
             ));
         }
-        if let Some(button) = self.vault_button(cx) {
+        if let Some(result) = self.website_result(cx) {
             return div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(button)
+                .child(result)
                 .child(container);
         }
         container

@@ -88,7 +88,7 @@ fn zapper_command_description() -> &'static str {
         format!(
             "Apply one Zapper command: commandId (new and unique; reuse only to retry a lost result), zapperId, expectedRevision (optional: the revision you read; it only conflicts when what the action depends on changed since, such as the issue you edit) and action {{type, ...fields}} (an object, or the same object as a JSON string). \
 Actions (? = optional): {}. \
-Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: zapper | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; INSTRUCTIONS.md is the Zapper's purpose and working rules, and writing it also sets the purpose the app shows, from its first paragraph. \
+Shapes: details = {{title, description, doneCriteria, outOfScope, status, priority, owner {{type: zapper | thread (chatId)}}, assigned, parent, dueDate, labels, relations}}; editIssue replaces every field. askUser hands the issue to the user. closeIssue outcome is completed | merged | dropped. delegate worker = {{chatId: zapper-worker-<commandId>, deviceId, spaceId, objective, followups: 0}}, model = {{harness, model}}, base = a ref such as origin/main. The optional worker.queuePosition is computed by the engine (1 = next); omit it from commands. decide decision = {{id, workerChatId, question, answer: null}}. writeFile expectedVersion is the file's current version; The owner controls INSTRUCTIONS.md, SOUL.md, AGENTS.md and WORKERS.md. \
 Returns a compact result: the new revision, the changed issue, worker, decision or file, and a one-line summary. Pass fullState: true to get the whole Zapper state instead.",
             zuse_protocol::zappers::action_catalog()
         )
@@ -1319,7 +1319,7 @@ impl Tools {
             ("zapper_command", zapper_command_description()),
             (
                 "zapper_files",
-                "Read this Zapper's versioned files (rules, notes, digest, reports) with their current versions. Supply zapperId and optional history, or zapperId and path to read one file, including the read-only guides under guide/.",
+                "Use query for ranked memory, decisions and skills. Read this Zapper's versioned files (rules, notes, digest, reports) with their current versions. Supply zapperId and optional history, or zapperId and path to read one file, including the read-only guides under guide/.",
             ),
             (
                 "zapper_events",
@@ -1337,7 +1337,7 @@ impl Tools {
             all.push(ToolDef {
                 name,
                 description,
-                input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
+                input_schema: if name=="zapper_command" {zapper_command_schema()}else if name=="zapper_issue" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"issueId":{"type":"string"},"closed":{"type":"boolean","description":"Without issueId: list closed issues too."},"full":{"type":"boolean","description":"Without issueId: the whole board, every issue with its recent activity, instead of the compact list."}},"required":["zapperId"]})}else if name=="zapper_events" {json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean","description":"Also list events already acknowledged."}},"required":["zapperId"]})}else{json!({"type":"object","properties":{"zapperId":{"type":"string"},"history":{"type":"boolean"},"path":{"type":"string"},"query":{"type":"string"},"peer":{"type":"string"},"eventIds":{"type":"array","items":{"type":"string"}}},"required":["zapperId"]})},
             });
         }
         if self.cloud_computers && in_chat {

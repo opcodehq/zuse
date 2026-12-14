@@ -40,6 +40,19 @@ pub const EXECUTION_CONTEXT: &str = "\n\n[Zapper execution context]\n";
 // Legacy, remove after one release.
 const LEGACY_EXECUTION_CONTEXT: &str = "\n\n[Zot execution context]\n";
 
+const INTRODUCTION_ID: &str = "zapper-introduction-";
+
+/// The message id of the turn in which a new Zapper opens its conversation.
+pub fn introduction_id(chat: &str) -> String {
+    format!("{INTRODUCTION_ID}{chat}")
+}
+
+/// Whether a message only asked a new Zapper to speak first. Nobody wrote it,
+/// so a transcript starts at the Zapper's own words.
+pub fn is_introduction(message_id: &str) -> bool {
+    message_id.starts_with(INTRODUCTION_ID)
+}
+
 pub fn envelope(zapper: &Zapper, body: &str) -> String {
     attributed(zapper, &zapper.config.name, body, false)
 }

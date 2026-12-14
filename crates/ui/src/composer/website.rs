@@ -332,7 +332,41 @@ impl Composer {
         .detach();
     }
 
-    pub(super) fn vault_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn saved_vault(&self, cx: &App) -> Option<(Scope, Vault)> {
+        let scope = Scope::selected(self.state.read(cx)).filter(|scope| scope.current)?;
+        let vault = scope.open().filter(Vault::current)?;
+        Some((scope, vault))
+    }
+
+    /// Whether the open conversation is a Zapper whose saved logins and cards
+    /// live on this device.
+    pub fn offers_saved_items(&self, cx: &App) -> bool {
+        self.saved_vault(cx).is_some()
+    }
+
+    /// Lists this Zapper's saved logins and cards, to review or forget them.
+    /// Opened from the Zapper's More menu, never shown over the chat unasked.
+    pub fn open_saved_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((selection, vault)) = self.saved_vault(cx) else {
+            return;
+        };
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        window.focus(&focus, cx);
+        self.vault = Some(Manager {
+            id: uuid::Uuid::new_v4(),
+            vault,
+            selection,
+            focus,
+            busy: false,
+            items: None,
+            confirm: None,
+            failed: false,
+        });
+        self.refresh_items(None, cx);
+    }
+
+    /// The outcome of a form the user just confirmed, until dismissed.
+    pub(super) fn website_result(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let selection = self.website_scope.clone()?;
         let store = selection.open()?;
         let mut results = self
@@ -340,70 +374,37 @@ impl Composer {
             .iter()
             .rev()
             .filter(|d| d.receipt.matches(&store, &selection.chat));
-        let result = results.next();
-        if !selection.current && result.is_none() {
-            return None;
-        }
+        let delivery = results.next()?;
         let earlier = results.count();
         let theme = Theme::of(cx).clone();
-        let button = selection.current.then(|| {
-            vault_action(&theme, "Saved items", "website-vault")
-                .track_focus(&self.vault_focus)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !store.current()
-                        || Scope::selected(this.state.read(cx)).as_ref() != Some(&selection)
-                    {
-                        return;
-                    }
-                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-                    window.focus(&focus, cx);
-                    this.vault = Some(Manager {
-                        id: uuid::Uuid::new_v4(),
-                        vault: store.clone(),
-                        selection: selection.clone(),
-                        focus,
-                        busy: false,
-                        items: None,
-                        confirm: None,
-                        failed: false,
-                    });
-                    this.refresh_items(None, cx);
-                }))
-        });
+        let (id, message) = result_message(delivery.status, delivery.receipt.checkout);
+        let confirmed = delivery.confirmed.format("%H:%M:%S");
+        let key = delivery.id;
         Some(
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .justify_end()
-                .when_some(result, |row, delivery| {
-                    let (id, message) = result_message(delivery.status, delivery.receipt.checkout);
-                    let confirmed = delivery.confirmed.format("%H:%M:%S");
-                    let key = delivery.id;
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(theme.text_strong)
-                            .whitespace_normal()
-                            .child(target(id, format!("{confirmed} · {message}")))
-                            .when(earlier > 0, |el| el.child(format!(" {earlier} earlier."))),
-                    )
-                    .child(target(
-                        "website-dismiss",
-                        vault_action(&theme, "Dismiss", "website-dismiss").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.website_results.retain(|d| d.id != key);
-                                cx.notify();
-                            },
-                        )),
-                    ))
-                })
-                .when_some(button, |row, button| {
-                    row.child(target("website-vault", button))
-                }),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(theme.text_strong)
+                        .whitespace_normal()
+                        .child(target(id, format!("{confirmed} · {message}")))
+                        .when(earlier > 0, |el| el.child(format!(" {earlier} earlier."))),
+                )
+                .child(target(
+                    "website-dismiss",
+                    vault_action(&theme, "Dismiss", "website-dismiss").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.website_results.retain(|d| d.id != key);
+                            cx.notify();
+                        },
+                    )),
+                )),
         )
     }
 
@@ -522,7 +523,7 @@ impl Composer {
                                 .track_focus(&manager.focus)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.vault = None;
-                                    window.focus(&this.vault_focus, cx);
+                                    window.focus(&this.input.read(cx).focus_handle.clone(), cx);
                                     cx.notify();
                                 })),
                         )),

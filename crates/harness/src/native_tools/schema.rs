@@ -3,7 +3,7 @@ use crate::{Error, ToolCategory, ToolDefinition, Tools};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 // Stable native-tool guidance belongs with the schemas, not provider adapters.
-pub(super) const INSTRUCTIONS: &str = "Native coding workflow:
+pub(crate) const INSTRUCTIONS: &str = "Native coding workflow:
 - Paths are checkout-relative; exec_command starts there. When the task names files, start with read_file on those paths together. Use discovery only for unknown paths or genuinely missing context.
 - Prefer native file edits. Replacing an existing file requires its fresh read_file hash as expected_hash; null creates exclusively. Bash reads do not supply edit hashes. Tool strings use ordinary JSON escaping and are decoded once.
 - After reading, return related edits FOLLOWED BY their verification calls in the SAME response whenever the verification command is already known. The kernel executes edits and commands in the listed order; a later verification sees preceding edits. This avoids a model round trip between writing and testing. Never batch an operation whose arguments require an unseen tool result, and never claim success before inspecting the actual verification result.

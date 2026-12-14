@@ -222,6 +222,8 @@ fn create_shop(core: &EngineCore, id: &str) -> anyhow::Result<Zapper> {
                     max_concurrent_workers: 1,
                     max_followups: 0,
                     avatar: None,
+                    weekly_review: false,
+                    collaborators: vec![],
                     avatar_image: None,
                 },
             },

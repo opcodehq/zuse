@@ -30,11 +30,6 @@ pub(super) fn apply(
             let mut details = details.clone();
             if coordinator {
                 ensure!(
-                    details.status == ZapperIssueStatus::Backlog
-                        || !details.done_criteria.trim().is_empty(),
-                    "add doneCriteria: what must be true for this issue to be done"
-                );
-                ensure!(
                     !matches!(details.current_owner(), Some(ZapperIssueOwner::User)),
                     "create the issue for yourself, then hand it over with askUser"
                 );
@@ -380,6 +375,7 @@ pub(super) fn apply(
             );
             let issue = find(zapper, issue_id)?;
             let (status, verb) = match outcome {
+                ZapperIssueOutcome::Completed => (ZapperIssueStatus::Done, "Completed"),
                 ZapperIssueOutcome::Merged => {
                     ensure!(
                         !issue.pull_requests.is_empty(),
@@ -642,7 +638,7 @@ fn transition(
     if next.status != before.status {
         ensure!(
             !next.status.terminal(),
-            "close issues with closeIssue (outcome merged or dropped, plus a note)"
+            "use closeIssue with completed, merged or dropped and a note"
         );
         match next.status {
             ZapperIssueStatus::InReview => ensure!(
@@ -650,7 +646,9 @@ fn transition(
                 "link the pull request before moving the issue to inReview"
             ),
             ZapperIssueStatus::InProgress => ensure!(
-                !issue.threads.is_empty() || child_in_progress,
+                matches!(next.current_owner(), Some(ZapperIssueOwner::Zapper))
+                    || !issue.threads.is_empty()
+                    || child_in_progress,
                 "an issue is inProgress only while a thread works on it: delegate {{issueId: \"{}\"}} or linkIssueThread it to a thread already working in that area (either moves it to inProgress for you), or, for a parent issue, start a thread on one of its child issues (details.parent: \"{}\") first",
                 issue.id,
                 issue.id

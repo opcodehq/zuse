@@ -991,29 +991,6 @@ impl ChatDocHandle {
         Ok(())
     }
 
-    /// Seed a new coordinator without starting a provider run. A retry after
-    /// a partial repair may find either our opener or an owner already talking.
-    pub(crate) fn introduce_zapper(&self, text: &str) -> Result<bool, DocError> {
-        const ID: &str = "zapper-intro";
-        if let Some(first) = self.doc.read_entries()?.first() {
-            return Ok(first.id == ID && first.role == MessageRole::Assistant);
-        }
-        self.doc.push_message(&SessionMessageEntry {
-            id: ID.into(),
-            role: MessageRole::Assistant,
-            parts: vec![MessagePart::Text {
-                id: "t0".into(),
-                text: text.into(),
-            }],
-            created_at: now_ms(),
-            device_id: self.device_id.clone(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        })?;
-        Ok(true)
-    }
-
     /// Write a Zuse-authored reply holding one UI block (a slash command's
     /// card), idempotent by id like [`Self::write_user_message`].
     pub fn write_card_reply(

@@ -204,6 +204,9 @@ pub(crate) fn turn_summary(events: &[ZapperEvent]) -> String {
         "interrupted",
         "issueChanged",
         "automation",
+        "consultation",
+        "consultationReply",
+        "memoryReview",
     ];
     let other = events
         .iter()
@@ -219,6 +222,9 @@ pub(crate) fn turn_summary(events: &[ZapperEvent]) -> String {
         )
     };
     let parts: Vec<String> = [
+        counted(count("memoryReview"), "memory review", "memory reviews"),
+        counted(count("consultation"), "peer question", "peer questions"),
+        counted(count("consultationReply"), "peer reply", "peer replies"),
         counted(count("automation"), "automation", "automations"),
         counted(count("settled"), "thread report", "thread reports"),
         counted(count("failed"), "thread failed", "threads failed"),

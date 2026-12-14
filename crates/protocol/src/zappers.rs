@@ -177,6 +177,14 @@ pub const DEFAULT_MAX_CONCURRENT_WORKERS: u32 = 32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperConfig {
+    /// Owner opt-in. A weekly background turn may use model credits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub weekly_review: bool,
+    /// Reciprocal grants on the same home. Only shared/ is readable by peers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub collaborators: Vec<String>,
     pub name: String,
     pub purpose: String,
     pub home_device_id: String,
@@ -309,12 +317,15 @@ pub struct ZapperFile {
 /// Root files with a fixed meaning: the coordinator's purpose doc, the user's
 /// rules for it, its notes and digest, and the rules every thread gets. They
 /// can be edited and restored, never moved, deleted or replaced by a folder.
-pub const RESERVED_FILES: [&str; 5] = [
+pub const RESERVED_FILES: [&str; 8] = [
     "AGENTS.md",
     "DIGEST.md",
     "INSTRUCTIONS.md",
     "NOTES.md",
     "WORKERS.md",
+    "SOUL.md",
+    "USER.md",
+    "MEMORY.md",
 ];
 
 /// A file at the version the caller saw, for folder moves and deletes: the
@@ -469,6 +480,28 @@ pub enum ZapperAction {
         path: String,
         files: Vec<ZapperFileVersion>,
     },
+    /// Ask an enabled peer about an open owner request or answer its consultation.
+    Consult {
+        peer: String,
+        source_id: String,
+        text: String,
+    },
+    /// Save the complete set of accepted outcomes from one open owner request.
+    TrackWork {
+        request_id: String,
+        outcomes: Vec<String>,
+    },
+    /// Save a scoped Markdown decision. The engine resolves the source message.
+    RecordDecision {
+        key: String,
+        scope: String,
+        decision: String,
+        rationale: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        request_id: Option<String>,
+        expected_version: u32,
+    },
     CreateIssue {
         issue_id: String,
         details: ZapperIssueDetails,
@@ -511,7 +544,7 @@ pub enum ZapperAction {
         #[ts(optional)]
         recommendation: Option<String>,
     },
-    /// Close an issue: merged needs a linked pull request, and either way
+    /// Close work: merged needs a linked pull request, completed accepts non-code outcomes, and
     /// the note says what happened.
     CloseIssue {
         issue_id: String,
@@ -610,7 +643,10 @@ impl ZapperAction {
             Self::Decide { decision } => Targets(vec![decision_target(&decision.id)]),
             // Append-only, set-like or idempotent: the engine validates them
             // against the current state, and files carry their own version.
-            Self::CreateIssue { .. }
+            Self::Consult { .. }
+            | Self::TrackWork { .. }
+            | Self::RecordDecision { .. }
+            | Self::CreateIssue { .. }
             | Self::CommentIssue { .. }
             | Self::LinkIssueThread { .. }
             | Self::LinkIssuePullRequest { .. }
@@ -898,6 +934,22 @@ pub fn command_summary(command: &ZapperCommand, result: Option<&Zapper>) -> serd
         "revision": zapper.revision,
     });
     let summary = match &command.action {
+        ZapperAction::Consult { peer, .. } => format!("Sent consultation to {peer}"),
+        ZapperAction::TrackWork {
+            request_id,
+            outcomes,
+        } => {
+            out["items"] = serde_json::json!(
+                zapper
+                    .issues
+                    .iter()
+                    .filter(|i| i.id.starts_with(&format!("{request_id}-")))
+                    .map(issue_summary)
+                    .collect::<Vec<_>>()
+            );
+            format!("Tracking {} outcomes", outcomes.len())
+        }
+        ZapperAction::RecordDecision { key, .. } => format!("Saved decisions/{key}.md"),
         ZapperAction::CreateIssue { issue_id, .. }
         | ZapperAction::EditIssue { issue_id, .. }
         | ZapperAction::LinkIssueThread { issue_id, .. }
@@ -1170,6 +1222,8 @@ pub enum ZapperIssueOwner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ZapperIssueOutcome {
+    /// Delivered the agreed outcome, with evidence in the closing note.
+    Completed,
     /// Its pull request merged.
     Merged,
     /// Deliberately not done.

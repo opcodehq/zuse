@@ -1616,6 +1616,9 @@ pub fn rows_for_entry(
             source,
             Some(zuse_protocol::slack::MessageSource::Zapper { typed: false, .. })
         );
+        if zapper && zuse_protocol::presentation::zapper_message::is_introduction(&entry.id) {
+            return rows;
+        }
         // Subagent transcripts saved before the adapter dropped the CLI's
         // image notes hold them as user entries: no bubble for those.
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {

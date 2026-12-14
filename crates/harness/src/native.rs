@@ -166,6 +166,9 @@ impl Host for NativeHost {
         .await
         .map_err(|_| Error::Storage)?
     }
+    fn coordinator(&self) -> bool {
+        self.inner.coordinator()
+    }
     async fn instructions(&self) -> Result<String, Error> {
         self.inner.instructions().await
     }

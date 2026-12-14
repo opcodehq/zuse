@@ -312,15 +312,64 @@ impl EngineRpc {
                     );
                 }
                 if introduce && zapper.previous_coordinator_chats.is_empty() {
-                    let question = crate::zappers::opening_question(zapper);
-                    let handle = self.doc_host.open(chat)?;
-                    if handle.introduce_zapper(&question)? {
-                        zappers.record_introduction(zapper, &question)?;
-                    }
+                    self.introduce_zapper(zappers, zapper)?;
                 }
                 Ok(())
             })
             .map_err(|error| RpcError::Failed(error.to_string()))
+    }
+}
+
+impl EngineRpc {
+    /// Queue the new Zapper's own first turn. Creation may retry: the saved
+    /// text and the command id keep it one message, and an owner who already
+    /// wrote keeps the floor.
+    fn introduce_zapper(
+        &self,
+        zappers: &crate::zappers::Zappers,
+        zapper: &zuse_protocol::zappers::Zapper,
+    ) -> anyhow::Result<()> {
+        let chat = &zapper.coordinator_chat_id;
+        if !self.doc_host.open(chat)?.doc().read_entries()?.is_empty() {
+            return Ok(());
+        }
+        let owner = self
+            .account
+            .as_ref()
+            .and_then(|account| account.status().user)
+            .and_then(|user| user.name);
+        let projects: Vec<String> = zapper
+            .config
+            .repositories
+            .iter()
+            .filter_map(|r| self.workspace.space(&r.space_id).ok().flatten())
+            .filter_map(|space| {
+                space.name.clone().or_else(|| {
+                    std::path::Path::new(&space.path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+            })
+            .collect();
+        let text = zappers.introduction(zapper, owner.as_deref(), &projects)?;
+        let id = zuse_protocol::presentation::zapper_message::introduction_id(chat);
+        zappers.record_turn_summary(&id, "Introduction")?;
+        let notice = zuse_protocol::presentation::zapper_message::activity(zapper, &text);
+        let mut request = self
+            .doc_host
+            .request_from_chat_row(chat, &notice)
+            .ok_or_else(|| anyhow::anyhow!("The new conversation can't start yet"))?;
+        request.plan = false;
+        self.doc_host.queue_identified_command(
+            chat,
+            zuse_doc::SessionCommandPayload::Run {
+                request,
+                message_id: id.clone(),
+            },
+            vec![],
+            id,
+        )?;
+        Ok(())
     }
 }
 
@@ -355,7 +404,8 @@ mod tests {
     use zuse_protocol::zappers::*;
 
     #[tokio::test]
-    async fn desktop_introduction_is_once_per_creation_and_guides_the_first_reply() {
+    async fn a_new_zapper_opens_its_own_conversation_once() {
+        use zuse_protocol::presentation::zapper_message;
         let dir = tempfile::tempdir().unwrap();
         let core = EngineCore::assemble_with_profile(
             EngineProfile::local(dir.path()).unwrap(),
@@ -365,70 +415,114 @@ mod tests {
         )
         .unwrap();
         let service = core.rpc_service();
-        for (id, purpose, question) in [
-            ("blank", "", "take care of?"),
-            ("seeded", "Coordinate the release", "good first result"),
-            ("legacy", "", ""),
-        ] {
+        let create = |id: &str, purpose: &str, introduce: bool| {
             let mut config = crate::zappers::tests::config();
             config.home_device_id = core.device_id.clone();
             config.worker_device_id = core.device_id.clone();
             config.repositories.clear();
+            config.name = format!("{id} agent");
             config.purpose = purpose.into();
-            let create = crate::zappers::tests::command(id, id, ZapperAction::Create { config });
-            let mut params = serde_json::to_value(create).unwrap();
-            if id != "legacy" {
+            let command = crate::zappers::tests::command(id, id, ZapperAction::Create { config });
+            let mut params = serde_json::to_value(command).unwrap();
+            if introduce {
                 params["introduce"] = true.into();
             }
-            value(&service, "ZapperCommand", params.clone()).await;
-            value(&service, "ZapperCommand", params).await;
-            let bot = core.zappers.get(id).unwrap();
-            let chat = &bot.coordinator_chat_id;
-            let handle = core.doc_host.open(chat).unwrap();
-            let entries = handle.doc().read_entries().unwrap();
-            if id == "legacy" {
-                assert!(entries.is_empty());
-                handle.write_user_message("first", "Hello", 1).unwrap();
-                assert!(!handle.introduce_zapper("Late greeting").unwrap());
-                continue;
-            }
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].role, zuse_model::MessageRole::Assistant);
-            let zuse_model::MessagePart::Text { text, .. } = &entries[0].parts[0] else {
-                panic!()
-            };
-            assert!(text.contains(question) && text.contains(purpose));
-            let prompt = |message: &str| {
-                let mut request: zuse_protocol::RunRequest = serde_json::from_value(
-                    serde_json::json!({"prompt":message, "cwd":"/tmp","sandbox":"workspace-write"}),
-                )
-                .unwrap();
-                core.zappers
-                    .prepare_request(chat, HarnessId::Codex, &mut request)
-                    .unwrap();
-                request.prompt
-            };
-            let first = prompt("Green builds");
-            assert!(first.contains(question) && first.contains("wait for confirmation"));
-            assert!(!first.contains("two at a time"));
-            assert!(first.ends_with("Green builds"));
-            let wake = zuse_protocol::presentation::zapper_message::activity(&bot, "Build passed");
-            assert!(prompt(&wake).contains("Do not conduct setup"));
+            params
+        };
+        let opening_runs = |id: &str| {
+            let chat = core.zappers.get(id).unwrap().coordinator_chat_id;
+            let opening = zapper_message::introduction_id(&chat);
+            core.doc_host
+                .open(&chat)
+                .unwrap()
+                .doc()
+                .read_commands()
+                .unwrap()
+                .into_iter()
+                .filter_map(|command| match command.payload {
+                    zuse_doc::SessionCommandPayload::Run {
+                        request,
+                        message_id,
+                    } if message_id == opening => Some(request),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Clients that don't ask for an opening keep a quiet start.
+        value(
+            &service,
+            "ZapperCommand",
+            create("content", "Plan posts", false),
+        )
+        .await;
+        assert!(opening_runs("content").is_empty());
+        core.zappers
+            .command(crate::zappers::tests::command(
+                "content",
+                "learned",
+                ZapperAction::WriteFile {
+                    path: "USER.md".into(),
+                    expected_version: 1,
+                    content: "Prefers short drafts.".into(),
+                },
+            ))
+            .unwrap();
+
+        let params = create("seo", "", true);
+        value(&service, "ZapperCommand", params.clone()).await;
+        value(&service, "ZapperCommand", params).await;
+        let runs = opening_runs("seo");
+        assert_eq!(runs.len(), 1, "a retried creation sends one opening");
+        let bot = core.zappers.get("seo").unwrap();
+        let (_, text) = zapper_message::parse(&runs[0].prompt).unwrap();
+        for known in ["content agent", "Plan posts", "Prefers short drafts."] {
+            assert!(text.contains(known), "{known}");
+        }
+
+        // The queued run may already have been prepared; start from nothing.
+        core.zappers
+            .forget_coordinator_turn(&bot.coordinator_chat_id)
+            .unwrap();
+        let prompt = |message: &str| {
+            let mut request: zuse_protocol::RunRequest = serde_json::from_value(
+                serde_json::json!({"prompt":message, "cwd":"/tmp","sandbox":"workspace-write"}),
+            )
+            .unwrap();
             core.zappers
-                .command(crate::zappers::tests::command(
+                .prepare_request(&bot.coordinator_chat_id, HarnessId::Codex, &mut request)
+                .unwrap();
+            request.prompt
+        };
+        let first = prompt(&runs[0].prompt);
+        assert!(first.contains("## New conversation") && first.contains("You are seo agent"));
+        assert!(!first.contains("Automated update"));
+        // The same words later, or any other update, carry no such standing.
+        assert!(prompt(&runs[0].prompt).contains("Automated update"));
+        let wake = zapper_message::activity(&bot, "Build passed");
+        assert!(prompt(&wake).contains("Automated update"));
+
+        // It records the responsibility the owner settles on, once.
+        let write = |id: &str, version: u32| {
+            core.zappers.command_as(
+                crate::zappers::tests::command(
+                    "seo",
                     id,
-                    &format!("save-{id}"),
                     ZapperAction::WriteFile {
                         path: "INSTRUCTIONS.md".into(),
-                        expected_version: 1,
-                        content: "Keep the builds green.".into(),
+                        expected_version: version,
+                        content: "Grow organic signups.".into(),
                     },
-                ))
-                .unwrap();
-            let saved = prompt("What is your job?");
-            assert!(saved.contains("Keep the builds green."));
-            assert!(!saved.contains("Initial setup"));
-        }
+                ),
+                Some(&bot.coordinator_chat_id),
+                true,
+            )
+        };
+        write("settle", 1).unwrap();
+        assert_eq!(
+            core.zappers.get("seo").unwrap().config.purpose,
+            "Grow organic signups."
+        );
+        assert!(write("rewrite", 2).is_err());
     }
 
     #[tokio::test]

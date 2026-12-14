@@ -442,6 +442,7 @@ impl EngineCore {
         )?;
         boot.mark("workspace");
         workspace.set_zappers(zappers.clone());
+        zappers.set_projects(workspace.space_lookup());
         doc_host.set_workspace(workspace.clone());
         let chat_runtime = ChatRuntime::new(
             doc_host.clone(),

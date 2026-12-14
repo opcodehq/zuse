@@ -855,6 +855,9 @@ mod tests {
         assert!(report[0].is_zapper_update());
         assert_eq!(top_gap_for(Some(&rows[0]), &report[0]), Theme::SPACE_SM);
         assert_eq!(top_gap_for(Some(&report[0]), &rows[0]), Theme::SPACE_SM);
+        // Nobody wrote the message that has a new Zapper speak first.
+        entry.id = zuse_protocol::presentation::zapper_message::introduction_id("c");
+        assert!(rows_for_entry(&entry, false, false, &mut |_, _| unreachable!()).is_empty());
     }
 
     fn prepare(
