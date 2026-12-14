@@ -534,7 +534,7 @@ impl Shell {
         if !self.state.read(cx).zappers_enabled(cx) {
             return None;
         }
-        if let Some(view) = self.chat.front.cloud() {
+        if let Some(view) = self.chat(cx).front.cloud() {
             return self.state.read(cx).coordinator_for_chat(&view.read(cx).target.initial_session).cloned();
         }
         selected_zapper(self.zapper_state(cx).read(cx))

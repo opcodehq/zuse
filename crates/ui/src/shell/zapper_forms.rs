@@ -921,7 +921,7 @@ impl Shell {
             let Some(project) = project else {
                 self.show_notice(crate::toast::ToastKind::Error, "Choose a Cloud project", cx); return;
             };
-            let pickers = self.chat.composer().read(cx).pickers().clone();
+            let pickers = self.chat(cx).composer().read(cx).pickers().clone();
             match pickers.update(cx, |pickers, cx| pickers.cloud_zapper_request(&project, cx)) {
                 Ok(mut request) => {
                     let state = self.state.read(cx);
