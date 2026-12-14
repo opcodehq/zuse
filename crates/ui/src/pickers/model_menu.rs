@@ -1358,7 +1358,8 @@ impl Pickers {
                     .bg(theme.surface_dialog)
                     .child(self.rail_tab(
                         "model-tab-all",
-                        "All models".into(),
+                        // Localized: expanded, the tab prints this label.
+                        crate::localization::text("providers-model_picker_all_models", cx).into(),
                         self.model_scope.is_none(),
                         // Expanded, "All" reads as a row like the providers
                         // below it: a glyph in their column, then its label.
