@@ -12,6 +12,11 @@
 //! - [`shell`] — sidebar + main panel + right-pane scaffold + gate;
 //! - [`loaders`] — zuse pulse loader, gradient spinner, boot splash.
 
+#[cfg(feature = "zkit-renderer")]
+extern crate zkit_core as gpui;
+#[cfg(feature = "zkit-renderer")]
+extern crate zkit_platform as gpui_platform;
+
 mod account_usage;
 pub mod app_menus;
 pub mod app_update;

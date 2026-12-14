@@ -1,5 +1,8 @@
 //! Browser-compatible GPUI views. Native process/filesystem access stays behind RPC.
 
+#[cfg(feature = "zkit-renderer")]
+extern crate zkit_core as gpui;
+
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 
