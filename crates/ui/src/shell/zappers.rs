@@ -3472,6 +3472,30 @@ fn zapper_thread_phase_in(
     )
 }
 
+/// Resolve a logical worker chat only after its executing computer is known.
+fn cloud_zapper_session(
+    workspace: &str, chat: &str, worker: bool,
+    threads: Option<&std::collections::BTreeMap<String, ZapperCloudThread>>,
+) -> Option<(String, String)> {
+    if worker {
+        let thread = threads?.get(chat)?;
+        Some((thread.workspace_id.clone(), thread.session_id.clone()))
+    } else { Some((workspace.to_owned(), chat.to_owned())) }
+}
+
+#[test]
+fn cloud_workers_open_their_own_session_without_falling_back_to_the_coordinator() {
+    let threads = std::collections::BTreeMap::from([("logical-worker".to_owned(), ZapperCloudThread {
+        workspace_id: "worker-computer".into(), session_id: "actual-session".into(),
+    })]);
+    assert_eq!(cloud_zapper_session("coordinator-computer", "coordinator", false, None),
+        Some(("coordinator-computer".into(), "coordinator".into())));
+    assert_eq!(cloud_zapper_session("coordinator-computer", "logical-worker", true, Some(&threads)),
+        Some(("worker-computer".into(), "actual-session".into())));
+    assert_eq!(cloud_zapper_session("coordinator-computer", "pending-worker", true, Some(&threads)), None);
+    assert_eq!(cloud_zapper_session("coordinator-computer", "logical-worker", true, None), None);
+}
+
 impl Shell {
     /// Run a Zapper action on the computer `key` keeps its Zappers on: the
     /// Zapper pages, dialogs and commands act on that computer from here on.
@@ -3507,17 +3531,12 @@ impl Shell {
         let Some(controller) = crate::computers::local_engine(cx) else {
             return false;
         };
-        let thread = state
-            .cloud_zapper_snapshots
-            .get(&zapper.id)
-            .and_then(|s| s.threads.get(chat));
-        if thread.is_none() && zapper.workers.iter().any(|worker| worker.chat_id == chat) {
+        let threads = state.cloud_zapper_snapshots.get(&zapper.id).map(|s| &s.threads);
+        let worker = zapper.workers.iter().any(|worker| worker.chat_id == chat);
+        let Some((workspace, session)) = cloud_zapper_session(&workspace, chat, worker, threads) else {
             self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
             return true;
-        }
-        let (workspace, session) = thread
-            .map(|t| (t.workspace_id.clone(), t.session_id.clone()))
-            .unwrap_or_else(|| (workspace, chat.to_owned()));
+        };
         let row = state.cloud_sidebar_workspace(&workspace, cx).cloned()
             .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let target = crate::state::CloudTarget {
