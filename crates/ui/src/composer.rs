@@ -3181,9 +3181,7 @@ impl ComposerInput {
         }
         if self.dictation.timed_out(Instant::now()) {
             self.complete_dictation(
-                Phase::Failed(
-                    "Dictation took too long. Your draft is safe. Wait a moment, then try a shorter recording.".into(),
-                ),
+                Phase::Failed("Dictation timed out. Try a shorter recording.".into()),
                 cx,
             );
             return false;
@@ -7751,7 +7749,10 @@ impl Composer {
         let dictation_events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
             DictationInputEvent::Press => this.press_dictation(HoldSource::Key, cx),
             DictationInputEvent::Release => this.release_dictation(HoldSource::Key, cx),
-            DictationInputEvent::Changed => cx.notify(),
+            DictationInputEvent::Changed => {
+                this.toast_dictation_outcome(cx);
+                cx.notify();
+            }
             DictationInputEvent::Submit(generation) => {
                 if this.input.read(cx).dictation.generation == *generation
                     && composer_has_content(
@@ -13743,109 +13744,26 @@ impl Composer {
         cx.notify();
     }
 
-    fn dictation_action_button(
-        &self,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let theme = Theme::of(cx);
-        let action_label = if active {
-            "Cancel dictation"
-        } else {
-            "Dismiss dictation message"
-        };
-        let composer = cx.entity().downgrade();
-        div()
-            .id("dictation-dismiss")
-            .debug_selector(|| "dictation-dismiss".into())
-            .role(Role::Button)
-            .aria_label(action_label)
-            .tab_index(0)
-            .flex_none()
-            .h(px(24.0))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .text_color(theme.text_muted)
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.surface_raised_hover).text_color(theme.text))
-            .focus_visible(|s| s.border_1().border_color(theme.accent))
-            .on_click(cx.listener(|this, _, _, cx| this.dismiss_dictation(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    this.dismiss_dictation(cx);
-                }
-            }))
-            .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
-                composer
-                    .update(cx, |this, cx| this.dismiss_dictation(cx))
-                    .ok();
-            })
-    }
-
-    fn render_dictation_status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        // Live dictation renders inside the composer; only outcomes that
-        // need reading (no speech, errors) appear below it.
+    /// Dictation outcomes that need reading (a tap instead of a hold, no
+    /// speech, errors) are toasts, not a strip under the composer: the strip
+    /// sat on the new-thread wallpaper. The input returns to idle once shown.
+    fn toast_dictation_outcome(&mut self, cx: &mut Context<Self>) {
+        use crate::dictation::Phase;
         let phase = self.input.read(cx).dictation.phase.clone();
         if phase.active() {
-            return None;
+            return;
         }
-        let (title, detail) = phase.status()?;
-        let (title, detail) = (title.to_owned(), detail.to_owned());
-        let phase = &phase;
-        let failed = matches!(
-            phase,
-            crate::dictation::Phase::Denied(_)
-                | crate::dictation::Phase::Unavailable(_)
-                | crate::dictation::Phase::Failed(_)
-        );
-        let theme = Theme::of(cx);
-        Some(
-            motion::fade_in(
-                "dictation-message-enter",
-                div()
-                    .id("dictation-status")
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .text_size(px(12.0))
-                    .line_height(px(18.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(6.0))
-                            .size(px(6.0))
-                            .rounded_full()
-                            .bg(if failed {
-                                theme.warning
-                            } else {
-                                theme.text_faint
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("dictation-live-status")
-                            .role(Role::Status)
-                            .aria_label(format!("{title}. {detail}"))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .gap_x(px(8.0))
-                            .child(div().text_color(theme.text).child(title))
-                            .child(div().min_w_0().text_color(theme.text_muted).child(detail)),
-                    )
-                    .child(
-                        self.dictation_action_button(false, cx)
-                            .mt(px(-3.0))
-                            .child(tr(cx, msg::chat::message_row_dismiss)),
-                    ),
-            )
-            .into_any_element(),
-        )
+        // Short enough to read at a glance; errors keep their own reason.
+        match &phase {
+            Phase::Tapped => crate::toast::info(cx, "Hold the mic to dictate"),
+            Phase::NoSpeech => crate::toast::info(cx, "No speech heard. Check your mic."),
+            Phase::Denied(message) | Phase::Unavailable(message) | Phase::Failed(message) => {
+                crate::toast::error(cx, message.clone())
+            }
+            _ => return,
+        }
+        self.input
+            .update(cx, |input, _| input.dictation.phase = Phase::Idle);
     }
 
     /// Advances the dictation morph. Returns its eased progress and the frame
@@ -15175,7 +15093,6 @@ impl Render for Composer {
         } else {
             container
         };
-        let dictation_status = self.render_dictation_status(cx);
         let container = container.child(
             div()
                 .track_focus(&self.dictation_focus)
@@ -15190,8 +15107,7 @@ impl Render for Composer {
                 .flex()
                 .flex_col()
                 .gap(px(Theme::SPACE_SM))
-                .child(pill_surface)
-                .children(dictation_status),
+                .child(pill_surface),
         );
 
         if let Some(preview) = self.file_preview.clone() {

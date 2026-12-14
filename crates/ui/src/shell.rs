@@ -1763,6 +1763,12 @@ fn bottom_stack_measurement_matches(
     measured_has_composer == expected_has_composer
 }
 
+/// The agent-updates card's offset below the titlebar and from the right edge;
+/// toasts take the same corner.
+const UPDATE_CARD_TOP: f32 = 12.0;
+const UPDATE_CARD_RIGHT: f32 = 16.0;
+
+/// An opaque card behind voice-call captions, which stream over the wallpaper.
 fn wallpaper_content(theme: &Theme, over_wallpaper: bool) -> gpui::Div {
     let mut fill = theme.bg;
     fill.a = 1.0;
@@ -2767,6 +2773,9 @@ pub struct Shell {
     harness_update_expanded: bool,
     harness_update_transition: Option<WidthTween>,
     harness_update_geometry: [Option<WidthTween>; 2],
+    /// Where this frame's toasts sit: (top, right) in window pixels, under
+    /// the agent-updates card when one shows. `None` off the main layout.
+    toast_anchor: Option<(f32, f32)>,
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
@@ -3576,6 +3585,7 @@ impl Shell {
             harness_update_expanded: false,
             harness_update_transition: None,
             harness_update_geometry: [None; 2],
+            toast_anchor: None,
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             sidebar_notice: None,
@@ -14088,6 +14098,34 @@ impl ChatSurface {
             self.workspace_gutter(),
             canvas_squircle(theme),
         );
+        // Landing text sits straight on the wallpaper, so its ink follows the
+        // artwork actually painted behind it (same layers, frames and crossfade
+        // as the painter): white over a dark backdrop, near-black over a light one.
+        let hero_ink = artwork_frame
+            .backdrop_is_dark(
+                hero.bounds(self.sidebar_now()),
+                self.chat.composer().read(cx).surface_bounds().get(),
+                wallpaper_look,
+                theme.bg,
+                new_thread_background_opacity(theme.is_frost())
+                    * (1.0 - dock_frame.dissolve())
+                    * f32::from(wallpaper_look.opacity)
+                    / 100.0,
+                previous_frame,
+                current_frame,
+            )
+            .map(|dark| {
+                let ink = if dark {
+                    gpui::white()
+                } else {
+                    gpui::hsla(0.0, 0.0, 0.08, 1.0)
+                };
+                (ink, ink.opacity(0.72))
+            });
+        let (ink_strong, ink_muted, ink_hover) = hero_ink.map_or(
+            (theme.text_strong, theme.text_muted, theme.text),
+            |(strong, muted)| (strong, muted, strong),
+        );
         if dock_frame.active {
             self.motion_active.set(true);
         }
@@ -14253,7 +14291,7 @@ impl ChatSurface {
                 .justify_center()
                 .child(motion::fade_in(
                     "no-spaces-canvas",
-                    wallpaper_content(theme, new_thread_background_setting.is_some())
+                    div()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -14268,7 +14306,7 @@ impl ChatSurface {
                                 .mt(px(24.0))
                                 .text_size(crate::typography::text_lg())
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_strong)
+                                .text_color(ink_strong)
                                 .child(SharedString::from("Where should agents work?")),
                         )
                         .child(
@@ -14277,7 +14315,7 @@ impl ChatSurface {
                                 .max_w(px(360.))
                                 .text_center()
                                 .text_size(crate::typography::text_sm())
-                                .text_color(theme.text_muted)
+                                .text_color(ink_muted)
                                 .child(SharedString::from("Add a project to get started.")),
                         )
                         .child(
@@ -14295,8 +14333,8 @@ impl ChatSurface {
                                 .mt(px(12.))
                                 .cursor_pointer()
                                 .text_size(crate::typography::text_sm())
-                                .text_color(theme.text_muted)
-                                .hover(|view| view.text_color(theme.text))
+                                .text_color(ink_muted)
+                                .hover(move |view| view.text_color(ink_hover))
                                 .child(tr(cx, msg::chat::start_without_project))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.source()
@@ -14335,7 +14373,7 @@ impl ChatSurface {
                     .unwrap_or(106.)
                     + 132.))
                 .child(
-                    wallpaper_content(theme, new_thread_background_setting.is_some())
+                    div()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -14347,7 +14385,7 @@ impl ChatSurface {
                                 .relative()
                                 .top(px(-1.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_strong)
+                                .text_color(ink_strong)
                                 .child(
                                     if self
                                         .source()
@@ -14375,8 +14413,8 @@ impl ChatSurface {
                                     .mt(px(-4.))
                                     .cursor_pointer()
                                     .text_size(px(12.))
-                                    .text_color(theme.text_muted)
-                                    .hover(move |d| d.text_color(theme.text))
+                                    .text_color(ink_muted)
+                                    .hover(move |d| d.text_color(ink_hover))
                                     .child(tr(cx, msg::chat::start_without_project))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let pickers =
@@ -16396,6 +16434,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
+        self.toast_anchor = None;
         self.pull_settings(cx);
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
@@ -17459,6 +17498,19 @@ impl Render for Shell {
                     f32::from(window.viewport_size().width) - update_inset,
                     cx,
                 );
+                // Toasts share the card's corner, stacked beneath it.
+                self.toast_anchor = Some((
+                    Theme::TITLEBAR_HEIGHT
+                        + UPDATE_CARD_TOP
+                        + if update_card.is_some() {
+                            self.harness_update_geometry[1]
+                                .map_or(0.0, |tween| self.eval_tween(Some(tween), tween.to))
+                                + 8.0
+                        } else {
+                            0.0
+                        },
+                    UPDATE_CARD_RIGHT + update_inset,
+                ));
                 let page = div()
                     .size_full()
                     .relative()
@@ -17493,8 +17545,8 @@ impl Render for Shell {
                         view.child(
                             div()
                                 .absolute()
-                                .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0 + update_inset))
+                                .top(px(Theme::TITLEBAR_HEIGHT + UPDATE_CARD_TOP))
+                                .right(px(UPDATE_CARD_RIGHT + update_inset))
                                 .child(card),
                         )
                     })
@@ -17536,7 +17588,11 @@ impl Render for Shell {
         // route, once per window.
         let root = {
             root.children(crate::pair_alert::render(&self.state, cx))
-                .children(crate::toast::render_toaster(window, cx))
+                .children(crate::toast::render_toaster_at(
+                    window,
+                    cx,
+                    self.toast_anchor,
+                ))
         };
 
         // A manually-driven tween is mid-flight: keep frames coming (the same
