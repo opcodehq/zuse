@@ -725,8 +725,11 @@ impl Pickers {
             .h(px(32.))
             .flex_none()
             .rounded(px(8.))
-            .bg(theme.surface_raised)
-            .hover(|s| s.bg(theme.surface_raised_hover))
+            // A fill tied to the text color reads on any card, glass or solid.
+            .bg(theme.text.opacity(0.07))
+            .border_1()
+            .border_color(theme.border.opacity(0.6))
+            .hover(|s| s.bg(theme.text.opacity(0.11)))
             .flex()
             .items_center()
             .justify_center()
