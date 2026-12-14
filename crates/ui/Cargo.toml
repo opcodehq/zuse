@@ -82,6 +82,10 @@ name = "onboarding-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "connect-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "desktop-pane-fixture"
 required-features = ["cloud-computer-fixture"]
 
