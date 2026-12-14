@@ -113,6 +113,22 @@ pub fn force_usage_for(trigger: LoadTrigger) -> bool {
     }
 }
 
+/// The agent's mark for the sign-in dialog's header.
+fn harness_mark(harness: HarnessId) -> Option<&'static str> {
+    Some(match harness {
+        HarnessId::ClaudeCode => "icons/claude-mark.svg",
+        HarnessId::Codex => "icons/codex-mark.svg",
+        HarnessId::Cursor => "icons/cursor-mark.svg",
+        HarnessId::Antigravity => "icons/antigravity-mark.svg",
+        HarnessId::Grok => "icons/grok-mark.svg",
+        HarnessId::Devin => "icons/devin-mark.svg",
+        HarnessId::Opencode => "icons/opencode-mark.svg",
+        HarnessId::Pi => "icons/pi-mark.svg",
+        HarnessId::Hermes => "icons/hermes-mark.svg",
+        _ => return None,
+    })
+}
+
 /// Whether a login URL may be opened. Remote logins relay their URL from
 /// another device (or from a CLI's output there), so only web sign-in pages
 /// and loopback callbacks pass — never `file://` or custom schemes. Pure.
@@ -607,6 +623,37 @@ impl AccountsPage {
         // ever shows on a genuinely first load.
         page.load(force_usage_for(LoadTrigger::Mount), cx);
         page
+    }
+
+    /// Review fixture: the sign-in dialog in `step` (`browser`, `paste`,
+    /// `failed`), as if a sign-in had started.
+    #[doc(hidden)]
+    pub fn fixture_login(&mut self, step: &str, cx: &mut Context<Self>) {
+        let (harness, step) = match step {
+            "paste" => (
+                HarnessId::ClaudeCode,
+                LoginStep::PasteCode {
+                    submitting: false,
+                    error: None,
+                },
+            ),
+            "failed" => (
+                HarnessId::Codex,
+                LoginStep::Failed {
+                    message: "The browser closed before signing in finished.".into(),
+                },
+            ),
+            _ => (HarnessId::Codex, LoginStep::Browser { message: None }),
+        };
+        self.login = Some(LoginFlow {
+            harness,
+            provider: None,
+            attempt: 0,
+            login_id: None,
+            url: Some("https://example.com/sign-in".into()),
+            step,
+        });
+        cx.notify();
     }
 
     /// Review fixture: one live Claude login with usage meters.
@@ -1505,149 +1552,140 @@ impl AccountsPage {
             .into_any_element()
     }
 
-    /// The sign-in dialog — one layout for every provider: what to do in the
-    /// browser, a way back to the page, then the progress line (or, on
-    /// failure, the reason in the same place), with Cancel — or Close and
-    /// Retry — on the right. Claude's paste-code fallback swaps the progress
-    /// line for the code field.
+    /// The sign-in dialog — one layout for every provider, drawn with the
+    /// shared connection dialog: what to do in the browser, a way back to
+    /// the page, then the progress line (or, on failure, the reason in the
+    /// same place), with Cancel — or Close and Retry — in the footer.
+    /// Claude's paste-code fallback swaps the progress line for the code
+    /// field.
     fn render_login_dialog(
         &mut self,
         viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let theme = Theme::of(cx).for_popup();
-        let red_text = theme.danger_muted.opacity(0.9); // red-300
+        use zuse_viewport::connect_dialog::{self as dialog, Kind, Over, Tone};
         let login = self.login.as_ref()?;
         let title = login.title();
         let failed = matches!(login.step, LoginStep::Failed { .. });
-        let action = |id: &'static str, tone: widgets::ActionTone, label: &'static str| {
-            widgets::text_action(&theme, tone, label)
-                .id(id)
-                .tab_index(0)
-                .role(gpui::Role::Button)
-                .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
-        };
         let copy = match login.step {
             LoginStep::PasteCode { .. } => {
                 "Your browser opened Claude's sign-in page. Approve access, then paste the \
-                 code Anthropic shows you below. Your current login is untouched until you \
-                 switch."
+                 code it shows you below. Your current login is untouched until you switch."
             }
             _ => login_copy(login.harness, login.provider),
         };
-        // "Reopen the sign-in page" (zuse: `text-[12px]
-        // text-muted-foreground/60 hover:underline`), once there is a page.
-        let reopen = login.url.clone().filter(|_| !failed).map(|url| {
-            div()
-                .id("login-open-url")
-                .mt(px(6.0))
-                .text_size(crate::typography::text_xs())
-                .text_color(theme.text_muted)
-                .truncate()
-                .cursor_pointer()
-                .hover(|s| s.text_color(theme.text))
-                .tab_index(0)
-                .role(gpui::Role::Button)
-                .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
-                .on_click(cx.listener(move |_, _, _, cx| open_login_url(&url, cx)))
-                .child(SharedString::from("Reopen the sign-in page"))
-        });
-        let error_line = |message: SharedString| {
-            div()
-                .text_size(crate::typography::text_xs())
-                .text_color(red_text)
-                .child(message)
-        };
-        let middle: AnyElement = match &login.step {
-            LoginStep::Browser { .. } => div()
-                .mt(px(16.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(crate::loaders::working_mark(
-                    format!("login-poll-{}", cx.entity_id()),
-                    16.0,
-                    theme.text,
-                ))
-                .child(
-                    div()
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text_muted)
-                        .child(login.status()),
+        let mut body =
+            dialog::body().child(dialog::hint(copy).text_size(px(13.0)).line_height(px(19.0)));
+        // "Reopen the sign-in page", once there is a page.
+        if let Some(url) = login.url.clone().filter(|_| !failed) {
+            body = body.child(
+                dialog::button(
+                    "login-open-url",
+                    "Reopen the sign-in page",
+                    Kind::Secondary,
+                    true,
                 )
-                .into_any_element(),
-            LoginStep::PasteCode { error, .. } => div()
-                .mt(px(12.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+                .w_full()
+                .h(px(40.0))
                 .child(
-                    popover::dialog_field(self.code_input.clone().into_any_element())
-                        .font_family(theme.font_mono.clone())
-                        .text_size(crate::typography::text_sm()),
+                    crate::icons::icon("icons/arrow-up-right.svg")
+                        .size(px(13.0))
+                        .text_color(crate::theme::Theme::of(cx).text_muted),
                 )
-                .when_some(error.clone(), |el, message| el.child(error_line(message)))
-                .into_any_element(),
-            LoginStep::Failed { message } => div()
-                .mt(px(16.0))
-                .child(error_line(message.clone()))
-                .into_any_element(),
-        };
-        let buttons = popover::dialog_footer(&theme);
-        let buttons = match &login.step {
-            LoginStep::Browser { .. } => buttons.child(
-                action("login-cancel", widgets::ActionTone::Quiet, "Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
-            ),
-            LoginStep::PasteCode { submitting, .. } => {
-                let submitting = *submitting;
-                buttons
-                    .child(
-                        action("login-cancel", widgets::ActionTone::Quiet, "Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
-                    )
-                    .child(
-                        action(
-                            "login-submit-code",
-                            widgets::ActionTone::Solid,
-                            if submitting {
-                                "Verifying…"
-                            } else {
-                                "Add account"
-                            },
-                        )
-                        .when(submitting, |el| el.opacity(0.5))
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_code(cx))),
-                    )
+                .on_click(cx.listener(move |_, _, _, cx| open_login_url(&url, cx))),
+            );
+        }
+        let mut actions: Vec<AnyElement> = Vec::new();
+        match &login.step {
+            LoginStep::Browser { .. } => {
+                body = body.child(dialog::waiting(
+                    SharedString::from(format!("login-poll-{}", cx.entity_id())),
+                    login.status(),
+                ));
+                actions.push(
+                    dialog::button("login-cancel", "Cancel", Kind::Quiet, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx)))
+                        .into_any_element(),
+                );
             }
-            LoginStep::Failed { .. } => buttons
-                .child(
-                    action("login-cancel", widgets::ActionTone::Quiet, "Close")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
-                )
-                .child(
-                    action("login-retry", widgets::ActionTone::Solid, "Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_login(cx))),
-                ),
-        };
-        let card = popover::dialog_card(&theme)
-            .id("add-account-card")
-            .role(gpui::Role::Dialog)
-            .aria_label(title.clone())
+            LoginStep::PasteCode { submitting, error } => {
+                let submitting = *submitting;
+                body = body.child(dialog::field(self.code_input.clone()).font_family("Geist Mono"));
+                if let Some(message) = error.clone() {
+                    body = body.child(dialog::notice(Tone::Error, message, None));
+                }
+                actions.push(
+                    dialog::button("login-cancel", "Cancel", Kind::Quiet, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx)))
+                        .into_any_element(),
+                );
+                actions.push(
+                    dialog::button(
+                        "login-submit-code",
+                        if submitting {
+                            "Verifying…"
+                        } else {
+                            "Add account"
+                        },
+                        Kind::Primary,
+                        !submitting,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_code(cx)))
+                    .into_any_element(),
+                );
+            }
+            LoginStep::Failed { message } => {
+                body = body.child(dialog::notice(
+                    Tone::Error,
+                    "Signing in didn't finish",
+                    Some(message.clone()),
+                ));
+                actions.push(
+                    dialog::button("login-cancel", "Close", Kind::Quiet, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx)))
+                        .into_any_element(),
+                );
+                actions.push(
+                    dialog::button("login-retry", "Try again", Kind::Primary, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_login(cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        let mark = harness_mark(login.harness).map(|glyph| {
+            dialog::mark_tile(crate::icons::icon(glyph).size(px(18.0)).text_color(
+                if login.harness == HarnessId::ClaudeCode {
+                    crate::icons::claude_brand()
+                } else {
+                    crate::theme::Theme::of(cx).text
+                },
+            ))
+            .into_any_element()
+        });
+        let card = dialog::card("add-account-card", title.clone())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.cancel_login(cx);
                     cx.stop_propagation();
                 }
             }))
-            .child(popover::dialog_title(&theme, &title))
-            .child(div().mt(px(8.0)).child(popover::dialog_body(&theme, copy)))
-            .children(reopen)
-            .child(middle)
-            .child(buttons)
-            .into_any_element();
-        Some(popover::modal("add-account-dialog", viewport, card))
+            .child(dialog::header(
+                mark,
+                title,
+                "Adds a login next to the ones you have.",
+                Some(
+                    dialog::close("login-close")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_login(cx))),
+                ),
+            ))
+            .child(body)
+            .child(dialog::footer(None, actions));
+        Some(dialog::modal(
+            "add-account-dialog",
+            viewport,
+            Over::Window,
+            card,
+        ))
     }
 
     /// A ghost account row (zuse settings.agents.tsx `SkeletonRow`): avatar,

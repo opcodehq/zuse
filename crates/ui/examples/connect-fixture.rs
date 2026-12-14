@@ -4,8 +4,9 @@
 //! `FIXTURE_OUT=<file.png>`.
 //!
 //! `FIXTURE_SURFACE` picks the surface: `onboarding` (the AI subscriptions
-//! step), `settings` (Cloud → Coding agents) or `plugin-server` (Add MCP
-//! server). `FIXTURE_AGENT` picks the agent (`claude`, `codex`, `grok`,
+//! step), `settings` (Cloud → Coding agents), `plugin-server` (Add MCP
+//! server) or `local` (adding a login for an agent on this computer, with
+//! `FIXTURE_STATE` `browser`, `paste` or `failed`). `FIXTURE_AGENT` picks the agent (`claude`, `codex`, `grok`,
 //! `antigravity`). `FIXTURE_STATE` picks the state:
 //! - agents: `requesting` (no answer yet), `code` (a device code), `expired`,
 //!   `error`, `mismatch` (a different account signed in), `success`,
@@ -214,6 +215,18 @@ fn build(window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
                 overlay: Some(form.into()),
             }
         }
+        "local" => {
+            let app = cx.new(|_| zuse_ui::state::AppState::new());
+            let page = cx.new(|cx| {
+                let mut page = zuse_ui::settings::accounts::AccountsPage::new(app, cx);
+                page.fixture_login(&state, cx);
+                page
+            });
+            Fixture {
+                content: page.into(),
+                overlay: None,
+            }
+        }
         "settings" => {
             let panel = panel(agent.clone(), state.clone(), window, cx);
             panel.update(cx, |panel, cx| panel.set_page(CloudPage::Agents, cx));
@@ -310,6 +323,30 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_tokio::init(cx);
             zuse_viewport::initialize(cx);
+            zuse_viewport::palette::set_light(light);
+            // Settings' own views read the app theme and type scale.
+            let prefs = zuse_ui::settings::UiSettings::default();
+            let data = std::env::temp_dir().join("connect-fixture");
+            zuse_ui::settings::init(prefs.clone(), data.clone(), cx);
+            let fonts = zuse_ui::typography::register_fonts(cx);
+            zuse_ui::typography::init(
+                prefs.ui_font_family.clone(),
+                prefs.ui_font_size,
+                prefs.terminal_font_family.clone(),
+                prefs.terminal_font_size,
+                prefs.code_font_family.clone(),
+                prefs.code_font_size,
+                fonts,
+                cx,
+            );
+            zuse_ui::theme::Theme::install(
+                if light {
+                    zuse_ui::theme::Appearance::Light
+                } else {
+                    zuse_ui::theme::Appearance::Dark
+                },
+                cx,
+            );
             zuse_viewport::palette::set_light(light);
             let width: f32 = std::env::var("FIXTURE_WIDTH")
                 .ok()
