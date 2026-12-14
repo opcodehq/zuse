@@ -8,6 +8,16 @@ use gpui::{
 };
 use zuse_i18n::messages as msg;
 
+// Fast has no presentation callback. Defer native updates until paint has
+// unwound without requesting another frame. Only zkit commits with presentation.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn sync_after_paint(window: &mut Window, _cx: &mut gpui::App, sync: impl Fn() + 'static) {
+    #[cfg(feature = "gpui-fast")]
+    window.defer(_cx, move |_, _| sync());
+    #[cfg(not(feature = "gpui-fast"))]
+    window.on_present(sync);
+}
+
 fn button(
     id: &'static str,
     label: &'static str,
@@ -753,17 +763,24 @@ impl BrowserSurface {
         let mut body = body.cursor(self.page_cursor).child(
             gpui::canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
+                move |bounds, _, window, cx| {
                     // The Files panel slides over the page from the right.
                     let mut mask = window.content_mask().bounds;
                     let right = (window.viewport_size().width - right_occlusion).max(mask.left());
                     mask.size.width = mask.size.width.min(right - mask.left());
                     let scale = window.scale_factor();
+                    #[cfg(not(feature = "gpui-fast"))]
                     let composition = window.native_composition();
                     let page = std::rc::Rc::downgrade(&host);
-                    window.on_present(move || {
+                    sync_after_paint(window, cx, move || {
                         if let Some(page) = page.upgrade() {
-                            page.sync(bounds, mask, scale, composition);
+                            page.sync(
+                                bounds,
+                                mask,
+                                scale,
+                                #[cfg(not(feature = "gpui-fast"))]
+                                composition,
+                            );
                         }
                     });
                     // A drag that began in the page keeps extending its
@@ -1527,7 +1544,7 @@ impl BrowserSurface {
                                 (window.viewport_size().width - right_occlusion).max(mask.left());
                             mask.size.width = mask.size.width.min(right - mask.left());
                             let dragging = cx.has_active_drag();
-                            window.on_present(move || {
+                            sync_after_paint(window, cx, move || {
                                 if let Some(native) = native.upgrade() {
                                     native.borrow_mut().sync(
                                         bounds,
