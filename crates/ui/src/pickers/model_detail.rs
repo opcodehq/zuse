@@ -452,53 +452,38 @@ impl Pickers {
             .map(str::trim)
             .filter(|text| !billed && !text.is_empty() && *text != name);
         let header = div()
-            .p(px(14.))
+            .px(px(PAD))
+            .pt(px(11.))
+            .pb(px(10.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(
                 div()
                     .id("model-detail-name")
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(crate::icons::brand_icon(path, 16., theme.text))
+                    .child(crate::icons::brand_icon(
+                        path,
+                        15.,
+                        tint.unwrap_or(theme.text),
+                    ))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(14.))
+                            .text_size(px(13.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text_strong)
                             .child(label.clone()),
                     )
+                    // Who runs it (provider, account, source) lives in the
+                    // tooltip rather than a line of its own.
                     .tip(card_note(&detail.row).map_or_else(
-                        || label.clone(),
-                        |note| SharedString::from(format!("{label} — {note}")),
+                        || SharedString::from(format!("{label} · {subtitle}")),
+                        |note| SharedString::from(format!("{label} · {subtitle} — {note}")),
                     )),
-            )
-            .child(
-                div()
-                    .id("model-detail-route")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .tip(subtitle.clone())
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(tint.unwrap_or(theme.accent)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(theme.text_muted)
-                            .child(subtitle),
-                    ),
             )
             .when_some(description, |el, text| {
                 el.child(
@@ -512,8 +497,8 @@ impl Pickers {
 
         let mut body = div()
             .px(px(PAD))
-            .pt(px(10.))
-            .pb(px(5.))
+            .pt(px(9.))
+            .pb(px(4.))
             .flex()
             .flex_col()
             .gap(px(6.));
@@ -736,19 +721,21 @@ impl Pickers {
                 gpui::Toggled::False
             })
             .tab_index(0)
-            .m(px(5.))
-            .h(px(33.))
+            .m(px(4.))
+            .h(px(28.))
             .flex_none()
             .rounded(px(7.))
             .bg(theme.surface_raised)
             .hover(|s| s.bg(theme.surface_raised_hover))
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(6.))
+            // Star and label start on the card's text column.
+            .justify_start()
+            .pl(px(PAD - 4.))
+            .gap(px(7.))
             .cursor_pointer()
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_size(crate::typography::text_sm())
+            .text_size(crate::typography::text_xs())
             .text_color(theme.text_strong)
             .child(
                 crate::icons::icon(if favorite {
@@ -1284,13 +1271,18 @@ impl Pickers {
                 .child(widgets::select_check(theme, choice.selected))
             });
             let menu = widgets::select_menu(theme)
-                .w(px(140.))
+                .w(px(120.))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(rows);
-            trigger = trigger.child(popover::nested_menu_below_end(
-                format!("model-detail-select-menu-{gx}"),
-                menu.into_any_element(),
-            ));
+            // The card usually sits above the composer, near the window's
+            // bottom: a list dropped below would be pushed back up over its
+            // own trigger. Open toward the room instead, edge-aligned.
+            let id = format!("model-detail-select-menu-{gx}");
+            trigger = trigger.child(if self.menu_geometry().below {
+                popover::nested_menu_below_end(id, menu.into_any_element())
+            } else {
+                popover::nested_menu_above_end(id, menu.into_any_element())
+            });
         }
         div()
             .h(px(ROW))

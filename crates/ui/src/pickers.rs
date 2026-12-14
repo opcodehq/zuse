@@ -804,7 +804,8 @@ pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui:
             crate::icons::CLAUDE_MARK,
             Some(crate::icons::claude_brand()),
         ),
-        ModelMaker::OpenAi => (crate::icons::MODEL_CODE_MARK, None),
+        // OpenAI's models wear the Codex app's own gradient mark.
+        ModelMaker::OpenAi => (crate::icons::CODEX_MARK, None),
         ModelMaker::Grok => (crate::icons::GROK_MARK, None),
         ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         ModelMaker::DeepSeek => (
@@ -7177,14 +7178,18 @@ fn attach_overlay_end(
     kind: PickerKind,
     id: &'static str,
     closing: (Option<std::time::Instant>, bool),
+    self_frosted: bool,
 ) -> gpui::Stateful<gpui::Div> {
     if overlay.as_ref().is_some_and(|(k, _)| *k == kind)
         && let Some((_, element)) = overlay.take()
     {
-        return chip.relative().child(if closing.1 {
-            popover::anchored_menu_below_end(id, element, closing.0)
-        } else {
-            popover::anchored_menu_above_end(id, element, closing.0)
+        // The reference menu frosts its list and detail cards one by one, so
+        // the empty corner beside the shorter card stays clear.
+        return chip.relative().child(match (closing.1, self_frosted) {
+            (true, false) => popover::anchored_menu_below_end(id, element, closing.0),
+            (false, false) => popover::anchored_menu_above_end(id, element, closing.0),
+            (true, true) => popover::anchored_menu_below_end_bare(id, element, closing.0),
+            (false, true) => popover::anchored_menu_above_end_bare(id, element, closing.0),
         });
     }
     chip
@@ -7354,6 +7359,7 @@ impl Render for Pickers {
         // chips. Branch/Checkout render in the new-session context tray (see
         // `render_new_thread_git_selectors`), not here.
         let closing = (self.open.closing_since(), self.menu_geometry().below);
+        let self_frosted = self.compact_model_picker(cx);
         let mut overlay: Option<(PickerKind, AnyElement)> = match self.mounted_kind() {
             // Context-tray pickers — their popovers mount up there.
             Some(PickerKind::Branch)
@@ -7507,6 +7513,7 @@ impl Render for Pickers {
             PickerKind::HarnessModel,
             "model-popover",
             closing,
+            self_frosted,
         );
         div()
             .flex()

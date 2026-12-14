@@ -485,12 +485,22 @@ fn exit_progress(since: std::time::Instant) -> f32 {
     motion::MENU_OUT.progress(raw)
 }
 
+fn exit_blur(exit: Option<f32>) -> f32 {
+    crate::frost::MENU_BLUR * (1.0 - exit.unwrap_or(0.0))
+}
+
+/// The backdrop blur a self-frosted menu card paints for a [`Popup`] that
+/// may be closing, easing to 0 with the exit like [`anchored_menu`]'s glass.
+pub fn menu_blur_radius(closing: Option<std::time::Instant>) -> f32 {
+    exit_blur(closing.map(exit_progress))
+}
+
 /// The frosted card for a popover layer: full blur while open; while exiting
 /// the blur radius rides the exit progress down to 0 — the `BackdropBlur`
 /// primitive ignores `element_opacity`, so without this the glass slab would
 /// hold full strength through the fade and pop off at unmount.
 fn frosted_menu(exit: Option<f32>, content: AnyElement) -> AnyElement {
-    let blur = crate::frost::MENU_BLUR * (1.0 - exit.unwrap_or(0.0));
+    let blur = exit_blur(exit);
     // Only the card occludes input. Outside presses must reach other
     // triggers, including while an informational notice remains open.
     crate::frost::floating_glass(
@@ -582,12 +592,42 @@ pub fn anchored_menu_below_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
+    anchored_menu_below_end_with(id, content, closing, true, 0.0)
+}
+
+/// [`anchored_menu_below_end`] for content that frosts its own cards
+/// ([`menu_blur_radius`]): a card set beside empty space (the model menu's
+/// How far a self-frosted menu (the model menu) hangs past its trigger's
+/// trailing edge: its detail card then sits over the composer's end, beside
+/// rather than above the list. The window gutter still clamps it.
+const BARE_MENU_SHIFT: f32 = 120.0;
+
+/// list and detail card) must not blur the gap between them.
+pub fn anchored_menu_below_end_bare(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    closing: Option<std::time::Instant>,
+) -> AnyElement {
+    anchored_menu_below_end_with(id, content, closing, false, BARE_MENU_SHIFT)
+}
+
+fn anchored_menu_below_end_with(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    closing: Option<std::time::Instant>,
+    frost: bool,
+    shift: f32,
+) -> AnyElement {
     let exit = closing.map(exit_progress);
-    let content = frosted_menu(exit, content);
+    let content = if frost {
+        frosted_menu(exit, content)
+    } else {
+        content
+    };
     div()
         .absolute()
         .bottom_0()
-        .right_0()
+        .right(px(-shift))
         .size_0()
         .child(
             gpui::deferred(
@@ -740,6 +780,34 @@ pub fn nested_menu_below_end(id: impl Into<SharedString>, content: AnyElement) -
         .into_any_element()
 }
 
+/// [`nested_menu_below_end`] opening upward: the card's bottom-right corner
+/// sits just above the trigger's top-right, for triggers near the window's
+/// bottom edge.
+pub fn nested_menu_above_end(id: impl Into<SharedString>, content: AnyElement) -> AnyElement {
+    let content = crate::frost::floating_glass(CARD_RADIUS, crate::frost::MENU_BLUR, content)
+        .into_any_element();
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .size_0()
+        .child(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(Anchor::BottomRight)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu_motion_from(
+                        id.into(),
+                        None,
+                        div().occlude().pb(px(MENU_TRAVEL)).child(content),
+                        MENU_TRAVEL,
+                    )),
+            )
+            .priority(2),
+        )
+        .into_any_element()
+}
+
 /// [`anchored_menu_below`] with a caller-chosen trigger→card gap — the
 /// changes-header dropdowns hang off a tight titlebar band and need more
 /// breathing room than the default 6px (user report; about 10 reads well).
@@ -862,12 +930,36 @@ pub fn anchored_menu_above_end(
     content: AnyElement,
     closing: Option<std::time::Instant>,
 ) -> AnyElement {
+    anchored_menu_above_end_with(id, content, closing, true, 0.0)
+}
+
+/// [`anchored_menu_above_end`] for content that frosts its own cards; see
+/// [`anchored_menu_below_end_bare`].
+pub fn anchored_menu_above_end_bare(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    closing: Option<std::time::Instant>,
+) -> AnyElement {
+    anchored_menu_above_end_with(id, content, closing, false, BARE_MENU_SHIFT)
+}
+
+fn anchored_menu_above_end_with(
+    id: impl Into<SharedString>,
+    content: AnyElement,
+    closing: Option<std::time::Instant>,
+    frost: bool,
+    shift: f32,
+) -> AnyElement {
     let exit = closing.map(exit_progress);
-    let content = frosted_menu(exit, content);
+    let content = if frost {
+        frosted_menu(exit, content)
+    } else {
+        content
+    };
     div()
         .absolute()
         .top_0()
-        .right_0()
+        .right(px(-shift))
         .size_0()
         .child(
             gpui::deferred(
