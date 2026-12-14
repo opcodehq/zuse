@@ -1185,6 +1185,10 @@ pub struct UiSettings {
     /// Completed/skipped workspace identities (team id, account-scoped personal,
     /// or local mode). This is the authoritative completion record after migration.
     pub onboarding_completed_workspaces: std::collections::BTreeSet<String>,
+    /// The guided tour after onboarding was finished or skipped on this
+    /// computer. Replaying it from Settings or the command palette leaves
+    /// this set.
+    pub tour_completed: bool,
     pub display_name: String,
     pub dictation_enabled: bool,
     /// Dictation microphone as a `zuse_voice::InputDevice` id; `None`
@@ -1461,6 +1465,7 @@ impl Default for UiSettings {
             desktop_import_applied: Vec::new(),
             onboarding_completed: false,
             onboarding_completed_workspaces: Default::default(),
+            tour_completed: false,
             dictation_enabled: false,
             dictation_input: None,
             window_geometry: None,
@@ -2393,6 +2398,7 @@ impl UiSettings {
             desktop_import_applied,
             onboarding_completed,
             onboarding_completed_workspaces,
+            tour_completed,
             display_name,
             dictation_enabled,
             dictation_input,

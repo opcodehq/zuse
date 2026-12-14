@@ -14830,7 +14830,8 @@ impl Render for Composer {
             .min_w_0()
             .max_w(px(surface_width * 0.45))
             .relative()
-            .child(self.pickers.clone());
+            .child(self.pickers.clone())
+            .child(crate::tour::anchor(crate::tour::Anchor::AgentPicker));
         #[cfg(test)]
         let model_picker = {
             let measured_model_bounds = self.model_bounds.clone();

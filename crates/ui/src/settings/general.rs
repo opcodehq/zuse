@@ -195,6 +195,7 @@ impl ShortcutsPage {
             .child(appearance)
             .child(notifications)
             .child(pull_request_preferences(theme, preferences.pr_auto_fix, cx))
+            .child(tour_preferences(theme, cx))
             .child(self.analytics.clone())
     }
 
@@ -439,6 +440,31 @@ fn pull_request_preferences(
                     ),
                 ))
                 .child(div().flex().child(choices)),
+        ),
+    )
+}
+
+/// "Tour": replays the guided tour of the app shown after onboarding.
+fn tour_preferences(theme: &Theme, cx: &mut Context<ShortcutsPage>) -> gpui::Div {
+    widgets::group(theme, "Tour", "").child(
+        widgets::section_card(theme).mt_0().child(
+            widgets::card_row(theme, true)
+                .items_start()
+                .child(general_details(
+                    theme,
+                    "Take the tour",
+                    "A short walk through chats, agents, your workspace and Settings.",
+                ))
+                .child(
+                    div().h(px(28.)).flex_none().flex().items_center().child(
+                        widgets::text_action(theme, widgets::ActionTone::Outlined, "Start tour")
+                            .id("general-replay-tour")
+                            .tab_index(0)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ShortcutsEvent::ReplayTour)),
+                            ),
+                    ),
+                ),
         ),
     )
 }

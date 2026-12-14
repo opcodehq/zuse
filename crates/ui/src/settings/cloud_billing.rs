@@ -1225,6 +1225,10 @@ impl Render for CloudBillingPage {
     }
 }
 impl CloudBillingPage {
+    /// The shared Cloud panel: repositories, the machine and its image.
+    pub fn repository_panel(&self) -> &Entity<zuse_viewport::cloud_repositories::RepositoryPanel> {
+        &self.repository_panel
+    }
     /// Lends the shared panels to the unified onboarding, bound to the
     /// account and workspace in the foreground.
     pub fn onboarding_panels(

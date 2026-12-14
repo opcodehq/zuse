@@ -55,6 +55,8 @@ pub enum ShortcutsEvent {
     /// The composer send behavior changed — persist + re-apply.
     ComposerSendBehaviorChanged(ComposerSendBehavior),
     QuitGestureChanged,
+    /// "Take the tour" in General: replay the guided tour.
+    ReplayTour,
     AppshotsChanged {
         enabled: bool,
         sound_enabled: bool,

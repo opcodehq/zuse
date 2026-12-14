@@ -104,6 +104,7 @@ pub mod toast;
 mod todo_panel;
 pub(crate) mod tool_images;
 pub mod tooltip;
+pub mod tour;
 pub mod transcript;
 mod turn_activity;
 pub mod typography;
