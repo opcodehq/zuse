@@ -1,13 +1,13 @@
 //! Sonner-style toasts: transient feedback stacked in the window's
-//! bottom-right corner.
+//! top-right corner, just under the titlebar.
 //!
 //! The behaviour follows sonner's defaults:
 //! - Toasts last four seconds. The countdown pauses while the pointer is over
 //!   the stack and while the window is inactive.
 //! - Collapsed, the newest toast sits in front and up to two older ones peek
-//!   above it, each a step narrower (sonner's 5% scale).
+//!   below it, each a step narrower (sonner's 5% scale).
 //! - Hovering the stack fans the toasts out into a list.
-//! - New toasts rise in from below; dismissed ones fade away.
+//! - New toasts drop in from above; dismissed ones fade away.
 //! - A toast is dismissed by swiping it off to the right.
 //!
 //! Push from anywhere with [`error`], [`success`] or [`info`]; the shell
@@ -33,6 +33,16 @@ const VISIBLE: usize = 3;
 const GAP: f32 = 14.0;
 const WIDTH: f32 = 356.0;
 const OFFSET: f32 = 24.0;
+/// Default corner: below the titlebar and in from the right edge, matching
+/// the agent-updates card that toasts stack under.
+const TOP_GAP: f32 = 12.0;
+const RIGHT_GAP: f32 = 16.0;
+/// A plain notice is a compact pill like the agent-updates card.
+const PILL_RADIUS: f32 = 14.0;
+const PILL_PAD_X: f32 = 12.0;
+const ICON_SIZE: f32 = 16.0;
+const DISMISS_SIZE: f32 = 22.0;
+const ROW_GAP: f32 = 10.0;
 /// Each toast behind the front one is narrower by this fraction of the width
 /// (sonner scales by 5%; gpui has no element scale, so the sides inset).
 const STEP_SCALE: f32 = 0.05;
@@ -448,6 +458,22 @@ fn kind_icon(kind: ToastKind, theme: &Theme) -> AnyElement {
 
 /// The toaster for this window, or `None` when nothing is showing.
 pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    render_toaster_at(window, cx, None)
+}
+
+/// [`render_toaster`] with the stack's top-right corner at `anchor`
+/// (top, right inset) in window pixels, e.g. beneath a card already there.
+pub fn render_toaster_at(
+    window: &mut Window,
+    cx: &mut App,
+    anchor: Option<(f32, f32)>,
+) -> Option<AnyElement> {
+    let (anchor_top, anchor_right) =
+        anchor.unwrap_or((Theme::TITLEBAR_HEIGHT + TOP_GAP, RIGHT_GAP));
+    let viewport = window.viewport_size();
+    let width = WIDTH
+        .min(f32::from(viewport.width) - anchor_right - OFFSET)
+        .max(0.0);
     let now = Instant::now();
     let reduced = cx.reduce_motion();
     let active = window.is_window_active();
@@ -514,6 +540,26 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .fold(0.0_f32, f32::max)
         .max(front_height);
 
+    // Every toast in the stack shares the widest one's width, so stacked
+    // notices line up on both edges instead of peeking out at odd widths.
+    let stack_fit = live
+        .iter()
+        .map(|&ix| {
+            let toast = &store.toasts[ix];
+            if toast.action.is_some() {
+                width
+            } else {
+                (2.0 * PILL_PAD_X
+                    + ICON_SIZE
+                    + 2.0 * ROW_GAP
+                    + DISMISS_SIZE
+                    + 2.0
+                    + text_width(&toast.message, window, &theme))
+                .min(width)
+            }
+        })
+        .fold(0.0_f32, f32::max);
+
     let mut moving = animating;
     let mut children: Vec<AnyElement> = Vec::new();
     // Paint oldest first so the front toast lands on top.
@@ -538,7 +584,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let clip_height = clip.value(now);
         moving |= bottom.moving(now) || clip.moving(now);
 
-        // Enter: rise from below the stack and fade in.
+        // Enter: drop in from above the stack and fade in.
         let enter = if reduced {
             1.0
         } else {
@@ -549,7 +595,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         };
         y -= (1.0 - enter) * (clip_height + OFFSET);
         let mut opacity = enter;
-        // Exit: fade out, the front toast sinking as it goes.
+        // Exit: fade out, the front toast lifting as it goes.
         if let Some(at) = toast.closing {
             let t = (now.saturating_duration_since(at).as_secs_f32() / EXIT.as_secs_f32())
                 .clamp(0.0, 1.0);
@@ -580,6 +626,11 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let action = toast.action.clone();
         let compact = kind == ToastKind::Error && action.is_some();
         let title = action.as_ref().and_then(|action| action.title);
+        // A notice with no heading or action is a pill sized to its text,
+        // right-aligned in the stack like the agent-updates card.
+        let pill = action.is_none();
+        // A closing toast keeps the stack's width rather than snapping.
+        let fit = if stack_fit > 0.0 { stack_fit } else { width };
         // A plain notice's action (Undo) sits on its row; an error's goes
         // under the message it recovers from.
         let mut action_button = action.map(|action| {
@@ -615,13 +666,19 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(ROW_GAP))
             .px(px(14.0))
             .py(px(13.0))
             // Errors usually wrap: give the two lines more room.
             .when(kind == ToastKind::Error, |view| view.py(px(15.0)))
             .when(compact, |view| view.items_start().py(px(12.0)))
             .text_size(crate::typography::text_sm())
+            .when(pill, |view| {
+                view.px(px(PILL_PAD_X))
+                    .py(px(9.0))
+                    .text_size(crate::typography::text_xs())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+            })
             .text_color(theme.text)
             .child(
                 div()
@@ -652,6 +709,11 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                             .id(("toast-message", id as usize))
                             .debug_selector(move || format!("toast-message-{id}").into())
                             .line_height(px(21.0))
+                            // Narrower cards behind the front one clip
+                            // their text to one line instead of wrapping.
+                            .when(pill, |view| {
+                                view.line_height(px(18.0)).whitespace_nowrap().truncate()
+                            })
                             .when(compact, |view| {
                                 view.line_clamp(2)
                                     .text_ellipsis()
@@ -729,10 +791,15 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             );
         let card = div()
             .size_full()
-            .rounded(px(crate::popover::CARD_RADIUS))
+            .rounded(px(if pill {
+                PILL_RADIUS
+            } else {
+                crate::popover::CARD_RADIUS
+            }))
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.border.opacity(0.7))
             .bg(crate::popover::surface_bg(&theme))
+            .when(!theme.is_frost(), |el| el.shadow_lg())
             .overflow_hidden()
             .child(content);
         let toast_el = div()
@@ -744,12 +811,12 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .aria_label(title.map_or_else(|| message.clone(), SharedString::from))
             .when(title.is_some(), |view| view.aria_description(message))
             .absolute()
-            .left(px(inset + swipe.max(0.0)))
+            .left(px(inset + (width - fit) + swipe.max(0.0)))
             .right(px(inset - swipe.max(0.0)))
-            .bottom(px(y))
+            .top(px(y))
             .h(px(clip_height.max(0.0)))
             .opacity(opacity)
-            // Swipe right to dismiss, as sonner does for the bottom-right
+            // Swipe right to dismiss, as sonner does for the top-right
             // position; short swipes spring back.
             .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
                 if let Some(toast) = cx
@@ -800,8 +867,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     }
     schedule_wake(window, cx);
 
-    let viewport = window.viewport_size();
-    let width = WIDTH.min(f32::from(viewport.width) - 2.0 * OFFSET).max(0.0);
+    let left = f32::from(viewport.width) - anchor_right - width;
     let stack = div()
         .id("toaster")
         .debug_selector(|| "toaster".into())
@@ -817,15 +883,34 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     Some(
         gpui::deferred(
             gpui::anchored()
-                .position(point(
-                    viewport.width - px(OFFSET) - px(width),
-                    viewport.height - px(OFFSET) - px(stack_height),
-                ))
+                // Top right, under the titlebar (and any card already in that
+                // corner): clear of the composer and the reading column.
+                .position(point(px(left), px(anchor_top)))
                 .child(stack),
         )
         .with_priority(4)
         .into_any_element(),
     )
+}
+
+/// Rendered width of a pill notice's one-line message.
+fn text_width(text: &str, window: &Window, theme: &Theme) -> f32 {
+    let mut font = gpui::font(theme.font_sans.clone());
+    font.weight = gpui::FontWeight::MEDIUM;
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_owned()),
+        crate::typography::ui_rems(crate::typography::TEXT_XS).to_pixels(window.rem_size()),
+        &[gpui::TextRun {
+            len: text.len(),
+            font,
+            color: theme.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }],
+        None,
+    );
+    f32::from(line.width()).ceil()
 }
 
 fn release_swipe(id: u64, cx: &mut App) {
