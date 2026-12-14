@@ -94,7 +94,7 @@ fn signin_pitch(harness: HarnessId) -> &'static str {
         }
         HarnessId::Grok => "Grok runs on your SuperGrok or X account.",
         HarnessId::Devin => "Devin runs on your Devin account.",
-        HarnessId::Antigravity => "Antigravity runs on your Google account.",
+        HarnessId::Antigravity => "Choose the Google account you want to use on this device.",
         HarnessId::Hermes => "Hermes keeps its own pool of logins and rotates through them.",
         HarnessId::Opencode | HarnessId::Pi => "Sign in to a model provider to use its plan here.",
         _ => "Sign in to use this agent.",
@@ -982,7 +982,11 @@ impl HarnessesPage {
                             .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text_strong)
-                            .child(SharedString::from(format!("Sign in to use {name}"))),
+                            .child(SharedString::from(if harness == HarnessId::Antigravity {
+                                "Connect Antigravity to Zuse".to_string()
+                            } else {
+                                format!("Sign in to use {name}")
+                            })),
                     )
                     .child(
                         div()
@@ -1002,6 +1006,9 @@ impl HarnessesPage {
                     .children(options.into_iter().enumerate().map(|(ix, option)| {
                         let label = match option.provider {
                             Some(_) => format!("Sign in with {}", option.label),
+                            None if harness == HarnessId::Antigravity => {
+                                "Connect Antigravity".into()
+                            }
                             None => format!("Sign in to {name}"),
                         };
                         widgets::text_action(
@@ -1057,6 +1064,9 @@ impl HarnessesPage {
         let submitting = matches!(login.step, LoginStep::Paste { submitting: true });
         let text: String = match &login.step {
             LoginStep::Starting => "Opening the sign-in page…".into(),
+            LoginStep::Browser if login.harness == HarnessId::Antigravity => {
+                "Waiting for Google sign-in…".into()
+            }
             LoginStep::Browser => login
                 .message
                 .clone()
