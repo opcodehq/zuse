@@ -887,17 +887,15 @@ pub fn render_toaster_at(
         .occlude()
         .on_hover(|hovered, _, cx| set_hovered(*hovered, cx))
         .children(children);
-    let stack = if stack_height > room {
-        div()
-            .id("toaster-scroll")
-            .w(px(stack_width))
-            .h(px(room))
-            .overflow_y_scroll()
-            .child(stack)
-            .into_any_element()
-    } else {
-        stack.into_any_element()
-    };
+    // Always the same parent, so `toaster` keeps its hover state when the
+    // stack starts or stops overflowing; only the height and scroll change.
+    let overflows = stack_height > room;
+    let stack = div()
+        .id("toaster-scroll")
+        .w(px(stack_width))
+        .h(px(stack_height.min(room)))
+        .when(overflows, |el| el.overflow_y_scroll())
+        .child(stack);
     Some(
         gpui::deferred(
             gpui::anchored()
