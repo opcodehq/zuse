@@ -1114,6 +1114,7 @@ pub struct AppState {
     pub(crate) cloud_zapper_workspaces: HashMap<String, String>,
     pub(crate) cloud_zapper_snapshots: HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
     cloud_zapper_watch: Option<Task<()>>,
+    cloud_zapper_scope: Option<(String, Option<String>)>,
     /// Devices whose Zapper list has arrived since the runtime started.
     zappers_loaded: HashSet<String>,
     /// When the Zapper watches started, bounding how long unloaded lists
@@ -1459,6 +1460,7 @@ impl AppState {
             cloud_zapper_workspaces: HashMap::new(),
             cloud_zapper_snapshots: HashMap::new(),
             cloud_zapper_watch: None,
+            cloud_zapper_scope: None,
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
@@ -2443,6 +2445,13 @@ impl AppState {
     }
 
     pub(crate) fn reconcile_zapper_watches(&mut self, cx: &mut Context<Self>) {
+        let scope = self.experiment_scope().map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
+        if self.cloud_zapper_scope != scope {
+            self.zappers.retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
+            self.cloud_zapper_workspaces.clear();
+            self.cloud_zapper_snapshots.clear();
+            self.cloud_zapper_scope = scope;
+        }
         if self.sidebar_only || self.single_chat_only {
             self.zapper_watches.clear();
             self.zappers_watching_since = None;
@@ -2496,7 +2505,9 @@ impl AppState {
                             continue;
                         };
                         let _ = this.update(cx, |state, cx| {
-                            if (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned)) != scope || !state.zappers_enabled(cx) {
+                            if (state.experiment_scope(), state.cloud_organization_id().map(str::to_owned)) != scope
+                                || value["accountId"].as_str() != state.cloud_user_id()
+                                || !state.zappers_enabled(cx) {
                                 return;
                             }
                             let old: Vec<String> = state

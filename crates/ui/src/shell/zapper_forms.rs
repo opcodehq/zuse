@@ -1016,6 +1016,7 @@ impl Shell {
             params["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
             params["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
         }
+        let organization = self.state.read(cx).cloud_organization_id().map(str::to_owned);
         self.zapper_ui.pending = true;
         cx.spawn(async move |this, cx| {
             let result = engine
@@ -1030,6 +1031,11 @@ impl Shell {
                     return;
                 }
                 this.zapper_ui.pending = false;
+                if this.state.read(cx).cloud_organization_id() != organization.as_deref() {
+                    this.zapper_ui.retry = None;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(value) => {
                         this.zapper_ui.retry = None;
