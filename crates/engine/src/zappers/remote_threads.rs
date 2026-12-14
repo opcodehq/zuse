@@ -387,6 +387,7 @@ mod tests {
     struct MemoryThreads {
         calls: Mutex<Vec<String>>,
         fail_reply: Mutex<bool>,
+        prompts: Mutex<Vec<String>>,
     }
     impl RemoteThreads for MemoryThreads {
         fn start(
@@ -398,6 +399,7 @@ mod tests {
             assert_eq!(link.name, "Fix the login redirect");
             assert!(prompt.contains("Standing worker rules (WORKERS.md)"));
             assert!(prompt.contains("Linked issues:"));
+            self.prompts.lock().unwrap().push(prompt.to_owned());
             self.calls.lock().unwrap().push(format!(
                 "start {request} {} {}",
                 link.worker_chat_id,
@@ -411,6 +413,7 @@ mod tests {
         fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()> {
             assert!(text.contains("Standing worker rules (WORKERS.md)"));
             assert!(text.contains("Linked issues:"));
+            self.prompts.lock().unwrap().push(text.to_owned());
             self.calls
                 .lock()
                 .unwrap()
@@ -461,6 +464,17 @@ mod tests {
                 },
             ))
             .unwrap();
+        store
+            .command(command(
+                "release",
+                "worker-rules",
+                ZapperAction::WriteFile {
+                    path: "WORKERS.md".into(),
+                    expected_version: 1,
+                    content: "Verify the login regression.".into(),
+                },
+            ))
+            .unwrap();
         let zapper = store.get("release").unwrap();
         let delegate = ZapperAction::Delegate {
             issue_id: None,
@@ -477,6 +491,17 @@ mod tests {
             .deliver_remote(remote.as_ref(), &zapper, "d1", &thread.chat_id, &delegate)
             .unwrap();
         store
+            .command(command(
+                "release",
+                "updated-worker-rules",
+                ZapperAction::WriteFile {
+                    path: "WORKERS.md".into(),
+                    expected_version: 2,
+                    content: "Also verify logout.".into(),
+                },
+            ))
+            .unwrap();
+        store
             .deliver_remote(
                 remote.as_ref(),
                 &zapper,
@@ -489,6 +514,10 @@ mod tests {
                 },
             )
             .unwrap();
+        let prompts = threads.prompts.lock().unwrap();
+        assert!(prompts[0].contains("Verify the login regression."));
+        assert!(prompts[1].contains("Also verify logout."));
+        drop(prompts);
         assert_eq!(
             *threads.calls.lock().unwrap(),
             [
