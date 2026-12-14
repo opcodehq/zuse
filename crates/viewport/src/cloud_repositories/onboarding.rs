@@ -131,6 +131,10 @@ impl RepositoryPanel {
         self.toggle_choice(name.to_owned(), cx);
     }
     /// Repositories are being added or the list is being read.
+    /// The last repository action failed and its error is showing.
+    pub fn repositories_failed(&self) -> bool {
+        self.error.is_some()
+    }
     pub fn repositories_busy(&self) -> bool {
         self.repository_busy() || !self.adding.is_empty()
     }

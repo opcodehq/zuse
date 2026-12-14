@@ -148,6 +148,25 @@ pub(crate) fn preview_element(
         loaded: loaded.clone(),
         id,
         on_click: std::rc::Rc::new(on_click),
+        fill: false,
+    }
+    .into_any_element()
+}
+
+/// [`preview_element`] filling its parent instead of keeping the image's
+/// natural size: for a parent sized by the document (HTML `width` and
+/// `height`), which may be larger than the image itself.
+pub(crate) fn filling_preview_element(
+    loaded: &MediaImage,
+    id: gpui::SharedString,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::AnyElement {
+    use gpui::IntoElement as _;
+    MediaPreview {
+        loaded: loaded.clone(),
+        id,
+        on_click: std::rc::Rc::new(on_click),
+        fill: true,
     }
     .into_any_element()
 }
@@ -157,6 +176,7 @@ struct MediaPreview {
     loaded: MediaImage,
     id: gpui::SharedString,
     on_click: std::rc::Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>,
+    fill: bool,
 }
 impl gpui::RenderOnce for MediaPreview {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
@@ -164,15 +184,19 @@ impl gpui::RenderOnce for MediaPreview {
             loaded,
             id,
             on_click,
+            fill,
         } = self;
         use gpui::{InteractiveElement as _, IntoElement as _, StyledImage as _, prelude::*};
         gpui::div()
             .id(id)
-            .w_full()
-            .max_w(gpui::px(loaded.width))
-            .mx_auto()
-            .max_h(gpui::px(480.0))
-            .aspect_ratio(loaded.width / loaded.height)
+            .when(fill, |el| el.size_full())
+            .when(!fill, |el| {
+                el.w_full()
+                    .max_w(gpui::px(loaded.width))
+                    .mx_auto()
+                    .max_h(gpui::px(480.0))
+                    .aspect_ratio(loaded.width / loaded.height)
+            })
             .cursor_pointer()
             .role(gpui::Role::Button)
             .aria_label(tr(cx, msg::native::enlarge_image))

@@ -3498,6 +3498,8 @@ impl Shell {
             })
             .child(
                 sidebar_header_button("sidebar-new-chat", icons::PLUS, theme)
+                    .relative()
+                    .child(crate::tour::anchor(crate::tour::Anchor::NewChat))
                     .aria_label(tr(cx, msg::chat::chat_view_new_chat))
                     .tip(ShortcutId::NewSession.label())
                     .on_click(cx.listener(|this, _, _, cx| this.open_new_session(None, cx))),

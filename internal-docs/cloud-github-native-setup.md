@@ -50,6 +50,15 @@ Review these concrete endpoints before changing the **staging** App:
 - Webhook secret: private value from `/etc/zuse/cloud/staging/github-webhook-secret`.
 - Subscribe to installation/repository-selection and organization/membership changes with required App permissions. Existing repository permissions must include intended contents/pull-request capabilities and organization Members access for private membership checks.
 
+### `@zuse` on issues
+
+Issue mentions need two more App settings. Installations must approve the new permission before reactions and comments post:
+
+- Permission: **Issues: read and write** (reactions, status comments). Comments on a pull request's conversation use the existing Pull requests: write.
+- Events: **Issues** and **Issue comment** (Issue comment also carries pull request conversation comments).
+
+Mentions only reach the native webhook above; while the App still sends webhooks to the legacy callback (see the configuration evidence below), nothing here runs. Apply migration 0103 before enabling. A mention counts when GitHub reports the author as `OWNER`, `MEMBER` or `COLLABORATOR`, their GitHub account is connected to Zuse, and they can run tasks in a workspace (personal, or a team with an active App installation) that has a cloud project for the repository. Others are ignored without a reply. The first mention on an issue starts a cloud chat on a new computer; later mentions continue that chat. Pull request mentions no desktop picked up within 10 minutes also run in a cloud chat.
+
 Keep any callback still required by the Worker during migration. If GitHub App setup redirects can target only one URL, keep the original setup redirect until native installation approval/setup handoff is live-verified; the native app currently starts user OAuth itself and presents an installation chooser after callback.
 
 ## Implemented API contract

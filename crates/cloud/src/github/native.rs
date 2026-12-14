@@ -22,6 +22,9 @@ pub(crate) mod cutover;
 mod enrollment;
 mod fork_push;
 mod installations;
+mod mentions;
+#[cfg(test)]
+mod mentions_tests;
 mod oauth;
 pub mod organizations;
 pub use browser::{BrowserSelection, BrowserTransaction};
@@ -919,8 +922,12 @@ impl NativeGithub {
         // transaction that marks the delivery complete.
         self.route_pull_request_event(&mut tx, event, &value)
             .await?;
+        let mentioned = self.route_issue_mention(&mut tx, event, &value).await?;
         sqlx::query("UPDATE zuse_rust_github_deliveries SET completed=true WHERE delivery_id=$1 AND body_hash=$2").bind(delivery).bind(digest).execute(&mut *tx).await?;
         tx.commit().await?;
+        if mentioned {
+            pull_requests::worker::wake();
+        }
         Ok(())
     }
 }

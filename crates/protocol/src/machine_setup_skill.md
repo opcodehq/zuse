@@ -1,9 +1,19 @@
 ---
 name: machine-image-setup
-description: Rules and checks for writing or changing this account's machine image setup script. Use before editing, testing or proposing the script.
+description: How to research the repositories, write, test and propose this account's machine image setup script, and when to suggest plugins. Use before editing, testing or proposing the script.
 ---
 
 # Machine image setup
+
+The machine image is the user's base computer: every cloud chat starts from
+it, with their repositories already checked out. Most people meet this chat
+right after paying, so explain plainly and keep it short.
+
+## Research the repositories first
+1. get_machine_image_config lists the repositories. This chat's repository is checked out here; read the others with `git clone --depth 1` into `/tmp/repos` if git can reach them, and say so if it can't.
+2. Look at what each one builds and tests with: toolchain pins (`rust-toolchain.toml`, `.nvmrc`, `.node-version`, `.python-version`, `.tool-versions`, `go.mod`), lockfiles (bun, pnpm, yarn, npm, uv, poetry, cargo), `Dockerfile`/devcontainer, CI workflows (their setup steps are the best guide), README setup sections, and system libraries (`pkg-config`, `libssl-dev`, `protobuf-compiler`, database clients).
+3. Before writing anything, tell the user in a few lines: per repository, what it needs; then the list of what you'll install and why. Skip what the standard machine already has (check with `command -v`).
+4. Then write, test and propose the script as below. Install toolchains and package managers; don't run project installs that depend on a checkout.
 
 ## How an image is built
 - Runs once per build as `zuse` (passwordless `sudo -n`), umask 022, no terminal, clean environment (no profile files; PATH has `~/.local/bin`, `/usr/local/bin`, `/usr/bin`).
@@ -33,6 +43,13 @@ description: Rules and checks for writing or changing this account's machine ima
 
 ## Repositories
 `github.com/owner/name`, only what the user asks for, and the full list every time.
+
+## After proposing: plugins, only with evidence
+Zuse plugins connect agents to the services a project uses. Suggest at most three, and only when the repositories give a concrete reason; name the evidence. For example:
+- Sentry: a Sentry SDK dependency, `sentry.*.config`, or `SENTRY_DSN` in env examples.
+- Linear: Linear issue keys or links in commits, branch names or PR templates.
+- Postgres: a `postgres://` URL in env examples, or Prisma, sqlx or other migrations against Postgres.
+Check plugins_list (and plugins_search for the id) first and skip any already connected. Ask whether they want to connect them, and show each with plugins_connect, passing a one-line reason. If nothing concrete turned up, don't mention plugins.
 
 ## Common failures
 - bun installer needs `unzip`: install it first.

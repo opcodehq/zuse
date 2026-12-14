@@ -417,6 +417,32 @@ impl SessionDoc {
         &self.doc
     }
 
+    pub fn thread_goal(&self) -> Option<zuse_protocol::ThreadGoal> {
+        let loro::ValueOrContainer::Value(LoroValue::String(value)) =
+            self.doc.get_map("meta").get("threadGoal")?
+        else {
+            return None;
+        };
+        serde_json::from_str(&value).ok()
+    }
+
+    pub fn set_thread_goal(
+        &self,
+        goal: Option<&zuse_protocol::ThreadGoal>,
+    ) -> Result<(), DocError> {
+        if self.thread_goal().as_ref() == goal {
+            return Ok(());
+        }
+        let meta = self.doc.get_map("meta");
+        if let Some(goal) = goal {
+            meta.insert("threadGoal", serde_json::to_string(goal)?)?;
+        } else {
+            meta.delete("threadGoal")?;
+        }
+        self.doc.commit();
+        Ok(())
+    }
+
     /// A single atomic value prevents tokens and capacity from tearing on sync.
     pub fn context_usage(&self) -> Option<zuse_protocol::ContextUsage> {
         let loro::ValueOrContainer::Value(LoroValue::String(value)) =

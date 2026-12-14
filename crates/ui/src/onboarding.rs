@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_protocol::{HarnessId, methods};
 use zuse_viewport::{
-    cloud_repositories::{RepositoryPanel, StartChat},
+    cloud_repositories::{RepositoryPanel, StartChat, StartSetupChat},
     onboarding::{Event, LocalAgent, Onboarding, Step},
     slack_settings::SlackPanel,
     workspace_team::TeamCard,
@@ -26,6 +26,8 @@ pub enum Request {
     AddFolder,
     ConnectLinear,
     StartChat(StartChat),
+    /// Open the setup chat on the base computer the flow just paid for.
+    StartSetupChat(StartSetupChat),
     /// Onboarding closed; `pair_phone` opens Remote access next.
     Finished {
         pair_phone: bool,
@@ -45,6 +47,8 @@ pub struct FirstRun {
     recorded: Option<Step>,
     harnesses: Option<Result<Vec<HarnessDescriptor>, String>>,
     harness_task: Option<Task<()>>,
+    /// The agent list is being read.
+    harnesses_loading: bool,
     sign_in_task: Option<Task<()>>,
 }
 
@@ -63,6 +67,18 @@ impl FirstRun {
         cx.observe(&desktop, |this, _, cx| this.decide(cx)).detach();
         cx.observe(&state, |this, _, cx| {
             this.decide(cx);
+            // Read the list once an engine is attached, and again if it was
+            // refused for a workspace that has since opened.
+            if this.visible
+                && !this.harnesses_loading
+                && match &this.harnesses {
+                    None => true,
+                    Some(Err(error)) => is_workspace_changed(error),
+                    Some(Ok(_)) => false,
+                }
+            {
+                this.load_harnesses(cx);
+            }
             this.sync_view(cx);
         })
         .detach();
@@ -77,6 +93,7 @@ impl FirstRun {
             recorded: None,
             harnesses: None,
             harness_task: None,
+            harnesses_loading: false,
             sign_in_task: None,
         };
         this.decide(cx);
@@ -188,6 +205,10 @@ impl FirstRun {
             cx.emit(Request::StartChat(start.clone()))
         })
         .detach();
+        cx.subscribe(&view, |_, _, start: &StartSetupChat, cx| {
+            cx.emit(Request::StartSetupChat(start.clone()))
+        })
+        .detach();
         self.view = Some(view.clone());
         if let Some(step) = self.open_at.take() {
             view.update(cx, |view, cx| view.open_at(step.as_deref(), cx));
@@ -277,6 +298,8 @@ impl FirstRun {
             Step::Repositories => OnboardingStep::Repositories,
             Step::CloudAgents => OnboardingStep::CloudAgents,
             Step::Anywhere => OnboardingStep::Anywhere,
+            Step::Plan => OnboardingStep::Plan,
+            Step::BaseComputer => OnboardingStep::BaseComputer,
             Step::FirstTask => OnboardingStep::FirstTask,
         };
         self.state.update(cx, |state, cx| {
@@ -366,16 +389,14 @@ impl FirstRun {
         let Some(engine) = self.engine(cx) else {
             return;
         };
+        self.harnesses_loading = true;
         let job = gpui_tokio::Tokio::spawn(cx, async move {
-            engine
-                .client()
-                .call_scoped(methods::LIST_HARNESSES, json!({}))
-                .await
-                .map_err(|e| e.to_string())
+            call_in_open_workspace(&engine, methods::LIST_HARNESSES, json!({})).await
         });
         self.harness_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
+                this.harnesses_loading = false;
                 this.harnesses = Some(result.and_then(|v| {
                     serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
                 }));
@@ -394,15 +415,15 @@ impl FirstRun {
             row.enabled = Some(enabled);
         }
         self.sync_view(cx);
+        // Replacing the task below drops any list read still in flight.
+        self.harnesses_loading = false;
         let job = gpui_tokio::Tokio::spawn(cx, async move {
-            engine
-                .client()
-                .call_scoped(
-                    methods::SET_HARNESS_ENABLED,
-                    json!({"harness":harness,"enabled":enabled}),
-                )
-                .await
-                .map_err(|e| e.to_string())
+            call_in_open_workspace(
+                &engine,
+                methods::SET_HARNESS_ENABLED,
+                json!({"harness":harness,"enabled":enabled}),
+            )
+            .await
         });
         self.harness_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
@@ -455,6 +476,45 @@ mod tests {
     use ::core::prelude::v1::test;
     use gpui::{AppContext, TestAppContext};
     use serde_json::json;
+
+    #[gpui::test]
+    fn the_tour_after_onboarding_shows_once_per_computer(cx: &mut TestAppContext) {
+        use crate::tour::{self, Anchor, Tour};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            settings::init(Default::default(), dir.path(), cx);
+            assert!(tour::starts_after_onboarding(
+                settings::current(cx).tour_completed
+            ));
+            // Finishing or skipping the tour records it for this computer.
+            settings::update(settings::SavePolicy::Immediate, cx, |s| {
+                s.tour_completed = true
+            });
+            assert!(!tour::starts_after_onboarding(
+                settings::current(cx).tour_completed
+            ));
+        });
+        let saved = settings::UiSettings::load(dir.path());
+        assert!(saved.tour_completed);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["tourCompleted"], true);
+        // The cloud path starts at the setup chat it just opened.
+        let cloud = Tour::new(true);
+        assert_eq!(cloud.current().anchor, Anchor::SetupChat);
+        assert_eq!(cloud.len(), 6);
+        let mut local = Tour::new(false);
+        assert_eq!(local.current().anchor, Anchor::Sidebar);
+        assert_eq!(local.len(), 5);
+        local.back();
+        assert_eq!(local.index(), 0);
+        let mut done = false;
+        for _ in 0..local.len() {
+            done = local.next();
+        }
+        assert!(done && local.last());
+        assert_eq!(local.current().anchor, Anchor::Settings);
+    }
 
     #[gpui::test]
     fn completed_setup_is_not_reopened_on_first_run(cx: &mut TestAppContext) {
@@ -519,5 +579,46 @@ mod tests {
             restarted.update(cx, |first, cx| first.decide(cx));
             assert!(!restarted.read(cx).visible());
         });
+    }
+}
+
+/// Onboarding can open while the engine is still switching to the selected
+/// workspace, so a request stamped with the workspace seen a moment ago is
+/// refused. Pick up the open workspace and ask once more.
+async fn call_in_open_workspace(
+    engine: &EngineHandle,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let client = engine.client();
+    match client.call_scoped(method, params.clone()).await {
+        Err(error) if is_workspace_changed(&error.to_string()) => {
+            client
+                .refresh_workspace_profile()
+                .await
+                .map_err(|e| e.to_string())?;
+            client
+                .call_scoped(method, params)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
+/// The engine's answer to a request stamped with a workspace that is no
+/// longer open.
+fn is_workspace_changed(error: &str) -> bool {
+    error.contains("Workspace changed")
+}
+
+#[cfg(test)]
+mod workspace_changed_tests {
+    #[::core::prelude::v1::test]
+    fn recognises_the_engines_stale_workspace_answer() {
+        assert!(super::is_workspace_changed(
+            "Workspace changed. Reopen this workspace before continuing."
+        ));
+        assert!(!super::is_workspace_changed("Choose a workspace."));
     }
 }

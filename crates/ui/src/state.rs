@@ -93,6 +93,7 @@ struct CachedTranscript {
     chat_id: String,
     entries: Vec<SessionMessageEntry>,
     context_usage: Option<zuse_protocol::ContextUsage>,
+    thread_goal: Option<zuse_protocol::ThreadGoal>,
     bytes: usize,
     history: NativeHistory,
 }
@@ -1286,6 +1287,7 @@ pub struct AppState {
     /// `(chat id, paused)`. Hosts that don't report it leave this unset.
     queue_paused: Option<(String, bool)>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
+    pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
     /// (including a retained reset from an earlier visit). An
     /// empty transcript is otherwise indistinguishable from the pre-replay
@@ -1516,6 +1518,7 @@ impl AppState {
             dispatched_queued: HashMap::new(),
             queue_paused: None,
             context_usage: None,
+            thread_goal: None,
             transcript_replayed: false,
             transcript_history: NativeHistory::default(),
             transcript_baselines: HashMap::new(),
@@ -2182,6 +2185,7 @@ impl AppState {
             self.restore_canvas_target();
             self.transcript.clear();
             self.context_usage = None;
+            self.thread_goal = None;
             self.transcript_revision = self.transcript_revision.wrapping_add(1);
             self.transcript_replayed = false;
             self.transcript_history = NativeHistory::default();
@@ -3032,6 +3036,10 @@ impl AppState {
         if let (Some(doc_id), Some(baseline)) = (&self.selected_chat, update.replay_baseline) {
             self.transcript_baselines
                 .insert(doc_id.clone(), Arc::new(baseline));
+        }
+        if self.thread_goal != update.thread_goal {
+            self.thread_goal = update.thread_goal;
+            cx.notify();
         }
         if self.context_usage != update.context_usage {
             self.context_usage = update.context_usage;
@@ -4602,6 +4610,7 @@ impl AppState {
                 self.echoes.clear();
                 self.pending_sends.clear();
                 self.context_usage = None;
+                self.thread_goal = None;
                 self.upload_progress = None;
                 self.transfers.clear();
                 self.chat_changes.clear();
@@ -4689,6 +4698,7 @@ impl AppState {
         self.transcript_cache.clear();
         self.prepared_transcripts.clear();
         self.context_usage = None;
+        self.thread_goal = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -5704,6 +5714,7 @@ impl AppState {
                     chat_id: previous.clone(),
                     entries,
                     context_usage: self.context_usage,
+                    thread_goal: self.thread_goal.take(),
                     history: self.transcript_history.clone(),
                     bytes,
                 });
@@ -5740,6 +5751,7 @@ impl AppState {
         self.auto_selected = true;
         self.transcript.clear();
         self.context_usage = None;
+        self.thread_goal = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -5761,6 +5773,7 @@ impl AppState {
             self.transcript_history.loading = false;
             self.transcript = cached.entries;
             self.context_usage = cached.context_usage;
+            self.thread_goal = cached.thread_goal;
             self.transcript_replayed = true;
         }
         self.transcript_task = None;
@@ -7424,6 +7437,7 @@ mod tests {
             let update = |id: &str| zuse_doc::TranscriptUpdate {
                 frame: TranscriptFrame::reset(&[user_entry(id)]),
                 context_usage: None,
+                thread_goal: None,
                 replay_baseline: None,
             };
             state.select_chat(Some("whale".into()), cx);
@@ -8079,6 +8093,7 @@ mod tests {
                         remove: Vec::new(),
                         count: 1,
                     },
+                    thread_goal: None,
                     context_usage: Some(zuse_protocol::ContextUsage {
                         tokens: Some(1200),
                         window: Some(100_000),

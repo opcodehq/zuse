@@ -254,6 +254,8 @@ enum Command {
     Settings,
     Theme(AppearanceMode),
     ArchiveThread,
+    /// Replays the guided tour of the app.
+    Tour,
 }
 
 impl Command {
@@ -266,6 +268,7 @@ impl Command {
             Self::Theme(AppearanceMode::Light) => "Switch to light theme",
             Self::Theme(AppearanceMode::Dark) => "Switch to dark theme",
             Self::ArchiveThread => "Archive thread",
+            Self::Tour => "Take the tour",
         }
     }
 
@@ -276,6 +279,7 @@ impl Command {
             Self::Settings => icons::SETTINGS,
             Self::Theme(mode) => mode.icon(),
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
+            Self::Tour => icons::MAGIC_STICK_3,
         }
     }
 }
@@ -375,6 +379,8 @@ fn commands_for(query: &str, is_dark: bool, can_archive: bool) -> Vec<Command> {
     ]
     .into_iter()
     .chain(can_archive.then_some(Command::ArchiveThread))
+    // Found by searching ("tour"), never in the default list.
+    .chain((!query.trim().is_empty()).then_some(Command::Tour))
     .filter(|command| matches_query(query, command.label()))
     .collect()
 }
@@ -939,6 +945,7 @@ impl Shell {
             RowKind::Command(Command::Settings) => PaletteAction::Settings,
             RowKind::Command(Command::Theme(_)) => PaletteAction::Theme,
             RowKind::Command(Command::ArchiveThread) => PaletteAction::ArchiveThread,
+            RowKind::Command(Command::Tour) => PaletteAction::Tour,
             RowKind::Chat(_) | RowKind::ComputerChat(_) => PaletteAction::Chat,
             RowKind::File { is_dir: true, .. } => PaletteAction::Folder,
             RowKind::File { .. } => PaletteAction::File,
@@ -958,6 +965,7 @@ impl Shell {
             RowKind::Command(Command::Settings) => self.open_last_settings(cx),
             RowKind::Command(Command::Theme(_)) => unreachable!(),
             RowKind::Command(Command::ArchiveThread) => self.archive_selected_chat(cx),
+            RowKind::Command(Command::Tour) => self.start_tour(false, cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
             RowKind::ComputerChat(target) => self.open_computer_chat(target, cx),
             RowKind::File { path, is_dir } => {
@@ -1014,7 +1022,7 @@ impl Shell {
             Command::NewProject => ShortcutId::NewProject,
             Command::Settings => return Some(crate::settings::badge_combo("mod-,")),
             Command::ArchiveThread => ShortcutId::ArchiveSession,
-            Command::Theme(_) => return None,
+            Command::Theme(_) | Command::Tour => return None,
         };
         let combo = self.settings.keymap.get(id);
         let valid = Keystroke::parse(&platform_combo(combo)).is_ok();

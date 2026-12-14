@@ -1535,6 +1535,7 @@ async fn run_session(session: Session) {
                 }
             }
         }
+        let mut resumed = false;
         let thread = if let Some(resume) = &request.resume {
             let mut p = start_params.clone();
             p.insert("threadId".into(), Value::String(resume.clone()));
@@ -1542,7 +1543,10 @@ async fn run_session(session: Session) {
             // pretend an ignored field enables it or read retained JSONL.
             p.remove("experimentalRawEvents");
             match client.request("thread/resume", Value::Object(p)).await {
-                Ok(thread) => thread,
+                Ok(thread) => {
+                    resumed = true;
+                    thread
+                }
                 // A missing/foreign rollout falls back to a fresh thread.
                 Err(e) => {
                     if command_request(&request.prompt, resume)?.is_some() {
@@ -1570,9 +1574,34 @@ async fn run_session(session: Session) {
             cwd: thread["cwd"].as_str().unwrap_or(&request.cwd).to_owned(),
             model_provider: thread["modelProvider"].as_str().map(str::to_owned),
         };
-        Ok::<_, HarnessError>((thread_id, children, voice_context, restore_fence, funding))
+        // Goal support is optional on older servers. A failed read must not
+        // clear a persisted goal or prevent the turn from starting.
+        let goal_event = if resumed {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                client.request("thread/goal/get", json!({"threadId": thread_id})),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|reply| normalize::goal_snapshot(&reply, &thread_id))
+        } else {
+            // A fresh-start fallback must not inherit the old thread's goal.
+            request
+                .resume
+                .is_some()
+                .then_some(AgentEvent::ThreadGoal { goal: None })
+        };
+        Ok::<_, HarnessError>((
+            thread_id,
+            children,
+            voice_context,
+            restore_fence,
+            funding,
+            goal_event,
+        ))
     };
-    let (thread_id, mut children, voice_context, restore_fence, funding) = tokio::select! {
+    let (thread_id, mut children, voice_context, restore_fence, funding, goal_event) = tokio::select! {
         res = setup => match res {
             Ok(thread_id) => thread_id,
             Err(e) => {
@@ -1654,6 +1683,13 @@ async fn run_session(session: Session) {
         },
     )
     .await
+    {
+        shutdown_child(&mut child, kill_grace).await;
+        return;
+    }
+
+    if let Some(event) = goal_event
+        && !send(&event_tx, event).await
     {
         shutdown_child(&mut child, kill_grace).await;
         return;
@@ -1946,6 +1982,11 @@ async fn run_session(session: Session) {
                                 }
                             }
                         }
+                    }
+
+                    "thread/goal/updated" | "thread/goal/cleared" => {
+                        if let Some(event) = normalize::goal_notification(&method, &params, &thread_id)
+                            && !send(&event_tx, event).await { break 'main; }
                     }
 
                     "thread/tokenUsage/updated" => {

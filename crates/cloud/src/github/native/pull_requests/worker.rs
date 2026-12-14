@@ -1,5 +1,6 @@
 //! Pull request work the cloud does itself: merge-conflict checks after a
-//! push, and delivering events to chats hosted on cloud computers.
+//! push, delivering events to chats hosted on cloud computers, and running
+//! `@zuse` requests from GitHub in cloud chats.
 //!
 //! Webhooks wake the worker at once; a short timer covers checks that come
 //! due later. GitHub is only asked about a pull request after a push that can
@@ -10,6 +11,8 @@ use crate::auth::Principal;
 use std::collections::{BTreeMap, HashMap};
 use zuse_protocol::cloud_task_commands as wire;
 use zuse_protocol::pull_request_links::{WAKE_INSTRUCTION, activity_text};
+
+mod mentions;
 
 /// Woken after every webhook that recorded something.
 pub(crate) static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -43,6 +46,21 @@ impl PullRequestWorker {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        github: Arc<NativeGithub>,
+        runtime: Arc<crate::runtime::RuntimeControl>,
+        identity: Arc<dyn crate::auth::Identity>,
+    ) -> Self {
+        Self {
+            github,
+            runtime: Some(runtime),
+            identity,
+            organizations_enabled: false,
+            organization_ids: Arc::new(vec![]),
+        }
+    }
+
     pub fn start(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
@@ -68,7 +86,8 @@ impl PullRequestWorker {
         }
         let conflicts = self.check_conflicts().await?;
         let delivered = self.deliver_hosted().await?;
-        Ok(conflicts || delivered)
+        let mentions = self.work_mentions().await?;
+        Ok(conflicts || delivered || mentions)
     }
 
     /// Ask GitHub whether each due pull request still merges cleanly.
@@ -340,6 +359,17 @@ impl NativeGithub {
         installation: i64,
         repository: &str,
     ) -> Result<Zeroizing<String>, ApiError> {
+        self.scoped_installation_token(installation, repository, json!({"pull_requests":"read"}))
+            .await
+    }
+
+    /// A short-lived installation token for one repository with only `permissions`.
+    pub(crate) async fn scoped_installation_token(
+        &self,
+        installation: i64,
+        repository: &str,
+        permissions: Value,
+    ) -> Result<Zeroizing<String>, ApiError> {
         let name = repository
             .split_once('/')
             .map(|(_, name)| name)
@@ -350,7 +380,7 @@ impl NativeGithub {
                 self.http
                     .post(self.api(&format!("/app/installations/{installation}/access_tokens")))
                     .bearer_auth(self.app_token()?)
-                    .json(&json!({"repositories":[name],"permissions":{"pull_requests":"read"}})),
+                    .json(&json!({"repositories":[name],"permissions":permissions})),
             )
             .await?;
         if status != 201 {

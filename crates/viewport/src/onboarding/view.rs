@@ -7,7 +7,10 @@ use super::flow::{Facts, Flow, Path, Step};
 use super::{art, look};
 use crate::{
     assets::icon,
-    cloud_repositories::{CloudPage, FirstChatRepository, GithubStep, RepositoryPanel, StartChat},
+    cloud_repositories::{
+        BaseBuild, CloudPage, FirstChatRepository, GithubStep, PlanCheckout, RepositoryPanel,
+        StartChat, StartSetupChat,
+    },
     input::TextInput,
     palette, settings_style as s,
     shell::{BG, column, row},
@@ -156,6 +159,20 @@ pub const STARTER_TASKS: [StarterTask; 6] = [
     },
 ];
 
+/// What a checkout buys, as the plan cards name it.
+fn offer_name(offer: Option<&str>) -> Option<&'static str> {
+    use zuse_protocol::cloud_billing::plans;
+    match offer? {
+        plans::CLOUD_TRIAL_OFFER => Some("Cloud · $1 for the first week"),
+        plans::CLOUD_OFFER => Some("Cloud"),
+        plans::CLOUD_MAX_OFFER => Some("Cloud Max"),
+        _ => None,
+    }
+}
+
+/// The Plan step's width: three plan cards side by side.
+const PLAN_WIDTH: f32 = 760.;
+
 pub struct Onboarding {
     flow: Flow,
     desktop: bool,
@@ -172,6 +189,8 @@ pub struct Onboarding {
     name_seeded: bool,
     /// "Create my own workspace instead" was chosen over an invitation.
     create_own: bool,
+    /// "Add N repositories" was pressed: move on once they are added.
+    advance_after_adding: bool,
     slack_open: bool,
     linear_started: bool,
     pair_phone: bool,
@@ -183,6 +202,7 @@ pub struct Onboarding {
 
 impl EventEmitter<Event> for Onboarding {}
 impl EventEmitter<StartChat> for Onboarding {}
+impl EventEmitter<StartSetupChat> for Onboarding {}
 
 impl Onboarding {
     /// `desktop`: this computer's agents and folders can be set up here.
@@ -208,6 +228,7 @@ impl Onboarding {
             name,
             name_seeded: false,
             create_own: false,
+            advance_after_adding: false,
             slack_open: false,
             linear_started: false,
             pair_phone: false,
@@ -219,7 +240,7 @@ impl Onboarding {
     }
 
     pub fn facts(&self, cx: &App) -> Facts {
-        let (has_workspace, can_invite) = match &self.team {
+        let (has_workspace, can_invite, can_pay) = match &self.team {
             Some(team) => {
                 let team = team.read(cx);
                 // Without workspaces on this server nothing can be named, so
@@ -227,17 +248,29 @@ impl Onboarding {
                 (
                     team.has_workspace() || !team.workspaces_available(),
                     team.can_invite(),
+                    team.can_pay(),
                 )
             }
             // Without the workspace card yet, nothing is known about the
             // role: the invite step waits rather than walking past.
-            None => (true, None),
+            None => (true, None, None),
         };
+        let (subscribed, repositories) = self
+            .repositories
+            .as_ref()
+            .map(|p| {
+                let p = p.read(cx);
+                (p.plan_status(), p.cloud_setup().repositories)
+            })
+            .unwrap_or_default();
         Facts {
             desktop: self.desktop,
             signed_in: self.account.signed_in,
             has_workspace,
             can_invite,
+            can_pay,
+            subscribed,
+            repositories,
         }
     }
     pub fn step(&self) -> Step {
@@ -289,7 +322,11 @@ impl Onboarding {
         }
         if let Some(panel) = &panel {
             self._subscriptions
-                .push(cx.observe(panel, |_, _, cx| cx.notify()));
+                .push(cx.observe(panel, |this, panel, cx| {
+                    this.finish_adding(&panel, cx);
+                    // The plan and the repositories decide the last steps.
+                    this.sync(cx);
+                }));
         }
         self.repositories = panel;
         self.sync(cx);
@@ -344,6 +381,9 @@ impl Onboarding {
         };
         if let Some(panel) = &self.repositories {
             panel.update(cx, |p, cx| p.set_onboarding_section(section, cx));
+            if !self.flow.finished() && self.flow.current() == Step::BaseComputer {
+                panel.update(cx, |p, cx| p.build_base_computer(cx));
+            }
         }
         if self.flow.finished() && !self.announced {
             self.announced = true;
@@ -354,6 +394,30 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// After "Add N repositories", moves on once they are all added. A
+    /// failed add stays on the step with the choice intact.
+    fn finish_adding(&mut self, panel: &Entity<RepositoryPanel>, cx: &mut Context<Self>) {
+        if !self.advance_after_adding || self.flow.current() != Step::Repositories {
+            self.advance_after_adding = false;
+            return;
+        }
+        let (busy, failed, added) = {
+            let p = panel.read(cx);
+            (
+                p.repositories_busy(),
+                p.repositories_failed(),
+                p.cloud_setup().repositories,
+            )
+        };
+        // The count can land a moment after the last add answers.
+        if busy || (!failed && added == 0) {
+            return;
+        }
+        self.advance_after_adding = false;
+        if !failed {
+            self.advance(cx);
+        }
+    }
     fn advance(&mut self, cx: &mut Context<Self>) {
         let facts = self.facts(cx);
         self.flow.advance(&facts);
@@ -378,6 +442,45 @@ impl Onboarding {
         self.flow.use_locally(&facts);
         self.sync(cx);
     }
+    /// "Keep using Zuse on this computer for now": no plan, no cloud.
+    pub(crate) fn keep_local(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.repositories {
+            panel.update(cx, |p, cx| p.cancel_plan_checkout(cx));
+        }
+        let facts = self.facts(cx);
+        self.flow.keep_local(&facts);
+        self.sync(cx);
+    }
+    /// A plan card's button: opens its checkout in the browser.
+    fn check_out(&mut self, offer: &'static str, cx: &mut Context<Self>) {
+        let Some(panel) = self.repositories.clone() else {
+            return;
+        };
+        self.flow.checking_out();
+        panel.update(cx, |p, cx| p.start_plan_checkout(offer, cx));
+        self.sync(cx);
+    }
+    fn plan_checkout(&self, cx: &App) -> PlanCheckout {
+        self.repositories
+            .as_ref()
+            .map(|p| p.read(cx).plan_checkout().clone())
+            .unwrap_or_default()
+    }
+    /// Opens the setup chat on the base computer and finishes onboarding.
+    /// The browser has no setup chats; it just finishes.
+    pub(crate) fn open_setup_chat(&mut self, cx: &mut Context<Self>) {
+        let start = self
+            .repositories
+            .as_ref()
+            .filter(|_| self.desktop)
+            .filter(|p| p.read(cx).base_computer().can_edit)
+            .and_then(|p| p.read(cx).base_setup_chat());
+        if let Some(start) = start {
+            cx.emit(start);
+        }
+        self.flow.finish();
+        self.sync(cx);
+    }
 
     fn create_workspace(&mut self, cx: &mut Context<Self>) {
         let Some(team) = self.team.clone() else {
@@ -390,6 +493,16 @@ impl Onboarding {
         self.flow.creating();
         team.update(cx, |team, cx| team.create_workspace(&name, cx));
         cx.notify();
+    }
+    /// Puts the Plan step's checkout in `state`, as if a plan card was
+    /// pressed. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_checkout(&mut self, state: PlanCheckout, cx: &mut Context<Self>) {
+        self.flow.checking_out();
+        if let Some(panel) = &self.repositories {
+            panel.update(cx, |p, cx| p.fixture_plan_checkout(state, cx));
+        }
+        self.sync(cx);
     }
     /// Joins `invitation` as the Join button does. For fixtures.
     #[doc(hidden)]
@@ -406,7 +519,8 @@ impl Onboarding {
     }
 
     fn first_task_repositories(&self, cx: &App) -> Vec<FirstChatRepository> {
-        if self.flow.path() == Path::Local {
+        // Without a plan, the first task is a chat on this computer.
+        if self.flow.path() == Path::Local || self.flow.kept_local() {
             return Vec::new();
         }
         self.repositories
@@ -441,7 +555,7 @@ impl Onboarding {
     }
 
     /// The primary action's label, whether it can run now and its glyph.
-    fn primary(&self, cx: &App) -> (String, bool, Option<&'static str>) {
+    pub(crate) fn primary(&self, cx: &App) -> (String, bool, Option<&'static str>) {
         let panel = self.repositories.as_ref().map(|p| p.read(cx));
         let setup = panel.map(|p| p.cloud_setup()).unwrap_or_default();
         match self.flow.current() {
@@ -538,8 +652,38 @@ impl Onboarding {
                     ("Connect one to continue".into(), false, None)
                 }
             }
+            Step::Plan => match self.plan_checkout(cx) {
+                PlanCheckout::Active => {
+                    let facts = self.facts(cx);
+                    if self.flow.steps(&facts).contains(&Step::BaseComputer) {
+                        ("Set up your base computer".into(), true, None)
+                    } else {
+                        ("Continue".into(), true, None)
+                    }
+                }
+                PlanCheckout::Waiting { url: Some(_), .. } => {
+                    ("Reopen checkout".into(), true, Some("arrow-up-right"))
+                }
+                _ => ("Waiting for your plan…".into(), false, None),
+            },
+            Step::BaseComputer => {
+                let base = panel.map(|p| p.base_computer());
+                if self.desktop && base.is_some_and(|b| b.can_edit) {
+                    ("Open the setup chat".into(), true, None)
+                } else {
+                    ("Continue".into(), true, None)
+                }
+            }
             Step::FirstTask => ("Start task".into(), true, None),
             Step::LocalAgents | Step::Anywhere => ("Continue".into(), true, None),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn run_primary_for_tests(&mut self, cx: &mut Context<Self>) {
+        match self.flow.current() {
+            Step::BaseComputer => self.open_setup_chat(cx),
+            Step::FirstTask => self.start_first_task(cx),
+            _ => self.advance(cx),
         }
     }
     fn run_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -569,7 +713,9 @@ impl Onboarding {
                         panel.update(cx, |p, cx| p.connect_github(cx))
                     }
                     GithubStep::Connected if chosen > 0 => {
-                        panel.update(cx, |p, cx| p.add_chosen_repositories(window, cx))
+                        self.advance_after_adding = true;
+                        panel.update(cx, |p, cx| p.add_chosen_repositories(window, cx));
+                        self.finish_adding(&panel, cx);
                     }
                     _ => self.advance(cx),
                 }
@@ -586,6 +732,16 @@ impl Onboarding {
                 }
             }
             Step::FirstTask => self.start_first_task(cx),
+            Step::Plan => match self.plan_checkout(cx) {
+                PlanCheckout::Active => self.advance(cx),
+                PlanCheckout::Waiting { .. } => {
+                    if let Some(panel) = &self.repositories {
+                        panel.update(cx, |p, cx| p.reopen_plan_checkout(cx));
+                    }
+                }
+                _ => {}
+            },
+            Step::BaseComputer => self.open_setup_chat(cx),
             _ => self.advance(cx),
         }
     }
@@ -982,6 +1138,327 @@ impl Onboarding {
             )
     }
 
+    /// The Plan step: the plan cards, or the wait for checkout, or the plan
+    /// that arrived; always the way to keep Zuse on this computer instead.
+    fn plan_body(&self, cx: &mut Context<Self>) -> Div {
+        use crate::cloud_billing_view::{Action, Data, plans};
+        let mut body = column().w_full().gap(px(16.));
+        let Some(panel) = self.repositories.clone() else {
+            return body;
+        };
+        let (subscribed, catalog, checkout) = {
+            let p = panel.read(cx);
+            (
+                p.plan_status(),
+                p.plan_catalog().cloned(),
+                p.plan_checkout().clone(),
+            )
+        };
+        let keep_local = look::secondary(
+            "onboarding-keep-local",
+            if self.desktop {
+                "Keep using Zuse on this computer for now"
+            } else {
+                "Not now"
+            },
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.keep_local(cx)));
+        let local_note = look::note(if self.desktop {
+            "Agents on this computer stay free. You can choose a plan any time in Settings → Billing."
+        } else {
+            "You can choose a plan any time in Settings → Billing."
+        });
+        match &checkout {
+            PlanCheckout::Active => {
+                return body.child(look::card(vec![
+                    look::list_row(
+                        true,
+                        Some(look::glyph_tile("cloud").into_any_element()),
+                        "Cloud is active",
+                        "Ready for this workspace's cloud chats",
+                        Some(look::connected("Paid").into_any_element()),
+                    )
+                    .into_any_element(),
+                ]));
+            }
+            PlanCheckout::Waiting { url, .. } => {
+                let slow = checkout.slow();
+                let card = look::card(vec![
+                    look::list_row(
+                        true,
+                        Some(
+                            look::tile(look::spinner("onboarding-plan-wait", 16.))
+                                .into_any_element(),
+                        ),
+                        if slow {
+                            "Still waiting for your payment"
+                        } else {
+                            "Waiting for checkout"
+                        },
+                        offer_name(checkout.offer()).unwrap_or("Cloud"),
+                        None,
+                    )
+                    .into_any_element(),
+                ]);
+                body = body.child(card).child(look::note(match (slow, url.is_some()) {
+                    (true, _) => "If you closed the checkout tab, reopen it, or choose another plan.",
+                    (false, true) => {
+                        "Pay in the browser tab that opened. This page moves on by itself once your plan is active."
+                    }
+                    (false, false) => "Starting your plan. This page moves on by itself.",
+                }));
+                return body;
+            }
+            _ => {}
+        }
+        if subscribed.is_none() || catalog.is_none() && subscribed != Some(false) {
+            return body.child(
+                row()
+                    .gap(px(8.))
+                    .child(look::spinner("onboarding-plan-loading", 14.))
+                    .child(look::note("Checking your workspace's plan…")),
+            );
+        }
+        if let Some(error) = checkout.error() {
+            let offer = checkout.offer();
+            body = body.child(
+                row()
+                    .id("onboarding-plan-error")
+                    .role(Role::Alert)
+                    .w_full()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(look::CARD_RADIUS))
+                    .border_1()
+                    .border_color(s::destructive_text().opacity(0.3))
+                    .bg(s::destructive_text().opacity(0.06))
+                    .child(
+                        icon("danger-triangle")
+                            .size(px(16.))
+                            .text_color(s::destructive_text()),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(look::text())
+                                    .child("Checkout couldn't start"),
+                            )
+                            .child(look::note(error.to_owned())),
+                    )
+                    .when_some(offer, |v, offer| {
+                        v.child(
+                            look::small_button("onboarding-plan-retry", "Try again").on_click(
+                                cx.listener(move |this, _, _, cx| this.check_out(offer, cx)),
+                            ),
+                        )
+                    }),
+            );
+        }
+        let data = Data::plans(
+            subscribed,
+            catalog.as_ref(),
+            matches!(checkout, PlanCheckout::Opening { .. }),
+        );
+        let cards = plans::plans_group(&data, cx, |this: &mut Self, action, _, cx| {
+            if let Action::Checkout(offer) = action {
+                this.check_out(offer, cx)
+            }
+        });
+        body.child(cards).child(
+            column()
+                .w_full()
+                .items_center()
+                .gap(px(10.))
+                .pt(px(4.))
+                .child(div().w(px(look::FORM_WIDTH)).max_w_full().child(keep_local))
+                .child(local_note),
+        )
+    }
+
+    /// "This is your base computer": the build with every connected
+    /// repository, and what the setup chat does next.
+    fn base_computer_body(&self, cx: &mut Context<Self>) -> Div {
+        use crate::cloud_settings::kit::{self, Tone};
+        let Some(panel) = self.repositories.clone() else {
+            return column();
+        };
+        let base = panel.read(cx).base_computer();
+        let count = base.repositories.len();
+        let carries = match count {
+            1 => "1 repository".to_owned(),
+            n => format!("{n} repositories"),
+        };
+        let (status, pill, meter): (String, Div, Option<f32>) = match &base.build {
+            BaseBuild::Loading => (
+                "Getting ready…".into(),
+                kit::pill("Starting", Tone::Progress),
+                Some(0.02),
+            ),
+            BaseBuild::Starting | BaseBuild::Queued => (
+                format!("Waiting for a build machine · {carries}"),
+                kit::pill("Queued", Tone::Progress),
+                Some(0.04),
+            ),
+            BaseBuild::Building { phase, fraction } => (
+                format!("{phase} · {carries}"),
+                kit::pill("Building", Tone::Progress),
+                Some(*fraction),
+            ),
+            BaseBuild::Ready => (
+                format!("Built with {carries}"),
+                kit::pill("Ready", Tone::Ready),
+                None,
+            ),
+            BaseBuild::Failed(reason) => {
+                ((*reason).to_owned(), kit::pill("Failed", Tone::Error), None)
+            }
+        };
+        let failed = matches!(base.build, BaseBuild::Failed(_));
+        let mut chips = row().flex_wrap().gap(px(6.));
+        for name in base.repositories.iter().take(4) {
+            chips = chips.child(
+                row()
+                    .h(px(24.))
+                    .px(px(8.))
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(look::hairline())
+                    .bg(s::frame_bg())
+                    .child(icon("site-github").size(px(12.)).text_color(look::muted()))
+                    .child(
+                        div()
+                            .font_family("Geist Mono")
+                            .text_size(px(11.))
+                            .text_color(look::text())
+                            .child(name.clone()),
+                    ),
+            );
+        }
+        if count > 4 {
+            chips = chips.child(look::note(format!("and {} more", count - 4)));
+        }
+        let computer = column()
+            .w_full()
+            .child(look::list_row(
+                true,
+                Some(look::glyph_tile("monitor").into_any_element()),
+                "Base computer",
+                status,
+                Some(
+                    row()
+                        .gap(px(8.))
+                        .child(pill)
+                        .when(failed && base.can_edit, |v| {
+                            v.child(
+                                look::small_button("onboarding-base-retry", "Try again").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(panel) = &this.repositories {
+                                            panel.update(cx, |p, cx| p.retry_base_computer(cx));
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
+                        .into_any_element(),
+                ),
+            ))
+            .when_some(meter, |v, fraction| {
+                v.child(
+                    div()
+                        .px(px(14.))
+                        .pb(px(12.))
+                        .child(kit::meter(fraction, 6.)),
+                )
+            })
+            .when(count > 0, |v| {
+                v.child(
+                    div()
+                        .px(px(14.))
+                        .py(px(12.))
+                        .border_t_1()
+                        .border_color(look::hairline())
+                        .child(chips),
+                )
+            });
+        let chat = self.desktop && base.can_edit;
+        let steps: [(&str, String); 3] = [
+            (
+                "Built with your repositories",
+                format!(
+                    "Your {carries} are copied in, so every chat starts with the code already there."
+                ),
+            ),
+            (
+                "The setup agent checks what they need",
+                "It reads your code, works out the tools it uses, like Rust or Node, and tests a setup script that installs them.".into(),
+            ),
+            (
+                "You review and apply",
+                if chat {
+                    "It tells you what it will install and why. Nothing changes until you press Rebuild in the chat.".into()
+                } else {
+                    "Its proposal waits for an owner or admin to review and rebuild.".into()
+                },
+            ),
+        ];
+        let mut explain = column().w_full().gap(px(14.));
+        for (index, (title, detail)) in steps.into_iter().enumerate() {
+            explain = explain.child(
+                row()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(22.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(look::hairline())
+                            .bg(look::surface())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child(format!("{}", index + 1)),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(look::text())
+                                    .child(title),
+                            )
+                            .child(look::note(detail)),
+                    ),
+            );
+        }
+        column()
+            .w_full()
+            .gap(px(20.))
+            .child(look::card(vec![computer.into_any_element()]))
+            .child(explain)
+            .when(!self.desktop, |v| {
+                v.child(look::note(
+                    "The setup chat runs from the Zuse desktop app, or from Settings → Machine there.",
+                ))
+            })
+    }
+
     fn heading(&self, cx: &App) -> (String, &'static str) {
         let github = self
             .repositories
@@ -1049,6 +1526,24 @@ impl Onboarding {
                 "Work from anywhere".into(),
                 "Agents get more done when they're where you already work.",
             ),
+            Step::Plan => match self.plan_checkout(cx) {
+                PlanCheckout::Active => (
+                    "Cloud is ready".into(),
+                    "Your plan is active. Next, the computer every cloud chat starts from.",
+                ),
+                PlanCheckout::Waiting { .. } => (
+                    "Finish checkout in your browser".into(),
+                    "Your plan starts as soon as the payment goes through.",
+                ),
+                _ => (
+                    "Choose a plan for Cloud".into(),
+                    "Cloud agents work on their own computers, even when this one is asleep. Zuse on this computer stays free.",
+                ),
+            },
+            Step::BaseComputer => (
+                "This is your base computer".into(),
+                "Every cloud chat starts from it. We're building it now with the repositories you connected.",
+            ),
             Step::FirstTask => (
                 "Give your agent its first job".into(),
                 "It opens as a new chat you can edit before sending.",
@@ -1068,8 +1563,9 @@ impl Onboarding {
         let facts = self.facts(cx);
         let step = self.flow.current();
         let back = self.flow.can_go_back(&facts);
-        // Sign-in's skip is the "without an account" button.
-        let skip = step.skippable() && step != Step::SignIn;
+        // Sign-in's skip is the "without an account" button, the plan's is
+        // "Keep using Zuse on this computer".
+        let skip = step.skippable() && !matches!(step, Step::SignIn | Step::Plan);
         (back || skip).then(|| {
             row()
                 .w_full()
@@ -1085,8 +1581,15 @@ impl Onboarding {
                 })
                 .when(skip, |v| {
                     v.child(
-                        look::link("onboarding-skip", "Skip")
-                            .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
+                        look::link(
+                            "onboarding-skip",
+                            if step == Step::BaseComputer {
+                                "Skip the setup chat"
+                            } else {
+                                "Skip"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
                     )
                 })
         })
@@ -1128,7 +1631,12 @@ impl Onboarding {
         let step = self.flow.current();
         // Sign-in and the workspace step place the primary button inside
         // their content, beside the field it submits.
-        let inline_primary = matches!(step, Step::SignIn | Step::Workspace);
+        let inline_primary = matches!(step, Step::SignIn | Step::Workspace)
+            || (step == Step::Plan
+                && !matches!(
+                    self.plan_checkout(cx),
+                    PlanCheckout::Active | PlanCheckout::Waiting { url: Some(_), .. }
+                ));
         let body = match step {
             Step::SignIn => self.sign_in_body(cx),
             Step::Workspace => self.workspace_body(cx),
@@ -1137,6 +1645,8 @@ impl Onboarding {
             Step::Repositories => self.repositories_body(cx),
             Step::CloudAgents => self.cloud_agents_body(),
             Step::Anywhere => self.anywhere_body(cx),
+            Step::Plan => self.plan_body(cx),
+            Step::BaseComputer => self.base_computer_body(cx),
             Step::FirstTask => column(),
         };
         // Right after joining or creating, the next steps say where you are.
@@ -1156,9 +1666,11 @@ impl Onboarding {
                     format!("{name} is ready")
                 }
             });
+        // Plans sit side by side, so choosing one takes the whole page.
+        let wide = self.choosing_plan(cx);
         column()
             .w_full()
-            .max_w(px(look::FORM_WIDTH))
+            .max_w(px(if wide { PLAN_WIDTH } else { look::FORM_WIDTH }))
             .when_some(arrived, |v, arrived| {
                 v.child(div().pb(px(14.)).child(look::connected(arrived)))
             })
@@ -1168,9 +1680,47 @@ impl Onboarding {
             .when(!inline_primary, |v| {
                 v.child(div().pt(px(16.)).child(self.primary_button(cx)))
             })
-            .when_some(self.back_and_skip(cx), |v, row| {
-                v.child(div().pt(px(20.)).child(row))
-            })
+            .when(
+                step == Step::Plan
+                    && matches!(self.plan_checkout(cx), PlanCheckout::Waiting { .. }),
+                |v| {
+                    v.child(
+                        row()
+                            .pt(px(20.))
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                look::link("onboarding-plan-cancel", "Choose another plan")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(panel) = &this.repositories {
+                                            panel.update(cx, |p, cx| p.cancel_plan_checkout(cx));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                look::link(
+                                    "onboarding-plan-keep-local",
+                                    "Keep using this computer",
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.keep_local(cx))),
+                            ),
+                    )
+                },
+            )
+            .when_some(
+                self.back_and_skip(cx)
+                    .filter(|_| !(step == Step::Plan && self.plan_checkout(cx).watching())),
+                |v, row| v.child(div().pt(px(20.)).child(row)),
+            )
+    }
+
+    /// The plan cards are up: the page drops its picture for them.
+    fn choosing_plan(&self, cx: &App) -> bool {
+        self.flow.current() == Step::Plan
+            && !matches!(
+                self.plan_checkout(cx),
+                PlanCheckout::Active | PlanCheckout::Waiting { .. }
+            )
     }
 
     /// The first task: grouped cards in a dialog over the app.
@@ -1444,7 +1994,7 @@ impl Render for Onboarding {
         if self.flow.current() == Step::FirstTask {
             return root.child(self.first_task_dialog(window, cx));
         }
-        let wide = window.viewport_size().width > px(960.);
+        let wide = window.viewport_size().width > px(960.) && !self.choosing_plan(cx);
         let page = palette::rgb(BG);
         let form = column()
             .flex_none()

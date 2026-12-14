@@ -168,6 +168,7 @@ fn transcript(message: &str) -> Value {
     json!(zuse_doc::TranscriptUpdate {
         frame: TranscriptFrame::reset(&[entry]),
         context_usage: None,
+        thread_goal: None,
         replay_baseline: None,
     })
 }

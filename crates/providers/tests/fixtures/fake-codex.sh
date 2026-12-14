@@ -75,6 +75,15 @@ fi
 
 # ---- first turn ------------------------------------------------------------
 read -r turnline || exit 1
+if has "$turnline" '"method":"thread/goal/get"'; then
+  has "$turnline" '"threadId":"th-resumed"' || exit 1
+  if has "$thread_line" '"threadId":"resume-with-goal"'; then
+    emit "{\"id\":$(rid "$turnline"),\"result\":{\"goal\":{\"threadId\":\"th-resumed\",\"objective\":\"Ship it\",\"status\":\"active\",\"tokensUsed\":99}}}"
+  else
+    emit "{\"id\":$(rid "$turnline"),\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+  fi
+  read -r turnline || exit 1
+fi
 tid=$(rid "$turnline")
 
 if has "$turnline" '"method":"thread/compact/start"'; then
@@ -93,6 +102,14 @@ if has "$turnline" '"method":"review/start"'; then
 fi
 
 case "$turnline" in
+*scenario:thread-goal*)
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-goal\"}}}"
+  emit '{"method":"thread/goal/updated","params":{"threadId":"child","goal":{"threadId":"child","objective":"Not mine","status":"active"}}}'
+  emit '{"method":"thread/goal/cleared","params":{"threadId":"child"}}'
+  emit '{"method":"thread/goal/updated","params":{"threadId":"th-resumed","turnId":null,"goal":{"threadId":"th-resumed","objective":"Ship it","status":"paused"}}}'
+  emit '{"method":"thread/goal/cleared","params":{"threadId":"th-resumed"}}'
+  emit '{"method":"turn/completed","params":{"threadId":"th-resumed","turn":{"id":"t-goal","status":"completed"}}}'
+  ;;
 *scenario:access-policy*)
   case "$turnline" in
     *readonly*) sandbox=read-only; policy=never; kind=readOnly ;;

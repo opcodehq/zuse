@@ -3,18 +3,21 @@
 //! account. Run under Xvfb and capture with `FIXTURE_OUT=<file.png>`.
 //!
 //! `FIXTURE_STEP` picks the step: `sign-in`, `workspace`, `local-agents`,
-//! `github`, `repositories`, `agents`, `agent-code`, `anywhere` or
-//! `first-task`. `FIXTURE_THEME=light` uses the light theme;
+//! `github`, `repositories`, `agents`, `agent-code`, `anywhere`, `plan`,
+//! `plan-waiting`, `plan-slow`, `plan-error`, `plan-active`,
+//! `base-computer`, `base-queued`, `base-ready`, `base-failed` or
+//! `first-task`. `FIXTURE_BROWSER=1` shows the browser's version. `FIXTURE_THEME=light` uses the light theme;
 //! `FIXTURE_WIDTH` and `FIXTURE_HEIGHT` size the window.
 use gpui::{
     App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
     WindowBounds, WindowOptions, div, point, px, size,
 };
 use serde_json::{Value, json};
+use zuse_protocol::cloud_billing::plans;
 use zuse_protocol::{HarnessId, cloud_computers::AgentId, methods};
 use zuse_ui::icons;
 use zuse_viewport::{
-    cloud_repositories::{self, RepositoryPanel},
+    cloud_repositories::{self, PlanCheckout, RepositoryPanel},
     onboarding::{LocalAgent, Onboarding},
     workspace_team::{self, TeamCard},
 };
@@ -36,11 +39,63 @@ const REPOSITORIES: [(&str, bool); 8] = [
     ("swarajbachu/www", false),
 ];
 
+/// The workspace's connected repositories once GitHub is set up.
+fn projects(step: &str) -> Value {
+    if !step.starts_with("base") && !step.starts_with("plan") {
+        return json!([]);
+    }
+    json!(
+        ["opcodehq/zuse", "opcodehq/web", "opcodehq/zkit"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| json!({
+                "projectId": format!("p{i}"), "repositoryIdentity": format!("github.com/{name}"),
+                "repositoryUrl": format!("https://github.com/{name}"), "displayName": name,
+                "defaultBranch": "main", "visibility": "private", "state": "ready",
+                "activeBuilds": {}, "latestBuilds": {}, "createdAt": 10 - i, "updatedAt": 10
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The machine settings: the base computer building with the repositories.
+fn machine(step: &str) -> Value {
+    let (state, phase, error) = match step {
+        "base-queued" => ("queued", None, None),
+        "base-ready" => ("ready", None, None),
+        "base-failed" => ("failed", None, Some("user_image_setup_failed")),
+        _ => ("building", Some("repositories"), None),
+    };
+    json!({
+        "revision": 2, "recipe": {}, "createdAt": 1, "imageState": state,
+        "imageError": error, "canEdit": true,
+        "image": {"state": state, "phase": phase, "reason": "recipe", "recipeRevision": 2,
+            "updatedAt": 1, "startedAt": 1}
+    })
+}
+
 /// What the scripted Cloud answers for this step.
 fn cloud_reply(step: &str, method: &str) -> Result<Value, String> {
     let connected = !matches!(step, "github");
     match method {
-        methods::CLOUD_PROJECTS => Ok(bound(json!({"projects": []}))),
+        methods::CLOUD_PROJECTS => Ok(bound(json!({"projects": projects(step)}))),
+        methods::CLOUD_MACHINE => Ok(bound(machine(step))),
+        methods::CLOUD_BILLING_ENTITLEMENTS => {
+            let catalog = zuse_protocol::cloud_billing::plans::catalog(
+                true,
+                &|_| true,
+                zuse_protocol::cloud_billing::plans::ENTERPRISE_CONTACT_FALLBACK,
+            );
+            let entitlements = if step.starts_with("base") || step == "plan-active" {
+                json!([{"offerId": "cloud-starter-v1", "status": "active"}])
+            } else {
+                json!([])
+            };
+            Ok(bound(
+                json!({"entitlements": entitlements, "catalog": catalog}),
+            ))
+        }
+        methods::CLOUD_BILLING_SUMMARY => Err("no summary in this fixture".into()),
         methods::CLOUD_GITHUB if !connected => Ok(bound(json!({
             "configured": true, "canManageInstallations": true,
             "user": null, "installations": [], "repositories": []
@@ -85,7 +140,7 @@ impl Render for Fixture {
 }
 
 fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixture {
-    let desktop = step != "anywhere";
+    let desktop = step != "anywhere" && std::env::var_os("FIXTURE_BROWSER").is_none();
     let onboarding = cx.new(|cx| Onboarding::new(desktop, window, cx));
     let signed_in =
         json!({"user": {"id": OWNER, "email": "you@example.com", "name": "Ada Lovelace"}});
@@ -131,6 +186,8 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
             let open = match step.as_str() {
                 "github" | "repositories" => "repositories",
                 "agents" | "agent-code" => "agents",
+                s if s.starts_with("plan") => "plan",
+                s if s.starts_with("base") => "base-computer",
                 other => other,
             };
             onboarding.update(cx, |view, cx| {
@@ -169,6 +226,27 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
                     panel.fixture_choose("opcodehq/zuse", cx);
                     panel.fixture_choose("opcodehq/web", cx);
                 });
+            }
+            let checkout = match step.as_str() {
+                "plan-waiting" => Some(PlanCheckout::Waiting {
+                    offer: plans::CLOUD_TRIAL_OFFER,
+                    url: Some("https://checkout.example.test/c/fixture".into()),
+                    polls: 4,
+                }),
+                "plan-slow" => Some(PlanCheckout::Waiting {
+                    offer: plans::CLOUD_TRIAL_OFFER,
+                    url: Some("https://checkout.example.test/c/fixture".into()),
+                    polls: 200,
+                }),
+                "plan-error" => Some(PlanCheckout::Failed {
+                    offer: plans::CLOUD_TRIAL_OFFER,
+                    error: "The billing service didn't answer. Try again in a moment.".into(),
+                }),
+                "plan-active" => Some(PlanCheckout::Active),
+                _ => None,
+            };
+            if let Some(state) = checkout {
+                onboarding.update(cx, |view, cx| view.fixture_checkout(state, cx));
             }
             if step == "agent-code" {
                 panel.update(cx, |panel, cx| {
