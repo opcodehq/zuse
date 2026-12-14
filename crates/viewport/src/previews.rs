@@ -95,7 +95,7 @@ fn thumbnail(bytes: Vec<u8>) -> Result<(Arc<PreviewImage>, u32, u32), String> {
 }
 
 #[cfg(all(test, feature = "gpui-fast"))]
-#[test]
+#[::core::prelude::v1::test]
 fn fast_preview_preserves_bgra_and_atlas_identity() {
     let pixel = image::Rgba([17u8, 42, 91, 128]);
     let mut png = Cursor::new(Vec::new());
