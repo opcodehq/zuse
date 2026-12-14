@@ -3504,10 +3504,6 @@ impl Shell {
             return false;
         };
         let organization = state.cloud_organization_id().map(str::to_owned);
-        let row = state
-            .cloud_sidebar_workspace(&workspace, cx)
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let Some(controller) = crate::computers::local_engine(cx) else {
             return false;
         };
@@ -3522,6 +3518,8 @@ impl Shell {
         let (workspace, session) = thread
             .map(|t| (t.workspace_id.clone(), t.session_id.clone()))
             .unwrap_or_else(|| (workspace, chat.to_owned()));
+        let row = state.cloud_sidebar_workspace(&workspace, cx).cloned()
+            .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let target = crate::state::CloudTarget {
             controller,
             subject,
