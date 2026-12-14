@@ -196,7 +196,7 @@ impl RuntimeControl {
             session_id: coordinator,
             action: wire::Action::Queue {
                 queue_id: id.clone(),
-                message_id: format!("cloud-slack-{id}-message"),
+                message_id: format!("{id}-message"),
                 input: wire::Input {
                     run_selection: None,
                     text,
@@ -225,7 +225,7 @@ impl RuntimeControl {
                     &self.master,
                     &child,
                     &command,
-                    &format!("cloud-slack-{id}-message"),
+                    &format!("{id}-message"),
                     now,
                 )
                 .await?;
