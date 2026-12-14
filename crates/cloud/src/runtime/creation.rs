@@ -201,17 +201,13 @@ impl RuntimeControl {
         self.create_workspace_impl(access, body, now, false, None, None)
             .await
     }
-    /// A Slack task creates a personal workspace for the linked member; Slack
-    /// never creates organization runtimes.
+    /// Slack uses the same tenant, billing and sharing checks as other chats.
     pub(crate) async fn create_slack_workspace(
         &self,
         access: &Access,
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        if access.membership.is_some() || access.owner_id.starts_with("organization:") {
-            return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
-        }
         self.create_workspace_impl(access, body, now, true, None, None)
             .await
     }
@@ -879,7 +875,10 @@ impl RuntimeControl {
             );
             workload_bindings.truncate(64);
         }
-        if slack && build["settings"]["rustSlackVersion"] != 1 {
+        if slack
+            && build["settings"]["rustSlackVersion"].as_u64().unwrap_or(0)
+                < if access.membership.is_some() { 2 } else { 1 }
+        {
             return Err(ApiError::conflict("slack_runtime_update_required"));
         }
         if (body.reasoning.is_some() || !body.model_options.is_empty())

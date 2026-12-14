@@ -72,15 +72,15 @@ impl RuntimeControl {
         if command.destruction_fence != destruction_fence(&row) {
             return Err(ApiError::conflict("cloud_command_fence_stale"));
         }
-        // Author metadata is derived from fresh authorization, never client
-        // input. Slack messages run in the linked member's personal workspace.
-        if slack && access.membership.is_some() {
-            return Err(ApiError::conflict("slack_requires_personal_workspace"));
-        }
+        // Derive identity from fresh authorization; ingress markers are server owned.
+        let member = access.membership.as_ref().map(|member|json!({"subject":access.actor.account_id,"membershipId":member.id,"organizationId":member.organization_id,"role":member.role.slug}));
         command.actor = if slack {
-            Some(json!({"kind":"slack"}))
+            Some(match member {
+                Some(member) => json!({"kind":"slack","member":member}),
+                None => json!({"kind":"slack"}),
+            })
         } else {
-            access.membership.as_ref().map(|member|json!({"subject":access.actor.account_id,"membershipId":member.id,"organizationId":member.organization_id,"role":member.role.slug}))
+            member
         };
         mailbox(&mut tx, id).await?;
         if let Some(existing) = sqlx::query("SELECT command_id,fingerprint,state,workspace_sequence,revision,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")

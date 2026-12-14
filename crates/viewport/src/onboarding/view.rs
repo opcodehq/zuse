@@ -1034,7 +1034,7 @@ impl Onboarding {
 
     fn anywhere_body(&self, cx: &mut Context<Self>) -> Div {
         let mut list = Vec::new();
-        if crate::slack_settings::SHOW_SLACK_SETTINGS && self.slack.is_some() {
+        if self.slack.is_some() {
             list.push(
                 look::list_row(
                     true,

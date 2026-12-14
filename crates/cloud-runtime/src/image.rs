@@ -733,7 +733,7 @@ pub fn prepare(plan: &ImagePlan) -> Result<ImageManifest> {
             command_admission,
             rust_environment_recipe_version: Some(1),
             rust_launch_assets_version: Some(1),
-            rust_slack_version: Some(1),
+            rust_slack_version: Some(2),
             rust_launch_model_config_version: Some(1),
             version: 1,
             build_id: plan.build_id.clone(),

@@ -982,8 +982,10 @@ impl CloudApi {
                     match error["error"].as_str() {
                         Some("slack_project_not_ready") =>
                             "Prepare or rebuild this repository's cloud image before connecting Slack.",
-                        Some("slack_organization_runtime_unavailable") =>
-                            "Organization cloud runtimes are not available yet. Choose Personal for Slack tasks.",
+                        Some("slack_team_bound_to_another_workspace") =>
+                            "This Slack workspace is connected to another Zuse workspace.",
+                        Some("workspace_admin_required") =>
+                            "Ask a workspace owner or admin to install Slack first.",
                         Some("slack_model_unavailable") =>
                             "Choose an available cloud model for Slack.",
                         Some("slack_workspace_mismatch") =>
@@ -3291,8 +3293,7 @@ impl CloudApi {
         Ok(result)
     }
 }
-/// Account-level Slack link calls the engine makes for its own chats. Links
-/// belong to the personal account, like the Slack member link they rely on.
+/// Slack link calls follow the profile's active workspace and member link.
 pub(crate) async fn slack_link_request(
     auth: &Auth,
     verb: reqwest::Method,
@@ -3302,8 +3303,14 @@ pub(crate) async fn slack_link_request(
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
     ensure!(api.signed_in(auth), "Sign in to Zuse Cloud to use Slack.");
+    let account = auth.user_id();
+    let organization = auth.state().org_id().map(str::to_owned);
     let token = auth.access_token().await.map_err(session_error)?;
-    api.request_scoped_verb(&token, path, body, None, query, verb)
+    ensure!(
+        auth.user_id() == account && auth.state().org_id() == organization.as_deref(),
+        "Your workspace changed. Try again."
+    );
+    api.request_scoped_verb(&token, path, body, organization.as_deref(), query, verb)
         .await
 }
 /// Shown when there is no open pull request to claim for a pushed branch.

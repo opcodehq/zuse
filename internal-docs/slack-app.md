@@ -38,16 +38,16 @@ Settings offers an explicit Zuse workspace picker before Slack's own workspace
 selection. Personal is always a choice; organization choices come from the
 server's enabled organization IDs and verified active content membership.
 Membership lookup failures fail the connection instead of silently choosing
-Personal. The existing guest, gateway and credential broker reject organization
-execution; the picker preserves that selected scope and explains the limitation.
-Organization connection is refused before OAuth or allocation, rather than
-silently using Personal. Personal workspaces support the complete task flow.
+Personal. Owners and admins install for organizations; active chat-capable members
+link their Slack user to that installation. One Slack team belongs to one tenant
+(personal account or organization); connecting from another returns
+`slack_team_bound_to_another_workspace`. Members cannot replace bot credentials.
 Confirmation and task/result delivery recheck membership. Only the
 linked Slack member can use that account. A different member/account cannot take
 over a thread. Disconnect removes that member's link; it does not uninstall the
 Slack application or cancel an accepted task. Other members' links remain intact.
 
-Only ready cloud repositories with an attested `rustSlackVersion: 1` image are
+Only ready cloud repositories with an attested `rustSlackVersion` (at least 1 for Personal, 2 for organizations) image are
 selectable. Rebuild existing images to gain attribution and completion receipt
 support. Slack attribution adds a `messageSource` message part; Slack transcript
 projection reads require updated native/browser clients. Agent/model choices use
@@ -105,19 +105,23 @@ Update the app from the manifest; existing installations must be re-authorized
 
 ## Deployment
 
-1. Apply `crates/cloud/migrations/0009_slack.sql`, then
-   `crates/cloud/migrations/0010_slack_links.sql`, to the existing cloud database
-   through the normal migration process. They create only `zuse_rust_slack_*`
-   tables and do not adopt existing TypeScript installations. Startup fails
-   with a message naming the missing file if either is absent.
+1. Apply `crates/cloud/migrations/0104_slack_workspaces.sql` through
+   `infra/cloud/database.py`. It creates the Rust tables if absent, adopts a
+   prior manual 0009/0010 installation, and grants application table/sequence
+   access. The old checksums remain accepted in the optional ledger. Existing
+   `api_slack_*` data is preserved for automation delivery; the two legacy installs
+   reconnect for the Rust task flow. No encrypted legacy credentials are imported.
+   Historical Rust installations are bound to their linked account; an install
+   with multiple account scopes fails migration for explicit operator resolution.
+   The managed ledger is `zuse_cloud_schema_migrations` in each deployment schema.
 2. Configure `ZUSE_SLACK_ENABLED=true`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`,
    `SLACK_SIGNING_SECRET`, and `ZUSE_SLACK_REDIRECT_URI` (an HTTPS URL ending in
    `/slack/oauth/callback`). These belong only to the cloud service.
 3. Existing runtime creation, billing, identity, encryption and transcript object
    storage must be configured. `ZUSE_CLOUD_CREATE_ACCOUNTS` explicitly includes
-   each enabled Personal account owner. Organization execution remains blocked by
-   the existing runtime authority; this integration does not bypass those guards.
-4. Rebuild and attest the runtime image. The image manifest reports Slack support;
+   each enabled Personal account owner or `organization:<id>`. Organization
+   membership, sharing, credentials and billing use the ordinary chat guards.
+4. Rebuild and attest the runtime image (Slack version 2 for org runs). The image manifest reports Slack support;
    the image worker preserves that capability in build settings.
 5. Create the Slack app from `apps/cloud/slack-manifest.example.yaml` with your
    service origin, and copy its client ID, client secret and signing secret into
@@ -160,7 +164,7 @@ are reauthorized server-side; the host's account binding fences stale responses.
   starving newer requests. Cloud admission remains idempotent.
 - Public command enqueue strips actor metadata. Only the internal Slack path can
   set the server-owned Slack ingress marker. The runtime rejects source attribution
-  without that marker; organization actor objects remain unsupported by that path.
+  without that marker; organization ingress carries the freshly authorized member identity alongside that marker.
 - One PostgreSQL transaction advisory lock serializes Slack workers across API
   replicas. Slack `Retry-After` pauses the local worker; job backoff is durable.
 - Completion comes from the runtime's first terminal receipt for the submitted
@@ -194,9 +198,20 @@ are needed for fixtures.
 
 Live Slack installation/sign-in, actual hosted provider execution, rendered native
 and browser visual acceptance and production rollout remain separate acceptance
-gates. Deferred from the original: organization execution (requires the cloud
-organization runtime/credential adapter), image/file imports (explicit no-run reply),
+gates. Deferred from the original: image/file imports (explicit no-run reply),
 App Home account linking and repository modals, shared installer accounts, alert
 automations, optional untagged follow-ups, native Slack loading indicators,
-token streaming/cancellation, and the dedicated Slack sidebar mark. Existing
-TypeScript installations require a separately planned ownership/data migration.
+token streaming/cancellation, and the dedicated Slack sidebar mark. Legacy installations remain available to automations and reconnect for Rust tasks.
+When automations use the same signing secret, `/slack/events` also admits events
+to their existing durable inbox. Separate Slack apps retain their existing event
+URLs. Automation token formats and `api_slack_*` queries are unchanged.
+
+Managed bases preserve `rustSlackVersion` in their settings. Slack freezes a
+connected agent credential visible to the initiating member before creating the
+chat; later authorization still validates that credential. Organization Slack
+messages retain member authority in mailbox execution identity. Older personal
+Slack images remain usable; organization tasks require a rebuilt v2 image/base.
+
+Personal account deletion removes its tenant installation after member links.
+A personal-to-team workspace migration carries the installation binding with the
+workspace; reconnect Slack to refresh the linked member's organization identity.

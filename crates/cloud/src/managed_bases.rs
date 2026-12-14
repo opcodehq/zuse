@@ -98,6 +98,7 @@ fn validate_content(
         || !m.repositories.is_empty()
         || !m.credentials_removed
         || m.rust_memory_sleep_version.is_some_and(|v| v != 1)
+        || m.rust_slack_version.is_some_and(|v| !matches!(v, 1 | 2))
         || m.rust_tool_output_version.is_some_and(|v| v != 1)
         || m.rust_github_credentials_version.is_some_and(|v| v != 1)
         || m.rust_github_cli_version.is_some_and(|v| v != 1)
@@ -470,6 +471,9 @@ fn manifest_settings(
             "rustLaunchAssetsVersion":1,"rustLaunchModelConfigVersion":1,
             "rustEnvironmentRecipeVersion":1,"rustRepositoryFetchVersion":1,
             "managedReleaseId":release_id});
+    if let Some(version) = manifest.rust_slack_version {
+        settings["rustSlackVersion"] = json!(version);
+    }
     if manifest.rust_tool_output_version == Some(1) {
         settings["rustToolOutputVersion"] = json!(1);
     }
@@ -814,6 +818,18 @@ mod tests {
             "harnesses":[{"agent":"codex","version":"fixture-1","sha256":"b".repeat(64),"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}],
             "manifest":{"managedBase":true,"rustRuntimeSupervisorVersion":1,"version":1,"buildId":"managed-fixture-v1","templateVersion":"fixture","configurationDigest":"fixture","planDigest":"c".repeat(64),"runtimeRpcProtocol":"zuse-rpc-v1","rustRuntimeStorageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"rustSessionCommandVersion":1,"credentialsRemoved":true,"repositories":[],"rustRepositoryFetchVersion":1,"rustEnvironmentRecipeVersion":1,"rustLaunchModelConfigVersion":1,"rustLaunchAssetsVersion":1}
         })).unwrap()
+    }
+    #[test]
+    fn slack_capability_survives_managed_base_selection() {
+        let mut r = release();
+        assert!(r.settings().get("rustSlackVersion").is_none());
+        for version in [1, 2] {
+            r.manifest.rust_slack_version = Some(version);
+            assert!(r.validate().is_ok());
+            assert_eq!(r.settings()["rustSlackVersion"], version);
+        }
+        r.manifest.rust_slack_version = Some(3);
+        assert!(r.validate().is_err());
     }
     #[test]
     fn recreation_target_must_restore_the_captured_state() {

@@ -539,7 +539,7 @@ impl WorkspaceView {
             .flex_col()
             .gap(px(16.))
             .child(self.repository_panel.clone());
-        if crate::slack_settings::SHOW_SLACK_SETTINGS && overview {
+        if overview {
             body = body.child(self.slack_panel.clone());
         }
         body.into_any_element()

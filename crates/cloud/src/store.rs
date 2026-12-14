@@ -416,11 +416,23 @@ impl Store {
         // options (`rustLaunchModelConfigVersion`), so no per-project build
         // has to attest it.
         let managed = self.connections.is_some();
+        let mut managed_slack = false;
+        if managed && crate::db::schema::present(&self.pool, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await? {
+            let records: Vec<Value> = sqlx::query_scalar("SELECT runtime_manifest FROM cloud_managed_bases WHERE provider='boxd' AND state='verified' AND runtime_manifest IS NOT NULL").fetch_all(&self.pool).await?;
+            for record in records {
+                let release: crate::managed_bases::ManagedBaseRelease = serde_json::from_value(record).map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                release.validate().map_err(|_| ApiError::unavailable("managed_base_manifest_invalid"))?;
+                if release.manifest.rust_slack_version.unwrap_or(0) >= if owner.starts_with("organization:") { 2 } else { 1 }
+                    && (!owner.starts_with("organization:") || release.manifest.rust_organization_execution_version == Some(1)) {
+                    managed_slack = true;
+                }
+            }
+        }
         Ok(rows.into_iter().map(|r| {
             let row: Value = r.get("data");
             let runtime: Option<Value> = r.get("runtime");
             let model_configuration = managed || runtime.as_ref().is_some_and(|value| value["modelConfigurationVersion"] == 1);
-            json!({"projectId":row["project_id"],"repositoryIdentity":row["repository_identity"],"displayName":row["display_name"].as_str().or(row["repository_url"].as_str()).or(row["project_id"].as_str()),"repositoryUrl":row["repository_url"],"defaultBranch":row["default_branch"].as_str().unwrap_or("main"),"state":row["state"],"prepared":runtime.is_some(),"supportsSlack":runtime.as_ref().is_some_and(|v|v["slackVersion"]==1),"supportsModelConfiguration":model_configuration,"providerId":"boxd"})
+            json!({"projectId":row["project_id"],"repositoryIdentity":row["repository_identity"],"displayName":row["display_name"].as_str().or(row["repository_url"].as_str()).or(row["project_id"].as_str()),"repositoryUrl":row["repository_url"],"defaultBranch":row["default_branch"].as_str().unwrap_or("main"),"state":row["state"],"prepared":runtime.is_some()||managed_slack,"supportsSlack":managed_slack||runtime.as_ref().is_some_and(|v|v["slackVersion"].as_u64().unwrap_or(0)>=if owner.starts_with("organization:"){2}else{1}),"supportsModelConfiguration":model_configuration,"providerId":"boxd"})
         }).collect())
     }
 
