@@ -310,6 +310,10 @@ pub(crate) struct Normalizer {
     /// which then opened as an empty, never-created subagent doc (user
     /// report 2026-08-20).
     agent_spawn_tools: std::collections::HashSet<String>,
+    /// Spawn tool_use id → the opening prompt already seeded on its feed.
+    /// The CLI echoes it for foreground spawns only, always before the
+    /// child's first reply, so the entry lasts until either arrives.
+    seeded_prompts: std::collections::HashMap<String, String>,
     /// Native workflow launches (`Workflow` tool_use id → launch input),
     /// recorded from their own assistant frames. Each progress refresh
     /// re-emits the input so the chip keeps its source.
@@ -340,6 +344,7 @@ impl Normalizer {
             agent_tasks: std::collections::HashMap::new(),
             agent_tool_spawns: std::collections::HashMap::new(),
             agent_spawn_tools: std::collections::HashSet::new(),
+            seeded_prompts: std::collections::HashMap::new(),
             workflow_inputs: std::collections::HashMap::new(),
             workflow_tasks: std::collections::HashMap::new(),
             workflow_runs: std::collections::HashMap::new(),
@@ -791,6 +796,7 @@ impl Normalizer {
                 }
                 if let Some(parent) = &f.parent_tool_use_id {
                     let parent = self.agent_tool_spawns.get(parent).unwrap_or(parent);
+                    self.seeded_prompts.remove(parent);
                     // Subagent content, attributed. The 2.1.x wire streams NO
                     // tagged partial deltas (live-verified): a subagent's text
                     // arrives only as full text blocks on its tagged
@@ -831,6 +837,9 @@ impl Normalizer {
                 for b in f.message.blocks() {
                     if b.kind == "tool_use" && matches!(b.name.as_str(), "Agent" | "Task") {
                         self.agent_spawn_tools.insert(b.id.clone());
+                        if let Some(prompt) = b.input.get("prompt").and_then(Value::as_str) {
+                            self.seeded_prompts.insert(b.id.clone(), prompt.to_owned());
+                        }
                     }
                     if b.kind == "tool_use" && b.name == WORKFLOW_TOOL_USE {
                         self.workflow_inputs.insert(b.id.clone(), b.input.clone());
@@ -846,10 +855,11 @@ impl Normalizer {
                             call: decode_tool_use(&b.name, &b.input),
                         };
                         // A spawn's `prompt` is the subagent's opening user
-                        // message — the wire never echoes it on the child
-                        // feed (child user frames carry tool results and
-                        // steers only), so seed it here and the subagent
-                        // transcript starts the way every chat does.
+                        // message. Background spawns never echo it on the child
+                        // feed (live-verified 2.1.346), so seed it here and the
+                        // subagent transcript starts the way every chat does.
+                        // Foreground spawns do echo it; `seeded_prompts` drops
+                        // that copy.
                         let opening = matches!(b.name.as_str(), "Agent" | "Task")
                             .then(|| b.input.get("prompt"))
                             .flatten()
@@ -976,6 +986,16 @@ impl Normalizer {
                                     && b.kind == "text"
                                     && !b.text.trim().is_empty()
                                     && !is_synthetic_user_text(&b.text)
+                            })
+                            .filter(|b| {
+                                let echo = self
+                                    .seeded_prompts
+                                    .get(parent)
+                                    .is_some_and(|prompt| prompt.trim() == b.text.trim());
+                                if echo {
+                                    self.seeded_prompts.remove(parent);
+                                }
+                                !echo
                             })
                             .map(|b| tag(parent, AgentEvent::UserMessage { text: b.text })),
                     );
@@ -1467,6 +1487,35 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, AgentEvent::Subagent { .. }))
         );
+    }
+
+    #[test]
+    fn a_spawn_prompt_echoed_on_the_child_feed_shows_once() {
+        fn prompts(normalizer: &mut Normalizer, line: &str) -> usize {
+            normalizer
+                .normalize(super::super::wire::parse_frame(line).unwrap(), false)
+                .iter()
+                .filter(|e| {
+                    matches!(e, AgentEvent::Subagent { event, .. }
+                        if matches!(**event, AgentEvent::UserMessage { .. }))
+                })
+                .count()
+        }
+        let spawn = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"prompt":"look around"}}]}}"#;
+        let echo = r#"{"type":"user","parent_tool_use_id":"toolu_a","message":{"content":[{"type":"text","text":"look around"}]}}"#;
+        let reply = r#"{"type":"assistant","parent_tool_use_id":"toolu_a","message":{"content":[{"type":"text","text":"ok"}]}}"#;
+
+        // Foreground: the echo is dropped once; a later repeat is a steer.
+        let mut normalizer = Normalizer::new();
+        assert_eq!(prompts(&mut normalizer, spawn), 1);
+        assert_eq!(prompts(&mut normalizer, echo), 0);
+        assert_eq!(prompts(&mut normalizer, echo), 1);
+
+        // Background: no echo, so the same text after a reply is a steer.
+        let mut normalizer = Normalizer::new();
+        assert_eq!(prompts(&mut normalizer, spawn), 1);
+        assert_eq!(prompts(&mut normalizer, reply), 0);
+        assert_eq!(prompts(&mut normalizer, echo), 1);
     }
 
     #[test]

@@ -64,6 +64,21 @@ impl Draft {
     }
 }
 
+/// What a new-chat draft takes along when the user picks another computer:
+/// its text, files and captures. Each computer has its own composer and store.
+#[derive(Default)]
+pub(crate) struct CarriedDraft {
+    pub(crate) text: String,
+    files: Vec<StagedAttachment>,
+    captures: Vec<CapturedAppshot>,
+}
+
+impl CarriedDraft {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.files.is_empty() && self.captures.is_empty()
+    }
+}
+
 /// A draft out for a send. Dropping it settles the send; a failed send gives
 /// it to [`DraftStore::hand_back`].
 #[derive(Clone, Default)]
@@ -348,6 +363,83 @@ impl DraftStore {
         changed
     }
 
+    /// Whether the file with chip number `index` goes along when `key`'s draft
+    /// moves to another computer. A checkpoint only starts a cloud chat.
+    pub(crate) fn carries_file(&self, key: &str, index: u32) -> bool {
+        self.files(key)
+            .iter()
+            .any(|file| file.mention == Some(index) && !file.workspace_handoff)
+    }
+
+    /// Take the files and captures of `key` along with `text` (which holds
+    /// the chips of those files) to another computer's composer. Undo that
+    /// brings a chip back here restages its file.
+    pub(crate) fn carry_out(&mut self, key: &str, text: String) -> CarriedDraft {
+        let Some(draft) = self.drafts.get_mut(key) else {
+            return CarriedDraft {
+                text,
+                ..Default::default()
+            };
+        };
+        let (kept, mut files): (Vec<_>, Vec<_>) = std::mem::take(&mut draft.files)
+            .into_iter()
+            .partition(|file| file.workspace_handoff);
+        draft.files = kept;
+        draft
+            .unstaged
+            .extend(files.iter().filter(|file| file.mention.is_some()).cloned());
+        let captures = std::mem::take(&mut draft.captures);
+        for file in &mut files {
+            // `Image N` is this draft's number; the next one labels it again.
+            if let Some(name) = self.original_names.get(&file.id) {
+                file.name = name.to_string();
+            }
+        }
+        self.prune(key);
+        CarriedDraft {
+            text,
+            files,
+            captures,
+        }
+    }
+
+    /// Stage a carried draft on `key`, whose editor holds `live_text`. Its
+    /// files are numbered after the ones already here; returns its text with
+    /// the chips renumbered to match.
+    pub(crate) fn carry_in(&mut self, key: &str, carried: CarriedDraft, live_text: &str) -> String {
+        let CarriedDraft {
+            mut text,
+            files,
+            captures,
+        } = carried;
+        let numbers: Vec<(String, u32)> = files
+            .iter()
+            .filter_map(|file| Some((file.id.clone(), file.mention?)))
+            .collect();
+        if !files.is_empty() {
+            self.stage(key, files, Some(live_text));
+        }
+        if !captures.is_empty() {
+            self.draft(key).captures.extend(captures);
+        }
+        for chip in attachment_mentions::attachment_mentions(&text)
+            .into_iter()
+            .rev()
+        {
+            let index = numbers
+                .iter()
+                .find(|(_, old)| *old == chip.index)
+                .and_then(|(id, _)| self.files(key).iter().find(|file| file.id == *id))
+                .and_then(|file| file.mention);
+            if let Some(index) = index {
+                let name = (!chip.is_image).then_some(chip.label.as_str());
+                let link = attachment_mentions::attachment_mention_link(index, name);
+                text.replace_range(chip.range, &link);
+            }
+        }
+        text
+    }
+
     /// The canvas draft got its own key.
     pub(crate) fn rekey(&mut self, from: &str, to: &str) {
         if let Some(draft) = self.drafts.remove(from) {
@@ -578,6 +670,36 @@ fn label(names: &mut HashMap<String, SharedString>, file: &mut StagedAttachment,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_carried_draft_renumbers_its_chips_after_the_files_already_there() {
+        let link = attachment_mentions::attachment_mention_link;
+        let (mut from, mut to) = (DraftStore::default(), DraftStore::default());
+        let notes = StagedAttachment::from_file("notes.md", b"notes".to_vec());
+        let mut checkpoint = StagedAttachment::from_file("checkpoint.md", b"c".to_vec());
+        checkpoint.workspace_handoff = true;
+        from.stage("", vec![png(), notes, checkpoint], Some(""));
+        to.stage("canvas", vec![png()], Some(""));
+        let original = from.original_name(&from.files("")[0].id).cloned();
+
+        assert!(from.carries_file("", 2) && !from.carries_file("", 3));
+        let text = format!("{} and {}", link(1, None), link(2, Some("notes.md")));
+        let carried = from.carry_out("", text);
+        assert_eq!(from.files("").len(), 1, "the checkpoint stays");
+        let text = to.carry_in("canvas", carried, "");
+
+        assert_eq!(
+            text,
+            format!("{} and {}", link(2, None), link(3, Some("notes.md")))
+        );
+        let files = to.files("canvas");
+        let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["Image 1.png", "Image 2.png", "notes.md"]);
+        assert_eq!(to.original_name(&files[1].id).cloned(), original);
+        // Undo on the source brings the chip and its file back.
+        assert!(from.reconcile("", &[1]));
+        assert!(from.files("").iter().any(|file| file.mention == Some(1)));
+    }
 
     fn png() -> StagedAttachment {
         let mut bytes = std::io::Cursor::new(Vec::new());

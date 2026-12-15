@@ -14,12 +14,14 @@ use zuse_engine::zappers::{MigrationRejected, RemoteFile, RemoteFiles, RemoteLis
 use zuse_protocol::cloud::CloudRuntimeBootstrap;
 use zuse_protocol::zappers::{SNAPSHOT_FILE_BYTES, ZapperSnapshot};
 
-/// Chats in this computer's thread that the server does not know yet.
+/// Chats in this computer's thread that the server does not know yet, with
+/// when each started: the server registers them as they are here, so a
+/// message to one later binds to this same conversation.
 fn unregistered(
     core: &EngineCore,
     boot: &CloudRuntimeBootstrap,
     registered: &HashSet<String>,
-) -> Vec<String> {
+) -> Vec<serde_json::Value> {
     core.workspace
         .watch_chats()
         .borrow()
@@ -31,7 +33,7 @@ fn unregistered(
                 && !chat.archived
                 && !registered.contains(&chat.id)
         })
-        .map(|chat| chat.id.clone())
+        .map(|chat| json!({"sessionId": chat.id, "createdAt": chat.created_at.timestamp_millis()}))
         .collect()
 }
 
@@ -237,11 +239,19 @@ async fn register_sessions(
                     &boot.workspace_id,
                     &["runtime", "sessions"],
                     &boot.runtime_credential,
-                    &json!({ "sessionIds": batch }),
+                    // `sessionIds` for servers that predate `sessions`.
+                    &json!({
+                        "sessions": batch,
+                        "sessionIds": batch.iter().map(|session| &session["sessionId"]).collect::<Vec<_>>(),
+                    }),
                 )
                 .await
             {
-                Ok(_) => registered.extend(batch.iter().cloned()),
+                Ok(_) => registered.extend(
+                    batch
+                        .iter()
+                        .filter_map(|session| session["sessionId"].as_str().map(str::to_owned)),
+                ),
                 Err(error) => {
                     tracing::warn!(%error, "Thread conversation registration deferred");
                     failed = true;
@@ -709,6 +719,55 @@ mod tests {
         assert_eq!(zapper.unwrap(), "captain");
         assert_eq!(stored, 1);
         assert_eq!(WRITES.load(Ordering::SeqCst), 8);
+    }
+
+    /// A cloud computer runs only admitted commands. The launched Zapper is
+    /// still created there, and its introduction is admitted as a turn the
+    /// computer started itself, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cloud_computer_creates_and_introduces_its_launched_zapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            EngineCore::assemble_with_profile(
+                zuse_engine::EngineProfile::local(dir.path()).unwrap(),
+                Arc::new(zuse_engine::registry::HarnessRegistry::new()),
+                zuse_protocol::HarnessId::Mock,
+                None,
+            )
+            .unwrap(),
+        );
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("session");
+        core.chat_runtime.require_canonical_commands();
+        let command = json!({
+            "commandId": "create-captain",
+            "zapperId": "captain",
+            "action": {"type": "create", "config": {
+                "name": "Captain",
+                "purpose": "Ship it",
+                "homeDeviceId": "the-app",
+                "workerDeviceId": "the-app",
+                "repositories": [],
+                "coordinatorModel": {"harness": "mock", "model": "fixture"},
+                "maxConcurrentWorkers": 4,
+                "maxFollowups": 3
+            }}
+        });
+        let zapper = create_launched(&core, &command).await.unwrap();
+        create_launched(&core, &command).await.unwrap();
+        let commands = core
+            .doc_host
+            .open(&zapper.coordinator_chat_id)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        assert_eq!(commands.len(), 1, "{commands:?}");
+        assert_eq!(commands[0].issued_by, "zapper:captain");
+        assert!(matches!(
+            commands[0].payload,
+            zuse_doc::SessionCommandPayload::Run { .. }
+        ));
     }
 
     fn boot() -> CloudRuntimeBootstrap {

@@ -70,16 +70,17 @@ fn main() -> anyhow::Result<()> {
         state.update(cx,|_,cx|cx.notify()); cx.activate(true);
         cx.spawn(async move |cx| {
             pause(cx).await;
-            for (name, filled) in [("secret-request-empty.png",false),("secret-request-masked.png",true),("question-request-empty.png",false),("question-request-typed.png",true)] {
+            for (name, filled) in [("secret-request-empty.png",false),("secret-request-masked.png",true),("question-request-empty.png",false),("question-request-typed.png",true),("question-request-picked.png",true),("question-request-light.png",false)] {
                 if name == "question-request-empty.png" {
                     state.update(cx,|s,cx| {
-                        s.transcript = serde_json::from_value(serde_json::json!([{"id":"question-assistant","role":"assistant","parts":[{"kind":"input","id":"question-card","requestId":"ordinary-visual-request","questions":[{"id":"release-notes","header":"Release notes","question":"How should we prepare the release notes?","options":["Generate from merged pull requests","Write them manually"],"multiSelect":false,"multiline":false}],"resolved":false}],"createdAt":1,"deviceId":"fixture-device","status":"streaming"}])).unwrap();cx.notify();
+                        s.transcript = serde_json::from_value(serde_json::json!([{"id":"question-assistant","role":"assistant","parts":[{"kind":"input","id":"question-card","requestId":"ordinary-visual-request","questions":[{"id":"release-notes","header":"Release notes","question":"How should we prepare the release notes?","options":["Generate from merged pull requests","Write them manually"],"multiSelect":false,"multiline":false},{"id":"audience","header":"Audience","question":"Who should the notes be written for?","options":["People using the app","Contributors"],"multiSelect":true,"multiline":false}],"resolved":false}],"createdAt":1,"deviceId":"fixture-device","status":"streaming"}])).unwrap();cx.notify();
                     });
                     pause(cx).await;
                 }
-                window.update(cx,|view,_,cx|{ if filled { view.composer.update(cx,|c,cx|if name.starts_with("secret") {c.fixture_private_secret_token(cx)} else {c.fixture_question_answer(cx)}); } cx.notify(); }).unwrap();
+                if name == "question-request-light.png" { cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Light,cx)); }
+                window.update(cx,|view,_,cx|{ if filled { view.composer.update(cx,|c,cx|if name.starts_with("secret") {c.fixture_private_secret_token(cx)} else if name == "question-request-picked.png" {c.fixture_question_pick(cx)} else {c.fixture_question_answer(cx)}); } cx.notify(); }).unwrap();
                 pause(cx).await;
-                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();}).unwrap();
+                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();let arena=w.draw(_cx);w.present_if_needed();arena.clear();}).unwrap();
                 pause(cx).await;
                 let status = std::process::Command::new("python3")
                     .arg(concat!(env!("CARGO_MANIFEST_DIR"),"/examples/private-secrets-fixture/capture.py"))

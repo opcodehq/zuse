@@ -1614,9 +1614,11 @@ impl WorkspaceHost {
             let created = chrono::DateTime::from_timestamp_millis(registration.created_at)
                 .ok_or_else(invalid)?;
             if let Some(existing) = doc.chat(&registration.session_id)? {
+                // The registration carries milliseconds; a conversation this
+                // computer started keeps finer precision.
                 if existing.thread_id.as_deref() != Some(source.id.as_str())
                     || existing.device_id != source.device_id
-                    || existing.created_at != created
+                    || existing.created_at.timestamp_millis() != created.timestamp_millis()
                     || existing.archived
                 {
                     return Err(invalid());

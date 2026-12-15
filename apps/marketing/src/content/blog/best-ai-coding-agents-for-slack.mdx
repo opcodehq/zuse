@@ -1,0 +1,174 @@
+---
+title: "The best AI coding agents for Slack, compared"
+seoTitle: "Best AI coding agents for Slack in 2026"
+description: "Tag an agent in Slack and get code back. Compare Claude Tag, Copilot, Devin, Grok Build, ChatGPT, Capy, OpenHands and Zuse on price, accounts and teamwork."
+date: "2026-12-16"
+updated: "2026-12-16"
+category: "Guide"
+related: ["slack-bug-report-to-pull-request", "share-a-coding-agent-with-your-team", "best-cloud-coding-agents"]
+timeToRead: "6 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Comparison", hex: "#c9f34e" },
+    { name: "Agents", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "What is the best AI coding agent for Slack for a small team?"
+    a: "Start with the one your team already pays for. Use Claude Tag on a Claude Team plan, or Copilot if everyone has a paid Copilot plan. If nobody wants to pay per seat, look at Capy, Devin Teams or Zuse, which charge for the workspace instead."
+  - q: "Is there an open-source AI coding agent that works in Slack?"
+    a: "Zuse is open source under AGPL-3.0, and its Slack tasks run on Zuse Cloud, a paid service. OpenHands also has an open-source core, and its Slack app needs an OpenHands Cloud account."
+  - q: "Can I still use Claude Code in Slack?"
+    a: "The earlier Claude Code in Slack app is retired. Anthropic points Team and Enterprise customers to Claude Tag, which is not available on individual Claude plans."
+  - q: "Which Slack coding agents let you choose between Claude Code and Codex?"
+    a: "In Zuse you pick the agent and model that Slack tasks use, including Claude Code, Codex and Grok. Capy, Grok Build and Copilot let you choose the model, but they run their own agent."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+The best coding agent for Slack is usually the one your team already pays for. On a Claude Team plan, that's Claude Tag. If everyone has Copilot, it's GitHub's app. If you don't want to pay for every seat, look at Capy, Devin or Zuse.
+
+We make Zuse, so check our claims too. Every product below links to its own documentation, and we read those pages on 16 December 2026. We compared documentation; we didn't run a head-to-head test.
+
+<AnswerTiles
+	label="Which one fits your team"
+	tiles={[
+		{ brand: "claude", when: "You have Claude Team", pick: "Claude Tag" },
+		{ brand: "github", when: "Everyone has Copilot", pick: "GitHub Copilot" },
+		{ brand: "devin", when: "You want one hosted agent", pick: "Devin" },
+		{ brand: "zuse", when: "You want Claude Code or Codex", pick: "Zuse" },
+	]}
+/>
+
+## What a coding agent in Slack does
+
+You mention the agent in a channel and describe a task. It copies your code to a computer in the cloud, makes the change there, and replies in the thread.
+
+Most of them can also open a **pull request**, which is a proposed change your team reviews before it joins the main code. That review step matters. A reply in Slack saying "fixed" isn't proof that it works.
+
+## Three questions that separate them
+
+They look alike in a demo. These are the differences you'll notice after a week.
+
+1. **Whose account does the work?** Some run as the person who asked. Others use one shared identity for the whole company.
+2. **Can a teammate continue the task?** In some, anyone in the thread can steer. In others, only the person who started it can.
+3. **What do you pay for?** It can be a seat for each person, a flat team plan, or usage.
+
+## Who can continue a task from Slack
+
+This is the one to check first if you want a shared teammate and not a personal bot.
+
+<TickGrid
+	label="Can a teammate continue your task in the same Slack thread?"
+	columns={["Teammate can continue"]}
+	rows={[
+		{ name: "Claude Tag", cells: ["yes"] },
+		{ name: "GitHub Copilot", cells: [{ state: "part", note: "With write access" }] },
+		{ name: "Grok Build", cells: [{ state: "part", note: "Team setting" }] },
+		{ name: "Capy", cells: ["yes"] },
+		{ name: "ChatGPT", cells: [{ state: "part", note: "May start a new task" }] },
+		{ name: "OpenHands", cells: ["no"] },
+		{ name: "Zuse", cells: [{ state: "no", note: "In the Zuse app" }] },
+	]}
+/>
+
+Devin isn't in the grid because its [Slack page](https://docs.devin.ai/integrations/slack) doesn't spell this out. It does say every person has to link their own profile first.
+
+## What each one costs to start
+
+| Agent | Lowest listed price | You pay for |
+| --- | --- | --- |
+| Claude Tag | $20 per seat a month, billed yearly | Seats, plus usage in channels |
+| GitHub Copilot | $10 a month | Each person's plan |
+| Devin | $20 a month, or $80 for a team | The plan, plus credits |
+| Grok Build | $30 a month | Each person's plan |
+| Capy | $1 for a week, then $20 a month | The organization |
+| Zuse | $1 for a week, then $20 a month | The workspace |
+
+ChatGPT and OpenHands aren't listed because their Slack pages don't give a price. Prices come from [Claude](https://claude.com/pricing), [GitHub](https://docs.github.com/en/copilot/get-started/plans), [Devin](https://devin.ai/pricing), [Grok](https://grok.com/pricing), [Capy](https://capy.ai/pricing) and [Zuse](/pricing).
+
+<Callout title="Check what's included">
+Zuse's price covers cloud computers only. You also need a Claude, Codex or Grok account for the AI itself. Capy's $20 plan includes $20 of AI usage.
+</Callout>
+
+## The agents, one by one
+
+### Claude Tag
+
+Mention `@Claude` in a channel and it works under your organization's identity. [Anthropic's guide](https://support.claude.com/en/articles/15594475) says everyone in the channel works with the same Claude, so anyone can steer it or pick up where it left off.
+
+A bug reported in a channel can come back as a draft pull request once an admin connects GitHub. Channel work is billed by usage to the organization, and admins can set spending limits.
+
+It's only for [Team and Enterprise plans](https://claude.com/docs/claude-tag/overview). It also replaces the older Claude Code app for Slack, which is [now retired](https://code.claude.com/docs/en/slack).
+
+**Pick it if** your company already uses Claude and one model family is enough.
+
+### GitHub Copilot
+
+Mention `@GitHub` and say which repository to change. Copilot can open a pull request in each repository it changes. Anyone in the conversation can add input, but only people with [write access to every selected repository](https://docs.github.com/en/copilot/how-tos/copilot-integrations/integrate-cloud-agent-with-slack) can tell it to change code.
+
+**Pick it if** your code is on GitHub and your team already has paid Copilot plans.
+
+### Devin
+
+Tag `@Devin` when a bug or request comes in, and it answers in the thread. Each person [links their profile once](https://docs.devin.ai/integrations/slack). The Teams plan is $80 a month with shared credits for up to 100 members.
+
+**Pick it if** you want one hosted agent and a flat team price.
+
+### Grok Build, formerly Cursor
+
+Mention `@Build` with a task. It can [open pull requests automatically](https://docs.grok.com/build/agents-window/integrations/slack), and you can name a model in your message. A [team setting](https://docs.grok.com/build/agents-window/cloud-agent/settings) decides who can follow up. It's on for everyone by default, except on Enterprise plans. Usage is billed to the person who sent the message.
+
+**Pick it if** your team already codes in Cursor.
+
+### ChatGPT, which replaces @Codex
+
+Codex tasks in Slack now start with `@ChatGPT`. Coding work [runs in a separate task using your account](https://learn.chatgpt.com/docs/third-party/slack). If a teammate with another account replies, that may start a new task.
+
+**Pick it if** everyone already has ChatGPT and tasks belong to one person.
+
+### Capy
+
+Mention `@Capy` to start a thread. Teammates can talk to it even [before they link an account](https://docs.capy.ai/integrations/slack). It also has long-running agents called Captains that hand work to other agents. A Captain [always acts as its owner](https://docs.capy.ai/captains), whoever messages it.
+
+**Pick it if** you want shared agents today and don't need open source.
+
+### OpenHands
+
+Mention `@openhands` in a channel. Each person links an OpenHands Cloud account, and only the [person who started the conversation](https://docs.openhands.dev/openhands/usage/cloud/slack-installation) can follow up.
+
+**Pick it if** you already use OpenHands Cloud.
+
+### Zuse
+
+Mention `@Zuse` with a task. It starts a chat on a cloud computer, runs the agent you chose, and replies in the thread. You can pick Claude Code, Codex or Grok, signed in with your own account. The code is [open source](https://github.com/opcodehq/zuse).
+
+There are real limits today:
+
+- Slack tasks are only in Zuse's preview release, not the stable one yet.
+- Only the person who started a task can continue it from Slack. Teammates continue it in the Zuse app after you share the chat.
+- You have to mention `@Zuse` again in every follow-up.
+- Files attached in Slack aren't supported yet.
+- Cloud repositories have to be on GitHub.
+
+**Pick it if** you want to run Claude Code or Codex themselves, and pay for a workspace instead of seats. **Skip it if** you need teammates to steer the same task from Slack. The [setup guide](https://docs.zuse.sh/how-to/slack-start-task) covers the rest, and [Zuse for teams](/teams) shows what a team can share.
+
+## What about Slack Code?
+
+Slack Code isn't another agent. It's a Slack feature that gives each coding task its own channel, where the team can watch and review. It [launched](https://slack.com/blog/news/slack-code-channels-for-agents) with Claude, Devin, GitHub Copilot and Vercel.
+
+Its pull request tools [only work with GitHub.com](https://slack.com/blog/news/slack-code-pull-request-lifecycle) for now.
+
+## How to try one safely
+
+Pick a small bug that already has a clear way to reproduce it. Give the agent access to one repository, not all of them. Then check three things:
+
+- Did it find the cause, or only hide the symptom?
+- Did it add a test that fails without the fix?
+- Could a teammate understand the result from the thread?
+
+Our guide on [turning a Slack bug report into a pull request](/blog/slack-bug-report-to-pull-request) has a message you can copy.
