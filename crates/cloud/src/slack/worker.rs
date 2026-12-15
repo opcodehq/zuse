@@ -94,10 +94,15 @@ impl Slack {
                 let retry_at = (now() + delay).max(retry_after);
                 sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=GREATEST(next_at,$3) WHERE team_id=$1 AND event_id=$2").bind(&team).bind(&id).bind(retry_at).execute(&self.pool).await?;
             } else if error.status.is_client_error() {
-                event.result = Some(format!(
-                    "This task could not continue ({}). Check your Zuse connection and repository, then send a new request.",
-                    error.code
-                ));
+                event.result = Some(
+                    match zuse_protocol::cloud_launch::Refusal::from_code(error.code) {
+                        Some(refusal) => refusal.message(zuse_protocol::cloud_launch::Purpose::Slack),
+                        None => format!(
+                            "This task could not continue ({}). Check your Zuse connection and repository, then send a new request.",
+                            error.code
+                        ),
+                    },
+                );
                 self.save(&event, "finish", 0).await?;
             }
         }
@@ -313,14 +318,8 @@ impl Slack {
                             && p["supportsSlack"] == true
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
-                let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"agent":member.settings.agent,"model":member.settings.model,"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
+                let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
                 if let Some(authority) = runtime.credential_authority() {
-                    let agent =
-                        if matches!(member.settings.agent.as_str(), "claude" | "claude-code") {
-                            "claude"
-                        } else {
-                            &member.settings.agent
-                        };
                     let connections = self
                         .app
                         .store
@@ -328,15 +327,44 @@ impl Slack {
                         .with_shared_connections(authority)
                         .agent_connections(&access.owner_id, &access.actor.account_id)
                         .await?;
-                    let connection = connections
-                        .iter()
-                        .find(|connection| {
-                            connection.agent.as_str() == agent
-                                && connection.state
-                                    == zuse_protocol::cloud_connections::ConnectionState::Connected
-                        })
-                        .ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
-                    request["agentConnectionId"] = json!(connection.connection_id);
+                    // The member's Slack settings are a preference; the
+                    // Launch choice comes from their offers like every
+                    // other entry point.
+                    let offers = self
+                        .app
+                        .store
+                        .launch_offers_for(&access.owner_id, &connections)
+                        .await?
+                        .offers
+                        .remove("boxd")
+                        .unwrap_or_default();
+                    let agent = if member.settings.agent == "claude" {
+                        "claude-code"
+                    } else {
+                        member.settings.agent.as_str()
+                    };
+                    let preference = zuse_protocol::cloud_launch::Preference {
+                        agent: zuse_protocol::HarnessId::try_from(agent.to_owned()).ok(),
+                        model: Some(member.settings.model.clone()).filter(|m| !m.is_empty()),
+                        ..Default::default()
+                    };
+                    let choice = offers
+                        .choose(&preference)
+                        .map_err(|refusal| ApiError::conflict(refusal.code()))?;
+                    request["agent"] = json!(choice.agent);
+                    request["model"] = json!(choice.model);
+                    request["reasoning"] = json!(choice.reasoning);
+                    match choice.connection_id() {
+                        Some(connection) => request["agentConnectionId"] = json!(connection),
+                        // Credits are admitted only through server-admitted delivery.
+                        None => {
+                            request["initialMessageDelivery"] =
+                                json!(zuse_protocol::cloud_task_commands::MODE)
+                        }
+                    }
+                } else {
+                    request["agent"] = json!(member.settings.agent);
+                    request["model"] = json!(member.settings.model);
                 }
                 let sealed = self.seal(&context, &request)?;
                 sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,creation_request) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(sealed).execute(&self.pool).await?;

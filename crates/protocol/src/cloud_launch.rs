@@ -189,6 +189,19 @@ impl Refusal {
             Self::OptionInvalid(_) => "launch_model_option_invalid",
         }
     }
+    /// The refusal a [`Refusal::code`] names, when only the code travelled
+    /// (a server error). The agent of `AgentNotConnected` is not recoverable.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "launch_no_agent_connected" => Self::NothingConnected,
+            "launch_agent_not_connected" => Self::AgentNotConnected(HarnessId::Zuse),
+            "launch_model_unavailable" => Self::ModelUnavailable,
+            "launch_credits_need_pick" => Self::CreditsNeedPick,
+            "launch_reasoning_invalid" => Self::ReasoningInvalid,
+            "launch_model_option_invalid" => Self::OptionInvalid("model setting".into()),
+            _ => return None,
+        })
+    }
     pub fn message(&self, purpose: Purpose) -> String {
         let what = match purpose {
             Purpose::NewChat => "start this chat",
