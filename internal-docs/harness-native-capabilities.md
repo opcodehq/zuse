@@ -64,6 +64,12 @@ requires a zero offset and returns the actual selected offset; the edit hash
 always covers the whole current file, including unseen preceding lines. This
 retains stale-edit protection when another writer changes the file's beginning.
 
+`read_pdf` extracts text page by page, and `read_image` renders a single PDF page
+as PNG. Both run in-process. Text is separate because some model protocols reject
+images in tool results. Non-image attachments are never sent inline: the prompt
+carries their path, and `read_file`, `read_pdf` and `read_image` accept that exact
+path through an immutable snapshot kept in `file-attachments.json`.
+
 ## External MCP tools
 
 [Opcode computer-use setup](computer-use.md) provides an explicit opt-in local

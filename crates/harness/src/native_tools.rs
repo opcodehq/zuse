@@ -3,6 +3,7 @@ mod coordination;
 mod files;
 #[cfg(feature = "structural-search")]
 mod outline;
+mod pdf;
 pub mod permission;
 pub(crate) mod schema;
 mod skills;
@@ -42,6 +43,10 @@ pub trait NativeCallbacks: Send + Sync {
     fn attached_image(&self, _path: &str) -> Option<Image> {
         None
     }
+    /// The same immutable capability for an attached document or text file.
+    fn attached_file(&self, _path: &str) -> Option<Image> {
+        None
+    }
     fn approvals(&self) -> bool {
         false
     }
@@ -67,6 +72,20 @@ pub trait NativeCallbacks: Send + Sync {
     }
     async fn plan(&self, _: Vec<PlanStep>, _: ToolContext) -> Result<(), Error> {
         Err(Error::Tool("Plans are unavailable".into()))
+    }
+}
+/// An attachment's admitted snapshot, or a fresh read inside the checkout.
+fn file_bytes(
+    files: &CheckoutFiles,
+    path: &Path,
+    attached: Option<Image>,
+    text: bool,
+) -> Result<Vec<u8>, Error> {
+    match attached {
+        Some(file) => STANDARD
+            .decode(file.data)
+            .map_err(|_| error("The attachment is unavailable")),
+        None => files.read(path, text),
     }
 }
 /// External capabilities are optional and lazy; the kernel retains policy and receipts.
@@ -230,12 +249,23 @@ impl NativeTools {
         context: ToolContext,
         lease: Lease,
     ) -> Result<ToolOutput, Error> {
-        // Only read_image can use the host's exact attachment capability. Other
+        // Only these readers can use the host's exact attachment capability. Other
         // file tools retain checkout containment, even for an attached path.
         let attached_image = if name == "read_image" {
             self.callbacks
                 .as_ref()
                 .and_then(|callbacks| callbacks.attached_image(text(&input, "path")))
+        } else {
+            None
+        };
+        let attached_file = if matches!(name, "read_file" | "read_pdf" | "read_image")
+            && attached_image.is_none()
+            // Checkout files stay fresh: only their current hash permits edits.
+            && !Path::new(text(&input, "path")).starts_with(self.files.root())
+        {
+            self.callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.attached_file(text(&input, "path")))
         } else {
             None
         };
@@ -245,7 +275,7 @@ impl NativeTools {
             .and_then(Value::as_str)
         {
             let path = path.to_owned();
-            Some(if attached_image.is_some() {
+            Some(if attached_image.is_some() || attached_file.is_some() {
                 PathBuf::from(path)
             } else {
                 self.filesystem(lease.clone(), context.cancel.clone(), move |files| {
@@ -405,8 +435,12 @@ impl NativeTools {
                 if tail && offset != 0 {
                     return Err(error("tail=true cannot be combined with a nonzero offset"));
                 }
+                let attached = attached_file.is_some();
                 let value = self.filesystem(lease.clone(), context.cancel.clone(), move |files| {
-                    let data = files.read(&path, true)?;
+                    let data = file_bytes(files, &path, attached_file, true)?;
+                    if pdf::is_pdf(&data) {
+                        return Err(error("This is a PDF; use read_pdf"));
+                    }
                     let content = std::str::from_utf8(&data).map_err(|_|error("Expected UTF-8 text"))?;
                     let total = content.split('\n').count();
                     let start = if tail { total.saturating_sub(limit) } else { offset.min(total as u64) as usize };
@@ -415,10 +449,27 @@ impl NativeTools {
                         "content":content.split('\n').skip(start).take(limit).collect::<Vec<_>>().join("\n"),
                         "has_more":start.saturating_add(limit)<total,"has_before":start>0}))
                 }).await?;
-                if let (Some(path), Some(hash)) = (value["path"].as_str(), value["hash"].as_str()) {
+                if let (false, Some(path), Some(hash)) =
+                    (attached, value["path"].as_str(), value["hash"].as_str())
+                {
                     self.coordination
                         .read(&context.agent_id, path.into(), hash.into());
                 }
+                self.bounded(value, lease, context.cancel).await
+            }
+            "read_pdf" => {
+                let path = path.unwrap();
+                let start = number(&input, "start_page") as usize;
+                let count = number(&input, "page_count") as usize;
+                let cancel = context.cancel.clone();
+                let value = self
+                    .filesystem(lease.clone(), context.cancel.clone(), move |files| {
+                        let data = file_bytes(files, &path, attached_file, false)?;
+                        let mut value = pdf::text(data, start, count, &cancel)?;
+                        value["path"] = json!(path);
+                        Ok(value)
+                    })
+                    .await?;
                 self.bounded(value, lease, context.cancel).await
             }
             "read_image" => {
@@ -436,8 +487,12 @@ impl NativeTools {
                     });
                 }
                 let path = path.unwrap();
+                let page = input.get("page").and_then(Value::as_u64).unwrap_or(1) as usize;
                 self.filesystem(lease, context.cancel, move |files| {
-                    let data = files.read(&path, false)?;
+                    let mut data = file_bytes(files, &path, attached_file, false)?;
+                    if pdf::is_pdf(&data) {
+                        data = pdf::image(data, page)?;
+                    }
                     let media_type = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
                         "image/png"
                     } else if data.starts_with(b"\xff\xd8\xff") {
@@ -709,7 +764,16 @@ impl NativeTools {
                 end -= 1;
             }
             let mut result = json!({"preview":&full[..end],"truncated":true,"artifact":path});
-            for key in ["path", "hash", "total_lines", "offset", "has_more"] {
+            for key in [
+                "path",
+                "hash",
+                "total_lines",
+                "offset",
+                "has_more",
+                "total_pages",
+                "next_page",
+                "pages_without_text",
+            ] {
                 if let Some(field) = value.get(key) {
                     result[key] = field.clone();
                 }
@@ -776,6 +840,7 @@ impl Host for ToolHost {
             name,
             "read_file"
                 | "read_image"
+                | "read_pdf"
                 | "read_artifact"
                 | "list_directory"
                 | "code_outline"

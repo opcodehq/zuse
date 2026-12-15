@@ -30,11 +30,15 @@ struct Callbacks {
     approvals: AtomicUsize,
     plans: Mutex<Vec<Vec<PlanStep>>>,
     images: Mutex<std::collections::BTreeMap<String, Image>>,
+    files: Mutex<std::collections::BTreeMap<String, Image>>,
 }
 #[async_trait]
 impl NativeCallbacks for Callbacks {
     fn attached_image(&self, path: &str) -> Option<Image> {
         self.images.lock().unwrap().get(path).cloned()
+    }
+    fn attached_file(&self, path: &str) -> Option<Image> {
+        self.files.lock().unwrap().get(path).cloned()
     }
     fn approvals(&self) -> bool {
         true
@@ -139,6 +143,132 @@ impl Fixture {
     async fn read(&self, path: &str) -> Value {
         value(self.call("read_file", json!({"path":path})).await.unwrap())
     }
+}
+/// Two pages: positioned text, then a drawing with no text.
+fn sample_pdf() -> Vec<u8> {
+    let stream = |body: &str| format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_owned(),
+        stream("BT /F1 20 Tf 20 150 Td (Monthly) Tj 90 0 Td (usage) Tj -90 -40 Td [(Paral) -20 (lel)] TJ ET"),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 6 0 R /Resources << >> >>".to_owned(),
+        stream("1 0 0 rg 0 0 400 200 re f"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    let mut pdf = "%PDF-1.4\n".to_owned();
+    let mut offsets = vec![];
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let xref = pdf.len();
+    pdf += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in offsets {
+        pdf += &format!("{offset:010} 00000 n \n");
+    }
+    pdf += &format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    );
+    pdf.into_bytes()
+}
+#[tokio::test]
+async fn pdfs_and_attached_files_are_readable_without_widening_file_access() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let callbacks = Arc::new(Callbacks::default());
+    let fixture = Fixture::new(Some(callbacks.clone())).await;
+    std::fs::write(fixture.checkout.join("report.pdf"), sample_pdf()).unwrap();
+    let uploaded = fixture.root.path().join("deck.pdf");
+    std::fs::write(&uploaded, sample_pdf()).unwrap();
+    assert!(
+        fixture
+            .call("read_pdf", json!({"path":uploaded}))
+            .await
+            .is_err()
+    );
+    let attach = |path: &std::path::Path, bytes: &[u8]| {
+        callbacks.files.lock().unwrap().insert(
+            path.to_string_lossy().into_owned(),
+            Image {
+                media_type: "application/octet-stream".into(),
+                data: STANDARD.encode(bytes),
+            },
+        );
+    };
+    attach(&uploaded, &sample_pdf());
+    std::fs::remove_file(&uploaded).unwrap();
+    for path in [json!("report.pdf"), json!(uploaded)] {
+        let result = value(
+            fixture
+                .call("read_pdf", json!({"path":path}))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(result["total_pages"], 2);
+        assert_eq!(result["next_page"], Value::Null);
+        assert_eq!(result["pages"][0]["text"], "Monthly usage\nParallel");
+        assert_eq!(result["pages_without_text"], json!([2]));
+        let ToolOutput::Content { value, .. } = fixture
+            .call("read_image", json!({"path":path,"page":2}))
+            .await
+            .unwrap()
+        else {
+            panic!("Expected a page image");
+        };
+        assert_eq!(value[0].media_type, "image/png");
+        assert!(
+            STANDARD
+                .decode(&value[0].data.data)
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
+    }
+    let first = value(
+        fixture
+            .call("read_pdf", json!({"path":uploaded,"page_count":1}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(first["next_page"], 2);
+    for (tool, input) in [
+        ("read_pdf", json!({"path":uploaded,"start_page":3})),
+        ("read_image", json!({"path":uploaded,"page":3})),
+        ("read_file", json!({"path":uploaded})),
+    ] {
+        assert!(fixture.call(tool, input).await.is_err());
+    }
+    let notes = fixture.root.path().join("notes.txt");
+    attach(&notes, b"one\ntwo");
+    assert_eq!(
+        fixture.read(&notes.to_string_lossy()).await["content"],
+        "one\ntwo"
+    );
+    attach(&notes, b"%PDF-1.4 damaged");
+    assert!(
+        fixture
+            .call("read_pdf", json!({"path":notes}))
+            .await
+            .is_err()
+    );
+    // Reading an attachment grants no write access to its path.
+    assert!(
+        fixture
+            .call(
+                "write_file",
+                json!({"path":notes,"content":"changed","expected_hash":null})
+            )
+            .await
+            .is_err()
+    );
+    // A checkout file is always read fresh, even if it was also attached.
+    let tracked = fixture.checkout.join("tracked.txt");
+    std::fs::write(&tracked, "current").unwrap();
+    attach(&tracked, b"stale");
+    assert_eq!(
+        fixture.read(&tracked.to_string_lossy()).await["content"],
+        "current"
+    );
 }
 #[tokio::test]
 async fn image_attachments_use_exact_immutable_capabilities_without_widening_file_access() {

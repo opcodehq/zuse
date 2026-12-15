@@ -199,7 +199,9 @@ fn tool(name: &str, input: Value) -> ToolCall {
         "exec_command" => ToolCall::Exec {
             command: text("command"),
         },
-        "read_file" | "read_image" | "list_directory" => ToolCall::ReadFile { path: text("path") },
+        "read_file" | "read_image" | "read_pdf" | "list_directory" => {
+            ToolCall::ReadFile { path: text("path") }
+        }
         "write_file" => ToolCall::WriteFile {
             path: text("path"),
             content: Some(text("content")),

@@ -3,6 +3,7 @@ use super::{
     events::Mapper,
     failure,
     host::{self, Application, Notices},
+    image_snapshots::FILE_TYPE,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{FutureExt, StreamExt, stream::BoxStream};
@@ -84,37 +85,66 @@ async fn checkout_manifest(directory: &Path, cwd: &Path, recovered: bool) -> Res
     }
     Ok(())
 }
-async fn images(paths: &[String]) -> Result<Vec<Image>, HarnessError> {
-    if paths.len() > 20 {
-        return Err(failure("Too many image attachments"));
+/// Attachments split by how the model receives them, keyed by exact path.
+#[derive(Default)]
+pub(super) struct Attachments {
+    /// Sent inline with the prompt.
+    pub images: Vec<(String, Image)>,
+    /// Referenced by path in the prompt and opened through the file tools.
+    pub files: Vec<(String, Image)>,
+}
+impl Attachments {
+    fn inline(&self) -> Vec<Image> {
+        self.images.iter().map(|(_, image)| image.clone()).collect()
     }
-    let mut result = vec![];
-    let mut total = 0;
+}
+async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
+    const MIB: usize = 1024 * 1024;
+    // Composers accept 24 MiB per file. Files are never sent inline.
+    const MAX_FILE: usize = 24 * MIB;
+    if paths.len() > 20 {
+        return Err(failure("Too many attachments"));
+    }
+    let mut result = Attachments::default();
+    let mut inline = 0;
+    let mut referenced = 0;
     for path in paths {
         let file = tokio::fs::File::open(path).await?;
         let mut bytes = vec![];
-        file.take(20 * 1024 * 1024 + 1)
+        file.take(MAX_FILE as u64 + 1)
             .read_to_end(&mut bytes)
             .await?;
-        total += bytes.len();
-        if bytes.len() > 20 * 1024 * 1024 || total > 32 * 1024 * 1024 {
-            return Err(failure("Image attachments exceed the inline size limit"));
-        }
         let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
+            Some("image/png")
         } else if bytes.starts_with(b"\xff\xd8\xff") {
-            "image/jpeg"
+            Some("image/jpeg")
         } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-            "image/gif"
+            Some("image/gif")
         } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            "image/webp"
+            Some("image/webp")
         } else {
-            return Err(failure("Unsupported image attachment"));
+            None
         };
-        result.push(Image {
-            media_type: media_type.into(),
+        if media_type.is_some() {
+            inline += bytes.len();
+            if bytes.len() > 20 * MIB || inline > 32 * MIB {
+                return Err(failure("Image attachments exceed the inline size limit"));
+            }
+        } else {
+            referenced += bytes.len();
+            // The encoded total must fit the retained snapshot registry.
+            if bytes.len() > MAX_FILE || referenced > 47 * MIB {
+                return Err(failure("File attachments exceed the size limit"));
+            }
+        }
+        let snapshot = Image {
+            media_type: media_type.unwrap_or(FILE_TYPE).into(),
             data: STANDARD.encode(bytes),
-        });
+        };
+        match media_type {
+            Some(_) => result.images.push((path.clone(), snapshot)),
+            None => result.files.push((path.clone(), snapshot)),
+        }
     }
     Ok(result)
 }
@@ -292,19 +322,19 @@ pub(super) async fn start(
     drop(saved);
     let options = harness.options(&request, &stop).await?;
     let selected_model = options.model.clone();
-    let initial_images = if pending {
-        vec![]
+    let initial = if pending {
+        Attachments::default()
     } else {
-        images(&request.attachments).await?
+        attachments(&request.attachments).await?
     };
     let tools = host::tools(&request, &harness.device_id)?;
     let callbacks = host::callbacks(&mut controls);
     callbacks
-        .restore_images(store.directory())
+        .restore_attachments(store.directory())
         .map_err(failure)?;
-    callbacks
-        .authorize_images(&request.attachments, &initial_images)
-        .map_err(failure)?;
+    callbacks.authorize(&initial).map_err(failure)?;
+    let initial_images = initial.inline();
+    drop(initial);
     let attachment_callbacks = callbacks.clone();
     let mode = Arc::new(Mutex::new(host::mode(&request)));
     let (event_tx, mut events) = mpsc::channel(256);
@@ -509,10 +539,10 @@ pub(super) async fn start(
                             *host::lock(&mode) = host::mode(&config);
                             engine.set_permission_mode(host::permission_mode(&config));
                         }
-                        let attachments = images(&steer.attachments).await?;
-                        attachment_callbacks.authorize_images(&steer.attachments, &attachments).map_err(failure)?;
+                        let attachments = attachments(&steer.attachments).await?;
+                        attachment_callbacks.authorize(&attachments).map_err(failure)?;
                         mapper.steers.insert(id.clone());
-                        engine.enqueue(id, &root, steer.prompt, attachments, working).await.map_err(failure)?;
+                        engine.enqueue(id, &root, steer.prompt, attachments.inline(), working).await.map_err(failure)?;
                         if let Some(ahead) = &ahead { ahead.yield_to_turn(); }
                         if !working { admission = tokio_util::sync::CancellationToken::new(); admitted = false; stopped = false; working = true; task = Some(send(engine.clone(), String::new(), vec![], event_tx.clone(), admission.clone(), None)); }
                         Ok::<_, HarnessError>(())
