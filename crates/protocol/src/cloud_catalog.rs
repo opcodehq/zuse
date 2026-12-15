@@ -20,10 +20,7 @@ pub struct CloudAgentModels {
 pub const MANAGED_INFERENCE_CAPABILITY: &str = "rust-managed-inference-v1";
 
 pub fn is_managed_inference(agent: &str, model: &str) -> bool {
-    agent == "zuse"
-        && model
-            .strip_prefix("managed/")
-            .is_some_and(|slug| !slug.is_empty())
+    agent == "zuse" && crate::cloud_launch::is_credit_model(model)
 }
 
 impl CloudAgentModels {

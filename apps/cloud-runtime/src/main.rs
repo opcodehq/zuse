@@ -1879,7 +1879,7 @@ async fn adopt(
     let choice = launch_choice(bootstrap);
     let harness = if let Some(choice) = &choice {
         choice.harness()
-    } else if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
+    } else if zuse_protocol::cloud_launch::native_agent(&intent.model).is_some() {
         HarnessId::Zuse
     } else {
         HarnessId::try_from(if intent.agent == "claude" {
@@ -2062,7 +2062,7 @@ fn legacy_native_execution(bootstrap: &CloudRuntimeBootstrap) -> bool {
                 models.iter().any(|m| {
                     m["id"]
                         .as_str()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
+                        .and_then(zuse_protocol::cloud_launch::native_agent)
                         .is_some()
                 })
             })

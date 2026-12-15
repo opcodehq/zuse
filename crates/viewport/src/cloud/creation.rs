@@ -153,7 +153,7 @@ impl WorkspaceView {
         let configured = self.cloud_model_configuration_available();
         let payer = if model
             .as_deref()
-            .is_some_and(|m| zuse_protocol::cloud_catalog::is_managed_inference("zuse", m))
+            .is_some_and(zuse_protocol::cloud_launch::is_credit_model)
         {
             Some(Payer::Credits)
         } else {

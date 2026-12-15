@@ -1,4 +1,5 @@
 //! Authenticated initial creation. Existing identities, billing rows and ciphertext remain authoritative.
+use super::task_commands::agents;
 use super::*;
 use crate::{access::Access, store::Workspace};
 use zuse_protocol::cloud::CloudRuntimeMode;
@@ -245,10 +246,11 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
         let mut body = body;
-        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+        if let Some(native) = zuse_protocol::cloud_launch::native_agent(&body.model) {
             if !crate::model_catalog::native_models_available(&self.pool).await? {
                 return Err(ApiError::conflict("native_models_runtime_required"));
             }
+            let provider = agents::agent(&native).unwrap_or_default();
             if body.agent == "zuse" {
                 body.agent = provider.into();
             }
@@ -257,7 +259,13 @@ impl RuntimeControl {
             }
         }
         validate(&body)?;
-        let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
+        // Decided once, by the shared rule; everything below reads it.
+        let billing = agent_id(&body.agent)
+            .and_then(|agent| zuse_protocol::cloud_launch::Billing::of(agent, &body.model));
+        let native = billing.filter(|billing| {
+            !billing.is_credits() && billing.harness() == zuse_protocol::HarnessId::Zuse
+        });
+        let credits = billing.is_some_and(|billing| billing.is_credits());
         if body.agent == "zuse"
             && (!credits
                 || body.agent_connection_id.is_some()
@@ -544,8 +552,8 @@ impl RuntimeControl {
             ) {
                 return Err(crate::connections::not_usable(agent));
             }
-            if zuse_protocol::cloud_catalog::native_provider(&body.model).is_some() {
-                super::task_commands::agents::require_native_model_policy(
+            if native.is_some() {
+                agents::require_native_model_policy(
                     &mut tx,
                     owner,
                     &selected,
@@ -1269,7 +1277,10 @@ impl RuntimeControl {
         if let Some(hit) = &user_image {
             config["rustMachineImage"] = hit.config();
         }
-        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+        if let Some(provider) = native
+            .and_then(|billing| billing.agent())
+            .and_then(|agent| agents::agent(&agent))
+        {
             config["nativeModelProvider"] = json!(provider);
         }
         // The Launch choice, decided above, kept with the chat so every later
@@ -1561,6 +1572,16 @@ mod purpose_tests;
 
 /// The sealed Launch choice of an admitted create request. `None` only for
 /// legacy-image launches, which carry no connection and no credits.
+/// The harness a request's agent key names (`claude` is Claude Code).
+fn agent_id(agent: &str) -> Option<zuse_protocol::HarnessId> {
+    let agent = if agent == "claude" {
+        "claude-code"
+    } else {
+        agent
+    };
+    zuse_protocol::HarnessId::try_from(agent.to_owned()).ok()
+}
+
 fn launch_choice(
     body: &CreateWorkspace,
     credits: bool,
@@ -1573,13 +1594,8 @@ fn launch_choice(
         (None, true) => Payer::Credits,
         _ => return Ok(None),
     };
-    let agent = if body.agent == "claude" {
-        "claude-code"
-    } else {
-        body.agent.as_str()
-    };
-    let agent = zuse_protocol::HarnessId::try_from(agent.to_owned())
-        .map_err(|_| ApiError::bad_request("cloud_task_agent_not_installed"))?;
+    let agent = agent_id(&body.agent)
+        .ok_or_else(|| ApiError::bad_request("cloud_task_agent_not_installed"))?;
     Ok(Some(LaunchChoice {
         agent,
         model: body.model.clone(),

@@ -746,7 +746,7 @@ enum SettingScope {
 /// Models served through the Zuse cloud and charged to the account's shared
 /// credits, as opposed to a subscription or the user's own key.
 pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
-    model.starts_with("managed/")
+    zuse_protocol::cloud_launch::is_credit_model(model)
 }
 
 pub(crate) use zuse_protocol::model_maker::ModelMaker;
