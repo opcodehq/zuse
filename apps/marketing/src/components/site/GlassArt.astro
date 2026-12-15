@@ -1,6 +1,6 @@
 ---
 /**
- * Light through ribbed glass: diagonal bands of lime and cobalt refracted by
+ * Light through ribbed glass: diagonal bands of citron and cobalt refracted by
  * thin vertical ribs, drawn by a small WebGL shader. It leans toward the
  * pointer, pauses offscreen, and draws one still frame under reduced motion.
  * Without WebGL the CSS gradient underneath stays as the picture.
@@ -39,7 +39,7 @@ const { variant = "hero", class: className } = Astro.props;
 		position: absolute;
 		inset: 0;
 		background:
-			radial-gradient(40% 55% at 82% 38%, rgb(200 245 66 / 0.55), transparent 70%),
+			radial-gradient(40% 55% at 82% 38%, rgb(230 244 81 / 0.55), transparent 70%),
 			radial-gradient(35% 50% at 70% 70%, rgb(59 91 253 / 0.35), transparent 70%);
 		filter: blur(30px);
 		transition: opacity 1.2s ease;
@@ -48,7 +48,7 @@ const { variant = "hero", class: className } = Astro.props;
 		content: "";
 		position: absolute;
 		inset: 0;
-		background: linear-gradient(90deg, rgb(200 245 66 / 0.6), rgb(59 91 253 / 0.5));
+		background: linear-gradient(90deg, rgb(230 244 81 / 0.6), rgb(59 91 253 / 0.5));
 		filter: blur(30px);
 		transition: opacity 1.2s ease;
 	}
@@ -69,15 +69,15 @@ uniform float band;
 uniform float dark;
 
 vec3 palette(float t) {
-	vec3 lime = vec3(0.78, 0.96, 0.26);
-	vec3 yellow = vec3(0.95, 1.0, 0.55);
-	vec3 green = vec3(0.13, 0.77, 0.37);
+	vec3 citron = vec3(0.90, 0.96, 0.32);
+	vec3 yellow = vec3(0.96, 0.98, 0.62);
+	vec3 olive = vec3(0.64, 0.78, 0.24);
 	vec3 cobalt = vec3(0.23, 0.36, 0.99);
 	vec3 indigo = vec3(0.26, 0.22, 0.79);
 	t = fract(t);
-	if (t < 0.25) return mix(yellow, lime, t / 0.25);
-	if (t < 0.5) return mix(lime, green, (t - 0.25) / 0.25);
-	if (t < 0.75) return mix(green, cobalt, (t - 0.5) / 0.25);
+	if (t < 0.25) return mix(yellow, citron, t / 0.25);
+	if (t < 0.5) return mix(citron, olive, (t - 0.25) / 0.25);
+	if (t < 0.75) return mix(olive, cobalt, (t - 0.5) / 0.25);
 	return mix(cobalt, indigo, (t - 0.75) / 0.25);
 }
 
@@ -106,7 +106,7 @@ void main() {
 		col = palette(q.x * 0.22 + time * 0.015);
 		a = m;
 	} else {
-		// Three diagonal bands, rising to the right: cobalt, lime, a thin yellow edge
+		// Three diagonal bands, rising to the right: cobalt, citron, a thin warm edge
 		vec2 n = normalize(vec2(-0.62, 1.0));
 		float d = dot(q - vec2(aspect * 0.8, 0.46), n);
 		float along = dot(q, vec2(0.62, 1.0));
@@ -117,7 +117,7 @@ void main() {
 		float a4 = exp(-pow((d + wave + 0.38) / 0.16, 2.0)) * 0.35;
 		vec3 c1 = palette(0.12 + 0.18 * sin(along * 1.4 - time * 0.12));
 		vec3 c2 = mix(vec3(0.23, 0.36, 0.99), vec3(0.4, 0.3, 0.95), 0.5 + 0.5 * sin(along * 2.0 + time * 0.2));
-		vec3 c3 = vec3(0.96, 1.0, 0.6);
+		vec3 c3 = vec3(0.96, 0.98, 0.58);
 		vec3 c4 = vec3(0.55, 0.7, 1.0);
 		float sum = a1 + a2 + a3 + a4 + 1e-4;
 		col = (c1 * a1 + c2 * a2 + c3 * a3 + c4 * a4) / sum;

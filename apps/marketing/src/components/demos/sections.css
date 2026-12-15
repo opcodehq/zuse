@@ -89,7 +89,7 @@
 	height: 6px;
 	border-radius: 2px;
 	background: var(--accent);
-	box-shadow: 0 0 0 3px rgb(184 240 63 / 0.25);
+	box-shadow: 0 0 0 3px rgb(230 244 81 / 0.3);
 }
 
 /* ---------- Tag @zuse: see delegate.css ---------- */
@@ -156,10 +156,10 @@
 	--variant: #aaaaa4;
 	--container: #1f1f1f;
 	--container-high: #282828;
-	--primary: #89ca21;
-	--on-primary: #17220b;
-	--primary-container: #2d3a1b;
-	--on-primary-container: #cae9a0;
+	--primary: #e6f451;
+	--on-primary: #10110c;
+	--primary-container: #2e3114;
+	--on-primary-container: #edf782;
 	--outline: rgb(255 255 255 / 0.09);
 	position: absolute;
 	inset: 0;
@@ -175,10 +175,10 @@
 	--variant: #686862;
 	--container: #ffffff;
 	--container-high: #f0f0ed;
-	--primary: #486900;
+	--primary: #707609;
 	--on-primary: #ffffff;
-	--primary-container: #e6efd3;
-	--on-primary-container: #314800;
+	--primary-container: #f0f3cc;
+	--on-primary-container: #3a3d05;
 	--outline: rgb(23 23 22 / 0.09);
 }
 .zan .zan-status {
@@ -288,8 +288,8 @@
 .zan .zan-card[data-step="0"],
 .zan .zan-card[data-step="1"] {
 	box-shadow:
-		inset 0 0 0 1px rgb(137 202 33 / 0.45),
-		0 0 0 4px rgb(137 202 33 / 0.08);
+		inset 0 0 0 1px rgb(230 244 81 / 0.45),
+		0 0 0 4px rgb(230 244 81 / 0.08);
 }
 .zan .zan-card-head {
 	display: flex;
@@ -350,7 +350,7 @@
 .zan .zan-btn-filled[data-pressed] {
 	transform: scale(0.94);
 	filter: brightness(1.15);
-	box-shadow: 0 0 0 10px rgb(137 202 33 / 0.18);
+	box-shadow: 0 0 0 10px rgb(230 244 81 / 0.18);
 }
 .zan .zan-result {
 	display: flex;

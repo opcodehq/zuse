@@ -46,11 +46,11 @@ const CATEGORY_ICONS: Record<CoverInput["category"], DesktopIconName> = { Guide:
 
 /** Flat grounds with the ink that reads on each. */
 const SWATCHES = [
-	{ background: "#c8f542", foreground: "#14200a" },
-	{ background: "#141613", foreground: "#c8f542" },
-	{ background: "#e6e3d8", foreground: "#141613" },
+	{ background: "#e6f451", foreground: "#10110c" },
+	{ background: "#101010", foreground: "#e6f451" },
+	{ background: "#e6e3d8", foreground: "#10110c" },
 	{ background: "#3b5bfd", foreground: "#f4f6ff" },
-	{ background: "#dde6cf", foreground: "#1f3304" },
+	{ background: "#ecefd4", foreground: "#4b4f06" },
 ] as const;
 
 const hash = (text: string) => {

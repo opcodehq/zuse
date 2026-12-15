@@ -1,18 +1,18 @@
 /* Guided review demo: the Zuse desktop's Changes guide, on the web. */
 .grd {
-	--grd-canvas: hsl(140 5% 4.5%);
-	--grd-card: hsl(136 5% 7.5%);
-	--grd-elevated: hsl(132 5% 10.5%);
-	--grd-line: hsl(132 5% 13%);
-	--grd-border: hsl(132 5% 16%);
-	--grd-fg: hsl(90 10% 90%);
-	--grd-fg-soft: hsl(90 6% 76%);
-	--grd-muted: hsl(100 4% 54%);
-	--grd-green: hsl(137 55% 52%);
-	--grd-red: hsl(2 72% 62%);
-	--grd-green-bg: hsl(137 45% 40% / 0.1);
-	--grd-red-bg: hsl(2 70% 50% / 0.1);
-	--grd-lime: hsl(78 70% 52%);
+	--grd-canvas: #101010;
+	--grd-card: #161616;
+	--grd-elevated: #1c1c1c;
+	--grd-line: #282828;
+	--grd-border: #333333;
+	--grd-fg: #dfdfdf;
+	--grd-fg-soft: #b9b9b9;
+	--grd-muted: #8b8b8b;
+	--grd-green: #34d399;
+	--grd-red: #f87171;
+	--grd-green-bg: rgb(52 211 153 / 0.1);
+	--grd-red-bg: rgb(248 113 113 / 0.1);
+	--grd-lime: #e6f451;
 	position: fixed;
 	inset: 0;
 	display: flex;
