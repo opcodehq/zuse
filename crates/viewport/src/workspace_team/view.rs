@@ -896,89 +896,6 @@ impl TeamCard {
         )
     }
 
-    fn resources_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let resources = self.data["resources"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if resources.is_empty() {
-            return None;
-        }
-        let mut rows = vec![];
-        for (index, resource) in resources.into_iter().enumerate() {
-            let id = resource["resourceId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let state = resource["state"].as_str().unwrap_or("unknown").to_owned();
-            let created = resource["createdAt"]
-                .as_i64()
-                .and_then(chrono::DateTime::from_timestamp_millis)
-                .map(|date| format!("Created {}", date.format("%b %-d")))
-                .unwrap_or_default();
-            let cost = resource["providerCostMicros"]
-                .as_i64()
-                .map(|micros| format!("${:.2} so far", micros as f64 / 1_000_000.));
-            let subtitle = [Some(created), cost]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let tone = match state.as_str() {
-                "ready" => kit::Tone::Ready,
-                "paused" | "archived" => kit::Tone::Neutral,
-                "failed" | "error" => kit::Tone::Error,
-                _ => kit::Tone::Progress,
-            };
-            let mut label = state.replace('_', " ");
-            if let Some(first) = label.get_mut(0..1) {
-                first.make_ascii_uppercase();
-            }
-            let mut items = vec![];
-            for (action, text, glyph, danger) in [
-                ("pause", "Pause", "pause", false),
-                ("archive", "Archive", "archive", false),
-                ("delete", "Delete", "trash-bin-minimalistic", true),
-            ] {
-                if action == "pause" && state != "ready"
-                    || action == "archive" && !matches!(state.as_str(), "ready" | "paused")
-                {
-                    continue;
-                }
-                items.push((
-                    SharedString::from(format!("workspace-resource-{index}-{action}")),
-                    glyph,
-                    text,
-                    danger,
-                    json!({"cleanup":{"label":text,"resourceId":id,"action":action,"idempotencyKey":uuid::Uuid::new_v4().to_string()}}),
-                ));
-            }
-            let trailing = div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(kit::pill(label, tone))
-                .child(self.row_menu(
-                    format!("machine:{id}"),
-                    SharedString::from(format!("workspace-resource-actions-{index}")),
-                    "Computer actions",
-                    items,
-                    cx,
-                ));
-            rows.push(
-                list_row(
-                    index == 0,
-                    Some(look::glyph_tile("cloud").into_any_element()),
-                    "Cloud computer",
-                    subtitle,
-                    Some(trailing.into_any_element()),
-                )
-                .into_any_element(),
-            );
-        }
-        Some(section("Cloud computers", None, rows_card(rows)))
-    }
 
     /// Leave (everyone with a membership) and delete (owners), each behind a dialog.
     fn leave_and_delete(&self, role: &str, cx: &mut Context<Self>) -> Option<Div> {
@@ -1082,7 +999,6 @@ impl Render for TeamCard {
             self.confirm_input = cx.new(|cx| TextInput::new("Workspace name", window, cx));
             self._input_events
                 .push(cx.observe(&self.confirm_input, |_, _, cx| cx.notify()));
-            self.automation = automation::Form::new(window, cx);
             self.rename_seed = None;
             self.reset_inputs = false;
         }
@@ -1228,14 +1144,6 @@ impl Render for TeamCard {
             page = page.child(defaults);
         }
         page = page.child(self.workspaces_section(cx));
-        if admin {
-            if let Some(resources) = self.resources_section(cx) {
-                page = page.child(resources);
-            }
-        }
-        if matches!(role.as_str(), "owner" | "admin" | "developer" | "member") {
-            page = page.child(self.automation_controls(cx));
-        }
         if self.selected_org().is_some()
             && let Some(danger) = self.leave_and_delete(&role, cx)
         {

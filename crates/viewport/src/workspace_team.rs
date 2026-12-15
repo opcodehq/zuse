@@ -11,7 +11,6 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_protocol::methods;
 mod admin;
-mod automation;
 mod defaults;
 mod dialogs;
 mod fixture;
@@ -25,10 +24,6 @@ pub use invite::InviteStatus;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
 pub use switcher::AccountMenu;
-
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    s::button(id, label).self_start()
-}
 
 /// Local host navigation, never forwarded to the engine or account API.
 pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
@@ -156,7 +151,6 @@ pub struct TeamCard {
     rename_seed: Option<String>,
     invite: invite::Draft,
     welcome: Option<Welcome>,
-    automation: automation::Form,
 }
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
@@ -221,7 +215,6 @@ impl TeamCard {
             rename_seed: None,
             invite: Default::default(),
             welcome: None,
-            automation: automation::Form::new(window, cx),
         }
     }
     /// The workspace name and invite fields with their Enter and edit handlers.
@@ -766,15 +759,6 @@ impl TeamCard {
                 let data = data.clone();
                 self.defaults_reply(method, &data);
                 let data = &data;
-                if method == methods::CLOUD_CONTEXT {
-                    self.admin_request(methods::CLOUD_WORKSPACE_AUTOMATIONS, json!({}), cx);
-                }
-                if method == methods::CLOUD_WORKSPACE_AUTOMATION_SAVE {
-                    if let Some(revision) = data["revision"].as_i64() {
-                        self.automation.revision = revision;
-                    }
-                    self.admin_request(methods::CLOUD_WORKSPACE_AUTOMATIONS, json!({}), cx);
-                }
                 if method == methods::CLOUD_WORKSPACE_NAME_UPDATE {
                     self.rename_seed = None;
                     self.flash("Workspace renamed.", cx);
