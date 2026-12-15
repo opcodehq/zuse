@@ -1,0 +1,84 @@
+---
+/** Thick horizontal bars for a few real numbers in one unit. Bars start at zero; light up the one that matters. */
+interface Props {
+	title: string;
+	caption?: string;
+	bars: { label: string; value: number; display: string; lit?: boolean }[];
+}
+const { title, caption, bars } = Astro.props;
+const max = Math.max(...bars.map((bar) => bar.value), 0) || 1;
+---
+
+<figure class="bars">
+	<p class="title">{title}</p>
+	<ul>
+		{
+			bars.map((bar) => (
+				<li>
+					<span class="label">{bar.label}</span>
+					<span class="track">
+						<span class="bar" data-lit={bar.lit ? "" : undefined} style={`--share: ${bar.value / max}`} aria-hidden="true" />
+						<span class="value">{bar.display}</span>
+					</span>
+				</li>
+			))
+		}
+	</ul>
+	{caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<style>
+	.bars {
+		line-height: 1.4;
+	}
+	.title {
+		color: var(--ink);
+		font-size: 17px;
+		font-weight: 500;
+	}
+	ul {
+		display: grid;
+		gap: 8px;
+		margin-top: 16px;
+		padding: 0;
+		list-style: none;
+	}
+	li {
+		display: grid;
+		grid-template-columns: 140px minmax(0, 1fr);
+		align-items: center;
+		margin: 0;
+		font-size: 15px;
+	}
+	.track {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.bar {
+		width: calc((100% - 60px) * var(--share));
+		height: 32px;
+		border-radius: 8px;
+		background: var(--tile-fill-strong);
+	}
+	.bar[data-lit] {
+		background: var(--accent);
+	}
+	.value {
+		color: var(--ink);
+		font-size: 18px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+	}
+	figcaption {
+		margin-top: 14px;
+		color: var(--muted);
+		font-size: 14px;
+		line-height: 1.5;
+	}
+	@media (max-width: 480px) {
+		li {
+			grid-template-columns: 108px minmax(0, 1fr);
+		}
+	}
+</style>

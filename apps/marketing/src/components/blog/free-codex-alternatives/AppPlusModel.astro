@@ -1,0 +1,102 @@
+---
+import Icon from "@/components/pages/Icon.astro";
+
+/** A coding agent is an app plus a model, and the four ways to cover the model. */
+const ways = [
+	{ icon: "spark", name: "Free allowance" },
+	{ icon: "list", name: "Your plan" },
+	{ icon: "plug", name: "API key" },
+	{ icon: "device", name: "Your computer" },
+] as const;
+---
+
+<figure>
+	<div class="sum">
+		<div class="part">
+			<Icon name="code" size={32} />
+			<span class="name">App</span>
+			<span>Often free</span>
+		</div>
+		<span class="sign">+</span>
+		<div class="part" data-lit>
+			<Icon name="spark" size={32} />
+			<span class="name">Model</span>
+			<span>Usually costs money</span>
+		</div>
+	</div>
+	<p class="lead">Four ways to cover the model</p>
+	<ul>
+		{
+			ways.map((way) => (
+				<li>
+					<Icon name={way.icon} size={16} />
+					{way.name}
+				</li>
+			))
+		}
+	</ul>
+</figure>
+
+<style>
+	.sum {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		align-items: center;
+		gap: 14px;
+		line-height: 1.35;
+		text-align: center;
+	}
+	.part {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		padding: 28px 8px 24px;
+		border-radius: 20px;
+		background: var(--tile);
+		color: var(--ink);
+		font-size: 15px;
+	}
+	.part[data-lit] {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
+	.name {
+		margin-top: 14px;
+		font-size: 26px;
+		font-weight: 500;
+		letter-spacing: -0.03em;
+	}
+	.sign {
+		color: var(--muted);
+		font-size: 28px;
+	}
+	.lead {
+		margin-top: 24px;
+		color: var(--muted);
+		font-size: 15px;
+		text-align: center;
+	}
+	ul {
+		display: grid;
+		grid-template-columns: repeat(4, auto);
+		justify-content: space-around;
+		gap: 12px;
+		margin-top: 12px;
+		padding: 0;
+		list-style: none;
+	}
+	li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+		color: var(--ink);
+		font-size: 15px;
+		line-height: 1.4;
+	}
+	@media (max-width: 560px) {
+		ul {
+			grid-template-columns: repeat(2, auto);
+		}
+	}
+</style>

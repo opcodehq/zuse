@@ -6,7 +6,7 @@ date: "2026-12-15"
 updated: "2026-12-15"
 category: "Guide"
 related: ["parallel-agents-without-collisions", "switch-coding-agents-mid-task", "git-worktrees-for-every-chat"]
-timeToRead: "12 min read"
+timeToRead: "14 min read"
 authorName: "Zuse team"
 authorRole: "Product and engineering"
 authorAvatar: "/app-icon.png"
@@ -15,123 +15,317 @@ faq:
   - q: "Is parallelcode.app the same project as github.com/johannesjo/parallel-code?"
     a: "Yes. The repository lists parallelcode.app as its homepage, and the site links back to the repository as its source."
   - q: "Does Parallel Code run on Windows?"
-    a: "Not yet. Its site says there is no Windows build, and the current release ships only macOS and Linux downloads; Zuse has a Windows x64 installer, which is not code-signed yet, so SmartScreen warns on first launch."
+    a: "Not yet. Its downloads are for macOS and x86-64 Linux only. Zuse has a Windows x64 installer. It isn't code-signed yet, so SmartScreen warns you the first time you open it."
   - q: "Can I use my Claude subscription in either app?"
-    a: "Yes. Parallel Code tells subscription users to sign in to the unmodified Claude Code CLI and use it in its terminal, and Zuse runs the claude CLI installed on your computer with that CLI's own login."
+    a: "Yes. Parallel Code asks subscription users to sign in to the unmodified Claude Code CLI and use it in its terminal. Zuse runs the claude CLI on your computer with that CLI's own login."
   - q: "Do worktrees stop merge conflicts?"
-    a: "They stop agents overwriting each other's files in one checkout. Branches that change the same code can still conflict when you merge them, as Parallel Code's own site points out, so review and resolve those before merging back to main."
+    a: "No. They stop agents from overwriting each other's files while they work. Two branches that change the same code can still conflict when you merge them, so you still need to review and resolve those."
   - q: "Can agents keep working when my laptop is closed?"
-    a: "Parallel Code runs agents on your computer. For a Claude Code task it can hand the work to a Claude Code cloud session on claude.ai, which then runs on Anthropic's side, not in Parallel Code. In Zuse, cloud chats run on a cloud computer and keep going after you close the app; they need a paid Cloud plan and a GitHub repository."
+    a: "In Zuse, yes, with a cloud chat. That needs a paid Cloud plan and a GitHub repository. Parallel Code runs agents on your computer, but it can hand a Claude Code task to a cloud session on claude.ai, which then runs on Anthropic's side."
 ---
 
-Parallel Code and Zuse are open-source desktop apps, free to run locally, that start each coding agent in its own Git worktree and branch using the agent CLIs and plans you already have. Pick **Parallel Code** on macOS or x86-64 Linux if reviewing agents' work is your bottleneck: it's MIT-licensed, has no servers of its own, and can have a separate reviewer model rate a change before you merge. Pick **Zuse** if you're on Windows or ARM64 Linux, if you want another agent to take over when one hits its usage limit, or if work must continue after you close the laptop. Parallel Code keeps agents on your computer, except it can hand a Claude Code task to a claude.ai cloud session.
+import Callout from "@/components/blog/kit/Callout.astro";
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import WorktreeSplit from "@/components/blog/kit/WorktreeSplit.astro";
 
-We make Zuse.
+Pick **Parallel Code** if you're on a Mac or an x86-64 Linux machine and want the most help checking an agent's work before you merge it. Pick **Zuse** if you're on Windows or ARM64 Linux, want to carry a conversation from one agent to another, or need work to continue with your laptop closed.
 
-## Pick by your situation
+Both are open source and free to run on your own computer. We make Zuse.
 
-| Your situation | Pick | Why |
+<AnswerTiles
+	label="Which app fits"
+	tiles={[
+		{ icon: "device", when: "You use Windows", pick: "Zuse" },
+		{ icon: "review", when: "You want AI review before you push", pick: "Parallel Code" },
+		{ icon: "handoff", when: "You switch agents mid-chat", pick: "Zuse" },
+		{ icon: "branch", when: "You merge without pull requests", pick: "Parallel Code" },
+	]}
+/>
+
+## What both apps do
+
+A **coding agent** is a program, such as Claude Code or Codex, that reads your code, edits files and runs commands to finish a task you describe. Most run in a terminal, so you'll also see them called agent CLIs (command-line tools).
+
+One agent in one folder is easy to follow. Two agents in the same folder can overwrite each other's edits, and it gets hard to tell who changed what.
+
+A **Git worktree** fixes that. It's a second working folder for the same repository, with its own branch checked out. Give each task its own worktree, and one agent can fix a bug while another builds a feature.
+
+<WorktreeSplit />
+
+You could set this up by hand. Both apps do it for you, then show you what each agent changed:
+
+<StepFlow
+	label="One task in either app"
+	steps={[
+		{ icon: "chat", title: "Describe", text: "Write the task" },
+		{ icon: "branch", title: "Isolate", text: "Get a worktree" },
+		{ icon: "review", title: "Review", text: "Read and comment", lit: true },
+		{ icon: "layers", title: "Merge", text: "Or throw it away" },
+	]}
+/>
+
+A worktree keeps files apart while agents work. It doesn't prevent **merge conflicts**, which happen when two branches change the same lines and Git can't tell which version to keep. Give agents tasks in different parts of the code and you'll see fewer of them.
+
+### You may not need either app
+
+If you only use one company's agent, check its built-in worktrees first:
+
+- **Claude Code** starts a session in its own worktree when you run `claude --worktree` with a name. See [Anthropic's worktree docs](https://code.claude.com/docs/en/worktrees).
+- **Codex** in the ChatGPT desktop app has [built-in worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees), so several chats can work in one project.
+
+There are two limits to know about. Anthropic warns that files Git ignores, such as `.env`, can be lost when a Claude Code worktree is removed at exit. Codex keeps only your 15 most recent Codex-managed worktrees by default.
+
+A separate app makes more sense when you use agents from several companies, or want one place to watch and review them all.
+
+## Does it run on your computer?
+
+<TickGrid
+	label="Where each app runs"
+	columns={["Parallel Code", "Zuse"]}
+	rows={[
+		{ name: "Mac", cells: ["yes", "yes"] },
+		{ name: "Windows x64", cells: ["no", "yes"] },
+		{ name: "Linux x86-64", cells: ["yes", "yes"] },
+		{ name: "Linux ARM64", cells: ["no", "yes"] },
+	]}
+/>
+
+Zuse has two catches here. Its Windows app isn't code-signed yet, so SmartScreen warns you on first launch. Its Linux builds need a fairly recent system: glibc 2.39 (the version in Ubuntu 24.04), WebKitGTK 4.1 and a working Vulkan graphics driver.
+
+Parallel Code uses the MIT licence and Zuse uses AGPL-3.0. That matters most if your company has rules about licences. MIT is permissive, which means it asks very little of you. AGPL-3.0 is a stricter open-source licence, and some companies don't allow it.
+
+### Which agents work
+
+You install the agents yourself and sign in with your own plans. Both apps then run what's on your computer.
+
+- **Parallel Code** lists Claude Code, Codex CLI, OpenCode, Copilot CLI and Antigravity CLI. It also accepts "any CLI-based coding agent that works in a terminal".
+- **Zuse** has twelve built-in integrations, including Claude Code, Codex, Cursor, Devin, Grok, Kiro, OpenCode, Pi and Antigravity, plus its own Zuse agent. You can add others, such as Gemini CLI and GitHub Copilot, through ACP (Agent Client Protocol), a shared way for apps to talk to agents.
+
+## What does one task look like?
+
+Say you want to fix a date bug in your app. Here's that task from start to merge in each one.
+
+| Step | Parallel Code | Zuse |
 | --- | --- | --- |
-| You're on Windows, or on Linux with an ARM64 machine | Zuse | Parallel Code has no Windows download yet and no ARM64 Linux build. Zuse ships Windows x64 and Linux ARM64 builds. |
-| Your company only approves permissive licences | Parallel Code | Parallel Code is MIT. Zuse is AGPL-3.0. |
-| You want a reviewer model's confidence rating, and a guided tour, before anything is pushed | Parallel Code | **Run review** in its Finish dialog sends the diff to a separate reviewer model, and its diff view can generate a guided tour of what changed. |
-| An agent hits its usage limit mid-task and you want another agent to carry on in the same conversation | Zuse | Pick a different agent in the conversation's model picker. It gets the earlier transcript and works on the same files and branch. |
-| Agents should keep working after you close the laptop | Zuse, on a paid Cloud plan | Cloud chats run any connected Codex, Claude or Grok account on a cloud computer, for GitHub repositories. Parallel Code runs agents on your computer and can only hand a Claude Code task off to a claude.ai cloud session. |
-| You only use Claude Code, or only Codex | Possibly neither | Claude Code's `--worktree` flag and the built-in worktrees of Codex in the ChatGPT desktop app already run parallel sessions in one repository. |
+| Start | Create a task and pick an agent | Start a chat, choose **Worktree**, pick an agent |
+| Prepare | Links ignored files, such as `node_modules` | Runs your project's setup command, if you set one |
+| Follow | Watch the Board | Open the chat |
+| Review | Comment on the diff, or run a review | Comment on the diff |
+| Merge | **Finish** merges locally or through GitHub | Commit, push and open a pull request |
+| Clean up | Closing the task removes its worktree | Archiving the chat removes its worktree |
 
-## The two apps side by side
+The biggest difference is at the merge step. Parallel Code can merge a branch straight into your local main branch, which suits a personal project with no pull requests. Zuse's merge flow goes through a GitHub pull request. If you don't use GitHub, you can still commit in Zuse and merge the branch yourself with Git.
+
+Cleaning up is worth doing in either app. Each worktree has its own project files and build output, so old ones add up on disk. When you archive a chat, Zuse saves uncommitted work and keeps the branch, so you can bring the chat back later. In Parallel Code, check the delete option when you finish a task, because it can remove the branch along with the worktree.
+
+### Getting a new worktree ready
+
+A fresh worktree contains only the files Git tracks. Your installed packages and `.env` file aren't there, so the app may not start until you deal with that.
+
+**Parallel Code** links them from your main folder. [By default](https://github.com/johannesjo/parallel-code/blob/main/docs/features.md) that covers `node_modules`, `.env` and agent folders. It's quick, but a link is shared: if an agent edits a linked file, the original changes too. You can choose a separate copy for each entry instead, or add a setup script.
+
+**Zuse** can run a setup command, such as `npm ci`, each time it creates a worktree. It doesn't copy ignored files for you, so your command needs to create or copy `.env` if you use one. The [project actions guide](https://docs.zuse.sh/projects/scripts) shows how.
+
+### Keeping track of several agents
+
+Parallel Code's Board sorts tasks by what they need, with lanes such as Needs you, Stopped, Working and In pull request. `Ctrl+Tab` jumps to the next task waiting for you.
+
+It also has extras you can ignore until you want them:
+
+- a Docker container for each task
+- a project plan kept as a Kanban board in `KANBAN.md`
+- child tasks, where one agent starts others in their own worktrees (off by default)
+
+In Zuse, each task is its own chat in the sidebar, and you open a chat to see its conversation, terminal and diff together.
+
+Start with two tasks. Running agents is easy, but you still have to read everything they produce. Add a third when you're keeping up with the reviews.
+
+<Callout title="Docker mode doesn't protect your secrets">
+
+In Parallel Code, it separates the files an agent can reach, but not the network or your credentials. Antigravity tasks can't sign in inside it.
+
+</Callout>
+
+## How do you review the work?
+
+A **diff** is the list of lines a change adds and removes. In both apps you can open it, comment on a line and send your comments back to the agent. The difference is the help you get beyond that.
 
 | | Parallel Code | Zuse |
 | --- | --- | --- |
-| Platforms | macOS (universal), Linux x86-64 (.AppImage or .deb). No Windows download yet | macOS (Apple silicon and Intel), Windows x64, Linux x64 and ARM64 |
-| Price | Free, no paid tier | Free locally during the beta. Cloud chats need a paid plan |
-| Licence | MIT | AGPL-3.0 |
-| Agents | Claude Code, Codex CLI, OpenCode, Copilot CLI and Antigravity CLI, plus "any CLI-based coding agent that works in a terminal" | Claude Code, Codex, Cursor, Devin, Grok, Kiro, OpenCode, Pi, Antigravity and other built-ins, plus ACP agents such as Gemini CLI and GitHub Copilot |
-| Review before merge | Line comments sent back to the agent, guided tours, a separate reviewer model's rating, then merge or push for a pull request | Diff per chat with line comments sent to the agent, commit and pull request from the Git panel, and the agent can follow up on failing CI; Zuse Review reviews a pull request with your own agent subscription and opens its findings at the flagged diff lines |
-| Bringing in a second agent | With a setting on, Claude Code can ask Codex a question (and Codex can ask Claude Code); the other agent answers read-only in the same worktree | Switch the conversation to another agent; it gets the transcript and stays on the same branch |
-| Where agents run | Your computer; a Claude Code task can be handed to a claude.ai cloud session | Your computer, or a cloud computer on a paid plan (GitHub repositories only) |
+| Guided tour of a change | Yes | No |
+| Review by an agent | Before you merge or push | On the pull request |
+| What it gives you | Confidence scores and findings | Findings at the flagged lines |
+| Agent fixes failing checks | Yes, with **Babysit** on | Yes, with **Auto-fix** on |
+| Agent answers review requests | Not automatically | Yes, with **Auto-fix** on |
 
-## If you only use one agent, its own worktree mode may be enough
+**Parallel Code does more before you push.** **Run review** in the Finish dialog sends your prompts, the branch's diff and the results of checks you picked to a separate reviewer model. The agent that wrote the code never rates its own work. You can then pick findings and send them back as rework.
 
-Claude Code can start a session in its own worktree when you pass `--worktree` (or `-w`) with a name, as described in [Anthropic's worktree docs](https://code.claude.com/docs/en/worktrees). Anthropic's example is one session building a feature while a second fixes a bug. Codex in the ChatGPT desktop app has [built-in worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) so several independent chats can work in the same project without interfering with each other.
+**Zuse's model review comes after you push.** Zuse Review checks a pull request on your device with your own agent subscription, then opens each finding at the line it's about. Before that, you review the diff yourself. You can look at uncommitted changes, the whole branch or just the agent's latest turn.
 
-Each one runs its own vendor's agent. A worktree is a fresh checkout, so each one needs its dependencies and local files again. Both tools can automate that: a `.worktreeinclude` file in Claude Code, and `.worktreeinclude` or a local environment setup script in Codex. Anthropic also warns that gitignored files such as `.env` can be lost at exit. Codex keeps only your 15 most recent Codex-managed worktrees by default. Every worktree also takes disk space, because each has its own files, dependencies and build caches.
+### A comment the agent can act on
 
-Both apps below do this for every agent you run. Parallel Code links `node_modules` and other git-ignored directories into each new worktree and can run a per-project setup script. Zuse can run a project's setup command automatically whenever it creates a worktree.
+Line comments work best when they name the problem and the result you want. For the date bug, "this looks wrong" leaves the agent guessing. This is clearer:
 
-## Parallel Code: review tools built into the merge step
+> This uses the server's time zone. Use the customer's, and add a test for an invoice created at 11:30 pm.
 
-[Parallel Code](https://github.com/johannesjo/parallel-code) is a standalone Electron app that runs Claude Code, Codex, Copilot and other agent CLIs in parallel worktrees, then lets you check what each one did before you merge. You keep using your own editor next to it. Starting a task creates a branch and a worktree, links `node_modules` and other git-ignored directories into it, and starts the agent there. A Board sorts every task by what it needs from you (Needs you, Stopped, Working, In pull request), and Ctrl+Tab jumps to the next task waiting for you.
+Leave all your comments first, then send them together. The agent can fix them in one pass on the same branch, and you only need to read the new diff once. In Zuse, the **Latest turn** view shows just what changed in that pass.
 
-![The parallelcode.app home page, with the headline "Run AI coding agents in parallel. Keep the final say." and the line "Free for macOS & Linux · No Windows build yet"](/blog/parallel-code-vs-zuse/pc-02-site-home.png)
+### After the pull request opens
 
-**Where it's ahead.**
+A pull request is where your team's automatic checks (CI) and human reviews usually happen. Both apps can send problems back to the agent so you don't have to copy error messages around.
 
-- **Review before merge.** In the diff view you can comment on lines and send the comments back to the agent, or ask for a guided tour of what changed. **Run review** in the Finish dialog sends your prompts, the branch diff and the results of the checks you picked to a separate reviewer model, so the task's agent never rates its own work. Finish then merges the branch or pushes it for a pull request, and Parallel Code can notify you when GitHub checks settle.
-- **No servers of its own.** Your code goes only to the agent CLIs you run and the models you choose. Its [privacy policy](https://github.com/johannesjo/parallel-code/blob/main/PRIVACY.md) lists no analytics, no telemetry, no crash reporting and no account.
-- **A permissive licence.** Parallel Code is MIT-licensed.
-- **Extras for heavy users.** Each task can optionally run in its own Docker container, from a bundled image or a `.parallel-code/Dockerfile` in your project. Per-project setup and teardown scripts run when a worktree task opens and before it's removed. A project plan can live as a Kanban board in `KANBAN.md`, and you can start a task from any card. With a setting on, a supported agent can create child tasks, each with its own worktree. It also works on folders without Git and can import existing worktrees.
+- **Parallel Code's** Babysit button passes failed checks and merge conflicts to the task's agent. It stops after three failed tries in a row. The app can also notify you when GitHub checks finish.
+- **Zuse's** **Auto-fix CI and reviews** does the same, and also reacts when a reviewer asks for changes. It tries up to five times per pull request, and it never force-pushes or merges.
 
-**Where it stops.**
+Pull request features in Zuse need the GitHub CLI (`gh`) on the computer running the chat.
 
-- **Platforms.** There's no Windows download yet. The current release, 6.0.1, ships a universal macOS build, an x86-64 AppImage and an amd64 .deb, so nothing for ARM64 Linux either.
-- **Agents run on your laptop.** Parallel Code runs agents on your computer, and its README says it is not for agents that keep working in the cloud while your laptop is off. The exception is Claude Code: a task's menu can continue it in a claude.ai cloud session, after which it runs in Anthropic's cloud, and Claude Code's `claude --teleport` brings it back to your terminal.
-- **When an agent runs out of usage.** Its docs describe consults: with a setting on, Claude Code can ask Codex a question, or Codex can ask Claude Code, and the other agent answers read-only in the same worktree. They don't describe handing the conversation itself to another agent.
-- **Phone access is plain HTTP by default.** You can follow and answer agents from a phone browser over Wi-Fi or Tailscale by scanning a QR code. By default the link is unencrypted HTTP with the access token in the URL, and the privacy policy says to treat that URL as a credential. Its docs show how to put it behind HTTPS with Tailscale Serve. An Android app exists but isn't in the Play Store yet.
-- **Docker mode isn't a sandbox for secrets.** It isolates the filesystem, but not the network or your credentials, and Antigravity tasks can't authenticate inside it.
-- **One main maintainer.** The project's site calls it mostly a one-maintainer project with a few outside contributors. It also points out that the risk is limited: the code is MIT and can be forked, and every task is an ordinary Git branch and worktree.
+### What to check yourself
 
-**Price.** Free, with no paid tier. Each agent runs as its own CLI with your own login and plan, so you pay your agent vendors directly.
+Treat a model's review as a second opinion. Before you merge:
 
-**Pick it if** you're on macOS or x86-64 Linux, you want the review step (line comments, tours, a second model's rating) inside the app, and you want an MIT app with no servers of its own.
+1. Read the diff for files the task shouldn't have touched.
+2. Run the tests in that worktree.
+3. Try the change yourself.
+4. Merge one branch, then test the next one against the updated code.
 
-## Zuse: Windows, agent handoff and cloud chats
+## What if an agent hits its usage limit?
 
-Zuse is an open-source desktop app, licensed AGPL-3.0, for macOS, Windows and Linux. It runs the agent CLIs installed on your computer, so you need at least one agent installed and signed in. A Zuse account is optional for local agents. For each chat you choose **Worktree** or **Local** on the composer's workspace chip, and **Worktree** creates a fresh, isolated worktree when you send the first message.
+Subscriptions limit how much you can use an agent in a given period. When you run out mid-task, the files are still there. The question is how much the next agent knows.
 
-**Where it's ahead.**
+**In Zuse,** a **Usage limit reached** label appears above the message box. Pick another agent in the model picker and send your next message. The new agent gets the earlier conversation and works on the same files and branch.
 
-- **Platforms.** Zuse ships Windows x64 and Linux ARM64 builds, as well as macOS (Apple silicon and Intel) and Linux x64.
-- **Another agent can take over the conversation.** When an agent hits its limit, a **Usage limit reached** pill appears above the composer. Pick another agent in the conversation's model picker and send your next message: Zuse starts a session with that agent and passes it the earlier transcript, on the same files and branch. If you have a second account with the same provider, **Switch account** does the same job without changing agents. The [handoff guide](https://docs.zuse.sh/how-to/resume-with-another-provider) walks through it, and [switching agents mid-task](/blog/switch-coding-agents-mid-task) covers when it helps.
-- **Work that continues off your laptop.** Cloud chats run an agent on a cloud computer, so the work keeps going after you close Zuse. They work on GitHub repositories and sign in with your own Codex, Claude or Grok account.
-- **Your phone, encrypted.** Zuse for iPhone and iPad, on the App Store, controls agents on your computer or in Zuse Cloud; the phone itself doesn't run agents. Every remote route, whether Wi-Fi, Tailscale or your Zuse account, is end-to-end encrypted between the device and the computer.
-- **More built-in agents.** Twelve built-in integrations, including Cursor, Devin, Grok and Kiro, plus the Zuse agent, and you can add Gemini CLI, GitHub Copilot and other agents through ACP.
-- **Follow-up after the pull request.** With **Auto-fix CI and reviews** on, the chat's agent follows up on its own when CI fails, a reviewer requests changes or the branch has conflicts, up to five times per pull request. It never force-pushes or merges.
+It's still a new session, so it doesn't see the first agent's private reasoning, and a very long chat may be shortened. If you go back to the first agent later, that's another new session with the conversation passed in. You can also choose **Switch account** if you have a second account with the same provider.
 
-Review happens in each chat. The diff can show the working tree, branch changes, the latest turn or history. Click **+** on a line to write a comment, and comments go to the agent with your next message. From the Git panel you commit the files you check, push and create a pull request. Pull request features need the GitHub CLI on the chat's device. In the pull request pane, Zuse Review runs a review on your device with your own agent subscription, and its findings open at the flagged lines of the diff.
+**In Parallel Code,** you can add a second agent to the same task, so it sees the same files. Its docs don't describe passing the whole conversation across, so plan to tell the new agent what's done and what's left.
 
-**Where it stops.**
+Parallel Code also has consults, a setting that's off by default. Claude Code can ask Codex a question, or the other way round, and the second agent answers without editing anything. That helps when an agent is stuck, but it doesn't move the task.
 
-- **Licence.** AGPL-3.0, not MIT.
-- **A switch starts a fresh session.** The new agent gets the transcript, but Zuse doesn't resume that agent's own earlier session. Switching back later starts another new session, again with the transcript passed in.
-- **Cloud costs money and needs GitHub.** Cloud chats need a paid plan, and they only work on GitHub repositories you connect.
-- **Unsigned on Windows.** Windows downloads aren't code-signed yet, so SmartScreen warns on first launch.
-- **Newer Linux only.** Linux builds use Ubuntu 24.04 (glibc 2.39) as their baseline and need WebKitGTK 4.1 and a working Vulkan GPU driver.
+This message is a good start after a switch in either app:
 
-**Price.** Local use is free during the beta. Cloud is $1 for the first week, then $20/mo; see [pricing](/pricing) for what each plan includes. Zuse never charges for model tokens: agents use your own subscriptions.
+```text
+Read the current diff and run the tests.
+Tell me what's finished, then continue
+from the first thing that's failing.
+```
 
-**Pick it if** you're on Windows or ARM64 Linux, you move work between Claude Code, Codex and other agents when one runs out, or you want tasks to keep running when your laptop is closed. [Parallel agents in Zuse](/product/parallel-agents) shows the rest of the setup.
+The [handoff guide](https://docs.zuse.sh/how-to/resume-with-another-provider) has the Zuse steps, and [switching agents mid-task](/blog/switch-coding-agents-mid-task) covers when it's worth doing.
 
-## What installing Parallel Code looks like
+## Can agents run with your laptop closed?
 
-We downloaded Parallel Code 6.0.1 for Linux. The AppImage is a 212 MB download. On first launch it asked for no account or sign-in and opened a welcome screen with a single **Link a project folder…** button, noting that any folder with your code works and a Git repository works best.
+On your own computer, no. A sleeping laptop stops local agents in either app, so the work has to move to another machine.
 
-Our machine had no agent CLI installed, and the welcome screen said so straight away: "No coding agent found yet. Install one, such as Claude Code or Codex CLI, to run tasks." That's the one thing to do before you open either app. Install and sign in to at least one agent CLI first, because Zuse also runs the agents installed on your computer.
+| | Parallel Code | Zuse |
+| --- | --- | --- |
+| How | Hands a Claude Code task to claude.ai | Starts a cloud chat |
+| Agents | Claude Code only | Codex, Claude or Grok |
+| Runs on | Anthropic's cloud | A Zuse cloud computer |
+| You need | Claude Code | A paid Cloud plan and a GitHub repository |
+
+After Parallel Code hands a task over, you follow it on claude.ai. Running `claude --teleport` brings it back to your terminal.
+
+A Zuse cloud chat stays in Zuse. It starts from your GitHub repository and can't see uncommitted files on your laptop, so push anything it needs first.
+
+### Checking in from your phone
+
+Both let you follow and answer agents from a phone. The agents still run on your computer or in the cloud.
+
+- **Parallel Code** opens in your phone's browser over Wi-Fi or Tailscale (a private network between your devices) when you scan a QR code. There's an Android app too, but it isn't in the Play Store yet.
+- **Zuse** has an iPhone and iPad app on the App Store. The connection is end-to-end encrypted on every route.
+
+<Callout title="Parallel Code's phone link isn't encrypted by default">
+
+It uses plain HTTP, and the web address contains the access token. Treat that link like a password. Its docs show how to add HTTPS with Tailscale Serve.
+
+</Callout>
+
+## What does it cost?
+
+- **Parallel Code** is free, with no paid tier.
+- **Zuse** is free on your own computer during the beta. Cloud is $1 for the first week, then $20 a month.
+
+Neither app adds a charge for the tokens your agents use. You pay the agent companies directly, and running three agents at once uses up your limits faster than running one.
+
+Zuse's $20 plan includes [about 140 hours a month](https://docs.zuse.sh/how-to/cloud-plans-billing) on a standard cloud computer. Only time when the computer is awake counts, and it goes to sleep after about 10 quiet minutes. Larger plans are on the [pricing page](/pricing).
+
+For example, three chats running at once for 2 hours a day, 20 days a month, use 120 hours. That fits. A fourth chat takes you to 160 hours, which is 20 over.
+
+Each cloud chat has its own computer, so chats running side by side each use time. After the included time, extra use is billed up to a monthly cap, which starts at $25. You can change the cap in Settings.
+
+## Who sees your code?
+
+**Parallel Code** has no servers of its own. Your code goes only to the agents you run and the models you choose. Its [privacy policy](https://github.com/johannesjo/parallel-code/blob/main/PRIVACY.md) lists no analytics, telemetry, crash reports or account.
+
+**Zuse** runs local chats on your computer, and an account is optional for them. Cloud chats are different: your repository is checked out on a cloud computer.
+
+In both apps, the agent usually sends parts of your code to the company behind its model. Check that company's terms too.
+
+It's also worth knowing who maintains each app. Parallel Code's site calls it mostly a one-maintainer project with a few outside contributors. It adds that anyone can fork the code, and your tasks are ordinary Git branches either way.
+
+## Who shouldn't pick Zuse
+
+- **You need a permissive licence.** Zuse is AGPL-3.0, so choose Parallel Code.
+- **You want a model's rating or a guided tour before you push.** Parallel Code has both.
+- **You use one company's agent.** Its own worktrees may be enough.
+- **You want cloud chats for a repository outside GitHub.** Zuse doesn't support that.
+- **You're happy merging locally without pull requests.** Parallel Code has that built in.
+- **Your computer or IT policy rules it out.** Check the Linux requirements above, and whether your company blocks unsigned Windows apps.
+
+## Try both on the same repository
+
+On a Mac or x86-64 Linux, you can compare them in one sitting. Each task gets its own branch, so neither app has to touch your main one.
+
+1. **Install and sign in to one agent,** such as Claude Code or Codex. Both apps need it.
+2. **Commit your work** so every worktree starts from code you know.
+3. **Download both apps:** [Parallel Code](https://github.com/johannesjo/parallel-code/releases/latest) and [Zuse](https://docs.zuse.sh/start/install).
+4. **Open the same repository in each.** In Zuse, choose **Worktree** before you send the first message.
+5. **Give both the same small task** with the same agent and model.
+6. **Review both diffs,** leave one comment in each and see how the agent responds.
+7. **Keep one branch and discard the other.**
+
+Pick a task you can check in a few minutes:
+
+```text
+Dates on the invoices page show the wrong
+day for some time zones. Find the cause,
+fix it and add a test that fails without
+the fix. Don't change other pages.
+```
+
+Agents can give different answers to the same prompt, so don't judge the apps by whose code is better. Notice how easily you could start the task, understand the diff and ask for a change.
+
+### What we saw when we opened Parallel Code
+
+We downloaded version 6.0.1 for Linux. The AppImage was 212 MB, and it didn't ask for an account. The welcome screen had one button, **Link a project folder…**, and a note that any folder with your code works, though a Git repository works best.
+
+Our machine had no agent installed, and the screen said so: "No coding agent found yet. Install one, such as Claude Code or Codex CLI, to run tasks." That's why installing an agent is the first step above.
 
 ![Parallel Code 6.0.1 welcome screen on Linux with a Link a project folder button and a note that no coding agent was found](/blog/parallel-code-vs-zuse/pc-01-welcome.png)
 
-## Who should not pick Zuse
+Its home page also tells you about the missing Windows build up front:
 
-- **You need a permissive licence.** Zuse is AGPL-3.0. Parallel Code is MIT.
-- **You want a reviewer model's rating and a guided tour before you push.** Parallel Code does both in its Finish dialog and diff view. Zuse Review works on the pull request instead: it runs on your device with your own agent subscription and opens its findings at the flagged lines of the diff.
-- **You only run one vendor's agent.** Claude Code's `--worktree` flag or Codex's built-in worktrees cover parallel tasks without another app.
-- **Your repository isn't on GitHub and you want cloud chats.** Zuse's cloud chats only work on GitHub repositories.
-- **Your machine or policy can't run it.** Linux builds need glibc 2.39, WebKitGTK 4.1 and a working Vulkan driver, and Windows builds aren't code-signed yet, which matters if your IT policy blocks unsigned apps.
+![The parallelcode.app home page, with the headline "Run AI coding agents in parallel. Keep the final say." and the line "Free for macOS & Linux · No Windows build yet"](/blog/parallel-code-vs-zuse/pc-02-site-home.png)
 
-## Moving between the two
+### Moving between them later
 
-Every Parallel Code worktree task is an ordinary Git branch and worktree, so nothing is locked in. To try Zuse on the same repository, open it as a project. In **Local** mode, pick a branch that's already checked out in a worktree and Zuse reuses that worktree instead of making a new one. For new work, start chats with **Worktree** selected. If you had a Parallel Code setup script, add the same command as a project action and turn on **Run automatically on worktree creation**. Going the other way, Parallel Code can import existing worktrees.
+Both apps use ordinary Git branches and worktrees, so your code isn't locked in. Conversations don't move across.
 
-## Try it on one task
+- **To Zuse:** open the repository as a project, choose **Local** and pick the branch. If it's already checked out in a worktree, Zuse uses that folder. Add your old setup script as a project action and turn on **Run automatically on worktree creation**.
+- **To Parallel Code:** use **Import worktrees…** in the project settings.
 
-[Install Zuse](https://docs.zuse.sh/start/install) and open your repository as a project. Start two chats with **Worktree** selected on the workspace chip, one on Claude Code and one on Codex, and give them the same small task. You should see each chat working in its own worktree on its own `zuse/` branch, with its own diff to review before you merge either one. The [worktrees guide](https://docs.zuse.sh/projects/worktrees) covers the options.
+Don't run agents from both apps in the same worktree at once. That brings back the problem worktrees solve.
+
+## Common problems in both apps
+
+| What you see | Likely cause | What to do |
+| --- | --- | --- |
+| The app won't start in a worktree | Packages or `.env` are missing | Fix the setup step, then run it again |
+| Two dev servers clash | Both want the same port | Give each worktree its own port |
+| Branches conflict at merge | Two tasks changed the same code | Merge one, update the other, test again |
+| The diff has unrelated edits | The task was too broad | Ask the agent to undo them, and narrow the next task |
+| No agents are listed | The agent isn't installed | Install it and sign in, then reopen the app |
+
+Parallel Code helps with the port problem: each task gets [its own block of ten ports](https://github.com/johannesjo/parallel-code/blob/main/docs/features.md), and your start command can read the first one from `PARALLEL_CODE_PORT`.
+
+If you choose Zuse, the [worktrees guide](https://docs.zuse.sh/projects/worktrees) explains the options, and [parallel agents in Zuse](/product/parallel-agents) shows the rest of the setup.

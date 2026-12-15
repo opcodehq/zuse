@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Screenshot a blog post from the running dev server: desktop, dark and phone.
+
+Usage: preview-post <slug> [--visuals] [--url http://localhost:4321] [--out DIR]
+Needs Chrome or Chromium (set CHROME to choose one). With Pillow installed, tall
+pages are trimmed and split into pieces that are readable when opened. Phone is 360px wide.
+"""
+import argparse, glob, http.server, os, shutil, subprocess, sys, tempfile, threading
+import urllib.error, urllib.request
+
+# Only the article itself: no site header, cover, related posts or footer.
+ARTICLE = "<style>body>*:not(main),main>*:not(header,:has(article)){display:none!important}</style>"
+VISUALS = (
+    "<style>.prose-zuse>*:not(figure,.flow,.answers,.ticks,.callout),main>header,"
+    "article~aside{display:none!important}.prose-zuse>*{margin-block:24px!important}</style>"
+)
+DARK = "<script>localStorage.setItem('theme','dark')</script>"
+SIZES = {"desktop": (1200, False), "dark": (1200, True), "phone": (360, False)}
+PIECE = 2400
+SLICE = PIECE * 5  # Chrome can't save one image much taller than 16000px
+MAX_SLICES = 4
+
+
+def find_chrome():
+    if os.environ.get("CHROME"):
+        return os.environ["CHROME"]
+    cache = "~/.cache/ms-playwright", "~/Library/Caches/ms-playwright"
+    for root in cache:
+        hits = glob.glob(os.path.expanduser(root + "/chromium_headless_shell-*/*/*headless*shell"))
+        if hits:
+            return sorted(hits)[-1]
+    for name in ("google-chrome", "chromium", "chromium-browser", "chrome"):
+        if shutil.which(name):
+            return shutil.which(name)
+    mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if os.path.exists(mac):
+        return mac
+    sys.exit("No Chrome or Chromium found. Set CHROME to its path.")
+
+
+def serve(site, head):
+    """Pass requests to the dev server, adding `head` to every page."""
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # The post sits in a frame, which can be narrower than Chrome's smallest window.
+            if self.path.startswith("/__frame/"):
+                _, _, width, top, slug = self.path.split("/")
+                page = (f'<body style="margin:0;overflow:hidden"><iframe src="/blog/{slug}" style="border:0;display:block;'
+                        f'width:{width}px;height:{SLICE * MAX_SLICES}px;margin-top:-{top}px"></iframe>')
+                return self.reply(page.encode(), "text/html")
+            try:
+                with urllib.request.urlopen(site + self.path) as reply:
+                    body, kind = reply.read(), reply.headers.get("content-type", "")
+            except urllib.error.HTTPError as error:
+                return self.send_error(error.code)
+            if "text/html" in kind:
+                body = body.replace(b"<head>", b"<head>" + head.encode(), 1)
+            self.reply(body, kind)
+
+        def reply(self, body, kind):
+            try:
+                self.send_response(200)
+                self.send_header("content-type", kind)
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                pass  # Chrome closed the page before this file arrived
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def trim(path, width):
+    """Cut the empty space off the bottom. Returns the height left, or None without Pillow."""
+    try:
+        from PIL import Image, ImageChops
+    except ImportError:
+        return None
+    image = Image.open(path).convert("RGB")
+    image = image.crop((0, 0, width, image.height))
+    plain = Image.new("RGB", image.size, image.getpixel((1, image.height - 1)))
+    box = ImageChops.difference(image, plain).getbbox()
+    bottom = min(image.height, box[3] + 20) if box else 0
+    for top in range(0, bottom, PIECE):
+        piece = path.replace(".png", f"-{top // PIECE + 1}.png")
+        image.crop((0, top, image.width, min(bottom, top + PIECE))).save(piece)
+        print(piece)
+    os.remove(path)
+    return bottom
+
+
+def shoot(chrome, url, width, path):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+        subprocess.run(
+            [chrome, "--headless", "--no-sandbox", "--hide-scrollbars", f"--user-data-dir={profile}",
+             f"--window-size={max(width, 500)},{SLICE}", "--virtual-time-budget=6000", f"--screenshot={path}", url],
+            stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=120,
+        )
+    if not os.path.exists(path):
+        sys.exit(f"Chrome ({chrome}) didn't save {path}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("slug")
+    parser.add_argument("--visuals", action="store_true", help="hide the text and show only the visuals")
+    parser.add_argument("--url", default="http://localhost:4321")
+    parser.add_argument("--out", help="folder for the images (default: a new temp folder)")
+    args = parser.parse_args()
+    site = args.url.rstrip("/")
+    try:
+        urllib.request.urlopen(f"{site}/blog/{args.slug}").close()
+    except OSError as error:
+        sys.exit(f"Can't load {site}/blog/{args.slug}: {error}. Check the slug and that the dev server is running.")
+    chrome = find_chrome()
+    out = args.out or tempfile.mkdtemp(prefix="blog-preview-")
+    os.makedirs(out, exist_ok=True)
+    for name, (width, dark) in SIZES.items():
+        server = serve(site, (DARK if dark else "") + ARTICLE + (VISUALS if args.visuals else ""))
+        for part in range(MAX_SLICES):
+            path = os.path.join(out, f"{name}-{'abcd'[part]}.png")
+            shoot(chrome, f"http://127.0.0.1:{server.server_port}/__frame/{width}/{part * SLICE}/{args.slug}", width, path)
+            height = trim(path, width)
+            if height is None:
+                print(path)
+            elif height < SLICE:
+                break
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

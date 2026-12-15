@@ -6,7 +6,7 @@ date: "2026-12-15"
 updated: "2026-12-15"
 category: "Guide"
 related: ["conductor-alternative", "open-source-coding-agent-orchestrators", "switch-coding-agents-mid-task"]
-timeToRead: "9 min read"
+timeToRead: "13 min read"
 authorName: "Zuse team"
 authorRole: "Product and engineering"
 authorAvatar: "/app-icon.png"
@@ -17,118 +17,302 @@ faq:
   - q: "Is Paradev related to Apache Superset?"
     a: "No. Paradev says it is unrelated to Apache Superset, the business-intelligence tool, and the name clash is one reason it renamed."
   - q: "Does Paradev run on Windows?"
-    a: "No. Paradev's FAQ says Windows is planned with no date, and its supported desktop target is macOS, with an experimental, untested Linux x64 build."
+    a: "No. Paradev's FAQ says Windows is planned with no date. It supports macOS, and its Linux x64 build is experimental and untested. Zuse has a Windows x64 app."
   - q: "Is Paradev free?"
-    a: "Paradev Free is $0 for one user with local workspaces, the desktop app and the CLI. Remote access, automations, the Linear and Slack integrations and the mobile apps start on Pro."
+    a: "Yes, for one person. Paradev Free is $0 with local workspaces, the desktop app and the command line. Remote access, automations, the Linear and Slack integrations and the mobile apps start on Pro."
   - q: "Do Paradev or Zuse charge for model usage?"
-    a: "No. Paradev never proxies model calls, and Zuse never charges for model tokens; both run the agent subscriptions or API keys you already have."
+    a: "No. Both run the agent subscriptions or API keys you already have, and your AI provider bills you directly."
 ---
 
-**Short answer:** pick Paradev if you work on a Mac and want agents that start from a Sentry, Linear or Notion event, documented stacked pull requests and merge queues, and SSO and a SOC 2 Type II report on its public Enterprise price list. Pick Zuse if you are on Windows or Linux, want a cloud computer without buying a per-user team plan, or want to switch agents without leaving the conversation. On Windows or Linux, that settles it; on a Mac, it comes down to Paradev's team features versus switching agents inside one conversation.
+import Callout from "@/components/blog/kit/Callout.astro";
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import BarList from "@/components/blog/kit/BarList.astro";
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import TickGrid from "@/components/blog/kit/TickGrid.astro";
+import WorktreeSplit from "@/components/blog/kit/WorktreeSplit.astro";
+import HandoffPicture from "@/components/blog/paradev-vs-zuse/HandoffPicture.astro";
 
-Paradev, formerly Superset, and Zuse are both open-source desktop apps that can give each agent task its own git worktree and run the agent subscriptions you already pay for. We make Zuse.
+**Short answer:** if you use Windows or Linux, pick Zuse, because Paradev is built for the Mac. On a Mac, pick Paradev if your team wants agents that start from a Sentry or Linear event. Pick Zuse if you want to switch agents inside one conversation, or want a cloud computer without paying per person.
 
-## Pick by situation
+Paradev used to be called Superset. Both apps are open source, and both run the coding agents you already pay for. We make Zuse.
 
-| Situation | Pick | Why |
+<AnswerTiles
+	label="Which app fits"
+	tiles={[
+		{ icon: "device", when: "You use Windows or Linux", pick: "Zuse" },
+		{ icon: "bolt", when: "Sentry or Linear starts the work", pick: "Paradev" },
+		{ icon: "handoff", when: "You switch agents mid-chat", pick: "Zuse" },
+		{ icon: "layers", when: "You stack pull requests", pick: "Paradev" },
+	]}
+/>
+
+## What both apps do
+
+A **coding agent** is a program, such as Claude Code or Codex, that reads your code, edits files and runs commands to finish a task you describe.
+
+One agent in one folder works fine. Put two in the same folder and they can overwrite each other's edits, and you can't tell whose change broke the tests.
+
+The usual fix is a **git worktree**: a second working folder for the same repository, on its own branch. Give each task its own worktree and the agents stop editing the same files on disk.
+
+<WorktreeSplit />
+
+Both apps create those worktrees for you, run an agent in each, and show you the changes. The basic loop is the same:
+
+<StepFlow
+	label="One task in either app"
+	steps={[
+		{ icon: "chat", title: "Describe", text: "Write the task" },
+		{ icon: "branch", title: "Isolate", text: "Get a worktree" },
+		{ icon: "agents", title: "Work", text: "Agent writes code" },
+		{ icon: "review", title: "Review", text: "Read the diff", lit: true },
+		{ icon: "spark", title: "Ship", text: "Open a PR" },
+	]}
+/>
+
+<Callout title="A worktree is not a sandbox">
+
+Agents in separate worktrees still share your computer's processes, network and files outside the worktree. Two branches can also still conflict when you merge them. [Paradev's FAQ](https://docs.paradev.com/faq) says this plainly, and it's true of Zuse's worktrees too.
+
+</Callout>
+
+## You may not need either one
+
+If you only run two sessions of one agent, you can probably skip both apps:
+
+- **Claude Code:** `claude --worktree feature-auth` starts a session in its own worktree. Run it again with another name in a second terminal and you have [two isolated sessions](https://code.claude.com/docs/en/common-workflows).
+- **Codex:** the ChatGPT desktop app [runs several Codex chats in worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) within one project.
+
+A separate app starts to help when you mix agents on one repo, or want one place to watch and review them all.
+
+## Does it run on your computer?
+
+Check this first, since it may settle the choice.
+
+<TickGrid
+	label="Where each app runs"
+	columns={["Paradev", "Zuse"]}
+	rows={[
+		{ name: "Mac", cells: ["yes", "yes"] },
+		{ name: "Windows x64", cells: ["no", "yes"] },
+		{ name: "Linux x64", cells: [{ state: "part", note: "Experimental" }, "yes"] },
+		{ name: "Linux ARM64", cells: [{ state: "part", note: "Command line only" }, "yes"] },
+	]}
+/>
+
+The Paradev column comes from its [FAQ](https://docs.paradev.com/faq), which names macOS as the supported target and says Windows is planned with no date. You can download a Linux x64 build, but Paradev itself calls it "experimental and untested".
+
+Zuse has its own rough edge: its [Windows downloads](https://docs.zuse.sh/start/install) aren't code-signed yet, so Windows SmartScreen warns you the first time you open the app.
+
+Local work stays on your machine with both apps: your repo, worktrees and agent sessions. The agents still send what they read to their AI provider.
+
+### What we saw installing the command-line tools
+
+We ran both command-line tools on a Linux x64 machine.
+
+- Paradev's one-line installer took about six seconds. The installed file is still named `superset`, with `paradev` linked to it, and both commands work.
+- Paradev's command line wants an account first. Before we logged in, it wouldn't create even a local workspace. It said `Error: Not logged in` and suggested `paradev auth login`. We haven't confirmed whether the desktop app asks too.
+
+We also compared the desktop downloads. Paradev 2.0.16 has macOS and Linux x86_64 files. Zuse 0.27.19 has macOS, Windows x86_64, and Linux x86_64 and ARM64 files.
+
+## What starting a task looks like
+
+Say you want to fix a login bug. The steps are close, but the words on screen differ.
+
+| Step | Paradev | Zuse |
 | --- | --- | --- |
-| You work on Windows | Zuse | Paradev has no Windows app and no date for one. Zuse ships a Windows x64 installer. |
-| You work on Linux, especially ARM | Zuse | Paradev's Linux desktop build is x64 only and labelled experimental. Zuse ships Linux x64 and ARM64. |
-| You want agents started directly by built-in Sentry, Linear, Notion or Microsoft Teams event triggers | Paradev | Paradev's automations take triggers from GitHub, Slack, Linear, Sentry, Notion, Microsoft Teams or a webhook, from its Pro plan (Microsoft Teams triggers need Enterprise). Zuse's automations run on a schedule, a webhook, a Slack message or a GitHub event. |
-| You want one cloud machine for yourself, without a team plan | Zuse | Zuse Cloud is $1 for the first week, then $20 a month. Paradev's cloud workspaces start on its Team plan at $54 to $60 per user a month. Paradev Pro ($16 to $20 per user a month) can instead run agents on a Linux server you rent yourself. |
-| Your agent hits its usage limit mid-task and another agent should carry on | Either; Zuse keeps it in one conversation | In Zuse you pick another agent in the same conversation. Paradev opens a fresh session of the other agent in a split pane or tab. |
-| You only run two sessions of one agent | Neither | `claude --worktree` or Codex in the ChatGPT desktop app already do this. |
+| Start | Press `⌘N` | Press `⌘N`, or `Ctrl+N` on Windows and Linux |
+| Where it runs | A new worktree by default | Choose **Worktree**, **Local** or **Cloud** |
+| Your prompt | Describe the bug and pick an agent | Same |
+| See the changes | **Changes** tab | **Diff** panel |
+| Finish | Commit, push, **Create PR** | Commit, push, **Create pull request…** |
 
-## Paradev and Zuse at a glance
+In Zuse, **Local** means your project's main folder. Use **Worktree** whenever two agents will edit the same repo.
+
+A useful first prompt says what's wrong, what should happen and how to check it:
+
+```text
+Logging in with an expired session shows a blank page.
+It should send the user back to the login form.
+Find the cause and fix it.
+Add a test that fails without the fix.
+Tell me which checks you ran.
+```
+
+For the full walkthroughs, see [Paradev's first session guide](https://docs.paradev.com/first-workspace) and [Zuse's first chat guide](https://docs.zuse.sh/start/first-chat).
+
+## Which agents can you use?
+
+Both cover the popular ones, including Claude Code, Codex, Cursor, Grok, OpenCode and Devin. Neither sells you the AI model. You sign in with your own subscription or an API key (a code that bills usage to your account), and neither app charges for model use.
+
+**Paradev** lists [22 built-in agents](https://docs.paradev.com/supported-agents), and you can add any other command-line agent. The support varies. Some agents report their status and resume after a restart, while others run as plain terminal programs.
+
+**Zuse** has [12 built-in agents](https://docs.zuse.sh/providers), plus its own Zuse agent. It also runs any agent that speaks the Agent Client Protocol (ACP), a shared language between agents and apps. Gemini CLI and GitHub Copilot connect that way.
+
+Paradev has the longer built-in list, with Amp and Droid on it. Before choosing, look up the agent you use most and check what its integration can do.
+
+## What happens when an agent hits its limit?
+
+Agent subscriptions cap how much you can use in a period. Hit the cap mid-task and you have three choices: wait, use another account, or let another agent finish.
+
+Both apps support several Claude Code and Codex accounts. The bigger difference is what happens when you change agents.
+
+<HandoffPicture />
+
+Here's what that means in practice:
 
 | | Paradev | Zuse |
 | --- | --- | --- |
-| Desktop app | macOS; Linux x64 build is experimental; no Windows | macOS, Windows x64, Linux x64 and ARM64 |
-| Licence | MIT | AGPL-3.0 |
-| Price to start | Free: $0, one user, local workspaces | Free during beta, local |
-| Cheapest plan with a cloud machine | Team: $60 per user a month, or $54 billed yearly | Cloud: $1 for the first week, then $20 a month |
-| Agents | 22 built in, plus custom agents | 12 built in, plus the Zuse agent and any ACP agent |
-| Continue with another agent | A new session of the other agent in a split pane or tab. It gets the saved conversation from Claude Code or Codex, and recent terminal output from other agents | Same conversation: pick the agent in the model picker; it gets the earlier transcript |
-| Phone | iPhone, iPad and Android apps, on Pro | iPhone and iPad (App Store) |
+| How you switch | **Continue with another agent** | Pick another agent in the model picker |
+| Where it continues | A new session in a split pane or tab | The same conversation |
+| What carries over | The last 36,000 characters of context | The earlier transcript, shortened if very long |
+| Your files | Same workspace | Same files and branch |
 
-## Do you need either?
+In Paradev, that context comes from the saved conversation for Claude Code and Codex when it can read it. For other agents, it's recent terminal output. Paradev can also **fork** a session, which means making a full copy in the same agent, for Claude Code, Codex, OpenCode, Pi, Grok and Droid. If a terminal dies in a crash or reboot, it [resumes the session](https://docs.paradev.com/agent-sessions) for agents that support that.
 
-Maybe not. If you only run Claude Code, `claude --worktree feature-auth` starts a session in its own worktree, and running it again with a different name in a second terminal gives you an [isolated parallel session](https://code.claude.com/docs/en/common-workflows). If you only use Codex, the ChatGPT desktop app [runs several Codex chats in worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) in the same project without them interfering.
+In Zuse, a **Usage limit reached** pill appears when the cap hits. You can choose **Switch account**, or pick another agent and send your next message. The new agent sees the earlier messages, tool calls, output and errors. It doesn't get the first agent's private reasoning. Here's [how the switch works](https://docs.zuse.sh/how-to/resume-with-another-provider).
 
-A separate workspace earns its place when you mix agents on one repo, or want one place to watch and review all of them.
+After a switch in either app, ask the new agent to read the current changes and say what's left before it edits anything.
 
-## Paradev: Mac-first, with team automations and Enterprise compliance
+<Callout title="Watch for secrets when you hand work over">
 
-Paradev is an [MIT-licensed](https://docs.paradev.com/overview) desktop app, CLI and set of mobile apps for running agents in parallel. By default every task gets its own git worktree on its own branch, and one branch belongs to one workspace. Paradev never proxies model calls: your agents use your own subscriptions or API keys.
+Paradev warns that its handoff doesn't remove tokens, keys or connection strings printed by a command. Zuse passes recorded tool output along too. If a secret appeared in the session, start a fresh one with a short summary instead.
 
-**What it does well**
+</Callout>
 
-- **Automations triggered by Sentry, Linear, Notion or Teams.** [Automations](https://docs.paradev.com/automations) start agent sessions on a schedule or when something happens in GitHub, Slack, Linear, Sentry, Notion, Microsoft Teams or a webhook. They need [Pro](https://paradev.com/pricing); Microsoft Teams triggers need Enterprise.
-- **Reviewing pull requests.** The [diff viewer](https://docs.paradev.com/diff-viewer) stages, commits, pushes and opens pull requests, in split or unified view. You can select lines in a PR diff and send the feedback to a running agent or a new session. Paradev also supports [stacked pull requests and merge queues](https://docs.paradev.com/pull-requests).
-- **Sessions that survive.** If an agent's terminal dies from a crash or reboot, [Paradev resumes the session automatically for agents that support resume](https://docs.paradev.com/agent-sessions). It can also fork a session natively for Claude Code, Codex, OpenCode, Pi, Grok and Droid.
-- **Agent coverage.** Its docs list 22 built-in agents, including Claude Code, Codex, Amp, Gemini CLI, Copilot, Cursor Agent, Droid, Grok, Devin, Kiro and Antigravity, plus custom agents. Integration depth varies: some report status and resume after a restart, others run as plain terminal programs.
-- **Cloud and your own servers.** [Cloud workspaces](https://docs.paradev.com/cloud-workspaces) keep agents working with your laptop closed, open from desktop, iPhone, iPad or Android, and can clone up to 20 repositories into one environment. On any paid plan, Paradev can instead run agents on a [Linux server in your own cloud account](https://docs.paradev.com/bring-your-own-cloud).
-- **Compliance for larger companies.** The Enterprise plan lists SAML SSO, SCIM, audit logs, a SOC 2 Type II report and an uptime SLA.
-- **Imports from other tools.** Onboarding finds worktrees left by Conductor, T3 Code, Orca and others and imports them.
+## How do you review the work?
 
-**Where it stops**
+This is where you'll spend most of your time, and both apps let you do it without leaving the window. Each shows a **diff**, the list of lines added and removed, and lets you commit, push and open a pull request.
 
-- **Windows and Linux.** Paradev's [FAQ](https://docs.paradev.com/faq) names macOS as the supported target. The Linux x64 AppImage is "experimental and untested", and Windows is "planned with no date". The latest stable desktop release, 2.0.16, has macOS and Linux x86_64 downloads and nothing for Windows.
-- **Cloud means a team plan.** Cloud workspaces need Team or Ultra, priced per seat, and a GitHub repo shared with the Paradev GitHub App. Hours assume a 4 vCPU / 8 GB machine, but the default size is Large (8 vCPU / 16 GB), and an hour on Large counts twice as much as an hour on Medium.
-- **Phone access needs Pro, and an awake computer.** The mobile apps need Pro, and to reach a workspace on your computer, that computer has to stay awake, online and running Paradev.
-- **Handoff doesn't scrub secrets.** "Continue with another agent" hands over recent context up to a fixed length (the saved conversation for Claude Code and Codex, terminal output for others) and redacts nothing. Tokens, keys or connection strings a command printed go with it.
-- **GitHub first.** GitHub is fully supported; repos with other remotes work locally.
-- **Worktrees are not sandboxes.** Paradev says so in its FAQ: agents still share processes, the network and files outside the worktree, and merge conflicts can still happen. That is true of any worktree-based tool, Zuse's Worktree threads included.
+In Zuse, you can comment on a line in the chat's diff, and the comment goes to that chat's agent with your next message. In Paradev, you can select lines in a pull request's diff and send your feedback to a running agent or a new session.
 
-**Paradev's price.** Free is $0 for one user. Pro is $20 per user a month, or $16 billed yearly, for up to five members. Team is $60 per user a month, or $54 billed yearly, with 150 cloud hours per seat each month. Ultra is $200 per user a month with 500 hours per seat. Enterprise is custom and billed annually. Extra usage is $0.06 per GB-hour. See [paradev.com/pricing](https://paradev.com/pricing).
+Paradev goes further with large sets of pull requests. It documents support for stacks and merge queues, and Zuse's docs don't list either.
+
+**Stacked pull requests** split one big change into small ones that build on each other. A **merge queue** tests and merges approved pull requests in order. If your team relies on either, [Paradev's pull request tools](https://docs.paradev.com/pull-requests) are a good reason to choose it.
+
+Zuse's [Auto-fix](https://docs.zuse.sh/how-to/local-complete-pull-request) lets the agent respond to failing checks, review feedback and conflicts on its own pull request. It stops after five follow-ups, and it never force-pushes or merges.
+
+Paradev fully supports GitHub, while repos hosted elsewhere work locally. Zuse's pull request steps need GitHub too.
+
+## Can work start by itself?
+
+Both apps have **automations**: saved tasks that run an agent without you starting them.
+
+Both can start on a schedule, a webhook (a web request from another service), a Slack message or a GitHub event. Paradev adds built-in triggers for Sentry, Linear and Notion, plus Microsoft Teams on its Enterprise plan. Zuse doesn't have those built in.
+
+[Paradev's automations](https://docs.paradev.com/automations) need a paid plan, starting with Pro. A new Sentry error can start an agent that tries to reproduce it, for example. If the automation targets your own computer, that computer must be connected when it fires.
+
+[Zuse's automations](/product/automations) run locally while the app is open. On Zuse Cloud, they run with your computer off.
+
+## What does it cost?
+
+For local work by yourself, both cost $0 today. Paradev Free covers one user with local workspaces, the desktop app and the command line. Zuse's local app is free during beta, so don't treat that as a permanent price.
+
+You pay when you want more features or a **cloud computer**, a rented machine where agents keep working after you close your laptop.
+
+### If you work alone
+
+| What you want | Paradev | Zuse |
+| --- | --- | --- |
+| Local agents | $0 | $0 during beta |
+| Phone app and automations too | Pro: $20 a month, or $192 a year | $0 during beta for local use |
+| A hosted cloud computer | Team: $60 a month, or $648 a year | Cloud: $20 a month |
+| More cloud time | Ultra: $200 a month | Cloud Max: $50 a month |
+
+Paradev's yearly prices work out to $16 a month for Pro and $54 for Team. You can also rent your own Linux server and [connect it to Paradev](https://docs.paradev.com/bring-your-own-cloud) on any paid plan. You'd pay for Pro plus the server.
+
+Zuse's first week of Cloud costs $1, once per account. You still pay for your own agent subscriptions with both apps.
+
+### If you're a team of five
+
+Paradev charges for each person. [Zuse doesn't charge per seat](/teams/faq): everyone in the workspace shares one pool of cloud time.
+
+| Plan for five people | Monthly total | Cloud time on a 16 GB machine |
+| --- | --- | --- |
+| Paradev Pro | $100, or $80 billed yearly | None included |
+| Paradev Team | $300, or $270 billed yearly | 375 hours |
+| Zuse Cloud | $20 | About 140 hours |
+| Zuse Cloud Max | $50 | About 350 hours |
+
+We compare 16 GB machines here because the headline hours use different sizes. Paradev advertises 150 hours per person on an 8 GB machine, and its default machine has 16 GB, which uses hours twice as fast. So five people get 750 hours at 8 GB, or 375 at 16 GB. Zuse's Standard machine already has 16 GB.
+
+<BarList
+	title="Five people, about 350 hours a month"
+	bars={[
+		{ label: "Paradev Team", value: 300, display: "$300" },
+		{ label: "Zuse Cloud Max", value: 50, display: "$50", lit: true },
+	]}
+	caption="Billed monthly, on 16 GB machines. Paradev includes 375 hours and Zuse about 350."
+/>
+
+Cloud time adds up across agents. Three computers awake for two hours use six hours.
+
+Past the included time, Paradev sells extra at $0.06 per GB-hour, or $0.96 for an hour at 16 GB. Zuse charges its plan rate, about $0.14 for an hour on a Standard machine, up to a monthly cap you set. That cap starts at $25.
+
+Price isn't the whole comparison. Paradev's Enterprise plan lists single sign-on (SAML), automatic account setup (SCIM), audit logs, a SOC 2 Type II security report and an uptime guarantee. Its price is custom and billed yearly. Pro also stops at five members, so a sixth person means moving to Team.
 
 ![Paradev pricing page with the yearly toggle on: Free $0, Pro $16, Team $54, Ultra $200 and Enterprise custom](/blog/paradev-vs-zuse/paradev-pricing.png)
 
-**Choose Paradev if** you are on a Mac and work in a team that wants agents kicked off from Sentry or Linear, uses documented stacked pull requests and merge queues, or needs SSO and a SOC 2 Type II report on a public Enterprise price list.
+Check [Paradev's pricing](https://paradev.com/pricing) and [Zuse's pricing](/pricing) before you buy.
 
-## Zuse: every desktop OS, one conversation across agents
+## What are the limits in the cloud?
 
-Zuse is an open-source desktop app under [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE) for [macOS, Windows x64, and Linux x64 and ARM64](https://docs.zuse.sh/start/install). It runs 12 built-in agents, its own Zuse agent, and any agent that speaks the Agent Client Protocol. Zuse never charges for model tokens: you bring your own subscriptions.
+**Paradev's [cloud workspaces](https://docs.paradev.com/cloud-workspaces)** need the Team or Ultra plan and a GitHub repo shared with its GitHub App. One setup can clone up to 20 repositories, which helps if your app is spread across several. An idle workspace stops after about an hour with nobody viewing it and no agent working.
 
-Each Zuse thread owns one checkout, picked before the first message: **Worktree** for a fresh isolated branch, **Local** for the project's main folder, or **Cloud** to run it on a cloud computer.
+**Zuse's [cloud chats](https://docs.zuse.sh/how-to/cloud-start-chat)** need a Cloud plan, GitHub, and a Codex, Claude or Grok account. Other agents don't sign in there yet. Computers sleep after about 10 quiet minutes and wake when you send a message. You can also start a chat by mentioning Zuse in Slack.
 
-**What it does well**
+A Zuse cloud chat starts on a fresh computer and can't see uncommitted files on your laptop. Push anything the agent needs first.
 
-- **Switching agents without starting over.** When Claude Code hits its limit, a **Usage limit reached** pill appears and you can choose **Switch account** for a second account of the same provider, or pick another agent in the conversation's model picker and send your next message. The new agent gets the earlier transcript, including tool calls with their output and errors, on the same files and branch. Very long chats arrive shortened. [How it works](https://docs.zuse.sh/how-to/resume-with-another-provider).
-- **Reviewing and fixing pull requests.** In a chat's diff you can comment on a line, and the comment goes to that chat's agent with your next message. With **Auto-fix CI and reviews**, the agent follows up on failing CI, review requests and conflicts on its own pull request, up to five times, and never force-pushes or merges.
-- **Automations.** Save a task once and let it [run on a schedule, a webhook, a new Slack message or a GitHub event](/product/automations). On Zuse Cloud they run with your computer off; local automations run while the app is open.
-- **Cloud without a team plan.** Cloud computers sleep when they are quiet and wake when you send a message. You can also start a cloud chat by mentioning Zuse in Slack or sending it a direct message.
-- **Your machine stays the source of truth.** Chats and checkouts live on your computer, and each agent keeps its sign-in in its own CLI. Your other devices reach it over Wi-Fi, Tailscale or your Zuse account, end-to-end encrypted.
+## Can you use your phone?
 
-**Where it stops**
+Yes with both, though the agents run on your computer or in the cloud, and the phone is a remote control.
 
-- **AGPL, not MIT.** If you plan to fork the code into a closed product, Paradev's licence is the easier one.
-- **Unsigned on Windows.** Zuse's Windows downloads are not code-signed yet, so SmartScreen warns on first launch.
-- **Cloud chats use Codex, Claude or Grok.** A cloud chat needs a Cloud plan, GitHub, and a Codex, Claude or Grok account to sign in with.
-- **Cloud starts clean.** Each cloud chat gets a fresh computer and does not see your local uncommitted files, so push what the agent needs first.
-- **Beta pricing.** Local use is free during beta. If you need a local price you can budget for beyond the beta, weigh that.
-- **Phone: iPhone and iPad.** The [App Store app](https://docs.zuse.sh/mobile) controls agents on your computer or in Zuse Cloud.
+- **Paradev** has [iPhone, iPad and Android apps](https://docs.paradev.com/mobile). They need Pro, and iPhones and iPads need version 26 or later of their system software.
+- **Zuse** has an [iPhone and iPad app](https://docs.zuse.sh/mobile) on the App Store, which works with the free desktop app. If you need an Android app from Google Play today, choose Paradev.
 
-**Zuse's price.** Local use is free during beta. Cloud is $1 for the first week, then $20 a month, and Cloud Max starts at $50 a month. Allowances and machine sizes are on [zuse.sh/pricing](/pricing).
+To reach agents on your own computer, keep it awake and online. Paradev sends that traffic through its relay. Zuse connects over Wi-Fi, Tailscale (a private network between your devices) or your Zuse account, with end-to-end encryption.
 
-**Choose Zuse if** you are on Windows or Linux, want a cloud computer for yourself without a per-seat team plan, or regularly hit a usage limit mid-task and want the next agent to pick up the same conversation.
+## Does the licence matter?
 
-## What installing each one looks like
+Only if you plan to change and share the code. Paradev uses the [MIT licence](https://docs.paradev.com/overview), which lets you build a closed product from it. Zuse uses [AGPL-3.0](https://github.com/opcodehq/zuse/blob/main/LICENSE), which asks you to share your changes if you distribute a modified version or offer it over a network.
 
-We ran both command-line tools on a Linux x64 machine and compared their latest desktop releases.
+Using either app to write your own software is a separate matter from forking the app itself.
 
-- **Paradev's CLI** installed with its own one-line installer in about six seconds. The installed file is still named `superset`, with `paradev` linked to it, and both commands work.
-- **It wants an account first.** Before logging in, the Paradev CLI refused even to create a local workspace: `Error: Not logged in`, with a hint to run `paradev auth login`. That is the CLI; we haven't confirmed whether the desktop app asks too.
-- **Desktop downloads differ.** Paradev 2.0.16 offers macOS (Apple silicon and Intel) and Linux x86_64. Zuse 0.27.19 offers macOS, Windows x86_64, and Linux x86_64 and ARM64.
+## Which one should you pick?
+
+<TickGrid
+	label="What each app offers"
+	columns={["Paradev", "Zuse"]}
+	rows={[
+		{ name: "Switch agents in one chat", cells: ["no", "yes"] },
+		{ name: "Cloud without a per-person price", cells: ["no", "yes"] },
+		{ name: "iPhone and iPad app", cells: [{ state: "yes", note: "Pro plan" }, "yes"] },
+		{ name: "Android app on Google Play", cells: [{ state: "yes", note: "Pro plan" }, "no"] },
+		{ name: "Sentry, Linear and Notion triggers", cells: [{ state: "yes", note: "Pro plan" }, "no"] },
+		{ name: "Stacked pull requests", cells: ["yes", "no"] },
+		{ name: "MIT licence", cells: ["yes", "no"] },
+	]}
+/>
+
+If your company needs single sign-on or a SOC 2 Type II report, Paradev lists both on its Enterprise plan.
 
 ## Who should not pick Zuse
 
-1. **You need an MIT licence.** Zuse is AGPL-3.0; Paradev is MIT.
-2. **Your cloud agent isn't Codex, Claude or Grok.** Zuse cloud chats sign in only with those accounts.
-3. **Your automations need built-in Sentry, Linear, Notion or Microsoft Teams event triggers.** Paradev documents those; Zuse's automations start from a schedule, a webhook, a Slack message or a GitHub event.
-4. **You need a price for local use you can plan around.** Zuse's local app is free during beta; Paradev Free is $0 for one user.
-5. **You only run two sessions of one agent.** Claude Code's `--worktree` or Codex in the ChatGPT desktop app covers that at no extra cost.
+1. **You need an MIT licence.** Zuse is AGPL-3.0.
+2. **Your cloud agent isn't Codex, Claude or Grok.** Those are the only accounts Zuse cloud chats accept.
+3. **Your work starts in Sentry, Linear, Notion or Microsoft Teams.** Paradev has those triggers built in, though Teams needs its Enterprise plan.
+4. **You need a fixed price for local use.** Zuse's local app is free during beta, which isn't a long-term price.
+5. **You only run two sessions of one agent.** The agent's own worktree support is enough.
 
-## Next step
+## Try it on one small task
 
-[Install Zuse](https://docs.zuse.sh/start/install), open two **Worktree** threads on the same repo with Claude Code in one and Codex in the other, and review each thread's changes in its **Diff** pane before you merge.
+You don't have to move your whole workflow. Your repo stays an ordinary git repo in both apps, and Paradev can [import worktrees](https://docs.paradev.com/faq) left by other tools.
+
+Pick a bug you understand well, so you can judge the result:
+
+1. Commit or stash your current work.
+2. Start two tasks in separate worktrees, with a different agent in each.
+3. Give both the same prompt, including how to check the fix.
+4. Read both diffs and run the tests in each worktree.
+5. Merge the better one and delete the other.
+
+To try that with Zuse, [install it](https://docs.zuse.sh/start/install), open two **Worktree** threads, and review each one in its **Diff** panel before you merge.
