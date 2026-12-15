@@ -288,13 +288,15 @@ impl Inference {
             ledger.upstream_id(owner, id, upstream).await?;
         }
         if !response.status().is_success() {
-            // Only explicit request/auth rejection proves no generation was admitted.
-            if matches!(
-                response.status().as_u16(),
-                400 | 401 | 403 | 404 | 422 | 429
-            ) {
+            // Only explicit request/auth/payment rejection proves no
+            // generation was admitted. Provider billing details never reach
+            // the chat: a 402 is its own code, nothing more.
+            if let Some(code) = rejection_code(response.status().as_u16()) {
                 ledger.release(owner, id).await?;
-                let _ = sender.try_send(Ok("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"inference_upstream_rejected\"}}\n\n".into()));
+                let event = format!(
+                    "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n\n"
+                );
+                let _ = sender.try_send(Ok(event.into()));
                 return Ok(None);
             }
             return Err(ApiError::unavailable("inference_upstream_failed"));
@@ -477,6 +479,15 @@ pub async fn responses(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
+}
+/// The chat-visible code for an upstream answer that admitted no
+/// generation, or `None` when one may have been admitted.
+pub(crate) fn rejection_code(status: u16) -> Option<&'static str> {
+    match status {
+        402 => Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED),
+        400 | 401 | 403 | 404 | 422 | 429 => Some("inference_upstream_rejected"),
+        _ => None,
+    }
 }
 pub(crate) async fn responses_relay(
     store: Store,
