@@ -18437,6 +18437,14 @@ impl Shell {
         self.with_chat(cx, |chat, cx| chat.fixture_open_model_picker(window, cx));
     }
 
+    /// The model picker with a catalog that failed to load (review route
+    /// `main/model-picker-error`).
+    pub fn fixture_open_model_picker_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fixture_open_model_picker(window, cx);
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |pickers, cx| pickers.fixture_catalog_error(cx));
+    }
+
     /// Opens a composer menu (review routes `<page>/access-menu`,
     /// `<page>/device-menu`, `<page>/project-menu`) or Cmd+K
     /// (`<page>/palette-menu`); `new/…` starts on the new-chat canvas.

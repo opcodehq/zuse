@@ -1349,14 +1349,16 @@ impl Pickers {
             .min_h_0()
             .child(search)
             .when_some(error, |body, message| {
-                body.child(self.retry_row(
+                // Inset like the list, so the triangle and message share the
+                // model rows' icon column and label line.
+                body.child(div().px(px(LIST_INSET)).child(self.retry_row(
                     "model-menu-retry",
                     &message,
                     PickerKind::HarnessModel,
                     &theme,
                     window,
                     cx,
-                ))
+                )))
             })
             .children(proxy_down)
             .child(
