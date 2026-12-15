@@ -507,7 +507,7 @@ pub(super) struct FileEditorTooltip {
 /// Where a file's name and actions go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeaderPlacement {
-    /// A row above text, which nothing should cover.
+    /// A row of capsules above text, which nothing should cover.
     Text,
     /// A row above a native page, which cannot sit beneath capsules.
     Page,
@@ -2692,8 +2692,8 @@ impl FilesSurface {
             .truncate()
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_sm())
-            .text_color(if text { theme.text_muted } else { theme.text })
-            .child(if text { path } else { name }.to_string())
+            .text_color(theme.text)
+            .child(name.to_string())
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| FileEditorTooltip {
                     text: tooltip_path.clone(),
@@ -2780,7 +2780,7 @@ impl FilesSurface {
                             .items_center()
                             .border_1()
                             .border_color(theme.border)
-                            .rounded(px(5.0))
+                            .rounded_full()
                             .children(
                                 [
                                     (true, "Diff", "files-show-diff"),
@@ -2873,9 +2873,9 @@ impl FilesSurface {
                 element.child(
                     div()
                         .id("files-save-status")
-                        .h(px(crate::surface_chrome::CONTROL_SIZE))
-                        .px(px(6.0))
-                        .rounded(px(crate::surface_chrome::CONTROL_RADIUS))
+                        .h(px(chrome::BUTTON))
+                        .px(px(8.0))
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .flex_none()
@@ -2948,16 +2948,6 @@ impl FilesSurface {
                 )
             });
         let row = div().w_full().flex().items_center().gap(px(8.0));
-        if text {
-            return row
-                .h(px(34.0))
-                .flex_none()
-                .pl(px(12.0))
-                .pr(px(8.0))
-                .child(crumbs.flex_1())
-                .child(actions)
-                .into_any_element();
-        }
         let shown = if placement == HeaderPlacement::Media && !menu_open && !saving {
             crate::motion::hover_t(&self.chrome_hover_key())
         } else {
@@ -2989,7 +2979,7 @@ impl FilesSurface {
                     .flex_none()
                     .child(chrome::capsule(theme, shown, actions)),
             );
-        if placement == HeaderPlacement::Page {
+        if !placement.floats() {
             row.flex_none().p(px(8.0)).into_any_element()
         } else {
             row.absolute()
