@@ -4,7 +4,7 @@
 //! desktop decides agent, connection or billing for a cloud launch.
 use super::*;
 use zuse_protocol::cloud_catalog::CloudAgentCatalog;
-use zuse_protocol::cloud_launch::{LaunchChoice, Offers, Payer, Preference, Purpose};
+use zuse_protocol::cloud_launch::{Billing, LaunchChoice, Offers, Payer, Preference, Purpose};
 
 impl Pickers {
     /// The offers for the current destination: the chat's own (narrowed to
@@ -42,11 +42,9 @@ impl Pickers {
         for provider in &catalog.providers {
             let mut groups: Vec<(HarnessId, Vec<zuse_protocol::Model>)> = Vec::new();
             for model in &provider.models {
-                let agent = match zuse_protocol::cloud_catalog::native_provider(&model.id) {
-                    Some("codex") => HarnessId::Codex,
-                    Some("grok") => HarnessId::Grok,
-                    _ => provider.id,
-                };
+                let agent = Billing::of(provider.id, &model.id)
+                    .and_then(Billing::agent)
+                    .unwrap_or(provider.id);
                 match groups.iter_mut().find(|(a, _)| *a == agent) {
                     Some((_, models)) => models.push(model.clone()),
                     None => groups.push((agent, vec![model.clone()])),
@@ -128,12 +126,18 @@ impl Pickers {
         reasoning: Option<ReasoningLevel>,
         model_options: Option<serde_json::Map<String, Value>>,
     ) -> Preference {
-        let billed = model.is_some_and(super::is_billed_by_zuse);
-        let payer = if billed {
-            Some(Payer::Credits)
-        } else {
-            self.cloud_connection_for(harness)
-                .map(|connection_id| Payer::Connection { connection_id })
+        // The paying agent comes from the model being launched (a native
+        // `chatgpt/…` model on Zuse's harness is paid by Codex), never from
+        // whatever the draft last picked.
+        let billing = model.and_then(|model| Billing::of(harness, model));
+        let payer = match billing {
+            Some(Billing::Credits) => Some(Payer::Credits),
+            Some(Billing::Agent { agent, .. }) => self
+                .cloud_connection_of(agent)
+                .map(|connection_id| Payer::Connection { connection_id }),
+            None => self
+                .cloud_connection_for(harness)
+                .map(|connection_id| Payer::Connection { connection_id }),
         };
         preference(harness, model, reasoning, model_options, payer)
     }
@@ -164,12 +168,12 @@ pub(super) fn offers_in(
 /// subscription models run in Zuse's own harness, so they list under it
 /// (each still shows who pays); everything else lists under its agent.
 pub(super) fn picker_catalog(offers: &Offers) -> Option<CloudAgentCatalog> {
-    use zuse_protocol::cloud_catalog::{CloudAgentModels, native_provider};
+    use zuse_protocol::cloud_catalog::CloudAgentModels;
     let mut providers: Vec<CloudAgentModels> = Vec::new();
     for offer in offers.usable() {
         for model in &offer.models {
-            let native = native_provider(&model.id).is_some()
-                || zuse_protocol::cloud_catalog::is_managed_inference("zuse", &model.id);
+            let native = Billing::of(offer.agent, &model.id)
+                .is_some_and(|billing| billing.harness() == HarnessId::Zuse);
             let id = if native { HarnessId::Zuse } else { offer.agent };
             let entry = match providers.iter_mut().position(|p| p.id == id) {
                 Some(index) => &mut providers[index],

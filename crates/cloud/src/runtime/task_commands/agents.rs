@@ -15,6 +15,17 @@ pub(in crate::runtime) fn agent(harness: &HarnessId) -> Option<&'static str> {
     }
 }
 
+/// The agent key whose credential a turn spends: `zuse` for credits, else
+/// the paying agent's connection key.
+pub(in crate::runtime) fn payer_agent(
+    billing: zuse_protocol::cloud_launch::Billing,
+) -> Option<&'static str> {
+    match billing.agent() {
+        None => Some("zuse"),
+        Some(agent) => self::agent(&agent),
+    }
+}
+
 pub(super) fn installed_catalogs(
     release: &Value,
 ) -> Result<BTreeMap<String, CloudAgentModels>, ApiError> {

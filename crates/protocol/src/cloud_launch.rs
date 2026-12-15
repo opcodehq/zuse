@@ -15,6 +15,71 @@ pub const LAUNCH_CHOICE_CAPABILITY: &str = "rust-launch-choice-v1";
 /// Bootstrap key carrying the sealed choice to such runtimes.
 pub const LAUNCH_CHOICE_KEY: &str = "launchChoice";
 
+/// What runs a turn and who answers for it, read from the harness and model
+/// alone. The one rule the server, the runtime and the apps share; nothing
+/// else inspects model prefixes to decide agent or billing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Billing {
+    /// A `managed/…` model on Zuse's harness, paid with Zuse credits.
+    Credits,
+    /// `agent`'s own connection pays. `native` when Zuse's harness runs the
+    /// agent's subscription model itself (`chatgpt/…`, `supergrok/…`).
+    Agent { agent: HarnessId, native: bool },
+}
+
+impl Billing {
+    /// `None` when nothing could run it: Zuse's harness with a model that is
+    /// neither a credit model nor a native subscription model.
+    pub fn of(harness: HarnessId, model: &str) -> Option<Self> {
+        let native = native_agent(model);
+        match harness {
+            HarnessId::Zuse if is_credit_model(model) => Some(Self::Credits),
+            HarnessId::Zuse => native.map(|agent| Self::Agent {
+                agent,
+                native: true,
+            }),
+            agent => Some(Self::Agent {
+                agent,
+                native: native == Some(agent),
+            }),
+        }
+    }
+    /// The agent whose connection pays; `None` for credits.
+    pub fn agent(self) -> Option<HarnessId> {
+        match self {
+            Self::Credits => None,
+            Self::Agent { agent, .. } => Some(agent),
+        }
+    }
+    /// The harness that executes the turn: Zuse's own for credit and native
+    /// subscription models, else the agent's CLI.
+    pub fn harness(self) -> HarnessId {
+        match self {
+            Self::Credits | Self::Agent { native: true, .. } => HarnessId::Zuse,
+            Self::Agent { agent, .. } => agent,
+        }
+    }
+    pub fn is_credits(self) -> bool {
+        self == Self::Credits
+    }
+}
+
+/// A model served through Zuse and charged to credits (`managed/<slug>`).
+pub fn is_credit_model(model: &str) -> bool {
+    model
+        .strip_prefix("managed/")
+        .is_some_and(|slug| !slug.is_empty())
+}
+
+/// The agent whose subscription a native model id belongs to.
+pub fn native_agent(model: &str) -> Option<HarnessId> {
+    match crate::cloud_catalog::native_provider(model)? {
+        "codex" => Some(HarnessId::Codex),
+        "grok" => Some(HarnessId::Grok),
+        _ => None,
+    }
+}
+
 /// Who pays for a chosen model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -46,13 +111,10 @@ impl LaunchChoice {
     /// (`chatgpt/…`, `supergrok/…`) and credit models run in Zuse's own
     /// harness; everything else runs in the agent's CLI.
     pub fn harness(&self) -> HarnessId {
-        if self.payer == Payer::Credits
-            || crate::cloud_catalog::native_provider(&self.model).is_some()
-        {
-            HarnessId::Zuse
-        } else {
-            self.agent
+        if self.payer == Payer::Credits {
+            return HarnessId::Zuse;
         }
+        Billing::of(self.agent, &self.model).map_or(self.agent, Billing::harness)
     }
     pub fn connection_id(&self) -> Option<&str> {
         match &self.payer {
@@ -154,11 +216,7 @@ impl Preference {
         payer: Option<Payer>,
     ) -> Self {
         let agent = match (harness, model) {
-            (HarnessId::Zuse, Some(model)) => match crate::cloud_catalog::native_provider(model) {
-                Some("codex") => Some(HarnessId::Codex),
-                Some("grok") => Some(HarnessId::Grok),
-                _ => None,
-            },
+            (HarnessId::Zuse, Some(model)) => Billing::of(harness, model).and_then(Billing::agent),
             (HarnessId::Zuse, None) => None,
             (harness, _) => Some(harness),
         };

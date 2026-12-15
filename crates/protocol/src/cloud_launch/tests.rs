@@ -194,3 +194,30 @@ fn wire_shape_is_tagged_and_camel_case() {
     let back: LaunchChoice = serde_json::from_value(json).unwrap();
     assert_eq!(back, choice);
 }
+
+#[test]
+fn billing_is_read_from_harness_and_model() {
+    use HarnessId::*;
+    assert_eq!(
+        Billing::of(Zuse, "managed/kimi-k2.6"),
+        Some(Billing::Credits)
+    );
+    assert_eq!(Billing::Credits.harness(), Zuse);
+    let native = Billing::of(Zuse, "chatgpt/gpt-6.1-sol").unwrap();
+    assert_eq!(native.agent(), Some(Codex));
+    assert_eq!(native.harness(), Zuse);
+    assert_eq!(
+        Billing::of(Zuse, "supergrok/grok-5").and_then(Billing::agent),
+        Some(Grok)
+    );
+    // Zuse's harness has no subscription of its own.
+    assert_eq!(Billing::of(Zuse, "gpt-6.1-sol"), None);
+    assert_eq!(Billing::of(Zuse, "managed/"), None);
+    let cli = Billing::of(ClaudeCode, "claude-opus-5-5").unwrap();
+    assert_eq!((cli.agent(), cli.harness()), (Some(ClaudeCode), ClaudeCode));
+    // A native model named under its own agent still runs natively.
+    assert_eq!(
+        Billing::of(Codex, "chatgpt/gpt-6.1-sol").unwrap().harness(),
+        Zuse
+    );
+}
