@@ -812,6 +812,7 @@ impl EngineCore {
             workspace.clone(),
             doc_host.clone(),
             chat_runtime.clone(),
+            registry.clone(),
         );
         let pull_request_links = pull_request_links::PullRequestLinks::new(
             profile.store_root(),

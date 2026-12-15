@@ -844,7 +844,9 @@ impl WorkspaceView {
                                 let kind = part["kind"].as_str().unwrap_or_default();
                                 match kind {
                                     "text" => {
-                                        let text = if user {source.and_then(|s|s.text()).unwrap_or_else(||part["text"].as_str().unwrap_or_default())}else{part["text"].as_str().unwrap_or_default()};
+                                        let text = if user {let text=source.and_then(|s|s.text()).unwrap_or_else(||part["text"].as_str().unwrap_or_default());
+                                            // The ids a Zapper gets with a Slack request are not for people.
+                                            zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id).then(||zuse_protocol::slack::ZapperRequest::parse(text)).flatten().map_or(text,|request|request.text)}else{part["text"].as_str().unwrap_or_default()};
                                         Some(if user {
                                             let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.and_then(|s| crate::zapper_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
                                             let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_,body)|*body).unwrap_or(text));

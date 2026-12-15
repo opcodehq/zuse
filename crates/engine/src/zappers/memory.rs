@@ -75,14 +75,98 @@ impl Zappers {
     /// Restrict the corpus to live memory documents. Never search another Zapper,
     /// credentials, deleted versions, or old revisions by default.
     pub(crate) fn search_memory(&self, id: &str, query: &str) -> Result<Vec<Value>> {
-        let terms = query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|s| !s.is_empty())
+        let terms = words(query)
             .take(12)
-            .map(|s| format!("\"{}\"", s.chars().take(80).collect::<String>()))
+            .map(quoted)
             .collect::<Vec<_>>()
             .join(" OR ");
         ensure!(!terms.is_empty(), "Enter a memory search term");
+        self.with_notes(id, |db| {
+            let mut stmt = db.prepare(
+                "SELECT path,version,snippet(docs,1,'','','…',48) FROM docs
+                 WHERE docs MATCH ?1 ORDER BY rank,path LIMIT 8",
+            )?;
+            Ok(stmt
+                .query_map([terms], |row| hit(row, 900))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Saved notes that share enough words with an owner message to be worth
+    /// showing beside it. Files every turn already carries are left out.
+    pub(super) fn recall(&self, id: &str, message: &str) -> Result<Vec<Value>> {
+        let mut terms: Vec<String> = Vec::new();
+        for word in words(capture::own_words(message)) {
+            let word = word.to_lowercase();
+            if word.chars().count() > 2 && !COMMON.contains(&&*word) && !terms.contains(&word) {
+                terms.push(word);
+            }
+        }
+        terms.truncate(24);
+        if terms.is_empty() {
+            return Ok(vec![]);
+        }
+        // One shared word is chance, unless the message has only one.
+        let needed = terms.len().min(2);
+        self.ready_notes(id, |db| {
+            let mut shared = std::collections::BTreeMap::<String, usize>::new();
+            let mut stmt = db.prepare("SELECT path FROM docs WHERE docs MATCH ?1")?;
+            for term in &terms {
+                for path in stmt.query_map([quoted(term)], |row| row.get(0))? {
+                    *shared.entry(path?).or_default() += 1;
+                }
+            }
+            let mut found: Vec<_> = shared
+                .into_iter()
+                .filter(|(path, count)| *count >= needed && path.contains('/'))
+                .collect();
+            found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let query = terms
+                .iter()
+                .map(|t| quoted(t))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let mut stmt = db.prepare(
+                "SELECT path,version,snippet(docs,1,'','','…',48) FROM docs
+                 WHERE docs MATCH ?1 AND path=?2",
+            )?;
+            found
+                .into_iter()
+                .take(RECALLED)
+                .map(|(path, _)| Ok(stmt.query_row(params![query, path], |row| hit(row, 600))?))
+                .collect()
+        })
+    }
+
+    /// [`Self::with_notes`] for a turn about to start. Notes on a Drive are
+    /// read as last indexed and refreshed behind the turn, never ahead of it.
+    fn ready_notes<T: Default>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        if self.remote_files().is_none() {
+            return self.with_notes(id, read);
+        }
+        let found = match self.inner.memory_index.try_lock() {
+            Ok(cache) => match cache.as_ref().filter(|i| i.owner == id && i.remote) {
+                Some(index) => read(&index.db)?,
+                None => T::default(),
+            },
+            // Already being refreshed.
+            Err(_) => return Ok(T::default()),
+        };
+        let (zappers, id) = (self.clone(), id.to_owned());
+        std::thread::spawn(move || {
+            if let Err(error) = zappers.with_notes(&id, |_| Ok(())) {
+                tracing::debug!(%error, "Zapper notes index not refreshed");
+            }
+        });
+        Ok(found)
+    }
+
+    /// Runs `read` over this Zapper's notes, indexing what changed since.
+    fn with_notes<T>(&self, id: &str, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let include = |path: &str| {
             matches!(path, "MEMORY.md" | "USER.md" | "SOUL.md" | "NOTES.md")
                 || (path.ends_with(".md")
@@ -101,7 +185,7 @@ impl Zappers {
             .is_none_or(|i| i.owner != id || i.remote != remote.is_some())
         {
             let db = Connection::open_in_memory()?;
-            db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(path, body, version UNINDEXED, tokenize='unicode61')")?;
+            db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(path, body, version UNINDEXED, tokenize='porter unicode61')")?;
             *cache = Some(Index {
                 owner: id.into(),
                 remote: remote.is_some(),
@@ -171,20 +255,42 @@ impl Zappers {
         drop(local);
         tx.commit()?;
         index.files = live;
-        let mut stmt = index.db.prepare(
-            "SELECT path,version,snippet(docs,1,'','','…',48) FROM docs
-             WHERE docs MATCH ?1 ORDER BY rank,path LIMIT 8",
-        )?;
-        Ok(stmt
-            .query_map([terms], |row| {
-                Ok(json!({
-                    "path": row.get::<_,String>(0)?,
-                    "version": row.get::<_,u32>(1)?,
-                    "excerpt": row.get::<_,String>(2)?.chars().take(900).collect::<String>()
-                }))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+        read(&index.db)
     }
+}
+
+/// Most notes one message brings along.
+const RECALLED: usize = 3;
+
+/// Words that say nothing about what a message is about.
+const COMMON: &[&str] = &[
+    "about", "after", "again", "all", "also", "and", "any", "are", "around", "back", "because",
+    "been", "before", "but", "can", "check", "could", "did", "does", "doing", "done", "don", "for",
+    "from", "get", "give", "going", "good", "had", "has", "have", "hello", "help", "here", "hey",
+    "how", "into", "its", "just", "know", "let", "like", "look", "make", "man", "more", "need",
+    "new", "nice", "not", "now", "off", "okay", "one", "only", "our", "out", "over", "please",
+    "really", "same", "see", "should", "show", "some", "still", "sure", "take", "tell", "than",
+    "thanks", "that", "the", "their", "them", "then", "there", "they", "thing", "things", "think",
+    "this", "time", "too", "try", "use", "using", "very", "want", "was", "way", "well", "were",
+    "what", "when", "where", "which", "who", "why", "will", "with", "work", "would", "yeah", "yes",
+    "you", "your",
+];
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn quoted(word: &str) -> String {
+    format!("\"{}\"", word.chars().take(80).collect::<String>())
+}
+
+fn hit(row: &rusqlite::Row<'_>, max: usize) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "path": row.get::<_, String>(0)?,
+        "version": row.get::<_, u32>(1)?,
+        "excerpt": row.get::<_, String>(2)?.chars().take(max).collect::<String>()
+    }))
 }
 
 #[cfg(test)]

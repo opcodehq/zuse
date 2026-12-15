@@ -184,6 +184,13 @@ pub const COMPUTER_PURPOSE: &str = "zapper";
 /// (see the guides); a user can still set a lower limit.
 pub const DEFAULT_MAX_CONCURRENT_WORKERS: u32 = 32;
 
+fn enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapperConfig {
@@ -191,6 +198,11 @@ pub struct ZapperConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub weekly_review: bool,
+    /// Save lasting facts from the owner's messages once a conversation goes
+    /// quiet. Uses a small request on the Zapper's own provider.
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    #[ts(as = "Option<bool>", optional)]
+    pub auto_memory: bool,
     /// Reciprocal grants on the same home. Only shared/ is readable by peers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]

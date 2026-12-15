@@ -7,6 +7,7 @@ use crate::settings::widgets::{self, ActionTone};
 use zuse_protocol::presentation::zapper_files::folder_confirmation;
 use zuse_protocol::presentation::zapper_mascots;
 use zuse_protocol::zappers::*;
+use zuse_viewport::onboarding::look;
 
 #[derive(Clone)]
 pub(super) enum Kind {
@@ -70,6 +71,40 @@ pub(super) fn file_action(
     }
 }
 
+/// The parts of the form that fold away; opening one closes the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Character,
+    Advanced,
+}
+
+/// The New Zapper dropdowns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormMenu {
+    Machine,
+    Projects,
+}
+
+/// What a row of a single-choice New Zapper dropdown stands for.
+#[derive(Clone)]
+enum Pick {
+    Cloud,
+    /// A computer Zuse is connected to: its key and device id.
+    Computer(String, String),
+    /// A device this computer's engine knows.
+    Device(String),
+    CloudProject(serde_json::Value),
+}
+
+struct PickRow {
+    id: String,
+    glyph: &'static str,
+    label: String,
+    active: bool,
+    enabled: bool,
+    pick: Pick,
+}
+
 pub(super) struct Form {
     pub(super) id: String,
     zapper: Option<Zapper>,
@@ -93,12 +128,12 @@ pub(super) struct Form {
     repo_active: Option<usize>,
     repo_scroll: gpui::ScrollHandle,
     page_scroll: gpui::ScrollHandle,
-    character_open: bool,
-    projects_open: bool,
-    advanced_open: bool,
+    /// The one part of the form that is unfolded.
+    open: Option<Section>,
     max_workers: u32,
     max_followups: u32,
     weekly_review: bool,
+    auto_memory: bool,
     collaborators: Vec<String>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
@@ -138,7 +173,7 @@ fn fields(kind: &Kind, zapper: Option<&Zapper>) -> Vec<(&'static str, String, Li
                 if zapper.is_some() {
                     "Name"
                 } else {
-                    "Zapper name"
+                    "Name your Zapper"
                 },
                 zapper.map(|z| z.config.name.clone()).unwrap_or_default(),
                 Lines::Single,
@@ -147,7 +182,7 @@ fn fields(kind: &Kind, zapper: Option<&Zapper>) -> Vec<(&'static str, String, Li
                 if zapper.is_some() {
                     PURPOSE_HINT
                 } else {
-                    "What should I take care of? You can also tell me in chat."
+                    "What should it take care of? You can also tell it later in chat."
                 },
                 zapper.map(|z| z.config.purpose.clone()).unwrap_or_default(),
                 Lines::Prose,
@@ -190,6 +225,9 @@ const PURPOSE_HINT: &str = "Leave blank and it will ask you after it starts.";
 /// scrolls, the last one cut in half as a hint.
 const REPO_ROW_HEIGHT: f32 = 30.0;
 const REPO_LIST_HEIGHT: f32 = 4.0 + 7.5 * (REPO_ROW_HEIGHT + 1.0);
+/// A New Zapper dropdown row, and the list height that shows about seven.
+const MENU_ROW_HEIGHT: f32 = 34.0;
+const MENU_LIST_HEIGHT: f32 = 7.5 * MENU_ROW_HEIGHT;
 const MAX_WORKERS: std::ops::RangeInclusive<u32> = 1..=32;
 const MAX_FOLLOWUPS: std::ops::RangeInclusive<u32> = 0..=32;
 
@@ -374,6 +412,73 @@ fn chip(
         .child(label)
 }
 
+fn cloud_project_name(project: &serde_json::Value) -> String {
+    project["repositoryIdentity"]
+        .as_str()
+        .or_else(|| project["projectId"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// An on/off switch for one form setting.
+fn switch(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    widgets::toggle_switch(theme, on, id)
+        .id(id)
+        .role(gpui::Role::Switch)
+        .aria_label(label)
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .tab_index(0)
+        .cursor_pointer()
+}
+
+/// The frame of one row in a New Zapper dropdown.
+fn menu_choice(
+    id: SharedString,
+    label: &str,
+    highlighted: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .aria_label(SharedString::from(label.to_owned()))
+        .h(px(MENU_ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(8.0))
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .text_size(px(13.0))
+        .when(highlighted, |d| d.bg(theme.element_hover))
+        .hover(|d| d.bg(theme.element_hover))
+}
+
+/// A 44px-tall New Zapper field whose whole frame focuses its input.
+fn look_field(input: Entity<ComposerInput>, min_height: f32, cx: &App) -> gpui::Div {
+    let focus = input.focus_handle(cx);
+    look::field()
+        .h_auto()
+        .min_h(px(min_height))
+        .py(px(10.0))
+        .cursor_text()
+        .text_size(px(14.0))
+        .child(div().flex_1().min_w_0().child(input))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let focus = focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        })
+}
+
 impl Shell {
     /// On the New Zapper page.
     pub(super) fn creating_zapper(&self) -> bool {
@@ -504,6 +609,7 @@ impl Shell {
         });
         Form {
             weekly_review: zapper.as_ref().is_some_and(|z| z.config.weekly_review),
+            auto_memory: zapper.as_ref().is_none_or(|z| z.config.auto_memory),
             collaborators: zapper
                 .as_ref()
                 .map(|z| z.config.collaborators.clone())
@@ -525,9 +631,7 @@ impl Shell {
             repo_active: None,
             repo_scroll: gpui::ScrollHandle::new(),
             page_scroll: gpui::ScrollHandle::new(),
-            character_open: false,
-            projects_open: false,
-            advanced_open: false,
+            open: None,
             max_workers,
             max_followups,
             focus_pending: true,
@@ -548,8 +652,9 @@ impl Shell {
         let Some(input) = form.repo_search.clone() else {
             return false;
         };
-        form.projects_open = true;
+        form.open = None;
         input.update(cx, |input, cx| input.set_text(query, cx));
+        self.zapper_ui.form_menu.open(FormMenu::Projects);
         true
     }
 
@@ -561,13 +666,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// Visual fixture hook: open the "Runs on" menu, or the character picker.
+    pub fn fixture_open_zapper_choices(&mut self, character: bool, cx: &mut Context<Self>) {
+        if let Some(form) = self.zapper_ui.page.as_mut() {
+            form.open = character.then_some(Section::Character);
+        }
+        if !character {
+            self.open_zapper_dropdown(FormMenu::Machine, cx);
+        }
+        cx.notify();
+    }
+
     /// Visual fixture hook: expand Advanced.
     pub fn fixture_open_advanced(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(form) = self.zapper_ui.page.as_mut() else {
             return false;
         };
-        form.projects_open = false;
-        form.advanced_open = true;
+        form.open = Some(Section::Advanced);
+        self.zapper_ui.form_menu = Default::default();
         cx.notify();
         true
     }
@@ -590,6 +706,7 @@ impl Shell {
             _ => self.zapper_ui.page = Some(self.build_zapper_form(None, Kind::Config, false, cx)),
         }
         self.zapper_ui.dialog = None;
+        self.zapper_ui.form_menu = Default::default();
         self.set_voice_stage_open(false, cx);
         self.set_route(Route::Zapper, cx);
         cx.notify();
@@ -598,6 +715,7 @@ impl Shell {
     /// Discard the page and return to wherever it was opened from.
     pub(super) fn leave_zapper_page(&mut self, cx: &mut Context<Self>) {
         self.zapper_ui.page = None;
+        self.zapper_ui.form_menu = Default::default();
         if !matches!(self.route, Route::Zapper) {
             return;
         }
@@ -735,6 +853,7 @@ impl Shell {
                             avatar,
                             avatar_image,
                             weekly_review: form.weekly_review,
+                            auto_memory: form.auto_memory,
                             collaborators: form.collaborators.clone(),
                             ..zapper.config
                         },
@@ -744,6 +863,7 @@ impl Shell {
                         ZapperAction::Create {
                             config: ZapperConfig {
                                 weekly_review: form.weekly_review,
+                                auto_memory: form.auto_memory,
                                 collaborators: vec![],
                                 name,
                                 purpose,
@@ -1351,10 +1471,13 @@ impl Shell {
             .map(|input| input.read(cx).text().to_owned())
             .unwrap_or_default();
         let choices = self.zapper_repo_choices(cx);
-        filter_repo_choices(&query, &choices)
+        let mut visible: Vec<RepoChoice> = filter_repo_choices(&query, &choices)
             .into_iter()
             .map(|index| choices[index].clone())
-            .collect()
+            .collect();
+        // Projects on the computer the Zapper runs on come first.
+        visible.sort_by_key(|choice| choice.device_id != form.home);
+        visible
     }
 
     fn toggle_zapper_repository(&mut self, choice: &RepoChoice, cx: &mut Context<Self>) {
@@ -1395,6 +1518,11 @@ impl Shell {
                     return;
                 };
                 if input.read(cx).text().is_empty() && form.repo_active.is_none() {
+                    if !self.zapper_ui.form_menu.is_open() {
+                        return;
+                    }
+                    self.close_zapper_dropdown(cx);
+                    cx.stop_propagation();
                     return;
                 }
                 input.update(cx, |input, cx| input.set_text("", cx));
@@ -1704,111 +1832,489 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Where a new Zapper can run: the connected computers, then Cloud.
+    fn zapper_machine_rows(&self, cx: &App) -> Vec<PickRow> {
+        let Some(form) = self.zapper_ui.page.as_ref() else {
+            return vec![];
+        };
+        let choices = self.zapper_computer_choices(cx);
+        let devices = &self.zapper_state(cx).read(cx).devices;
+        let mut rows: Vec<PickRow> =
+            if choices.is_empty() || (choices.len() == 1 && devices.len() > 1) {
+                devices
+                    .iter()
+                    .map(|device| PickRow {
+                        id: format!("zapper-device-true-{}", device.id),
+                        glyph: icons::MONITOR,
+                        label: device.name.clone(),
+                        active: !form.cloud && form.home == device.id,
+                        enabled: true,
+                        pick: Pick::Device(device.id.clone()),
+                    })
+                    .collect()
+            } else {
+                choices
+                    .into_iter()
+                    .map(|choice| PickRow {
+                        id: format!("new-zapper-computer-{}", choice.key),
+                        glyph: icons::MONITOR,
+                        label: choice.label,
+                        active: !form.cloud && choice.device_id == form.home,
+                        enabled: choice.online,
+                        pick: Pick::Computer(choice.key, choice.device_id),
+                    })
+                    .collect()
+            };
+        rows.push(PickRow {
+            id: "new-zapper-cloud".into(),
+            glyph: icons::CLOUD,
+            label: "Cloud".into(),
+            active: form.cloud,
+            enabled: true,
+            pick: Pick::Cloud,
+        });
+        rows
+    }
+
+    fn zapper_cloud_project_rows(&self, cx: &App) -> Vec<PickRow> {
+        let chosen = self.zapper_cloud_project(cx);
+        self.state
+            .read(cx)
+            .cloud_sidebar_projects(cx)
+            .into_iter()
+            .map(|project| PickRow {
+                id: format!(
+                    "zapper-cloud-project-{}",
+                    project["projectId"].as_str().unwrap_or_default()
+                ),
+                glyph: icons::FOLDER,
+                label: cloud_project_name(&project),
+                active: chosen
+                    .as_ref()
+                    .is_some_and(|p| p["projectId"] == project["projectId"]),
+                enabled: true,
+                pick: Pick::CloudProject(project),
+            })
+            .collect()
+    }
+
     /// Each paired computer owns its project catalog and its Zapper commands.
     /// Keep the identity draft when switching, never carry project access across hosts.
-    fn zapper_machine_picker(
+    fn pick_for_zapper(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        if self.zapper_ui.pending {
+            return;
+        }
+        self.close_zapper_dropdown(cx);
+        let Some(form) = self.zapper_ui.page.as_mut() else {
+            return;
+        };
+        match pick {
+            Pick::Cloud => {
+                form.cloud = true;
+                let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+                pickers.update(cx, |pickers, cx| pickers.prepare_cloud_zapper(cx));
+            }
+            Pick::Device(id) => {
+                form.cloud = false;
+                if form.home == form.worker_device {
+                    form.worker_device = id.clone();
+                }
+                form.home = id;
+            }
+            Pick::Computer(key, device) => {
+                form.cloud = false;
+                // Coming back from Cloud to the same computer keeps its
+                // projects; another computer has its own.
+                if form.home != device {
+                    form.home = device.clone();
+                    form.worker_device = device;
+                    form.repositories.clear();
+                    form.known_spaces = None;
+                }
+                self.zapper_ui.computer = key;
+            }
+            Pick::CloudProject(project) => form.cloud_project = Some(project),
+        }
+        cx.notify();
+    }
+
+    fn open_zapper_dropdown(&mut self, menu: FormMenu, cx: &mut Context<Self>) {
+        let rows = match menu {
+            FormMenu::Machine => self.zapper_machine_rows(cx),
+            FormMenu::Projects => self.zapper_cloud_project_rows(cx),
+        };
+        self.zapper_ui.form_menu_active = rows.iter().position(|row| row.active).unwrap_or(0);
+        if let Some(form) = self.zapper_ui.page.as_mut() {
+            form.repo_active = None;
+            form.repo_scroll = gpui::ScrollHandle::new();
+            if let Some(input) = form.repo_search.clone() {
+                input.update(cx, |input, cx| input.set_text("", cx));
+            }
+        }
+        self.zapper_ui.form_menu.open(menu);
+        cx.notify();
+    }
+
+    fn close_zapper_dropdown(&mut self, cx: &mut Context<Self>) {
+        if self.zapper_ui.form_menu.begin_close() {
+            popover::reap_popup(cx, |this: &mut Shell| &mut this.zapper_ui.form_menu);
+        }
+        cx.notify();
+    }
+
+    /// The Cloud project a new cloud Zapper works on; the only one there is
+    /// needs no choosing.
+    fn zapper_cloud_project(&self, cx: &App) -> Option<serde_json::Value> {
+        let chosen = self.zapper_ui.page.as_ref()?.cloud_project.clone();
+        chosen.or_else(|| {
+            let projects = self.state.read(cx).cloud_sidebar_projects(cx);
+            (projects.len() == 1).then(|| projects[0].clone())
+        })
+    }
+
+    /// A New Zapper dropdown: a labelled 44px field that opens its menu right
+    /// below. Arrows move through a single-choice menu, Enter picks and
+    /// Escape closes; the project menu has its own search and keys.
+    fn zapper_dropdown(
         &self,
-        home: &str,
+        menu: FormMenu,
+        value: (&'static str, String, bool),
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut row = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(
-                icon(icons::MONITOR)
-                    .size(px(14.))
-                    .text_color(theme.text_muted),
-            )
-            .child(widgets::field_label(theme, "Run on"));
         let cloud = self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud);
-        row = row.child(
-            chip(
-                "new-zapper-cloud".to_owned(),
-                "Cloud".to_owned(),
-                cloud,
-                theme,
+        let searchable = menu == FormMenu::Projects && !cloud;
+        let (id, label) = match menu {
+            FormMenu::Machine => ("zapper-machine", "Runs on"),
+            FormMenu::Projects => ("zapper-projects", "Works in"),
+        };
+        let (glyph, value, placeholder) = value;
+        let popup = &self.zapper_ui.form_menu;
+        let open = popup.as_open() == Some(&menu);
+        let rows = move |this: &Self, cx: &App| match menu {
+            FormMenu::Machine => this.zapper_machine_rows(cx),
+            FormMenu::Projects => this.zapper_cloud_project_rows(cx),
+        };
+        let pick_active = move |this: &mut Self, cx: &mut Context<Self>| {
+            let active = this.zapper_ui.form_menu_active;
+            if let Some(row) = rows(this, cx).into_iter().nth(active).filter(|r| r.enabled) {
+                this.pick_for_zapper(row.pick, cx);
+            }
+        };
+        let trigger = look::field()
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(format!("{label}: {value}")))
+            .aria_expanded(open)
+            .tab_index(0)
+            .cursor_pointer()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .hover(|d| d.bg(theme.element_hover.opacity(0.5)))
+            .when(open, |d| d.border_color(theme.border_strong))
+            .focus_visible(|d| d.border_color(theme.accent))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.zapper_ui.form_menu.note_trigger_press()),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if !this.zapper_ui.pending {
-                    if let Some(form) = this.zapper_ui.page.as_mut() {
-                        form.cloud = true;
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let was_open = this.zapper_ui.form_menu.as_open() == Some(&menu);
+                    if event.is_keyboard() && was_open && !searchable {
+                        pick_active(this, cx);
+                    } else if was_open {
+                        this.close_zapper_dropdown(cx);
+                    } else if this.zapper_ui.form_menu.take_press_was_open()
+                        && this.zapper_ui.form_menu.get() == Some(&menu)
+                    {
+                        // This press already dismissed it.
+                    } else {
+                        this.open_zapper_dropdown(menu, cx);
+                        let search = this
+                            .zapper_ui
+                            .page
+                            .as_ref()
+                            .and_then(|f| f.repo_search.clone());
+                        if let Some(search) = search.filter(|_| searchable) {
+                            let focus = search.focus_handle(cx);
+                            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                        }
                     }
-                    let pickers = this.chat(cx).composer().read(cx).pickers().clone();
-                    pickers.update(cx, |pickers, cx| pickers.prepare_cloud_zapper(cx));
-                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if searchable || this.zapper_ui.form_menu.as_open() != Some(&menu) {
+                    return;
                 }
-            })),
-        );
-        let choices = self.zapper_computer_choices(cx);
-        if !cloud
-            && (choices.is_empty()
-                || (choices.len() == 1 && self.zapper_state(cx).read(cx).devices.len() > 1))
-        {
-            return row.child(self.zapper_device_chips(home, true, false, theme, cx));
-        }
-        for choice in choices {
-            let active = !cloud && choice.device_id == home;
-            let key = choice.key;
-            let device = choice.device_id;
-            let label = if choice.online {
-                choice.label
+                let modifiers = event.keystroke.modifiers;
+                let key = popover::classify_key(
+                    event.keystroke.key.as_str(),
+                    modifiers.platform,
+                    modifiers.control,
+                );
+                match key {
+                    popover::MenuKey::Up | popover::MenuKey::Down => {
+                        let delta = if key == popover::MenuKey::Up { -1 } else { 1 };
+                        let count = rows(this, cx).len();
+                        let active = Some(this.zapper_ui.form_menu_active);
+                        this.zapper_ui.form_menu_active =
+                            popover::menu_step(active, count, delta).unwrap_or(0);
+                        if let Some(form) = this.zapper_ui.page.as_ref() {
+                            form.repo_scroll
+                                .scroll_to_item(this.zapper_ui.form_menu_active);
+                        }
+                    }
+                    popover::MenuKey::Escape => this.close_zapper_dropdown(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                icon(glyph)
+                    .size(px(16.0))
+                    .flex_none()
+                    .text_color(look::muted()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.0))
+                    .text_color(if placeholder {
+                        look::muted()
+                    } else {
+                        look::text()
+                    })
+                    .child(value),
+            )
+            .child(
+                icon(icons::ALT_ARROW_DOWN)
+                    .size(px(12.0))
+                    .flex_none()
+                    .text_color(look::muted()),
+            );
+        // Fields are 210px wide; project names get more room, growing left so
+        // the menu stays inside the dialog.
+        let width = if menu == FormMenu::Projects {
+            320.0
+        } else {
+            210.0
+        };
+        let card = (popup.get() == Some(&menu)).then(|| {
+            let content = if searchable {
+                self.zapper_project_menu(theme, cx)
             } else {
-                format!("{} (offline)", choice.label)
+                self.zapper_pick_menu(rows(self, cx), theme, cx)
             };
-            let enabled = choice.online && !self.zapper_ui.pending;
-            row = row.child(
-                chip(format!("new-zapper-computer-{key}"), label, active, theme)
-                    .when(!enabled, |d| d.opacity(0.5))
+            let card = popover::popover_card(theme)
+                .id(SharedString::from(format!("{id}-menu")))
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_zapper_dropdown(cx)))
+                .child(content)
+                .into_any_element();
+            // Above the dialog, which is itself on layer 2.
+            let layer = popover::anchored_menu_below_layer(
+                format!("{id}-popover"),
+                card,
+                popup.closing_since(),
+                6.0,
+                3,
+            );
+            div()
+                .absolute()
+                .bottom_0()
+                .when(menu == FormMenu::Projects, |d| d.right_0())
+                .when(menu == FormMenu::Machine, |d| d.left_0())
+                .w(px(width))
+                .h_0()
+                .child(layer)
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(look::note(label))
+            .child(div().relative().child(trigger).children(card))
+    }
+
+    /// A single-choice dropdown's rows; picking one closes it.
+    fn zapper_pick_menu(
+        &self,
+        rows: Vec<PickRow>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if rows.is_empty() {
+            return look::note("No Cloud projects yet. Add one in Settings → Cloud computer.")
+                .p(px(8.0))
+                .into_any_element();
+        }
+        let active = self.zapper_ui.form_menu_active;
+        let scroll = self.zapper_ui.page.as_ref().map(|f| f.repo_scroll.clone());
+        div()
+            .id("zapper-pick-list")
+            .max_h(px(MENU_LIST_HEIGHT))
+            .overflow_y_scroll()
+            .when_some(scroll, |d, scroll| d.track_scroll(&scroll))
+            .flex()
+            .flex_col()
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                let pick = row.pick;
+                let enabled = row.enabled;
+                menu_choice(row.id.into(), &row.label, index == active, theme)
+                    .role(gpui::Role::MenuItemRadio)
+                    .aria_selected(row.active)
+                    .child(
+                        icon(row.glyph)
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(look::muted()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(row.label))
+                    .when(!enabled, |d| {
+                        d.opacity(0.5)
+                            .child(look::note("Offline").text_size(px(12.0)))
+                    })
+                    .child(widgets::select_check(theme, row.active))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !enabled || active || this.zapper_ui.pending {
-                            return;
+                        if enabled {
+                            this.pick_for_zapper(pick.clone(), cx);
                         }
-                        this.zapper_ui.computer = key.clone();
-                        if let Some(form) = this.zapper_ui.page.as_mut() {
-                            form.cloud = false;
-                            form.home = device.clone();
-                            form.worker_device = device.clone();
-                            form.repositories.clear();
-                            form.known_spaces = None;
-                            form.repo_active = None;
-                            form.repo_scroll = gpui::ScrollHandle::new();
-                            if let Some(input) = &form.repo_search {
-                                input.update(cx, |input, cx| input.set_text("", cx));
-                            }
-                        }
-                        cx.notify();
-                    })),
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// The project dropdown: search, then a checkbox per project, staying
+    /// open so several can be picked, then "Add project".
+    fn zapper_project_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some((form, search)) = self
+            .zapper_ui
+            .page
+            .as_ref()
+            .and_then(|form| Some((form, form.repo_search.clone()?)))
+        else {
+            return div().into_any_element();
+        };
+        let visible = self.zapper_visible_repos(cx);
+        let searching = !search.read(cx).text().trim().is_empty();
+        let spaces = self.zapper_state(cx).read(cx).spaces.clone();
+        let mut list = div()
+            .id("zapper-repo-list")
+            .role(gpui::Role::List)
+            .max_h(px(MENU_LIST_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&form.repo_scroll)
+            .flex()
+            .flex_col();
+        if visible.is_empty() {
+            list = list.child(
+                look::note(if searching {
+                    "No projects match."
+                } else {
+                    "No projects yet."
+                })
+                .px(px(8.0))
+                .py(px(10.0)),
             );
         }
-        if cloud {
-            for project in self.state.read(cx).cloud_sidebar_projects(cx) {
-                let id = project["projectId"].as_str().unwrap_or_default().to_owned();
-                let label = project["repositoryIdentity"]
-                    .as_str()
-                    .unwrap_or(&id)
-                    .to_owned();
-                let selected = self
-                    .zapper_ui
-                    .page
-                    .as_ref()
-                    .and_then(|f| f.cloud_project.as_ref())
-                    .is_some_and(|p| p["projectId"] == project["projectId"]);
-                row = row.child(
-                    chip(format!("zapper-cloud-project-{id}"), label, selected, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = this.zapper_ui.page.as_mut() {
-                                form.cloud_project = Some(project.clone());
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
+        for (index, choice) in visible.into_iter().enumerate() {
+            let checked = form
+                .repositories
+                .iter()
+                .any(|r| r.space_id == choice.space_id);
+            // Only a project on another computer needs to say where it is.
+            let device = choice
+                .device
+                .clone()
+                .filter(|_| choice.device_id != form.home);
+            let space = spaces.iter().find(|s| s.id == choice.space_id);
+            list = list.child(
+                menu_choice(
+                    format!("zapper-repo-{}", choice.space_id).into(),
+                    &choice.name,
+                    form.repo_active == Some(index),
+                    theme,
+                )
+                .role(gpui::Role::CheckBox)
+                .aria_selected(checked)
+                .child(
+                    div()
+                        .size(px(16.0))
+                        .flex_none()
+                        .rounded(px(4.0))
+                        .overflow_hidden()
+                        .child(self.project_artwork(space, false, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(choice.name.clone()),
+                )
+                .children(device.map(|device| {
+                    look::note(device)
+                        .text_size(px(12.0))
+                        .max_w(px(110.0))
+                        .truncate()
+                }))
+                .child(look::checkbox(checked, false))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_zapper_repository(&choice, cx);
+                })),
+            );
         }
-        row
+        div()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                this.zapper_repo_key(event, cx)
+            }))
+            .child(popover::search_input_frame(
+                theme,
+                search.into_any_element(),
+            ))
+            .child(list)
+            .child(popover::picker_divider())
+            .child(
+                menu_choice("zapper-add-project".into(), "Add project", false, theme)
+                    .role(gpui::Role::Button)
+                    .child(
+                        icon(icons::PLUS)
+                            .size(px(15.0))
+                            .flex_none()
+                            .text_color(look::muted()),
+                    )
+                    .child("Add project…")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_zapper_dropdown(cx);
+                        this.add_zapper_project(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Set up another project; the form switches it on once it exists.
+    fn add_zapper_project(&mut self, cx: &mut Context<Self>) {
+        let known = self
+            .zapper_state(cx)
+            .read(cx)
+            .spaces
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        if let Some(form) = self.zapper_ui.page.as_mut() {
+            form.known_spaces = Some(known);
+        }
+        let home = self.zapper_ui.page.as_ref().map(|form| form.home.clone());
+        self.open_project_setup(home, cx);
     }
 
     fn zapper_device_chips(
@@ -1910,51 +2416,34 @@ impl Shell {
         let purpose = form.inputs[1].clone();
         let editing = form.zapper.is_some();
         let selected = form.repositories.clone();
-        let character_open = compact || form.character_open;
+        let open = form.open;
+        let character_open = compact || open == Some(Section::Character);
         let cloud = form.cloud;
-        let projects_open = !cloud && (compact || form.projects_open);
         let (home, worker_device) = (form.home.clone(), form.worker_device.clone());
-        let (advanced_open, max_workers, max_followups) =
-            (form.advanced_open, form.max_workers, form.max_followups);
+        let (advanced_open, max_workers, max_followups) = (
+            open == Some(Section::Advanced),
+            form.max_workers,
+            form.max_followups,
+        );
         let weekly_review = form.weekly_review;
+        let auto_memory = form.auto_memory;
         let collaborators = form.collaborators.clone();
         let zapper = form.zapper.clone();
         let multiple_devices = self.zapper_state(cx).read(cx).devices.len() > 1;
-        let identity = div().flex().items_center().gap(px(12.0));
         let identity = if compact {
-            identity.child(zapper_mascot(&face, 48.0)).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(labelled(&theme, "Name", name, 36.0, cx)),
-            )
-        } else {
-            identity
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(zapper_mascot(&face, 48.0))
                 .child(
                     div()
-                        .id("zapper-character")
-                        .role(gpui::Role::Button)
-                        .aria_label("Change character")
-                        .aria_expanded(character_open)
-                        .tip("Change character")
-                        .flex_none()
-                        .size(px(42.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.))
-                        .bg(theme.element_active)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.element_hover))
-                        .child(zapper_mascot(&face, 30.))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(form) = this.zapper_ui.page.as_mut() {
-                                form.character_open = !form.character_open;
-                            }
-                            cx.notify();
-                        })),
+                        .flex_1()
+                        .min_w_0()
+                        .child(labelled(&theme, "Name", name, 36.0, cx)),
                 )
-                .child(div().flex_1().min_w_0().child(text_box(name, 40., cx)))
+        } else {
+            look_field(name, look::CONTROL_HEIGHT, cx)
         };
         let character = character_open.then(|| {
             div()
@@ -1966,45 +2455,36 @@ impl Shell {
                 })
                 .child(self.zapper_avatar_picker(&avatar, face.image.is_some(), &theme, cx))
         });
-        let purpose = div()
-            .flex()
-            .flex_col()
-            .gap(px(LABEL_GAP))
-            .child(field_heading(
-                &theme,
-                "What should it do?",
-                None,
-                Some(hint(&theme, "Optional").into_any_element()),
-            ))
-            .child(text_box(purpose, if compact { 96.0 } else { 74.0 }, cx));
-        let add = widgets::action_button(&theme, ActionTone::Outlined)
-            .id("zapper-add-project")
-            .role(gpui::Role::Button)
-            .child(icon(icons::PLUS).size(px(12.0)).text_color(theme.text))
-            .child(if compact { "Add" } else { "Add project" })
-            .on_click(cx.listener(|this, _, _, cx| {
-                let known = this
-                    .zapper_state(cx)
-                    .read(cx)
-                    .spaces
-                    .iter()
-                    .map(|s| s.id.clone())
-                    .collect();
-                if let Some(form) = this.zapper_ui.page.as_mut() {
-                    form.known_spaces = Some(known);
-                }
-                let home = this.zapper_ui.page.as_ref().map(|form| form.home.clone());
-                this.open_project_setup(home, cx);
-            }));
-        let repositories = projects_open.then(|| {
+        let purpose = if compact {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(LABEL_GAP))
                 .child(field_heading(
                     &theme,
-                    if compact { "Repositories" } else { "Projects" },
-                    compact.then_some("Threads this Zapper starts work in the ones you pick."),
+                    "What should it do?",
+                    None,
+                    Some(hint(&theme, "Optional").into_any_element()),
+                ))
+                .child(text_box(purpose, 96.0, cx))
+        } else {
+            look_field(purpose, 84.0, cx).items_start()
+        };
+        let repositories = compact.then(|| {
+            let add = widgets::action_button(&theme, ActionTone::Outlined)
+                .id("zapper-add-project")
+                .role(gpui::Role::Button)
+                .child(icon(icons::PLUS).size(px(12.0)).text_color(theme.text))
+                .child("Add")
+                .on_click(cx.listener(|this, _, _, cx| this.add_zapper_project(cx)));
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(LABEL_GAP))
+                .child(field_heading(
+                    &theme,
+                    "Repositories",
+                    Some("Threads this Zapper starts work in the ones you pick."),
                     Some(add.into_any_element()),
                 ))
                 .child(self.zapper_repository_picker(&selected, &theme, cx))
@@ -2045,7 +2525,7 @@ impl Shell {
                 .text_color(theme.text_muted),
             )
             .child(widgets::field_label(&theme, "Advanced"))
-            .when(compact && !advanced_open, |d| {
+            .when(!advanced_open, |d| {
                 d.child(
                     div()
                         .flex_1()
@@ -2054,17 +2534,16 @@ impl Shell {
                         .child(hint(&theme, summary)),
                 )
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(form) = this.zapper_ui.page.as_mut() {
-                    form.advanced_open = !form.advanced_open;
-                    if form.advanced_open {
-                        form.projects_open = false;
-                    }
-                }
-                cx.notify();
-            }));
+            .on_click(
+                cx.listener(|this, _, _, cx| this.toggle_zapper_section(Section::Advanced, cx)),
+            );
         let advanced = advanced_open.then(|| {
-            let mut card = widgets::section_card(&theme).mt(px(0.0)).child(row(
+            let frame = if compact {
+                widgets::section_card(&theme).mt(px(0.0))
+            } else {
+                div()
+            };
+            let mut card = frame.child(row(
                 "Model",
                 "Change it later from the Zapper's chat",
                 div()
@@ -2104,13 +2583,20 @@ impl Shell {
                 &theme,
                 cx,
             );
-            let review = chip(
-                "zapper-memory-review",
-                if weekly_review { "On" } else { "Off" }.into(),
-                weekly_review,
-                &theme,
-            )
-            .role(gpui::Role::Button)
+            let learn = switch("zapper-auto-memory", "Automatic memory", auto_memory, &theme)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(form) = this.zapper_ui.page.as_mut() {
+                    form.auto_memory = !form.auto_memory;
+                }
+                cx.notify();
+            }));
+            card = card.child(row(
+                "Automatic memory",
+                "Saves lasting facts from your messages. Uses model credits.",
+                learn.into_any_element(),
+                false,
+            ));
+            let review = switch("zapper-memory-review", "Weekly memory review", weekly_review, &theme)
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(form) = this.zapper_ui.page.as_mut() {
                     form.weekly_review = !form.weekly_review;
@@ -2172,90 +2658,103 @@ impl Shell {
                 false,
             ))
         });
-        let fields = div()
-            .flex()
-            .flex_col()
-            .gap(px(if compact { 20.0 } else { 16.0 }))
-            .child(identity)
-            .children(character)
-            .child(purpose);
         if compact {
-            return fields.children(repositories).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(LABEL_GAP))
-                    .child(toggle)
-                    .children(advanced),
-            );
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .child(identity)
+                .children(character)
+                .child(purpose)
+                .children(repositories)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(LABEL_GAP))
+                        .child(toggle)
+                        .children(advanced),
+                );
         }
 
-        // Always show the project a new Zapper inherits, even with the picker closed.
-        let project = match selected.as_slice() {
-            [] => "Choose projects".to_owned(),
-            [repo] => self
-                .zapper_repo_choices(cx)
-                .into_iter()
-                .find(|c| c.space_id == repo.space_id && c.device_id == repo.device_id)
-                .map(|c| match c.device {
-                    Some(device) => format!("{} · {device}", c.name),
-                    None => c.name,
-                })
-                .unwrap_or_else(|| "Removed project".to_owned()),
-            many => format!("{} projects", many.len()),
+        let machine = self
+            .zapper_machine_rows(cx)
+            .into_iter()
+            .find(|row| row.active)
+            .map(|row| row.label);
+        let project = if cloud {
+            self.zapper_cloud_project(cx)
+                .map(|project| cloud_project_name(&project))
+        } else {
+            let choices = self.zapper_repo_choices(cx);
+            selected.first().map(|first| {
+                let name = choices
+                    .into_iter()
+                    .find(|c| c.space_id == first.space_id && c.device_id == first.device_id)
+                    .map_or_else(|| "Removed project".to_owned(), |c| c.name);
+                match selected.len() {
+                    1 => name,
+                    count => format!("{name} +{}", count - 1),
+                }
+            })
         };
-        let project_toggle = div()
-            .id("zapper-projects")
-            .role(gpui::Role::Button)
-            .aria_label(SharedString::from(format!("Projects: {project}")))
-            .aria_expanded(projects_open)
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .cursor_pointer()
-            .text_color(theme.text_muted)
-            .text_size(crate::typography::text_sm())
-            .hover(|d| d.text_color(theme.text_strong))
+        let machines = self.zapper_dropdown(
+            FormMenu::Machine,
+            (
+                if cloud { icons::CLOUD } else { icons::MONITOR },
+                machine
+                    .clone()
+                    .unwrap_or_else(|| "Choose a computer".to_owned()),
+                machine.is_none(),
+            ),
+            &theme,
+            cx,
+        );
+        let projects = self.zapper_dropdown(
+            FormMenu::Projects,
+            (
+                icons::FOLDER,
+                project
+                    .clone()
+                    .unwrap_or_else(|| "Choose a project".to_owned()),
+                project.is_none(),
+            ),
+            &theme,
+            cx,
+        );
+        let options = look::link("zapper-advanced", "More options")
+            .aria_expanded(advanced_open)
+            .text_size(px(13.0))
             .child(
-                icon(icons::FOLDER)
-                    .size(px(14.))
-                    .text_color(theme.text_muted)
-                    .flex_none(),
-            )
-            .child(div().min_w_0().truncate().child(project))
-            .child(
-                icon(if projects_open {
+                icon(if advanced_open {
                     icons::ALT_ARROW_UP
                 } else {
                     icons::ALT_ARROW_DOWN
                 })
-                .size(px(11.))
-                .text_color(theme.text_muted)
-                .flex_none(),
+                .size(px(11.0))
+                .text_color(look::muted()),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(form) = this.zapper_ui.page.as_mut() {
-                    form.projects_open = !form.projects_open;
-                    if form.projects_open {
-                        form.advanced_open = false;
-                    }
-                }
-                cx.notify();
-            }));
-        fields
-            .child(self.zapper_machine_picker(&home, &theme, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .when(!cloud, |d| d.child(project_toggle))
-                    .child(toggle.flex_none()),
-            )
-            .children(repositories)
-            .children(advanced)
+            .on_click(
+                cx.listener(|this, _, _, cx| this.toggle_zapper_section(Section::Advanced, cx)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .children(character)
+            .child(identity)
+            .child(purpose)
+            .child(div().flex().gap(px(12.0)).child(machines).child(projects))
+            .child(div().pt(px(4.0)).flex().child(options))
+            .children(advanced.map(|rows| look::card(vec![rows.into_any_element()])))
+    }
+
+    /// Unfold one part of the form, or fold it when it is already open.
+    fn toggle_zapper_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if let Some(form) = self.zapper_ui.page.as_mut() {
+            form.open = (form.open != Some(section)).then_some(section);
+        }
+        cx.notify();
     }
 
     pub(super) fn render_new_zapper_dialog(
@@ -2271,48 +2770,118 @@ impl Shell {
         let saving = self.zapper_ui.pending;
         let page_scroll = self.zapper_ui.page.as_ref().map(|f| f.page_scroll.clone());
         let fields = self.zapper_form_fields(false, window, cx);
-        let submit = if saving {
-            "Creating…"
-        } else {
-            "Create Zapper"
-        };
-        let actions = div()
+        let (face, character_open) = self
+            .zapper_ui
+            .page
+            .as_ref()
+            .map(|form| {
+                (
+                    ZapperFace {
+                        avatar: form.avatar.clone(),
+                        image: form.image.clone().map(SharedString::from),
+                        mood: Default::default(),
+                    },
+                    form.open == Some(Section::Character),
+                )
+            })
+            .unwrap();
+        let character = div()
+            .id("zapper-character")
+            .role(gpui::Role::Button)
+            .aria_label("Change character")
+            .aria_expanded(character_open)
+            .tip("Change character")
+            .tab_index(0)
+            .relative()
+            .flex_none()
+            .size(px(56.0))
             .flex()
             .items_center()
-            .justify_end()
-            .gap(px(8.))
+            .justify_center()
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(look::hairline())
+            .bg(theme.element_hover)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.element_active))
+            .child(zapper_mascot(&face, 40.0))
             .child(
-                widgets::text_action(&theme, ActionTone::Quiet, "Cancel")
-                    .id("zapper-cancel")
-                    .role(gpui::Role::Button)
-                    .on_click(cx.listener(|this, _, _, cx| this.leave_zapper_page(cx))),
+                div()
+                    .absolute()
+                    .right(px(-5.0))
+                    .bottom(px(-5.0))
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(look::hairline())
+                    .bg(look::surface())
+                    .child(icon(icons::PEN).size(px(10.0)).text_color(look::muted())),
+            )
+            .on_click(
+                cx.listener(|this, _, _, cx| this.toggle_zapper_section(Section::Character, cx)),
+            );
+        let header = div()
+            .flex()
+            .items_start()
+            .gap(px(16.0))
+            .child(character)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(px(56.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .line_height(px(26.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child("New Zapper"),
+                    )
+                    .child(look::note("An agent that looks after your projects.")),
             )
             .child(
-                popover::btn_primary(&theme, submit)
-                    .id("zapper-save")
-                    .role(gpui::Role::Button)
-                    .when(saving, |d| d.opacity(0.6))
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_zapper_form(false, cx))),
+                look::close_button("zapper-cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.leave_zapper_page(cx))),
             );
-        let card = popover::dialog_card(&theme)
+        let submit = look::primary(
+            "zapper-save",
+            if saving {
+                "Creating…"
+            } else {
+                "Create Zapper"
+            },
+            !saving,
+            None,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.submit_zapper_form(false, cx)));
+        let card = look::dialog_card(480.0)
             .id("zapper-page")
             .debug_selector(|| "zapper-page".into())
             .role(gpui::Role::Dialog)
             .aria_label("New Zapper")
-            .w(px(460.).min(viewport.width - px(32.)))
-            .gap(px(18.))
-            .child(popover::dialog_title(&theme, "New Zapper"))
+            .w(px(480.0).min(viewport.width - px(32.0)))
+            .p(px(24.0))
+            .gap(px(20.0))
+            .child(header)
             .child(
                 div()
                     .id("zapper-page-body")
-                    .max_h((viewport.height - px(168.)).max(px(100.)))
+                    .max_h((viewport.height - px(240.0)).max(px(100.0)))
                     .overflow_y_scroll()
                     .when_some(page_scroll, |d, scroll| d.track_scroll(&scroll))
                     .child(fields),
             )
-            .child(actions)
+            .child(submit)
             .into_any_element();
-        popover::modal("new-zapper-dialog", viewport, card)
+        popover::modal_glass("new-zapper-dialog", viewport, card, 14.0)
     }
 
     /// Editing lives in the right panel, beside the conversation it configures.

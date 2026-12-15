@@ -3695,6 +3695,12 @@ impl Inner {
 
 // ── run task ────────────────────────────────────────────────────────────────
 
+/// A conversation only grows until its agent summarizes it, so a clear drop
+/// in its size means older messages are gone.
+fn was_compacted(before: u64, now: u64) -> bool {
+    now > 0 && now < before / 10 * 9
+}
+
 /// Which provider session a side chat's prompt goes to.
 #[derive(Clone, Copy)]
 enum ProviderSession<'a> {
@@ -5764,6 +5770,13 @@ async fn drive_run(
         }
         // Capacity/occupancy can settle after Done; updating it must not reopen a turn.
         if let AgentEvent::ContextUsage { tokens, window } = &event {
+            let before = doc_ref.context_usage().and_then(|usage| usage.tokens);
+            if let (Some(before), Some(now), Some(zappers)) = (before, *tokens, inner.zappers.get())
+                && was_compacted(before, now)
+                && let Err(err) = zappers.context_compacted(&chat_id)
+            {
+                tracing::warn!(%chat_id, error = %err, "Zapper memory refresh not recorded");
+            }
             if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
             }

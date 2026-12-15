@@ -19,6 +19,7 @@ struct Seen {
     root: String,
     agent: String,
     model: String,
+    reasoning: Option<String>,
     tools: Vec<String>,
     messages: zuse_harness::Messages,
 }
@@ -91,6 +92,7 @@ impl Models for ModelFixture {
             root: input.root_id.clone(),
             agent: input.agent_id.clone(),
             model: input.model.clone(),
+            reasoning: input.reasoning.clone(),
             tools: input.tools.keys().cloned().collect(),
             messages: input.messages.to_vec(),
         });
@@ -1143,4 +1145,103 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
     );
     drop(resumed);
     retired(&fixture).await;
+}
+
+fn zapper_request(root: &std::path::Path) -> RunRequest {
+    let mut req = request(root);
+    req.mcp = Some(McpServer {
+        name: "zuse".into(),
+        env: [
+            ("ZUSE_IPC_PORT".into(), "9".into()),
+            ("ZUSE_CHAT_ID".into(), "parent-chat".into()),
+            ("ZUSE_DEVICE_ID".into(), "device".into()),
+            ("ZUSE_ZAPPER_ID".into(), "board".into()),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    });
+    req
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
+    for zapper in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = ModelFixture::new(
+            (0..5)
+                .map(|n| output(&format!("reply {n} {}", "word ".repeat(9_000)), vec![]))
+                .collect(),
+        );
+        let harness = harness(root.path(), fixture.clone());
+        let req = if zapper {
+            zapper_request(root.path())
+        } else {
+            request(root.path())
+        };
+        let (controls, steering, _) = run_controls();
+        let mut stream = harness.run(req, controls).await.unwrap();
+        turn(&mut stream).await;
+        for n in 1..5 {
+            steering
+                .send(SteerMessage::text(format!("Next {n}")))
+                .await
+                .unwrap();
+            turn(&mut stream).await;
+        }
+        let asked = lock(&fixture.seen).len();
+        // Nobody asks anything: only a Zapper's conversation gets smaller.
+        let update = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                match stream.next().await {
+                    Some(Ok(AgentEvent::ContextUsage { tokens, .. })) => return tokens.unwrap(),
+                    Some(Ok(AgentEvent::Usage { .. } | AgentEvent::RequestUsage { .. })) => {}
+                    other => panic!("a quiet summary shows nothing, got {other:?}"),
+                }
+            }
+        })
+        .await;
+        if zapper {
+            let tokens = update.unwrap();
+            assert!(tokens < 60_000, "{tokens}");
+            assert!(lock(&fixture.seen).len() > asked);
+        } else {
+            assert!(update.is_err(), "{update:?}");
+            assert_eq!(lock(&fixture.seen).len(), asked);
+        }
+        drop(stream);
+        retired(&fixture).await;
+    }
+}
+
+#[tokio::test]
+async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![output("{\"facts\":[]}", vec![])]);
+    let harness = harness(root.path(), fixture.clone());
+    let (controls, _steering, _) = run_controls();
+    let mut req = request(root.path());
+    req.reasoning = Some(ReasoningLevel::Minimal);
+    let mut stream = harness
+        .run_isolated(req, controls, "Only JSON.")
+        .await
+        .unwrap();
+    let events = turn(&mut stream).await;
+    assert!(
+        matches!(&events[0], AgentEvent::TextDelta { text } if text == "{\"facts\":[]}"),
+        "{events:?}"
+    );
+    let seen = lock(&fixture.seen);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].tools.is_empty());
+    // Codex and Claude models reject "minimal".
+    assert_eq!(seen[0].reasoning.as_deref(), Some("low"));
+    assert_eq!(seen[0].messages.len(), 2);
+    assert!(
+        seen[0].messages[0]
+            .content
+            .to_string()
+            .contains("Only JSON.")
+    );
+    assert!(!root.path().join("profile/harness").exists());
 }

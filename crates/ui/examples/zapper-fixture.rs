@@ -112,6 +112,7 @@ fn sample_zapper(issues: Vec<ZapperIssue>, workers: usize) -> Zapper {
                 color: "violet".into(),
             }),
             weekly_review: false,
+            auto_memory: true,
             collaborators: vec![],
             avatar_image: None,
         },

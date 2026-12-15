@@ -8,6 +8,7 @@ use std::{
 use tokio::sync::watch;
 use zuse_protocol::zappers::*;
 pub(crate) mod autonomy;
+mod capture;
 mod collaboration;
 mod files;
 mod guide;
@@ -376,6 +377,7 @@ impl Zappers {
                 zapper TEXT NOT NULL, chat TEXT NOT NULL, entry TEXT NOT NULL,
                 emoji TEXT NOT NULL, excerpt TEXT NOT NULL, on_reply INTEGER NOT NULL,
                 PRIMARY KEY(chat,entry));
+            CREATE TABLE IF NOT EXISTS zapper_memory_capture(zapper TEXT PRIMARY KEY, seen INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_coordinator_turns(chat TEXT PRIMARY KEY, zapper TEXT NOT NULL, ledger TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_queue(id TEXT PRIMARY KEY);")?;
         files::create_tables(&db)?;
@@ -1273,6 +1275,10 @@ impl Zappers {
                 )?;
                 tx.execute(
                     "DELETE FROM zapper_introductions WHERE zapper=?1",
+                    [&zapper.id],
+                )?;
+                tx.execute(
+                    "DELETE FROM zapper_memory_capture WHERE zapper=?1",
                     [&zapper.id],
                 )?;
                 Self::forget_cutover_recovery(&tx, &zapper.id)?;
@@ -2256,6 +2262,7 @@ pub(crate) mod tests {
             max_followups: 3,
             avatar: None,
             weekly_review: false,
+            auto_memory: true,
             collaborators: vec![],
             avatar_image: None,
         }
