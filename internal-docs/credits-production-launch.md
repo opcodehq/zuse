@@ -77,12 +77,12 @@ Machine settlement after a credit turn sees the model usage, and the other way r
 
 - **Refused credit turn:** the gateway answers 403 `{"error":"cloud_usage_cap_reached"}`. The engine shows: "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models."
 - **Shared pool:** reaching the cap with model usage sets `usage_hold`, which **pauses the account's cloud computers too** (migration 0054 trigger). That is the point of one pool, but it is new behaviour.
-- **Usage summary:** the summary counts model usage as machine minutes used. No UI change is in this PR.
+- **Usage summary:** model usage counts in machine minutes used. The Usage and Billing pages add "Machine time $X · Models $Y" once credit models are used.
 
 ### Comps and organizations
 
 - **Manual comps:** periods with `billing_provider='manual'` and `status='manual'` draw on their allowance and cap like any plan. Their overage is credited (`manual-entitlement-credit`), never exported.
-- **Organizations:** model usage counts against the workspace pool. Per-member minute limits (`member_limits`) do not apply to it yet.
+- **Organizations:** model usage counts against the workspace pool and against the creating member's own monthly limit.
 
 ### Unchanged
 
@@ -189,10 +189,9 @@ SELECT count(*) FROM api_cloud_model_usage WHERE state='held' AND expires_at < e
 - **Overage export timing:** a request settled after its period ended still bills to that period, and its export is clamped to the period end, as late machine settlement does.
 - **Over-cap by concurrency with machines:** model holds are exact, but machine time settles later. Machine usage can push a period past its cap after a model hold was approved; `deltas` records that as `overshoot-absorbed`, the same as today.
 
-## Owner decisions still open
+## Owner decisions (2026-12-15, second round)
 
-1. **Rate:** confirm list price (10000), or choose a markup.
-2. **Usage wording:** today the Usage page shows model spend as machine minutes used. Should it say "one shared balance" and split machine and model usage?
-3. **Members:** should per-member limits in organizations also limit their credit-model spend?
-4. **Trials and agreements:** these stop at the allowance (no pay as you go). Should trials get credit models at all?
-5. **Cap message:** confirm the text above, and whether the Settings → Billing link is the right place.
+1. **Rate:** list price, so `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS` stays unset (10000).
+2. **Usage page:** one shared balance with split lines, "Machine time $X · Models $Y". The summary carries `machineUsageMicros` and `modelUsageMicros`.
+3. **Trials and agreements:** credit models are allowed within the allowance and stop at it, with no pay as you go.
+4. **Members:** per-member limits also cap a member's credit-model spend. Spend is attributed to the computer's creator, and the refusal is `cloud_member_limit_reached`.
