@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Claude sub-agent chats show their opening message once instead of twice.
 - Clicking any blank part of the desktop composer focuses it, so you can start typing. Transcript text scrolled behind the composer no longer takes focus back.
 - Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.
 - Attach any type of file, in Zuse agent and cloud chats and from the web composer's file picker. Files other than images no longer stop the turn with "Unsupported image attachment", and the Zuse agent can read PDF text and view individual pages.
