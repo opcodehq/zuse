@@ -179,6 +179,50 @@ pub const SNAPSHOT_FILE_BYTES: usize = 64 * 1024;
 /// takes the size and plan rules of any computer and sleeps between turns.
 pub const COMPUTER_PURPOSE: &str = "zapper";
 
+/// Advertised by runtimes that create their Zapper from the computer's own
+/// launch (see [`LAUNCH_KEY`]) instead of waiting for a second request.
+pub const LAUNCH_CAPABILITY: &str = "rust-zapper-launch-v1";
+/// `request_config` and bootstrap key carrying the sealed Zapper creation
+/// command of a Zapper computer.
+pub const LAUNCH_KEY: &str = "zapperLaunch";
+/// The launch-request field carrying the Zapper creation command.
+pub const LAUNCH_FIELD: &str = "zapper";
+
+impl ZapperModel {
+    /// The coordinator model a cloud Zapper runs on, decided by its computer's
+    /// launch: the harness that executes `model` for `agent` (Zuse's own for
+    /// credit and native subscription models), that model and its options.
+    pub fn for_launch(
+        agent: crate::HarnessId,
+        model: &str,
+        options: &serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        let harness = crate::cloud_launch::Billing::of(agent, model)
+            .map_or(agent, crate::cloud_launch::Billing::harness);
+        Self {
+            harness: String::from(harness),
+            model: Some(model.to_owned()),
+            model_options: (!options.is_empty()).then(|| options.clone()),
+        }
+    }
+}
+
+/// Why a Zapper computer's launch can't carry `command`, or `None` when it
+/// can: a new Zapper (Create, with ids) whose coordinator runs on exactly the
+/// computer's launch model.
+pub fn launch_refusal(command: &ZapperCommand, coordinator: &ZapperModel) -> Option<&'static str> {
+    let ZapperAction::Create { config } = &command.action else {
+        return Some("zapper_launch_requires_create");
+    };
+    if command.command_id.trim().is_empty() || command.zapper_id.trim().is_empty() {
+        return Some("zapper_launch_ids_required");
+    }
+    if config.coordinator_model != *coordinator {
+        return Some("zapper_launch_model_mismatch");
+    }
+    None
+}
+
 /// Threads a new Zapper may run at once: the most the engine allows, so the
 /// limit never decides for it. How many it starts is the Zapper's judgement
 /// (see the guides); a user can still set a lower limit.

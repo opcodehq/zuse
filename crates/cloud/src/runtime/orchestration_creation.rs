@@ -110,6 +110,7 @@ fn inherited_request(
         initial_message_delivery: Some(zuse_protocol::cloud_task_commands::MODE.into()),
         fork_source: None,
         purpose: None,
+        zapper: None,
     })
 }
 

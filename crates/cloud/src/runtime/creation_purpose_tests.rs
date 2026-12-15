@@ -25,3 +25,104 @@ fn zapper_is_a_known_purpose_with_no_size_of_its_own() {
         "invalid_cloud_workspace_purpose"
     );
 }
+
+fn zapper_command(action: zuse_protocol::zappers::ZapperAction) -> Value {
+    json!({"commandId": "create-1", "zapperId": "captain", "action": action})
+}
+
+fn create_action(harness: &str, model: &str) -> zuse_protocol::zappers::ZapperAction {
+    let config: zuse_protocol::zappers::ZapperConfig = serde_json::from_value(json!({
+        "name": "Captain",
+        "purpose": "Ship it",
+        "homeDeviceId": "",
+        "workerDeviceId": "",
+        "repositories": [],
+        "coordinatorModel": {"harness": harness, "model": model},
+        "maxConcurrentWorkers": 4,
+        "maxFollowups": 3,
+    }))
+    .unwrap();
+    zuse_protocol::zappers::ZapperAction::Create { config }
+}
+
+fn launch(purpose: Option<&str>, agent: &str, model: &str, command: Value) -> CreateWorkspace {
+    serde_json::from_value(json!({
+        "projectId": "project",
+        "providerId": "boxd",
+        "baseRef": "main",
+        "agent": agent,
+        "model": model,
+        "idempotencyKey": "zapper:captain",
+        "purpose": purpose,
+        "zapper": command,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_zapper_computer_seals_its_own_zapper() {
+    let command = zapper_command(create_action("claude-code", "claude-opus-5-5"));
+    let cli = launch(
+        Some("zapper"),
+        "claude-code",
+        "claude-opus-5-5",
+        command.clone(),
+    );
+    assert_eq!(zapper_launch(&cli, true).unwrap(), Some(command));
+    // Native subscription models run on Zuse's own harness, paid by Codex.
+    let native = zapper_command(create_action("zuse", "chatgpt/gpt-6.1-sol"));
+    let gpt = launch(
+        Some("zapper"),
+        "codex",
+        "chatgpt/gpt-6.1-sol",
+        native.clone(),
+    );
+    assert_eq!(zapper_launch(&gpt, true).unwrap(), Some(native));
+    // No Zapper, nothing sealed.
+    assert_eq!(
+        zapper_launch(&body(Some("zapper"), None), true).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn only_a_new_zapper_on_its_own_computer_and_model_is_sealed() {
+    let refused =
+        |body: CreateWorkspace, zapper: bool| zapper_launch(&body, zapper).unwrap_err().code;
+    let command = zapper_command(create_action("claude-code", "claude-opus-5-5"));
+    assert_eq!(
+        refused(
+            launch(None, "claude-code", "claude-opus-5-5", command.clone()),
+            false
+        ),
+        "zapper_launch_requires_zapper_computer"
+    );
+    assert_eq!(
+        refused(
+            launch(
+                Some("zapper"),
+                "claude-code",
+                "claude-opus-5-5",
+                zapper_command(zuse_protocol::zappers::ZapperAction::Delete),
+            ),
+            true
+        ),
+        "zapper_launch_requires_create"
+    );
+    assert_eq!(
+        refused(
+            launch(Some("zapper"), "codex", "gpt-6.1-sol", command.clone()),
+            true
+        ),
+        "zapper_launch_model_mismatch"
+    );
+    let mut nameless = command;
+    nameless["zapperId"] = json!("");
+    assert_eq!(
+        refused(
+            launch(Some("zapper"), "claude-code", "claude-opus-5-5", nameless),
+            true
+        ),
+        "zapper_launch_ids_required"
+    );
+}

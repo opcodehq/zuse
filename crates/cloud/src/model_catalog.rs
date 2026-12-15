@@ -45,6 +45,15 @@ pub fn launch_catalog() -> CloudAgentCatalog {
 pub(crate) async fn native_models_available(
     pool: &sqlx::PgPool,
 ) -> Result<bool, crate::error::ApiError> {
+    runtime_capability_available(pool, zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY).await
+}
+
+/// Whether a runtime release new computers may run (this channel's states)
+/// advertises bootstrap `capability`.
+pub(crate) async fn runtime_capability_available(
+    pool: &sqlx::PgPool,
+    capability: &str,
+) -> Result<bool, crate::error::ApiError> {
     let present: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_rust_runtime_releases') IS NOT NULL")
             .fetch_one(pool)
@@ -54,5 +63,5 @@ pub(crate) async fn native_models_available(
     }
     let channel = crate::runtime_releases::Channel::from_env()
         .map_err(|_| crate::error::ApiError::unavailable("runtime_release_channel_invalid"))?;
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_runtime_releases WHERE state=ANY($1) AND COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text))").bind(channel.states()).bind(zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY).fetch_one(pool).await?)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_runtime_releases WHERE state=ANY($1) AND COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text))").bind(channel.states()).bind(capability).fetch_one(pool).await?)
 }

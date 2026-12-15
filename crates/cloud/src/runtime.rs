@@ -937,6 +937,17 @@ impl RuntimeControl {
             response[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY] =
                 config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY].clone();
         }
+        // A Zapper computer's sealed Zapper, for runtimes that create it
+        // themselves. Older runtimes keep waiting for the app's request.
+        if config[zuse_protocol::zappers::LAUNCH_KEY].is_object()
+            && receipt.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == zuse_protocol::zappers::LAUNCH_CAPABILITY)
+            })
+        {
+            response[zuse_protocol::zappers::LAUNCH_KEY] =
+                config[zuse_protocol::zappers::LAUNCH_KEY].clone();
+        }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
             response["rustTaskHistoryPrefixDedup"] = json!(true);
             if config["rustFastStartVersion"] == 1

@@ -278,6 +278,18 @@ impl RuntimeControl {
         let launch_choice = launch_choice(&body, credits)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        // A Zapper computer's launch carries its Zapper: checked once here,
+        // sealed with the computer, created by the computer when it starts.
+        let zapper_launch = zapper_launch(&body, zapper)?;
+        if zapper_launch.is_some()
+            && !crate::model_catalog::runtime_capability_available(
+                &self.pool,
+                zuse_protocol::zappers::LAUNCH_CAPABILITY,
+            )
+            .await?
+        {
+            return Err(ApiError::conflict("zapper_launch_runtime_required"));
+        }
         let staged_checkpoint =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
         let checkpoint_import =
@@ -1167,6 +1179,9 @@ impl RuntimeControl {
         if zapper {
             config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
         }
+        if let Some(command) = zapper_launch {
+            config[zuse_protocol::zappers::LAUNCH_KEY] = command;
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
@@ -1572,6 +1587,28 @@ mod purpose_tests;
 
 /// The sealed Launch choice of an admitted create request. `None` only for
 /// legacy-image launches, which carry no connection and no credits.
+/// The Zapper a Zapper computer's launch carries, as sealed in its config.
+/// Only a Zapper computer carries one, and only a new Zapper whose
+/// coordinator runs on the computer's own launch model.
+fn zapper_launch(body: &CreateWorkspace, zapper: bool) -> Result<Option<Value>, ApiError> {
+    let Some(command) = &body.zapper else {
+        return Ok(None);
+    };
+    if !zapper {
+        return Err(ApiError::bad_request(
+            "zapper_launch_requires_zapper_computer",
+        ));
+    }
+    let agent = agent_id(&body.agent)
+        .ok_or_else(|| ApiError::bad_request("cloud_task_agent_not_installed"))?;
+    let options = body.model_options.clone().into_iter().collect();
+    let coordinator = zuse_protocol::zappers::ZapperModel::for_launch(agent, &body.model, &options);
+    if let Some(code) = zuse_protocol::zappers::launch_refusal(command, &coordinator) {
+        return Err(ApiError::bad_request(code));
+    }
+    Ok(Some(json!(command)))
+}
+
 /// The harness a request's agent key names (`claude` is Claude Code).
 fn agent_id(agent: &str) -> Option<zuse_protocol::HarnessId> {
     let agent = if agent == "claude" {
