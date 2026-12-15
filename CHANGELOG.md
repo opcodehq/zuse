@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Zuse uses less battery while idle. Open chats no longer run Git every 15 seconds when nothing in the repository has changed.
+
 ### Fixed
 
 - Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.
