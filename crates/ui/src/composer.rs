@@ -14815,6 +14815,13 @@ impl Render for Composer {
                         window.focus(&this.input.focus_handle(cx), cx);
                         window.prevent_default();
                     }
+                    // The transcript scrolls underneath the card. A press that
+                    // fell through would start selecting its hidden text,
+                    // which takes focus straight back from the input.
+                    cx.stop_propagation();
+                    if crate::markdown::selection::clear_settled() {
+                        window.refresh();
+                    }
                 }),
             )
             .rounded(px(surface_radius))
@@ -15288,6 +15295,95 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
             .unwrap();
         (dir, window)
+    }
+
+    /// A composer floating over selectable text, as it does over a transcript.
+    struct OverTranscript {
+        composer: Entity<Composer>,
+        transcript_focus: FocusHandle,
+    }
+
+    impl Render for OverTranscript {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let text = SharedString::from("hidden transcript text ".repeat(400));
+            let run = gpui::TextStyle::default().to_run(text.len());
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .track_focus(&self.transcript_focus)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if crate::markdown::selection::is_dragging() {
+                                    window.focus(&this.transcript_focus, cx);
+                                }
+                            }),
+                        )
+                        .child(crate::markdown::render::selectable_text_element(
+                            "hidden".into(),
+                            text,
+                            vec![run],
+                            gpui::red(),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .child(self.composer.clone()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_blank_composer_space_over_a_transcript_accepts_typing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, _) = composer_focus_window(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            OverTranscript {
+                composer: cx.new(|cx| Composer::new(state, cx)),
+                transcript_focus: cx.focus_handle(),
+            }
+        });
+        cx.run_until_parked();
+        let composer = view.read_with(cx, |view, _| view.composer.clone());
+        let (surface, input) = composer.read_with(cx, |composer, cx| {
+            (
+                composer.surface_bounds.get().unwrap(),
+                composer.input.read(cx).last_bounds.unwrap(),
+            )
+        });
+        // Right of the placeholder on its row, then the blank card below it.
+        for position in [
+            point(input.right() - px(20.), input.center().y),
+            point(surface.center().x, input.bottom() + px(6.)),
+        ] {
+            assert!(surface.contains(&position));
+            // Leave the composer the way a transcript click does, with a
+            // settled selection that the composer click should clear.
+            crate::markdown::selection::begin_with_span("hidden", "hidden", 0..6);
+            crate::markdown::selection::end_active_drag();
+            view.update_in(cx, |view, window, cx| {
+                view.composer
+                    .update(cx, |c, cx| c.input.update(cx, |i, cx| i.set_text("", cx)));
+                window.focus(&view.transcript_focus, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_click(position, gpui::Modifiers::default());
+            cx.simulate_input("hello");
+            composer.read_with(cx, |composer, cx| {
+                assert_eq!(composer.input.read(cx).text(), "hello", "at {position:?}");
+            });
+            assert!(crate::markdown::selection::selected_text().is_none());
+        }
     }
 
     fn setup_zapper(composer: &mut Composer, cx: &mut Context<Composer>) {

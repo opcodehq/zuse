@@ -294,6 +294,16 @@ pub fn clear_if_owner(key: &str) -> bool {
     false
 }
 
+/// Clear whichever settled selection exists: a press was consumed by chrome
+/// floating over the text, so no text element sees it. True if cleared.
+pub(crate) fn clear_settled() -> bool {
+    state()
+        .lock()
+        .unwrap()
+        .take_if(|s| !s.dragging && !s.held)
+        .is_some()
+}
+
 /// The wash range for `key` painted on `surface` this frame (empty ⇒ nothing
 /// to paint). Another surface showing the same key stays unwashed.
 pub fn wash_range(surface: u64, key: &str) -> Option<Range<usize>> {
