@@ -534,3 +534,51 @@ mod publications;
 mod update_contracts;
 
 mod review_contracts;
+
+#[test]
+fn fresh_organization_credit_admission_needs_no_agent_account() {
+    let mut plan = FreshAdmissionWrite {
+        workspace_id: "task".into(),
+        owner_id: "organization:team".into(),
+        project_id: "project".into(),
+        build_id: None,
+        managed_release_id: Some("release".into()),
+        provider: "fixture".into(),
+        chat_id: "chat".into(),
+        session_id: "session".into(),
+        branch: "task".into(),
+        base_ref: "main".into(),
+        wrapped_transcript_key: "sealed".into(),
+        idempotency_key: "key".into(),
+        command_id: "command".into(),
+        turn_id: "turn".into(),
+        launch_ciphertext: "sealed".into(),
+        initial_task_command: None,
+        admission_ciphertext: "sealed".into(),
+        launch_expires_at: 2,
+        operation_id: "operation".into(),
+        snapshot_id: "snapshot".into(),
+        machine_name: "machine".into(),
+        storage_incarnation_id: "disk".into(),
+        sealed_boot_token: "sealed".into(),
+        boot_token_hash: "hash".into(),
+        boot_expires_at: 2,
+        job_id: "job".into(),
+        now: 1,
+        request_config: json!({"runtimeGeneration":1,"gatewayEpoch":1,
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+            "rustAllocationOperationId":"operation","rustRuntimeStorage":{"storageIncarnationId":"disk"},
+            "agent":"zuse","rustManagedInferenceVersion":1,
+            "managedInferenceCatalog":{"id":"zuse","name":"Credits","defaultModel":"managed/fixture","models":[{"id":"managed/fixture","label":"Fixture"}]},
+            "rustActorId":"member","rustOrganizationExecutionVersion":1,"providerAuthMode":"broker-v1",
+            "managedReleaseId":"release","sharingPolicy":{"creatorSubject":"member","creatorMembershipId":"membership"}}),
+    };
+    plan.validate_shape().unwrap();
+    plan.request_config["agent"] = json!("account-agent");
+    assert_eq!(
+        plan.validate_shape().unwrap_err().code,
+        "fresh_admission_plan_invalid"
+    );
+    plan.owner_id = "personal".into();
+    plan.validate_shape().unwrap();
+}
