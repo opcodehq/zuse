@@ -7658,7 +7658,11 @@ fn read_connected_computers(
     };
     let mut out = Vec::new();
     for entry in entries {
-        let Some(key) = entry.get("key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        let Some(key) = entry
+            .get("key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let label = entry
