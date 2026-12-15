@@ -1229,6 +1229,10 @@ pub struct AppState {
     /// computer, so the paths it names are never on this desktop's disk even
     /// though they match the engine's own device id.
     pub(crate) hosted_on_cloud_computer: bool,
+    /// This state talks to another paired/remote computer's engine: the paths
+    /// it names live on that computer, never on this desktop's disk, even
+    /// though `local_device_id` matches that engine's own device id.
+    pub(crate) hosted_on_remote_computer: bool,
     /// Wake requests for this cloud computer from views that need it awake
     /// (a file tab opened while it sleeps). The conversation that owns the
     /// computer answers each new request once.
@@ -1507,6 +1511,7 @@ impl AppState {
             cloud_project: None,
             missing_repository: None,
             hosted_on_cloud_computer: false,
+            hosted_on_remote_computer: false,
             cloud_wake_requests: 0,
             cloud_computer: CloudAvailability::default(),
             initial_cloud_chat: None,
@@ -2690,7 +2695,7 @@ impl AppState {
                 .as_deref()
                 .is_none_or(|local| device == local)
         };
-        let on_this_device = |device: &str| !self.hosted_on_cloud_computer && same_device(device);
+        let on_this_device = |device: &str| !self.is_remote_host() && same_device(device);
         let mut roots: Vec<FileLinkRoot> = Vec::new();
         let mut push = |chat: Option<&Chat>, device: &str, root: Option<&str>| {
             let Some(root) = root.filter(|root| !root.is_empty()) else {
@@ -2737,6 +2742,12 @@ impl AppState {
     /// resolves to this disk, so its menu may offer local file actions. An
     /// unprobed device id (or an unknown chat row) counts as local, matching
     /// `file_link_roots`.
+    /// Whether this state's engine runs on another computer (cloud or paired
+    /// remote computer), so paths it names are never on this desktop's disk.
+    pub(crate) fn is_remote_host(&self) -> bool {
+        self.hosted_on_cloud_computer || self.hosted_on_remote_computer
+    }
+
     /// A cloud chat's computer is asleep (or still connecting): its files
     /// can only be read once it is woken.
     pub(crate) fn cloud_computer_asleep(&self) -> bool {
