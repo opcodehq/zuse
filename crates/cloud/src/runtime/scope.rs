@@ -449,13 +449,32 @@ pub(crate) fn native_organization_task(row: &Value) -> bool {
     else {
         return false;
     };
+    // Credits have no agent account. Only a server-sealed managed catalog may
+    // substitute for the connection binding; native models still need one.
+    let provider_binding = if config["agent"] == "zuse" {
+        config["rustManagedInferenceVersion"] == 1
+            && config["agentConnectionId"].is_null()
+            && config["agentConnectionOwnerId"].is_null()
+            && serde_json::from_value::<zuse_protocol::cloud_catalog::CloudAgentModels>(
+                config["managedInferenceCatalog"].clone(),
+            )
+            .is_ok_and(|catalog| {
+                catalog.id == zuse_protocol::HarnessId::Zuse
+                    && catalog.has_models_and_valid_default()
+                    && catalog.models.iter().all(|model| {
+                        zuse_protocol::cloud_catalog::is_managed_inference("zuse", &model.id)
+                    })
+            })
+    } else {
+        config["agentConnectionId"].is_string()
+            && config["agentConnectionOwnerId"]
+                .as_str()
+                .is_some_and(|id| id == owner || id == actor)
+    };
     config["rustOrganizationExecutionVersion"] == 1
         && config["providerAuthMode"] == "broker-v1"
         && config["managedReleaseId"].is_string()
-        && config["agentConnectionId"].is_string()
-        && config["agentConnectionOwnerId"]
-            .as_str()
-            .is_some_and(|id| id == owner || id == actor)
+        && provider_binding
         && config["sharingPolicy"]["creatorSubject"] == actor
         && config["sharingPolicy"]["creatorMembershipId"]
             .as_str()
