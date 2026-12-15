@@ -508,3 +508,35 @@ Images sent to a cloud computer are scaled with fast_image_resize
 with jpeg-encoder (https://github.com/vstroebel/jpeg-encoder, MIT OR
 Apache-2.0, with parts under the IJG license). This software is based in part
 on the work of the Independent JPEG Group.
+
+## Agent skills
+
+The development skills in `.agents/skills` are copied from these repositories,
+some with changes for Zuse. They are used to work on this repository and are not
+part of the application. All are under the MIT license.
+
+| Skills | Source | Copyright |
+| --- | --- | --- |
+| `babysit-pr`, `catch-up`, `council`, `file-pr`, `full-send`, `full-stop`, `leaving-pr-comments`, `modernize`, `sol-loop`, `takeover` | https://github.com/t3dotgg/tstack at `b4260d887cf22bd26617cdf86847138577d46414` | Copyright (c) 2026 Theo Browne |
+| `improve-codebase-architecture`, `codebase-design`, `domain-modeling`, `grilling` | https://github.com/mattpocock/skills at `295a2de07ad67c3a37665d2784377a030dcffac4` | Copyright (c) 2026 Matt Pocock |
+| `thermo-nuclear-code-quality-review` | https://github.com/cursor/plugins at `f99500fad55ea7f3fd1e54fc392364c0762321bc` | Copyright (c) 2026 Cursor |
+| `unslop` | https://github.com/cursor/plugins at `f99500fad55ea7f3fd1e54fc392364c0762321bc` | Copyright (c) 2026 Lauren Tan |
+| `i-have-adhd` | https://github.com/ayghri/i-have-adhd at `658a9d0ff51e087300d864d8fa3569426337f997` | Copyright (c) 2026 Ayoub Ghriss |
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
