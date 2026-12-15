@@ -31,6 +31,41 @@ async fn capture(window: AnyWindowHandle, cx: &mut AsyncApp, path: &Path) -> any
     Ok(())
 }
 
+/// Press and release at a point in the window, as a person would.
+async fn click(window: AnyWindowHandle, cx: &mut AsyncApp, x: f32, y: f32) {
+    let position = gpui::point(px(x), px(y));
+    window
+        .update(cx, |_, w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    pause(cx).await;
+}
+
 fn main() -> anyhow::Result<()> {
     let out = std::path::PathBuf::from(
         std::env::args()
@@ -65,7 +100,12 @@ fn main() -> anyhow::Result<()> {
             );
             theme_library::init(data.clone(), cx);
             appearance::init(
-                appearance::AppearanceMode::Dark,
+                // ZAPPER_FIXTURE_LIGHT captures the light theme.
+                if std::env::var_os("ZAPPER_FIXTURE_LIGHT").is_some() {
+                    appearance::AppearanceMode::Light
+                } else {
+                    appearance::AppearanceMode::Dark
+                },
                 settings.theme_selection,
                 settings.accent,
                 settings.surface,
@@ -188,6 +228,25 @@ fn main() -> anyhow::Result<()> {
                 capture(handle, cx, &out.join("create-end.png"))
                     .await
                     .unwrap();
+                // `x,y` points from ZAPPER_CLICKS, with a capture after each.
+                if let Ok(points) = std::env::var("ZAPPER_CLICKS") {
+                    for (index, point) in points.split_whitespace().enumerate() {
+                        let (x, y) = point.split_once(',').expect("x,y");
+                        click(handle, cx, x.parse().unwrap(), y.parse().unwrap()).await;
+                        capture(handle, cx, &out.join(format!("click-{index}.png")))
+                            .await
+                            .unwrap();
+                    }
+                }
+                for (character, file) in [(true, "character.png"), (false, "machine.png")] {
+                    window
+                        .update(cx, |shell, _, cx| {
+                            shell.fixture_open_zapper_choices(character, cx)
+                        })
+                        .unwrap();
+                    pause(cx).await;
+                    capture(handle, cx, &out.join(file)).await.unwrap();
+                }
                 for (query, file) in [("acme", "search.png"), ("zzz", "no-match.png")] {
                     let searched = window
                         .update(cx, |shell, _, cx| {
