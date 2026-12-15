@@ -31,13 +31,17 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     // Cap the blocking pool and retire idle threads quickly: Tokio's default
     // limit (512) paired with 16 MiB stacks and macOS mimalloc thread arenas
     // kept 140+ idle blocking threads and hundreds of MiB alive after boot.
-    tokio::runtime::Builder::new_multi_thread()
+    // Never wait for a lock or a queue on one of these threads: waiters count
+    // against the cap and can stall the whole engine.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .max_blocking_threads(32)
         .thread_keep_alive(std::time::Duration::from_secs(5))
         .thread_stack_size(WORKER_STACK_BYTES)
         .enable_all()
-        .build()
+        .build()?;
+    runtime.spawn(blocking_watch::run());
+    Ok(runtime)
 }
 use zuse_rpc::{RpcError, RpcReply, RpcService, methods};
 
@@ -49,6 +53,7 @@ mod api_origins;
 pub mod archives;
 pub mod auth;
 pub mod automations;
+mod blocking_watch;
 pub mod boot_timing;
 mod branch_graph;
 pub mod browser_access;
