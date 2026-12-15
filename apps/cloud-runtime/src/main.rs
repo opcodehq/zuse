@@ -589,10 +589,16 @@ async fn run() -> Result<()> {
     }
     let lock = InstanceLock::acquire(&directory)?;
     let ipc = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, args.ipc_port)).await?;
-    let selected_agent = bootstrap
-        .launch_intent
+    let choice = launch_choice(&bootstrap);
+    let selected_agent = choice
         .as_ref()
-        .map(|intent| intent.agent.as_str())
+        .map(|choice| agent_key(choice.agent))
+        .or_else(|| {
+            bootstrap
+                .launch_intent
+                .as_ref()
+                .map(|intent| intent.agent.as_str())
+        })
         .or_else(|| {
             bootstrap
                 .extra
@@ -608,20 +614,10 @@ async fn run() -> Result<()> {
                 "claude"
             }
         });
-    let native_execution = bootstrap
-        .extra
-        .get("managedAgentCatalogs")
-        .and_then(|c| c.get("zuse"))
-        .is_some_and(|c| {
-            c["models"].as_array().is_some_and(|models| {
-                models.iter().any(|m| {
-                    m["id"]
-                        .as_str()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
-                        .is_some()
-                })
-            })
-        });
+    let native_execution = match &choice {
+        Some(choice) => choice.harness() == HarnessId::Zuse,
+        None => legacy_native_execution(&bootstrap),
+    };
     // Agent CLIs installed from harness bundles, adopted independently of
     // the image. Staged bundles still need a fresh offer before adoption.
     #[cfg(unix)]
@@ -1875,7 +1871,10 @@ async fn adopt(
         intent.permissions.is_empty(),
         "runtime_permission_import_required"
     );
-    let harness = if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
+    let choice = launch_choice(bootstrap);
+    let harness = if let Some(choice) = &choice {
+        choice.harness()
+    } else if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
         HarnessId::Zuse
     } else {
         HarnessId::try_from(if intent.agent == "claude" {
@@ -1902,7 +1901,7 @@ async fn adopt(
             .map_err(|_| anyhow::anyhow!("runtime_permission_mode_requires_port"))?;
     }
     let service = core.rpc_service();
-    service.handle(methods::MUTATE,serde_json::json!({"op":"createChat","chatId":bootstrap.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":{"harness":harness,"model":intent.model,"reasoning":intent.reasoning,"modelOptions":intent.model_options,"sandbox":sandbox}})).await?;
+    service.handle(methods::MUTATE,serde_json::json!({"op":"createChat","chatId":bootstrap.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":{"harness":harness,"model":choice.as_ref().map_or(&intent.model,|c|&c.model),"reasoning":choice.as_ref().map_or(intent.reasoning,|c|c.reasoning),"modelOptions":choice.as_ref().map_or(serde_json::json!(intent.model_options),|c|serde_json::json!(c.model_options)),"sandbox":sandbox}})).await?;
     if bootstrap.initial_session_id != bootstrap.chat_id {
         service.handle(methods::CREATE_THREAD_SESSION,serde_json::json!({"chatId":bootstrap.initial_session_id,"threadId":bootstrap.chat_id})).await?;
     }
@@ -2022,4 +2021,45 @@ fn harness_source(
 ) -> Option<zuse_providers::ExecutableSource> {
     let harnesses = harnesses?.clone();
     Some(Arc::new(move || harnesses.executable(agent)))
+}
+
+/// The sealed Launch choice, when the server sent one (runtimes that
+/// advertise [`zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY`]).
+fn launch_choice(
+    bootstrap: &CloudRuntimeBootstrap,
+) -> Option<zuse_protocol::cloud_launch::LaunchChoice> {
+    bootstrap
+        .extra
+        .get(zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+/// The bootstrap's agent key for a chosen agent.
+fn agent_key(agent: HarnessId) -> &'static str {
+    match agent {
+        HarnessId::Zuse => "zuse",
+        HarnessId::Codex => "codex",
+        HarnessId::Grok => "grok",
+        HarnessId::Antigravity => "antigravity",
+        _ => "claude",
+    }
+}
+
+/// Servers without the Launch choice: infer native execution from the
+/// sealed Zuse catalog.
+fn legacy_native_execution(bootstrap: &CloudRuntimeBootstrap) -> bool {
+    bootstrap
+        .extra
+        .get("managedAgentCatalogs")
+        .and_then(|c| c.get("zuse"))
+        .is_some_and(|c| {
+            c["models"].as_array().is_some_and(|models| {
+                models.iter().any(|m| {
+                    m["id"]
+                        .as_str()
+                        .and_then(zuse_protocol::cloud_catalog::native_provider)
+                        .is_some()
+                })
+            })
+        })
 }
