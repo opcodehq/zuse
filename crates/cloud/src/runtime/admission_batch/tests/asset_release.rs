@@ -260,6 +260,18 @@ impl Fixture {
 /// One online server-admitted computer whose launch command holds `pending`
 /// first-message files (declared, not yet uploaded), under the restricted role.
 pub(super) async fn fixture(pending: &[&str]) -> Fixture {
+    fixture_as(pending, &access(), json!({}), "").await
+}
+
+/// [`fixture`] owned by `access`, with `config` added to its settings.
+/// `setup` runs as the schema owner before the computer exists.
+pub(super) async fn fixture_as(
+    pending: &[&str],
+    access: &crate::access::Access,
+    extra: Value,
+    setup: &str,
+) -> Fixture {
+    let owner = access.owner_id.as_str();
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
     let parsed = reqwest::Url::parse(&url).unwrap();
     assert!(matches!(
@@ -339,8 +351,11 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
         .unwrap();
     let application = PgPool::connect(restricted_url.as_str()).await.unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('project','user-test','github.com/example/repo','https://github.com/example/repo.git','repo','main','public','github-app','fixture','connected','project-key',$1,$1)").bind(now).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO api_cloud_project_builds(build_id,project_id,account_id,provider,template_version,configuration_digest,state,snapshot_id,settings,idempotency_key,next_action_at,created_at,updated_at) VALUES('legacy-image','project','user-test','boxd','fixture','fixture','ready','fixture-snapshot','{}','legacy-key',0,$1,$1)").bind(now).execute(&pool).await.unwrap();
+    if !setup.is_empty() {
+        sqlx::raw_sql(setup).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO api_cloud_projects(project_id,account_id,repository_identity,repository_url,display_name,default_branch,visibility,git_connection_kind,configuration_digest,state,idempotency_key,created_at,updated_at) VALUES('project',$2,'github.com/example/repo','https://github.com/example/repo.git','repo','main','public','github-app','fixture','connected','project-key',$1,$1)").bind(now).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO api_cloud_project_builds(build_id,project_id,account_id,provider,template_version,configuration_digest,state,snapshot_id,settings,idempotency_key,next_action_at,created_at,updated_at) VALUES('legacy-image','project',$2,'boxd','fixture','fixture','ready','fixture-snapshot','{}','legacy-key',0,$1,$1)").bind(now).bind(owner).execute(&pool).await.unwrap();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let master = crate::crypto::MasterKey::parse(&b64.encode([48u8; 32])).unwrap();
     let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
@@ -355,9 +370,12 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
         )
         .with_transcript_objects(objects.clone()),
     );
-    let (_, wrapped) = master.create_transcript_key("user-test", WS).unwrap();
-    let config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"rustCommandMailboxEnabled":true,"agent":"codex","agentConnectionId":"connection","agentConnectionOwnerId":"user-test","rustRuntimeStorage":{"storageIncarnationId":DISK}});
-    let row = json!({"workspace_id":WS,"account_id":"user-test","chat_id":"chat-release","initial_session_id":SESSION,"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
+    let (_, wrapped) = master.create_transcript_key(owner, WS).unwrap();
+    let mut config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"rustCommandMailboxEnabled":true,"agent":"codex","agentConnectionId":"connection","agentConnectionOwnerId":owner,"rustRuntimeStorage":{"storageIncarnationId":DISK}});
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        config[key] = value.clone();
+    }
+    let row = json!({"workspace_id":WS,"account_id":owner,"chat_id":"chat-release","initial_session_id":SESSION,"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
     let intent = json!({"workspaceId":WS,"chatId":"chat-release","sessionId":SESSION,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"runtimeMode":"approval-required","model":"fixture","reasoning":null,"modelOptions":{},"firstMessage":"Initial durable task","title":"Fixture","attachments":[]});
     // First-message files declared before their bytes arrive: held by the
     // launch command until they are committed.
@@ -366,7 +384,7 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
         .map(|name| {
             let bytes = format!("private bytes of {name}").into_bytes();
             zuse_protocol::cloud_assets::Asset {
-                asset_id: control.asset_id("user-test", WS, name).unwrap(),
+                asset_id: control.asset_id(owner, WS, name).unwrap(),
                 mime_type: "text/plain".into(),
                 original_name: format!("{name}.txt"),
                 size_bytes: bytes.len(),
@@ -378,8 +396,8 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     intent["attachments"] = json!(pending);
     let release = json!({"harnesses":[{"agent":"codex","catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}]});
     let plan = json!({
-        "workspaceId":WS,"ownerId":"user-test","projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:user-test:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,
-        "initialTaskCommand":control.prepare_initial_task_command(&row, &access(), &intent, &release, now).unwrap(),
+        "workspaceId":WS,"ownerId":owner,"projectId":"project","buildId":"legacy-image","provider":"boxd","chatId":"chat-release","sessionId":SESSION,"branch":"task/release","baseRef":"main","wrappedTranscriptKey":wrapped,"idempotencyKey":"key:release","requestConfig":config,"bootTokenHash":"fixture-hash","bootExpiresAt":now+60000,"commandId":format!("launch:{WS}"),"turnId":format!("turn:{WS}"),"launchCiphertext":"fixture-ciphertext","launchExpiresAt":now+60000,"admissionCiphertext":master.seal_api(&format!("task-admission:{owner}:{WS}"),&intent.to_string()).unwrap(),"operationId":"allocate:release","snapshotId":"fixture-snapshot","machineName":"machine-release","storageIncarnationId":DISK,"sealedBootToken":"fixture-ciphertext","jobId":"job:release","now":now,
+        "initialTaskCommand":control.prepare_initial_task_command(&row, access, &intent, &release, now).unwrap(),
     });
     sqlx::query_scalar::<_, Value>(WRITE_V2.as_str())
         .bind(plan)
@@ -389,7 +407,7 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     if !pending.is_empty() {
         let mut tx = application.begin().await.unwrap();
         control
-            .reserve_pending_assets_tx(&mut tx, "user-test", WS, &pending, now)
+            .reserve_pending_assets_tx(&mut tx, owner, WS, &pending, now)
             .await
             .unwrap();
         control
