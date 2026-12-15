@@ -191,19 +191,35 @@ jobs:
         run: python3 scripts/ci_source_cache.py save
 
   # Full platform validation is explicitly requested through Run workflow.
-  macos:
+  # It prefers the maintainer's Mac and falls back to GitHub's macOS runners.
+  mac-runner:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    uses: ./.github/workflows/mac-runner.yml
+    secrets:
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+
+  macos:
+    needs: mac-runner
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ needs.mac-runner.outputs.os }}
     timeout-minutes: 30
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
       ZUSE_CLOUD: '1'
     steps:
+      # The maintainer's Mac keeps its target directory between runs instead
+      # of restoring the GitHub cache.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ needs.mac-runner.outputs.os != 'zuse-mac' }}
+      - if: needs.mac-runner.outputs.os == 'zuse-mac'
+        name: Remove the previous run's files except build output
+        run: git clean -ffdx -e /target/
       - run: python3 scripts/cargo_dev.py --github-env
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        if: needs.mac-runner.outputs.os != 'zuse-mac'
         with:
           cache-on-failure: true
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST HUGEICONS_BUILD_KEY"
@@ -212,10 +228,11 @@ jobs:
           cache-workspace-crates: true
           cache-directories: .context/ci-source-cache.json
       - name: Restore unchanged source timestamps
+        if: needs.mac-runner.outputs.os != 'zuse-mac'
         run: python3 scripts/ci_source_cache.py restore
       - run: cargo check --locked --profile ci -p zuse -p zuse-cli -p zuse-relay -p zuse-remote
       - name: Record source fingerprints for the build cache
-        if: always()
+        if: always() && needs.mac-runner.outputs.os != 'zuse-mac'
         run: python3 scripts/ci_source_cache.py save
 
   # Both browser and remote WebAssembly checks share this budget. Allow
