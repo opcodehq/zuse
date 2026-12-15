@@ -459,6 +459,13 @@ impl Controller {
 impl RpcService for Controller {
     async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
         match method {
+            methods::CLOUD_AGENT_CONNECTIONS if organization().is_some() => {
+                return bound(
+                    json!({"connections":[{"connectionId":"codex","agent":"codex",
+                    "method":"device-code","state":"connected","accountLabel":"raj@example.com",
+                    "expiresAt":null,"version":1,"errorCode":null}],"supportsDeviceReconnect":true}),
+                );
+            }
             methods::SLACK_CONNECTIONS => {
                 let state = self.slack.lock().unwrap().clone();
                 let connected = json!({"teamId":"T-fixture","teamName":"Zuse HQ","slackUserId":"U-raj",
