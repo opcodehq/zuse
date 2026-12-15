@@ -1,184 +1,198 @@
 # Credits production launch
 
-Status: plan, 2026-12-15. Nothing here is applied to production yet.
+Status: plan, 2026-12-15. Nothing here is applied to production yet. The code is in the PR "Bill credit-model usage to the plan allowance" (branch `swarajbachu/model-usage-shares-plan-allowance`).
 
-Owner decision (2026-12-15): launch Zuse credits for every paying cloud account.
+## Owner decisions (2026-12-15)
+
+1. **One pool.** There is no separate wallet. A Cloud or Cloud Max period's allowance covers machine minutes and credit-model usage together.
+   - Usage past the allowance is pay as you go, through the existing Stripe overage meter and price, up to the existing cap.
+   - Stripe bills it automatically. There are no packs, no top-ups and no embedded-billing enrollment.
+2. **Plans include model usage**, through that shared pool.
+3. **Price:** provider list price, no markup. This still needs the owner's confirmation, so it is a setting, not a constant (see "Rate").
+4. **Buyers:** owners of paid plans only. This is the current rule (`inference::paid_subscription`).
 
 ## Where production is today
 
-- Credit-model turns reserve funds through embedded billing:
-  1. `Ledger::admit`
-  2. `Store::reserve_hosted_model`
-  3. `BillingControl::reserve_hosted_model`
-  4. `native_for(owner)`
-- Production has no embedded billing:
-  - `ZUSE_BROKEBOY_ACCOUNTS` is unset, so `NativeBilling::from_env` returns `None`.
-  - Every credit turn fails with 503 `embedded_billing_disabled` before any provider call.
-  - `zuse_inference_requests` rows end in `reservation_unknown`.
-- Staging has never run it either: `zuse_brokeboy_accounts` is empty in both schemas, and staging has no inference config.
+- Credit turns reserve through embedded billing. Production never enabled it, so every credit turn fails with 503 `embedded_billing_disabled` before any provider call, and its `zuse_inference_requests` row ends in `reservation_unknown`.
 - Credits have never been served end to end in any environment, only in tests.
-- The schema is already installed in production. `zuse_brokeboy_accounts`, `zuse_brokeboy_model_requests` and `zuse_brokeboy_financial_bindings` exist.
-- `ZUSE_CLOUD_ACCESS_POLICY=entitled`, so billing writes are open to every account. 41 accounts have `billing` ownership with backend `rust`.
-- Paying accounts:
-  - 6 accounts have entitlements.
-  - 4 are Stripe subscriptions on the legacy (non-embedded) billing path, with overage metering (`STRIPE_CLOUD_OVERAGE_*`).
-  - 2 are manual comps: the owner personal account and the zuseish org.
-- The inference provider account now has a verified card and a balance (402 `card_required`, then 429 `insufficient_credits`, both fixed 2026-12-15). A direct `kimi-k2.6` call returns 200.
+- `ZUSE_CLOUD_ACCESS_POLICY=entitled`, so billing writes are open to every account.
+- Paying accounts: 6 have entitlements.
+  - 4 are Stripe subscriptions with overage metering.
+  - 2 are manual comps (`billing_provider='manual'`, `status='manual'`): the owner's personal account and the zuseish org.
+- The inference provider account has a verified card and a balance. A direct call returns 200.
 
-## (1) What embedded billing needs to serve credits
+## Design
 
-### Configuration
+### Units: the allowance is already money
 
-Add to the API and `billing-worker` in production. The names follow `brokeboy-operations.md`.
+A machine-minute period stores its allowance, usage and cap in **credit micros** (USD micros at the list rate), not in hours:
 
-| Setting | Production today | Needed |
-|---|---|---|
-| `ZUSE_BROKEBOY_ACCOUNTS` | unset | replaced by the wallet-only mode below (a per-account list cannot cover "everyone") |
-| `BROKEBOY_ENVIRONMENT` | unset | `live` (live Stripe keys require `live`) |
-| `BILLING_DEFAULT_PROVIDER` | `stripe` | unchanged |
-| `API_ISSUER` | unset | `https://api-rust.zuse.sh` |
-| `RELAY_MINT_PRIVATE_JWK` | unset | new signing key, generated on the host, never copied to the repo |
-| `MACHINE_LIVE_CHECKOUT_ENABLED` | unset | `true` only once purchase is qualified (without it, balances read but purchases are unavailable) |
-| Stripe keys and webhook secret | set | unchanged; the same webhook endpoint `/v1/billing/webhook/stripe` |
-| Catalog | none published | publish once with `billing-catalog --expected-revision 0`, holding only the `zuse-usd` consumable feature and the two existing price IDs |
+- `included_provider_cost_micros` is $20 (Cloud) or $50 (Cloud Max).
+- `machine-time` ledger rows are awake time × machine rate × $20 / 33,600.
+- Hours and machine minutes exist only for display (`credit_machine_minutes`).
 
-### Code: required, because enrollment today migrates the whole account
+So model usage needs no conversion table. A request's provider cost, in USD micros, becomes credit at the model usage rate and debits the same micros:
 
-`billing-enroll` turns the account's subscriptions over to embedded billing.
-- `--adopt-existing` is required for any account with a Stripe customer.
-- It rejects an account with usage in its current period, which is every active subscriber.
-- Embedded periods have no pay-as-you-go: cap 0 at the allowance. That would silently remove overage from the 4 Stripe subscribers.
+| | Credit | Machine minutes | Default machine (4 vCPU / 16 GB) | Large (8 / 32) |
+|---|---|---|---|---|
+| 1 machine minute | $0.000595 | 1 | 15 s | 7.5 s |
+| $1 of model usage at list price | $1.00 | 1,680 | 7 h | 3.5 h |
+| Cloud allowance | $20 | 33,600 | 140 h | 70 h |
+| Cloud Max allowance | $50 | 84,000 | 350 h | 175 h |
 
-So "enroll everyone" is not an option.
+### Rate
 
-**PR A: wallet-only enrollment, opened by entitlement.** Design:
+`ZUSE_MODEL_USAGE_RATE_BASIS_POINTS` sets the credit charged per provider-cost micro, on the API process.
 
-- **Marker:** a second enrollment mode, `zuse_brokeboy_accounts.mode = 'wallet'`.
-  - It holds only the `zuse-usd` model wallet and the account's existing Stripe customer id, read from `api_stripe_customers`. It reuses that customer and never creates a second one.
-  - Subscriptions, periods, overage, portal and settlement stay on the legacy path.
-- **Seam:**
-  - `native_for(owner)` stays subscription-only: active mode `full`.
-  - A new `wallet_for(owner)` returns the native engine for mode `full` or `wallet`.
-  - Callers switch to `wallet_for`:
-    - `reserve_hosted_model`, `increase_hosted_model`, `settle_hosted_model` and `release_hosted_model` in `models.rs`
-    - `native_prepaid_balance` and `native_prepaid_checkout` in `commerce.rs`
-    - the model-request recovery in `billing-worker`
-  - Nothing else changes.
-- **Who gets a wallet:** under `ZUSE_CLOUD_ACCESS_POLICY=entitled`, every account that `inference::paid_subscription` accepts. That is the same gate that shows credit models (see `credits-product-model.md`).
-  - Wallet enrollment is lazy and idempotent.
-  - It is created on the first `GET /v1/billing/prepaid`, prepaid checkout or model reservation, under the existing `billing` ownership fence and advisory lock.
-  - `ZUSE_BROKEBOY_ACCOUNTS` keeps its staging meaning: full enrollment for listed accounts only.
-- **Webhooks:**
-  - Embedded billing handles a Stripe event only if it carries the engine's operation metadata: wallet checkout sessions and their payment intents.
-  - Every subscription or invoice event for a wallet-mode account stays on the legacy handler.
-  - Test: a legacy subscription renewal for a wallet-mode account changes no embedded state.
-- **Startup checks:**
-  - Today `from_env` requires every embedded account to be in the billing writer list. Under `entitled` that holds trivially.
-  - Keep the rule that an account with an embedded marker refuses legacy financial writes. Limit it to `full` mode, so wallet accounts keep their legacy subscription writes.
-- **Tests (temporary schema plus loopback Stripe fixture, as in the existing native tests):**
-  - Lazy wallet enrollment for a legacy subscriber leaves the entitlement, period and overage cap byte-identical.
-  - Reserve, settle and release against the wallet.
-  - A purchase webhook credits the wallet once, including on replay.
-  - A legacy renewal webhook is not routed to embedded billing.
-  - Insufficient funds refuse with 402 `insufficient_credits`.
-  - A comp account (manual entitlement) gets a wallet.
+- Unset means 10000, which is list price with no markup.
+- 12000 would be a 20% markup.
+- Accepted values are 1 to 100000.
+- Any other value, including `0`, refuses every credit request with 503 `model_usage_rate_invalid` instead of guessing a price. This is also the kill switch (see "Rollback").
+- A hold records the rate it was approved at, so changing the setting never re-prices a running request.
 
-**PR B: readable refusals** (mostly done in #957 and #958).
-- An empty wallet maps to a chat message with a top-up action ("Add credits"), not `managed_inference_http_503`.
-- Reuse the `inference_upstream_payment_required` work from #957 for the provider side.
+### Flow
 
-**PR C: included credits, only if the owner chooses it (decision 2).**
-- Embedded catalogs reject wallet grants. `agreement_catalog_carries_price_but_never_a_grant` enforces that.
-- Monthly included credits for Cloud/Cloud Max need either:
-  - a grant applied by the legacy renewal handler, as an idempotent wallet top-up keyed by the invoice id, or
-  - a deliberate change to that validation.
-- The first is safer: it is one ledger entry per paid invoice, with no subscription change.
+The turn lifecycle in `inference::ledger` is unchanged. Only the `Store::*_hosted_model` calls are routed differently:
 
-## (2) Existing Stripe Cloud subscribers
+- Accounts enrolled in embedded billing keep the wallet. None exist.
+- Every other account uses the plan allowance.
 
-With wallet-only enrollment:
-- **Subscriptions, prices, renewal dates, overage cap and metering, and portal:** unchanged. They stay on the legacy writer; no `--adopt-existing`.
-- **Customers:** no second Stripe customer. The wallet uses the customer id already in `api_stripe_customers`. Accounts without one get a customer on first purchase, as legacy checkout does today.
-- **Billing ownership:** no change. The `zuse_rust_control_owners` `billing` row stays `rust`. The wallet runs under the same fence.
-- **No double billing:**
-  - Credits are bought only through explicit one-off checkout, the `prepaid.checkout` operation.
-  - Machine time never draws on the wallet ("Cloud computers never draw on the model balance").
-  - Model spend never touches the subscription invoice.
-- **Retained legacy invoice credit:**
-  - Stripe customer balance from the older `/v1/billing/prepaid` purchase path stays at Stripe and keeps applying to invoices. It is never copied into the wallet (documented behaviour).
-  - The Settings view must label the two separately if both exist. Check the 4 subscribers' Stripe customer balances before launch: a read-only Stripe API call.
+| Step | Plan allowance (`billing/model_usage.rs`) |
+|---|---|
+| Reserve (before any upstream call) | Takes a per-account lock and reads the current period. It refuses with:<br>• `cloud_billing_period_missing` when there is no period<br>• `cloud_usage_plan_required` when the period is not a machine-minute plan<br>• `cloud_billing_hold` for grace, billing-hold or ended periods<br>• `cloud_usage_cap_reached` when the period is held, or when settled usage + other running holds + this estimate would pass the limit<br>The limit is allowance + cap with pay as you go, and the allowance alone without it (trial, agreement). Otherwise it inserts an `api_cloud_model_usage` row in state `held`, which expires after `MODEL_HOLD_MS` (1 h). |
+| Settle (verified usage) | Charges `min(actual, held) × rate` to the period the hold was taken in. It writes these ledger rows:<br>• `provider-cost` (for margin reporting)<br>• `model-usage` (the credit)<br>• `included-allowance` / `overage-provider-cost` / `overage-charge` / `markup` / `overshoot-absorbed` or `manual-entitlement-credit`, from the same `settlement::deltas` machine time uses<br>Then it queues the Stripe meter delta (`export_overage`) and recomputes `usage_hold`. Repeating the same settlement is a no-op. An expired hold is released and answers `model_billing_window_closed`, which the ledger already treats as "release". |
+| Release (failure or no usage) | Marks the row `released`. Releasing twice is a no-op, and a charged request is never released. |
+| Recovery | `reconcile_inference` → `try_release_hosted_model` also finds plan holds. Holds past `expires_at` stop counting even if recovery is late. |
 
-## (3) How users get credits
+`model-usage` is one of `plans::CREDIT_USAGE_KINDS`, so it counts everywhere machine time counts:
 
-- **Buying (live):**
-  - Settings → Billing calls `POST /v1/billing/prepaid/checkout` with `{amountCents, idempotencyKey}`, which returns a signed Stripe Checkout URL.
-  - After payment, the `checkout.session.completed` webhook goes to `/v1/billing/webhook/stripe`, then the engine operation, then a wallet credit.
-  - The desktop already has the views: `crates/ui/src/settings/cloud_billing.rs`, `crates/viewport/src/cloud_billing*.rs`.
-  - Redirects never grant credit; only the signed webhook does.
-- **Minimum purchase and presets:** set in PR A; proposal $10 / $25 / $50.
-- **Pricing:** at provider cost, no markup (owner 2026-12-11), from `/etc/zuse/cloud/inference.models-128.json`, price version `cost-2026-12-11`.
-- **Who can use credits:** paid plan owners only (`credits-product-model.md`). Free and trial accounts do not see credit models.
-- **Included credits for subscribers:** none today; decision 2 below.
-- **Provider float:** our Experiential Labs prepaid balance pays the provider. It needs auto-recharge, with a floor above the largest expected hourly spend. Each customer purchase is income; the provider balance is our cost.
+- usage totals
+- the hold
+- the billing summary
+- the overage export
 
-## (4) Rollout
+Machine settlement after a credit turn sees the model usage, and the other way round.
 
-1. **Merge PR A and PR B** with full CI on Linux. No production effect: wallet mode is opened by a new switch, `ZUSE_CREDITS_WALLET=entitled`, which stays unset.
-2. **Staging rehearsal:**
-   - Add the inference config to staging `api.env`, using the same key or a separate staging key.
-   - Set `BROKEBOY_ENVIRONMENT=test` with the Stripe test keys, `ZUSE_CREDITS_WALLET=entitled`, the checkout signer and `MACHINE_LIVE_CHECKOUT_ENABLED=true`.
-   - Publish the staging catalog, deploy, and run with the staging owner account. Use the existing comp pattern from `comp-plan-rows.md` so it counts as paid.
-   - Verify each of these:
-     1. `GET /v1/billing/prepaid` creates the wallet: a `zuse_brokeboy_accounts` row with mode `wallet` and an unchanged entitlement and period.
-     2. Buy $10 with a Stripe test card. Wallet = 10.000000 after the webhook. Replaying the webhook leaves it at 10.000000.
-     3. E2E case 4 (Kimi credits) replies. `zuse_brokeboy_model_requests` ends `settled` with `actual_micros` > 0, the wallet is reduced by exactly that amount, and the `zuse_inference_requests` row is `settled`.
-     4. Empty the wallet. The next credit turn is refused with the readable "Add credits" message and makes no provider call (no `zuse_inference_requests` row past `reserving`).
-     5. A legacy subscriber fixture renewal webhook changes no `zuse_brokeboy_*` row.
-3. **Production, config:**
-   - Back up `api.env` and `worker.env` (`*.before-credits-<date>`).
-   - Add `BROKEBOY_ENVIRONMENT=live`, `API_ISSUER`, `RELAY_MINT_PRIVATE_JWK`, `ZUSE_CREDITS_WALLET=entitled`. Leave `MACHINE_LIVE_CHECKOUT_ENABLED` unset for now.
-   - Publish the live catalog (`--expected-revision 0`).
-   - Deploy the API and `billing-worker` with matching config.
-4. **Production, owner pilot:**
-   - Owner personal account: open Settings (wallet created).
-   - Owner grants the pilot wallet $5 through an operator `billing-operation` credit with an owner-approved idempotency key, or buys it once checkout is on (step 5).
-   - Run E2E case 4 on production. It must reply and settle.
-5. **Production, purchase:**
-   - Set `MACHINE_LIVE_CHECKOUT_ENABLED=true`.
-   - Owner buys $10 with a real card and confirms the wallet credit.
-   - Refund it from the Stripe dashboard to confirm the refund path. Expect the wallet to be debited, or record that refunds are manual.
-6. **Production, everyone:** nothing else to flip, since entitled accounts get a wallet lazily. Watch the first purchases.
-7. **Verification queries** (run read-only against `zuse_production`):
-   - `SELECT mode, state, count(*) FROM zuse_brokeboy_accounts GROUP BY 1,2;`
-   - `SELECT state, count(*) FROM zuse_brokeboy_model_requests WHERE created_at > <launch> GROUP BY 1;` Any `reconciliation` or `failed` gets an alert.
-   - `SELECT state, count(*) FROM zuse_inference_requests WHERE created_at > <launch> GROUP BY 1;` Must contain no `reservation_unknown`.
-   - Legacy subscribers are unchanged: compare `api_entitlements` and `api_cloud_billing_periods` for the 4 Stripe accounts before and after (hash of rows).
-8. **Rollback:**
-   - Before any purchase: unset `ZUSE_CREDITS_WALLET` and redeploy. Wallet rows are inert; credit turns go back to failing closed, with no provider spend.
-   - After purchases: do not delete wallets.
-     - Unset `MACHINE_LIVE_CHECKOUT_ENABLED` to stop new purchases.
-     - Keep reservations working so paid balances can be spent.
-     - Or refund remaining balances through an owner-approved operator script.
-   - The binary is binary-only and rolls back to the release before PR A. Wallet rows must not exist yet; otherwise keep PR A's binary.
+### What the user sees
 
-## (5) Risks
+- **Refused credit turn:** the gateway answers 403 `{"error":"cloud_usage_cap_reached"}`. The engine shows: "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models."
+- **Shared pool:** reaching the cap with model usage sets `usage_hold`, which **pauses the account's cloud computers too** (migration 0054 trigger). That is the point of one pool, but it is new behaviour.
+- **Usage summary:** the summary counts model usage as machine minutes used. No UI change is in this PR.
 
-- **Webhook routing:** a wrong handler for a legacy subscriber event could double-apply or drop a renewal. PR A's routing test and the staging fixture are the guard.
-- **Provider float:** if our provider balance hits zero, every credit turn fails (402/429 upstream). Mitigation:
-  - auto-recharge on the provider account
-  - a balance alert
-  - #957 so users see "temporarily unavailable"
-- **At-cost pricing:** provider-side rounding or unmetered tokens make us lose money per turn. Estimates are holds and actual cost comes from provider usage, but there's no margin. Decide on a small margin (decision 3).
-- **Live checkout signer:** this is a new secret. It belongs in 1Password, like the other signing keys.
-- **Host capacity:** the embedded engine opens its own pools (four connections plus two from the API) on a 2 GB host. Watch memory; the out-of-memory killer already hit release fetches today.
-- **Refunds and disputes:** a dispute on a wallet purchase must debit the wallet or flag the account. Qualify this in step 5 or accept manual handling.
-- **Legacy invoice credit confusion:** a subscriber with old Stripe customer balance sees two numbers. The UI labels them; support note.
-- **Product wording:** `cloud-pricing-plans.md` says one shared credit balance draws for machine time and models, but the implementation keeps them separate (wallet = models only). The owner should confirm (decision 4).
+### Comps and organizations
 
-## Decisions for the owner
+- **Manual comps:** periods with `billing_provider='manual'` and `status='manual'` draw on their allowance and cap like any plan. Their overage is credited (`manual-entitlement-credit`), never exported.
+- **Organizations:** model usage counts against the workspace pool. Per-member minute limits (`member_limits`) do not apply to it yet.
 
-1. Approve wallet-only enrollment, which leaves subscriptions, overage and portal on the current Stripe path, instead of migrating subscribers to embedded billing.
-2. Included credits with Cloud/Cloud Max: none (buy only), or a monthly amount per plan, such as $X/month, which needs PR C.
-3. Pricing: at cost (current decision) or with a margin, and the purchase presets and minimum.
-4. Separate model wallet versus "one shared balance" wording in the plans copy.
-5. Who may buy: paid plan owners only (current rule) or everyone signed in.
+### Unchanged
+
+- The inference ledger's own guards still apply: $10 per computer and $50 per owner per rolling day, and 20 requests a minute per computer.
+- The paid-plan gate for credit models is unchanged.
+- The embedded-billing code is unchanged for enrolled accounts.
+
+## Launch steps
+
+1. Merge the PR, then deploy the server with `/root/deploy-prod.sh`. It applies migration `0106_model_usage.sql`, which is additive: one table, no backfill.
+2. Leave `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS` unset (list price), unless the owner chooses a markup first.
+3. Before deploying, run the "Production checks before" queries.
+4. After deploying, the first real credit turn is the production test. There is no production test account, so there is no synthetic prod chat. Run "Production checks after" once turns appear.
+
+## Staging rehearsal
+
+Staging needs the inference config staged in `/etc/zuse/cloud/inference.env` and a machine-minute plan period for the test account. The provider calls are real and cost a few cents, so the operator runs them.
+
+1. Deploy the branch build to staging and apply 0106 with `/root/staging-migrate.sh`. Confirm `SELECT to_regclass('api_cloud_model_usage')` is not null.
+2. Confirm the test account's current period has `price_catalog_version='machine-minutes-v1'`, a `plan_id`, and status `active` or `manual`.
+3. Send one credit-model message. Expect:
+   - `zuse_inference_requests` reaches `settled`
+   - `api_cloud_model_usage` is `settled` with `charge_micros = actual_micros` (rate 10000)
+   - one `model-usage` and one `provider-cost` ledger row keyed `ledger:model-usage:inference:<id>` and `ledger:inference:<id>`
+4. Check that the Usage page's "used" figure grew by `charge_micros` worth of machine minutes.
+5. **Cap refusal:**
+   1. Set the test period's cap with the cap API so the remaining room is below one turn's estimate.
+   2. Send a message. Expect the "usage for this period is used up" text, no upstream call, and no new `api_cloud_model_usage` row.
+   3. Restore the cap.
+6. **Shared hold:**
+   1. Push usage to the cap with a turn whose settlement reaches it.
+   2. Expect `usage_hold=true`, cloud computers to pause, and the next credit turn to be refused.
+   3. Raise the cap. The hold clears on the next settlement or cap change.
+7. **Kill switch:**
+   1. Set `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS=0` and restart the API. A credit turn now fails with `model_usage_rate_invalid`.
+   2. Unset it and restart.
+8. **Failure release:** cut the turn off mid-stream (stop the computer). Expect `released`, no ledger rows, and the hold no longer counted.
+9. Run the "Production checks after" queries against staging. All must return no rows, except the summaries.
+
+## Production checks before
+
+```sql
+-- Paid periods must be machine-minute plans; others get cloud_usage_plan_required.
+SELECT billing_provider, status, price_catalog_version, plan_id, count(*)
+FROM api_cloud_billing_periods
+WHERE period_start <= extract(epoch FROM now())*1000 AND period_end > extract(epoch FROM now())*1000
+GROUP BY 1,2,3,4;
+
+-- Entitled accounts without a current plan period.
+SELECT e.account_id FROM api_entitlements e
+WHERE e.kind='cloud-workspace' AND e.status IN ('active','grace')
+AND NOT EXISTS (SELECT 1 FROM api_cloud_billing_periods p WHERE p.account_id=e.account_id
+  AND p.price_catalog_version='machine-minutes-v1'
+  AND p.period_start <= extract(epoch FROM now())*1000 AND p.period_end > extract(epoch FROM now())*1000);
+```
+
+## Production checks after
+
+```sql
+-- Table installed.
+SELECT to_regclass('api_cloud_model_usage');
+
+-- Request states and money.
+SELECT state, count(*), sum(actual_micros), sum(charge_micros) FROM api_cloud_model_usage GROUP BY state;
+
+-- Every settled request has exactly its charge in the ledger (expect no rows).
+SELECT m.account_id, m.request_id FROM api_cloud_model_usage m
+LEFT JOIN api_cloud_billing_ledger l ON l.entry_id = 'ledger:model-usage:' || m.request_id
+WHERE m.state='settled' AND l.amount_micros IS DISTINCT FROM m.charge_micros;
+
+-- Turn outcome and billing agree (expect no rows). Set :deployed_at to the deploy time in ms.
+SELECT i.account_id, i.request_id, i.state, m.state FROM zuse_inference_requests i
+LEFT JOIN api_cloud_model_usage m ON m.account_id=i.account_id AND m.request_id='inference:'||i.request_id
+WHERE i.created_at > :deployed_at
+AND ((i.state='settled' AND (m.state IS DISTINCT FROM 'settled' OR m.actual_micros IS DISTINCT FROM i.actual_micros))
+  OR (i.state='released' AND m.state='settled'));
+
+-- Turns billing has not answered. A refused turn (cap, no plan) has no
+-- api_cloud_model_usage row and waits in reservation_unknown until
+-- reconciliation releases it; anything with a held row older than an hour is stuck.
+SELECT i.state, m.state, count(*) FROM zuse_inference_requests i
+LEFT JOIN api_cloud_model_usage m ON m.account_id=i.account_id AND m.request_id='inference:'||i.request_id
+WHERE i.created_at > :deployed_at AND i.state IN ('reserving','reservation_unknown','reconciliation') GROUP BY 1,2;
+
+-- Exported pay-as-you-go matches the ledger per period (expect no rows).
+SELECT p.period_id FROM api_cloud_billing_periods p
+WHERE p.billing_provider IN ('stripe','polar') AND p.period_end > :deployed_at
+AND (SELECT COALESCE(sum(amount_cents),0) FROM api_cloud_billing_outbox o WHERE o.period_id=p.period_id)
+ <> (SELECT (COALESCE(sum(amount_micros),0)+5000)/10000 FROM api_cloud_billing_ledger l WHERE l.period_id=p.period_id AND l.kind='overage-charge');
+
+-- Holds left behind past expiry (informational; they no longer count).
+SELECT count(*) FROM api_cloud_model_usage WHERE state='held' AND expires_at < extract(epoch FROM now())*1000;
+```
+
+## Rollback
+
+- **Stop credit spending without a deploy:** set `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS=0` in the API env and restart. Every credit request is refused, and machines are unaffected.
+- **Code:** do a binary-only redeploy of the previous server. Migration 0106 stays (it is additive and unused by the old binary).
+- Ledger rows and exported overage stay. They are real usage, already billed or credited.
+
+## Risks
+
+- **Machines pause on model spend.** A heavy credit-model user can pause their own computers by reaching the cap. This is intended by "one pool", but users have not seen it before.
+- **Overage export timing:** a request settled after its period ended still bills to that period, and its export is clamped to the period end, as late machine settlement does.
+- **Over-cap by concurrency with machines:** model holds are exact, but machine time settles later. Machine usage can push a period past its cap after a model hold was approved; `deltas` records that as `overshoot-absorbed`, the same as today.
+
+## Owner decisions still open
+
+1. **Rate:** confirm list price (10000), or choose a markup.
+2. **Usage wording:** today the Usage page shows model spend as machine minutes used. Should it say "one shared balance" and split machine and model usage?
+3. **Members:** should per-member limits in organizations also limit their credit-model spend?
+4. **Trials and agreements:** these stop at the allowance (no pay as you go). Should trials get credit models at all?
+5. **Cap message:** confirm the text above, and whether the Settings → Billing link is the right place.
