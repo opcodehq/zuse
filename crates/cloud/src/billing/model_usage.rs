@@ -468,7 +468,16 @@ async fn charge_period(
     if let Some(member) = row["membership_id"].as_str()
         && super::member_limits::installed(&mut **tx).await?
     {
-        super::member_limits::record(tx, id, owner, member, charge, now).await?;
+        super::member_limits::record(
+            tx,
+            id,
+            plans::period_rate(period),
+            owner,
+            member,
+            charge,
+            now,
+        )
+        .await?;
     }
     if let Some(provider) = provider {
         super::settlement::export_overage(tx, period, owner, provider, now, now).await?;

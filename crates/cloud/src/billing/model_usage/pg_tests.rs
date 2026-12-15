@@ -378,3 +378,86 @@ async fn a_member_limit_caps_that_members_model_spend() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn model_usage_debits_the_money_allowance_of_either_machine_rate() {
+    // New periods are on the current machine rate; periods that started on
+    // the original rate keep it. Model usage debits the same money from both;
+    // only the machine minutes that money stands for differ.
+    const CURRENT: &str = "user-current-rate";
+    const ORIGINAL: &str = "user-original-rate";
+    let pool = database().await;
+    for owner in [CURRENT, ORIGINAL] {
+        sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('billing',$1,'rust',1,0)")
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let control = BillingControl::from_pool(pool.clone(), vec![CURRENT.into(), ORIGINAL.into()])
+        .with_model_usage_rate(DEFAULT_RATE);
+    let store = Store::from_pool(pool.clone()).with_billing_control(control.clone());
+    let now = chrono::Utc::now().timestamp_millis();
+    for owner in [CURRENT, ORIGINAL] {
+        subscribe(&control, owner, now - DAY).await;
+    }
+    sqlx::query(
+        "UPDATE api_cloud_billing_periods SET price_catalog_version=$2 WHERE account_id=$1",
+    )
+    .bind(ORIGINAL)
+    .bind(plans::LEGACY_CATALOG_VERSION)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (owner, version) in [
+        (CURRENT, plans::CATALOG_VERSION),
+        (ORIGINAL, plans::LEGACY_CATALOG_VERSION),
+    ] {
+        let p = period(&pool, owner).await;
+        assert_eq!(p["price_catalog_version"], version);
+        let included = p["included_provider_cost_micros"].as_i64().unwrap();
+        let spend = request("spend", 2_000_000);
+        store
+            .reserve_hosted_model(owner, &spend, now)
+            .await
+            .unwrap();
+        store
+            .settle_hosted_model(owner, &spend.request_id, 2_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger(&pool, owner, MODEL_USAGE).await,
+            2_000_000,
+            "{owner}"
+        );
+        assert_eq!(
+            ledger(&pool, owner, "included-allowance").await,
+            2_000_000,
+            "{owner}"
+        );
+        assert_eq!(exported_cents(&pool, owner).await, 0, "{owner}");
+        let plan = store
+            .billing_summary(owner, now)
+            .await
+            .unwrap()
+            .plan
+            .unwrap();
+        assert_eq!(plan.model_usage_micros, 2_000_000, "{owner}");
+        let rate = plans::period_rate(&p);
+        assert_eq!(
+            plan.used_machine_minutes,
+            rate.credit_machine_minutes(2_000_000),
+            "{owner}"
+        );
+        assert_eq!(
+            plan.remaining_machine_minutes,
+            rate.credit_machine_minutes(included) - rate.credit_machine_minutes(2_000_000),
+            "{owner}"
+        );
+    }
+    let current = plans::catalog_rate(plans::CATALOG_VERSION).credit_machine_minutes(2_000_000);
+    let original =
+        plans::catalog_rate(plans::LEGACY_CATALOG_VERSION).credit_machine_minutes(2_000_000);
+    assert_ne!(current, original);
+}
