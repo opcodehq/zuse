@@ -294,6 +294,10 @@ impl ChatRevision {
     }
 }
 
+fn deleted_without_policy(config: &Value) -> bool {
+    config["rustDeleteOperation"]["phase"] == "deleted" && config.get("sharingPolicy").is_none()
+}
+
 pub(crate) struct WorkspaceChat<'a> {
     owner: &'a str,
     scope: Scope,
@@ -334,9 +338,15 @@ impl<'a> WorkspaceChat<'a> {
     pub(crate) fn revision(&self) -> Result<Option<ChatRevision>, ApiError> {
         match self.scope {
             Scope::Personal => Ok(None),
-            Scope::Organization { .. } => SharingPolicy::parse(self.config)
-                .map(ChatRevision)
-                .map(Some),
+            // A tombstone written before deletion kept the sharing policy
+            // no longer knows who could see the chat: it reads as gone for
+            // everyone rather than as a broken policy.
+            Scope::Organization { .. } => match SharingPolicy::parse(self.config) {
+                Err(_) if deleted_without_policy(self.config) => {
+                    Err(ApiError::not_found("cloud_workspace_not_found"))
+                }
+                parsed => parsed.map(ChatRevision).map(Some),
+            },
         }
     }
 
@@ -682,6 +692,32 @@ mod sharing_tests {
         let mut foreign = access("member", "bob", "bob-member");
         foreign.membership.as_mut().unwrap().organization_id = "other".into();
         assert_eq!(permission(&foreign, &config), None);
+    }
+    #[test]
+    fn a_deleted_chat_without_its_policy_reads_as_not_found() {
+        let tombstone = json!({"rustDeleteOperation":{"id":"op","phase":"deleted"}});
+        for member in [
+            access("member", "bob", "bob-member"),
+            access("admin", "alice", "alice-member"),
+        ] {
+            let err = member
+                .workspace_permission("organization:team", &tombstone)
+                .unwrap_err();
+            assert_eq!(err.code, "cloud_workspace_not_found");
+            let err = member
+                .require_workspace_creator("organization:team", &tombstone)
+                .unwrap_err();
+            assert_eq!(err.code, "cloud_workspace_not_found");
+        }
+        // A live chat missing its policy is still a broken policy, not gone.
+        let live = json!({"rustDeleteOperation":{"id":"op","phase":"providers"}});
+        let bob = access("member", "bob", "bob-member");
+        assert_eq!(
+            bob.workspace_permission("organization:team", &live)
+                .unwrap_err()
+                .code,
+            "workspace_sharing_policy_invalid"
+        );
     }
     #[test]
     fn malformed_policies_fail_closed() {
