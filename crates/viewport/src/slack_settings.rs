@@ -100,11 +100,14 @@ impl SlackPanel {
         cx.notify();
     }
     /// The host already knows the active organization's display name.
-    pub fn set_workspace_name(&mut self, name: Option<&str>) {
+    pub fn set_workspace_name(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
         if let (Some((_, Some(id))), Some(name)) = (&self.owner, name) {
             let key = format!("organization:{id}");
             if let Some(workspace) = self.workspaces.iter_mut().find(|w| w["id"] == key) {
-                workspace["name"] = json!(name);
+                if workspace["name"] != name {
+                    workspace["name"] = json!(name);
+                    cx.notify();
+                }
             }
         }
     }

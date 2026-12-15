@@ -1009,7 +1009,7 @@ impl Render for CloudBillingPage {
         }
         self.slack_panel.update(cx, |panel, cx| {
             panel.bind_owner(self.owner.clone(), cx);
-            panel.set_workspace_name(self.workspace_name.as_deref());
+            panel.set_workspace_name(self.workspace_name.as_deref(), cx);
         });
         let theme = Theme::of(cx).for_settings_surface();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
@@ -1247,7 +1247,7 @@ impl CloudBillingPage {
         });
         self.slack_panel.update(cx, |panel, cx| {
             panel.bind_owner(owner, cx);
-            panel.set_workspace_name(self.workspace_name.as_deref());
+            panel.set_workspace_name(self.workspace_name.as_deref(), cx);
         });
         (self.repository_panel.clone(), self.slack_panel.clone())
     }
