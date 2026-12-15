@@ -690,7 +690,12 @@ fn main() {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx);
         gpui_base::init(cx);
-        let settings = settings::UiSettings::default();
+        let mut settings = settings::UiSettings::default();
+        if organization().is_some() {
+            settings.onboarding_completed_workspaces.insert("workspace:fixture-team".into());
+            settings.tour_completed = true;
+            settings.desktop_import_dismissed = true;
+        }
         settings::init(settings.clone(), data.clone(), cx);
         let fonts = typography::register_fonts(cx);
         typography::init(settings.ui_font_family.clone(), settings.ui_font_size,

@@ -41,7 +41,7 @@ jobs:
         run: |
           cargo run --locked -p zuse-browser-page --example slack-pages -- screens
           for page in connect confirm; do
-            google-chrome --headless --no-sandbox --disable-gpu --hide-scrollbars --no-pdf-header-footer --screenshot="$PWD/screens/oauth-$page.png" --window-size=1280,900 --default-background-color=ffffffff "file://$PWD/screens/oauth-$page.html"
+            google-chrome --force-prefers-reduced-motion --virtual-time-budget=2000 --run-all-compositor-stages-before-draw --headless --no-sandbox --disable-gpu --hide-scrollbars --no-pdf-header-footer --screenshot="$PWD/screens/oauth-$page.png" --window-size=1280,900 --default-background-color=ffffffff "file://$PWD/screens/oauth-$page.html"
           done
       - uses: actions/upload-artifact@v4
         if: always()
