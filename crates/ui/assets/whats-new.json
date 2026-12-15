@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.9": {
+		"summary": "Team Zappers and plans that cover models",
+		"scene": "zappers-and-credits",
+		"tint": "sand",
+		"highlights": [
+			{
+				"icon": "bot",
+				"title": "A computer for every Zapper",
+				"body": "Each cloud Zapper runs on its own computer, out of your chat list. Delete the Zapper to release it."
+			},
+			{
+				"icon": "chat",
+				"title": "Team Zappers",
+				"body": "In a team workspace, a Zapper is shared with the whole team. Teammates message it in Slack or the app, and it works as its owner."
+			},
+			{
+				"icon": "activity",
+				"title": "Models from your plan",
+				"body": "Credit models use the same plan allowance as machine time. Usage shows Machine time · Models, with a clear message at your limit."
+			},
+			{
+				"icon": "cloud",
+				"title": "New plans in vCPU-hours",
+				"body": "Cloud includes 160 vCPU-hours, Max 400, Max 2x 800 and Max 4x 1,600. Large computers work on every plan."
+			}
+		]
+	},
 	"0.28.0-preview.8": {
 		"summary": "Zappers can run on Cloud",
 		"scene": "cloud-zappers",
