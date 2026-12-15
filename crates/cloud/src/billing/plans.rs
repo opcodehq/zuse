@@ -19,8 +19,10 @@ pub(crate) const CATALOG_VERSION: &str = "machine-minutes-v1";
 pub(crate) const MACHINE_TIME: &str = "machine-time";
 /// Ledger kind of cloud phone time valued at the phone rate.
 pub(crate) const PHONE_TIME: &str = "phone-time";
-/// Ledger kinds drawing on the period's machine-minute allowance.
-pub(crate) const CREDIT_USAGE_KINDS: [&str; 2] = [MACHINE_TIME, PHONE_TIME];
+/// Ledger kinds drawing on the period's allowance: machine and phone time,
+/// and credit-model usage, which share one pool.
+pub(crate) const CREDIT_USAGE_KINDS: [&str; 3] =
+    [MACHINE_TIME, PHONE_TIME, super::model_usage::MODEL_USAGE];
 /// Default monthly pay-as-you-go cap.
 pub(crate) const DEFAULT_CAP_MICROS: i64 = 25_000_000;
 

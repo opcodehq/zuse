@@ -191,6 +191,7 @@ const KEPT: &[&str] = &[
     "api_cloud_billing_periods",
     "api_cloud_billing_reservations",
     "api_cloud_billing_usage",
+    "api_cloud_model_usage",
     "api_cloud_workspace_usage",
     "api_cloud_member_limit_policies",
     "api_cloud_member_limits",
