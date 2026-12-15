@@ -346,6 +346,7 @@ impl ChatSurface {
                 if matches!(
                     event,
                     TranscriptEvent::OpenSubagent { .. }
+                        | TranscriptEvent::OpenChildChat { .. }
                         | TranscriptEvent::OpenWorkflowAgent { .. }
                         | TranscriptEvent::UiBlockPlugin(_)
                 ) {

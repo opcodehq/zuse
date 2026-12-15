@@ -5917,6 +5917,9 @@ impl ChatSurface {
                     cx,
                 );
             }
+            TranscriptEvent::OpenChildChat { chat_id } => {
+                self.open_child_chat_tab(chat_id, cx);
+            }
             TranscriptEvent::OpenWorkflowAgent {
                 row_id,
                 agent_index,

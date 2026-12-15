@@ -411,12 +411,101 @@ pub struct ToolItem {
     pub images: Arc<[SharedString]>,
 }
 
-/// Subagent spawn chips — [`ToolCall::is_subagent_spawn`], the shared genus
-/// every driver decodes its spawn tool into. These stay out of the
+/// Recognize a Zuse MCP `create_chat` or `create_chats` call across providers.
+fn zuse_child_chat_call(call: &ToolCall) -> Option<(&'static str, Option<&serde_json::Value>)> {
+    match call {
+        ToolCall::Mcp {
+            server,
+            tool,
+            input,
+        } if server == "zuse" => match tool.rsplit("__").next()? {
+            "create_chat" => Some(("create_chat", input.as_ref())),
+            "create_chats" => Some(("create_chats", input.as_ref())),
+            _ => None,
+        },
+        ToolCall::Unknown { name, input } => match name.as_str() {
+            "mcp__zuse__create_chat" | "zuse_create_chat" => Some(("create_chat", input.as_ref())),
+            "mcp__zuse__create_chats" | "zuse_create_chats" => {
+                Some(("create_chats", input.as_ref()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// True when `call` is a Zuse MCP `create_chat` / `create_chats` call that
+/// spawns a child/subagent chat (anything other than explicit `kind: "chat"`).
+fn is_child_chat_spawn_call(call: &ToolCall) -> bool {
+    let Some((kind, input)) = zuse_child_chat_call(call) else {
+        return false;
+    };
+    match kind {
+        "create_chat" => {
+            input
+                .and_then(|v| v.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                != Some("chat")
+        }
+        "create_chats" => {
+            let Some(requests) = input
+                .and_then(|v| v.get("requests"))
+                .and_then(serde_json::Value::as_array)
+            else {
+                return true;
+            };
+            requests.is_empty()
+                || requests
+                    .iter()
+                    .any(|req| req.get("kind").and_then(serde_json::Value::as_str) != Some("chat"))
+        }
+        _ => false,
+    }
+}
+
+/// Live subagent status for a child chat from its chat/session rows.
+pub(crate) fn child_chat_status(
+    state: &crate::state::AppState,
+    chat: &zuse_protocol::Chat,
+    now: chrono::DateTime<chrono::Utc>,
+) -> SubagentStatus {
+    match state.display_status_for(chat, now) {
+        zuse_protocol::ChatIndicator::Working | zuse_protocol::ChatIndicator::AwaitingInput => {
+            SubagentStatus::Running
+        }
+        zuse_protocol::ChatIndicator::Errored => SubagentStatus::Failed,
+        zuse_protocol::ChatIndicator::Idle | zuse_protocol::ChatIndicator::Completed => {
+            if state
+                .session_for(&chat.id)
+                .is_some_and(|s| s.status == zuse_protocol::SessionStatus::Errored)
+            {
+                SubagentStatus::Failed
+            } else if state.background_work_for(&chat.id, now) > 0 {
+                SubagentStatus::Running
+            } else {
+                SubagentStatus::Done
+            }
+        }
+    }
+}
+
+/// Resolved display state for a Zuse MCP child-chat spawn chip.
+#[derive(Clone)]
+struct ChildChatMeta {
+    chat_id: Option<String>,
+    title: SharedString,
+    detail: SharedString,
+    status: SubagentStatus,
+    model: Option<SharedString>,
+    brand: Option<(&'static str, Option<gpui::Hsla>)>,
+}
+
+/// Subagent spawn chips — [`ToolCall::is_subagent_spawn`] and Zuse MCP
+/// child-chat spawns (`create_chat` / `create_chats`). These stay out of the
 /// collapsible "Called N tools" wrap so a running subagent is visible
 /// without opening the fold.
 fn is_agent_call(call: &ToolCall) -> bool {
-    call.is_subagent_spawn()
+    call.is_subagent_spawn() || is_child_chat_spawn_call(call)
 }
 
 /// The chip's GENUS is the call itself, never the ref: docs written before
@@ -431,7 +520,7 @@ fn is_agent_tool(item: &ToolItem) -> bool {
 /// A chip renders as the spawn LINK (whole-card click → subagent tab) only
 /// when an agent call has actually been bound to its doc.
 fn is_spawn_link(item: &ToolItem) -> bool {
-    is_agent_call(&item.call) && item.subagent_ref.is_some()
+    item.call.is_subagent_spawn() && item.subagent_ref.is_some()
 }
 
 /// Ordinary tool groups fold behind a summary header; agent/spawn chips
@@ -457,14 +546,6 @@ fn agent_status(tool: &ToolItem) -> SubagentStatus {
         None if tool.resolved => SubagentStatus::Done,
         None => SubagentStatus::Running,
     }
-}
-
-/// True while any subagent in the group still works: its header stays open
-/// and shimmers until they all settle.
-fn agents_running(tools: &[ToolItem]) -> bool {
-    tools
-        .iter()
-        .any(|t| is_agent_tool(t) && agent_status(t) == SubagentStatus::Running)
 }
 
 /// A workflow run's lifecycle from its chip. Chips from before runs
@@ -1877,6 +1958,63 @@ pub fn rows_for_entry(
                 if *resolved && !*is_error && is_show_ui_call(call) {
                     continue;
                 }
+                // A Zuse MCP `create_chats` batch expands into one agent item
+                // per child chat so it groups and renders like native subagents.
+                if let Some(("create_chats", Some(input))) = zuse_child_chat_call(call)
+                    && let Some(requests) =
+                        input.get("requests").and_then(serde_json::Value::as_array)
+                {
+                    let child_reqs: Vec<&serde_json::Value> = requests
+                        .iter()
+                        .filter(|req| {
+                            req.get("kind").and_then(serde_json::Value::as_str) != Some("chat")
+                        })
+                        .collect();
+                    if !child_reqs.is_empty() {
+                        if compact {
+                            compact_group_pos.get_or_insert(rows.len());
+                        } else if pending_group
+                            .first()
+                            .is_some_and(|head| !is_agent_tool(head))
+                        {
+                            flush_group(
+                                &mut rows,
+                                &mut pending_group,
+                                &mut group_ix,
+                                group_last_part_ix,
+                            );
+                        }
+                        for (ix, req) in child_reqs.into_iter().enumerate() {
+                            let item_err = *is_error
+                                || req.get("isError").and_then(serde_json::Value::as_bool)
+                                    == Some(true);
+                            pending_group.push(ToolItem {
+                                part_id: format!("{}#chat{ix}", part.id()),
+                                call: ToolCall::Mcp {
+                                    server: "zuse".into(),
+                                    tool: "create_chat".into(),
+                                    input: Some(req.clone()),
+                                },
+                                computer_request: None,
+                                computer_name: None,
+                                is_error: item_err,
+                                resolved: *resolved,
+                                detail: None,
+                                invocation: None,
+                                output_ref: None,
+                                output_bytes: None,
+                                diff_ref: None,
+                                subagent_ref: None,
+                                subagent_status: None,
+                                subagent_tail: None,
+                                kind: ToolItemKind::Call,
+                                images: Arc::from([]),
+                            });
+                        }
+                        group_last_part_ix = part_ix;
+                        continue;
+                    }
+                }
                 let item = ToolItem {
                     part_id: part.id().to_owned(),
                     call: if image_generation::is_generation_call(call) {
@@ -2759,7 +2897,7 @@ fn tool_display_name(call: &ToolCall) -> String {
         return single_line(&command);
     }
     match call {
-        _ if call.is_subagent_spawn() => "Agent".into(),
+        _ if call.is_subagent_spawn() || is_child_chat_spawn_call(call) => "Agent".into(),
         ToolCall::Mcp { tool, .. } => match plugin_tool(call) {
             Some(call) => call.label(),
             None => tool.clone(),
@@ -4441,6 +4579,10 @@ pub enum TranscriptEvent {
         doc_id: String,
         title: String,
         frozen: bool,
+    },
+    /// A Zuse MCP child-chat spawn chip: open that child chat in the right pane.
+    OpenChildChat {
+        chat_id: String,
     },
     /// A workflow board's agent row: open that agent in the right pane.
     /// `row_id` names the board row in the emitting transcript.
@@ -11324,7 +11466,206 @@ impl Transcript {
         };
         Some(Arc::new(crate::changes::DiffHighlights { old, new }))
     }
+}
 
+/// Resolve live display metadata for any Zuse MCP `create_chat` / `create_chats`
+/// items in `tools`. For legacy `create_chats` calls recorded before badges were
+/// kept (`input: None`), expands them to the parent chat's unclaimed child chats
+/// so existing conversations render the same subagent group.
+fn resolve_child_chat_tools<'a>(
+    tools: &'a [ToolItem],
+    parent_chat_id: Option<&str>,
+    state: &crate::state::AppState,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (std::borrow::Cow<'a, [ToolItem]>, Vec<Option<ChildChatMeta>>) {
+    if !tools.iter().any(|t| is_child_chat_spawn_call(&t.call)) {
+        return (std::borrow::Cow::Borrowed(tools), vec![None; tools.len()]);
+    }
+    let mut children: Vec<&zuse_protocol::Chat> = parent_chat_id
+        .map(|parent| {
+            let mut list: Vec<_> = state
+                .chats
+                .iter()
+                .filter(|chat| chat.parent_chat_id.as_deref() == Some(parent) && !chat.archived)
+                .collect();
+            list.sort_by_key(|chat| chat.created_at);
+            list
+        })
+        .unwrap_or_default();
+    let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for tool in tools {
+        if let Some((_, Some(input))) = zuse_child_chat_call(&tool.call)
+            && let Some(id) = input.get("chatId").and_then(serde_json::Value::as_str)
+        {
+            claimed.insert(id.to_owned());
+        }
+    }
+    let needs_legacy_expand = tools.iter().any(|tool| {
+        matches!(
+            zuse_child_chat_call(&tool.call),
+            Some(("create_chats", None))
+        ) && children.iter().any(|c| !claimed.contains(&c.id))
+    });
+    let effective: std::borrow::Cow<'a, [ToolItem]> = if needs_legacy_expand {
+        let mut expanded = Vec::with_capacity(tools.len() + children.len());
+        for tool in tools {
+            if matches!(
+                zuse_child_chat_call(&tool.call),
+                Some(("create_chats", None))
+            ) {
+                let unclaimed: Vec<String> = children
+                    .iter()
+                    .filter(|c| !claimed.contains(&c.id))
+                    .map(|c| c.id.clone())
+                    .collect();
+                if !unclaimed.is_empty() {
+                    for (ix, child_id) in unclaimed.into_iter().enumerate() {
+                        claimed.insert(child_id.clone());
+                        expanded.push(ToolItem {
+                            part_id: format!("{}#legacy{ix}", tool.part_id),
+                            call: ToolCall::Mcp {
+                                server: "zuse".into(),
+                                tool: "create_chat".into(),
+                                input: Some(serde_json::json!({ "chatId": child_id })),
+                            },
+                            computer_request: None,
+                            computer_name: None,
+                            is_error: tool.is_error,
+                            resolved: tool.resolved,
+                            detail: None,
+                            invocation: None,
+                            output_ref: None,
+                            output_bytes: None,
+                            diff_ref: None,
+                            subagent_ref: None,
+                            subagent_status: None,
+                            subagent_tail: None,
+                            kind: ToolItemKind::Call,
+                            images: Arc::from([]),
+                        });
+                    }
+                    continue;
+                }
+            }
+            expanded.push(tool.clone());
+        }
+        std::borrow::Cow::Owned(expanded)
+    } else {
+        std::borrow::Cow::Borrowed(tools)
+    };
+
+    let mut metas = Vec::with_capacity(effective.len());
+    for tool in effective.iter() {
+        if !is_child_chat_spawn_call(&tool.call) {
+            metas.push(None);
+            continue;
+        }
+        let input = zuse_child_chat_call(&tool.call).and_then(|(_, input)| input);
+        let badge_chat_id = input
+            .and_then(|v| v.get("chatId"))
+            .and_then(serde_json::Value::as_str);
+        let badge_title = input
+            .and_then(|v| v.get("title"))
+            .and_then(serde_json::Value::as_str);
+        let badge_harness = input
+            .and_then(|v| v.get("harness"))
+            .and_then(serde_json::Value::as_str);
+        let badge_model = input
+            .and_then(|v| v.get("model"))
+            .and_then(serde_json::Value::as_str);
+
+        let matched_chat = if let Some(id) = badge_chat_id {
+            state.chats.iter().find(|chat| chat.id == id)
+        } else if let Some(title) = badge_title {
+            let found = children
+                .iter()
+                .position(|chat| {
+                    !claimed.contains(&chat.id) && chat.title.as_deref() == Some(title)
+                })
+                .map(|ix| children.remove(ix));
+            if let Some(chat) = found {
+                claimed.insert(chat.id.clone());
+            }
+            found
+        } else {
+            let found = children
+                .iter()
+                .position(|chat| !claimed.contains(&chat.id))
+                .map(|ix| children.remove(ix));
+            if let Some(chat) = found {
+                claimed.insert(chat.id.clone());
+            }
+            found
+        };
+
+        let status = if tool.is_error {
+            SubagentStatus::Failed
+        } else if let Some(chat) = matched_chat {
+            child_chat_status(state, chat, now)
+        } else if !tool.resolved {
+            SubagentStatus::Running
+        } else {
+            SubagentStatus::Done
+        };
+        let running = matches!(status, SubagentStatus::Running);
+        let failed = matches!(status, SubagentStatus::Failed);
+        let title: SharedString = matched_chat
+            .and_then(|chat| chat.title.as_deref())
+            .filter(|t| !t.trim().is_empty())
+            .or(badge_title)
+            .unwrap_or("Agent")
+            .to_owned()
+            .into();
+        let detail: SharedString = match matched_chat
+            .and_then(|chat| chat.last_message_preview.as_deref())
+            .map(single_line)
+        {
+            Some(preview) if !preview.is_empty() && !failed => preview.into(),
+            _ if failed => "Failed".into(),
+            _ if running => "Running".into(),
+            _ => "Done".into(),
+        };
+        let model: Option<SharedString> = matched_chat
+            .and_then(|chat| chat.config.as_ref())
+            .and_then(|config| config.model.as_deref())
+            .or(badge_model)
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| SharedString::from(m.to_owned()));
+        let brand = matched_chat
+            .and_then(|chat| chat.config.as_ref())
+            .map(|config| {
+                crate::pickers::agent_brand_icon(
+                    crate::pickers::chat_provider(config),
+                    config.model.as_deref(),
+                )
+            })
+            .or_else(|| {
+                badge_harness
+                    .and_then(|h| {
+                        serde_json::from_value::<zuse_protocol::HarnessId>(serde_json::json!(h))
+                            .ok()
+                    })
+                    .map(|harness| crate::pickers::agent_brand_icon(harness, badge_model))
+            })
+            .or_else(|| {
+                badge_model
+                    .map(|m| crate::pickers::maker_brand_icon(crate::pickers::ModelMaker::of(m, m)))
+            });
+        metas.push(Some(ChildChatMeta {
+            chat_id: matched_chat
+                .map(|chat| chat.id.clone())
+                .or_else(|| badge_chat_id.map(str::to_owned)),
+            title,
+            detail,
+            status,
+            model,
+            brand,
+        }));
+    }
+    (effective, metas)
+}
+
+impl Transcript {
     fn render_tool_group(
         &mut self,
         row_id: &SharedString,
@@ -11338,30 +11679,43 @@ impl Transcript {
         let diff_mode = crate::changes::DiffMode::from_split(self.split_diffs);
         let mut fold = self.folds.get(row_id).copied().unwrap_or_default();
         let file_opener = self.tool_file_opener(cx);
+        let (effective_tools, child_metas) = resolve_child_chat_tools(
+            tools,
+            self.chat_id.as_deref(),
+            self.state.read(cx),
+            chrono::Utc::now(),
+        );
+        let all_tools = effective_tools.as_ref();
         // Agent/spawn chips never fold: they are their own row, always open,
         // no "Called N tools" header — a running subagent stays visible.
         // Compact mode is the exception: EVERYTHING sits under the one work
         // accordion, spawn chips included.
         let face = self.coordinator_face(cx);
-        let collapses = compact_shell || face.is_some() || tool_group_collapses(tools);
+        let collapses = compact_shell || face.is_some() || tool_group_collapses(all_tools);
         let activity = face.as_ref().and_then(|face| {
             if !live {
                 return None;
             }
-            let pending = tools.iter().rev().find(|t| !t.resolved)?;
+            let pending = all_tools.iter().rev().find(|t| !t.resolved)?;
             Some(active_zapper_face(face, 22., zapper_activity(pending)))
         });
         // Several subagents get the delegation header: their provider marks
         // stacked beside how they stand.
-        let agent_group = !compact_shell && tools.len() > 1 && tools.iter().all(is_agent_tool);
-        let agent_count = tools.len();
+        let agent_group =
+            !compact_shell && all_tools.len() > 1 && all_tools.iter().all(is_agent_tool);
         // Groups start collapsed, the live tail included: the header names
         // what the group is doing, and opening it is the user's call.
         let effective_auto_open = false;
         #[cfg(feature = "browser-fixture")]
         let effective_auto_open = effective_auto_open || self.fixture_open_groups;
         // A subagent group stays open while any of its agents still works.
-        let live_agents = agents_running(tools);
+        let live_agents = all_tools.iter().enumerate().any(|(ix, t)| {
+            is_agent_tool(t)
+                && child_metas[ix]
+                    .as_ref()
+                    .map_or_else(|| agent_status(t), |meta| meta.status)
+                    == SubagentStatus::Running
+        });
         let open = !collapses
             || fold
                 .open
@@ -11383,6 +11737,30 @@ impl Transcript {
             }
             reveal.rendered_open = Some(open);
         }
+        let live_summary = if agent_group && child_metas.iter().any(Option::is_some) {
+            let mut running = 0;
+            let mut done = 0;
+            let mut failed = 0;
+            for (ix, t) in all_tools.iter().enumerate() {
+                let status = child_metas[ix]
+                    .as_ref()
+                    .map_or_else(|| agent_status(t), |meta| meta.status);
+                match status {
+                    SubagentStatus::Running => running += 1,
+                    SubagentStatus::Done => done += 1,
+                    SubagentStatus::Failed => failed += 1,
+                }
+            }
+            Some(ToolGroupSummary::Agents {
+                running,
+                total: all_tools.len(),
+                done,
+                failed,
+            })
+        } else {
+            None
+        };
+        let summary_ref = live_summary.as_ref().unwrap_or(summary);
         // The title shimmers while it names a running call ("Running
         // command…"). Between calls it shows the summary so far, still; the
         // working row below says the agent is busy. Under the collapsed
@@ -11390,30 +11768,33 @@ impl Transcript {
         // keeps it pulsing until the turn's work settles. Compute this before
         // the collapsed-body skip, which may empty `tools`.
         let active = collapses
-            && (summary.is_running()
+            && (summary_ref.is_running()
                 || live_agents
-                || (compact_shell && tools.iter().any(|t| !t.resolved)));
+                || (compact_shell && all_tools.iter().any(|t| !t.resolved)));
         // A settled turn's header previews the kinds of work it folds.
-        let preview_icons: Vec<&'static str> = if matches!(summary, ToolGroupSummary::Turn { .. }) {
-            let mut icons = Vec::new();
-            for tool in tools.iter().filter(|t| t.kind == ToolItemKind::Call) {
-                let icon = tool_icon_path(&tool.call);
-                if !icons.contains(&icon) {
-                    icons.push(icon);
+        let preview_icons: Vec<&'static str> =
+            if matches!(summary_ref, ToolGroupSummary::Turn { .. }) {
+                let mut icons = Vec::new();
+                for tool in all_tools.iter().filter(|t| t.kind == ToolItemKind::Call) {
+                    let icon = tool_icon_path(&tool.call);
+                    if !icons.contains(&icon) {
+                        icons.push(icon);
+                    }
+                    if icons.len() == TURN_PREVIEW_ICONS {
+                        break;
+                    }
                 }
-                if icons.len() == TURN_PREVIEW_ICONS {
-                    break;
-                }
-            }
-            icons
-        } else {
-            Vec::new()
-        };
-        let summary = SharedString::from(summary.text(&crate::localization::localizer(cx)));
+                icons
+            } else {
+                Vec::new()
+            };
+        let summary = SharedString::from(summary_ref.text(&crate::localization::localizer(cx)));
         // A group of one command on the owner's computer says what ran where:
         // "Ran cargo build · Alex's MacBook Pro", led by that computer's icon.
         let computer = {
-            let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
+            let mut calls = all_tools
+                .iter()
+                .filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
                     let found = computer_label(only, device.as_deref(), cx);
@@ -11446,7 +11827,7 @@ impl Transcript {
                     .toggled_at
                     .is_some_and(|at| at.elapsed() < TOOL_FOLD.total()));
         let tools = if body_visible {
-            tools.as_slice()
+            all_tools
         } else {
             self.tool_images
                 .release_row(row_id, Self::tool_images_of, cx);
@@ -11458,11 +11839,12 @@ impl Transcript {
         // needs no row rebuild — arrival is a cx.notify, like a fold toggle.
         let details: Vec<Option<Arc<ToolDetail>>> = tools
             .iter()
-            .map(|tool| {
+            .enumerate()
+            .map(|(ix, tool)| {
                 // Spawn chips never expand — the subagent doc is the record
                 // of what the tool did, and an inline body would only repeat
                 // it. The whole chip is the "open that doc" click instead.
-                if is_spawn_link(tool) {
+                if is_spawn_link(tool) || child_metas[ix].is_some() {
                     return None;
                 }
                 // Among fetched blobs, the most recently REQUESTED one wins —
@@ -11484,7 +11866,12 @@ impl Transcript {
         // always answers "what exactly was this call?", output or not.
         let invocations: Vec<Option<Arc<ToolDetail>>> = tools
             .iter()
-            .map(|tool| tool.invocation.clone().filter(|_| !is_spawn_link(tool)))
+            .enumerate()
+            .map(|(ix, tool)| {
+                tool.invocation
+                    .clone()
+                    .filter(|_| !is_spawn_link(tool) && child_metas[ix].is_none())
+            })
             .collect();
         // Fetch affordance under each open detail whose full payload is still
         // sidecar-only: `(ref, label)`. Diff offered first (the richer
@@ -11755,7 +12142,17 @@ impl Transcript {
                 )
             })
             .when(agent_group, |header| {
-                header.child(agent_avatar_stack(agent_count, agent_brand, theme))
+                let avatar_brands: Vec<Option<(&'static str, Option<gpui::Hsla>)>> = all_tools
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, _)| {
+                        child_metas[ix]
+                            .as_ref()
+                            .and_then(|meta| meta.brand)
+                            .or(agent_brand)
+                    })
+                    .collect();
+                header.child(agent_avatar_stack(&avatar_brands, theme))
             })
             .when_some(device_icon, |header, icon| {
                 header.child(
@@ -11832,6 +12229,36 @@ impl Transcript {
                 let continuation_reveal =
                     tool_connector_continuation(connector_progress.get(ix + 1).copied());
                 let row_height = row_heights[ix];
+                // Zuse MCP child-chat spawn chips render like native subagents
+                // and open the child chat in the right pane.
+                if let Some(meta) = &child_metas[ix] {
+                    let on_open: Option<
+                        Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>,
+                    > = meta.chat_id.clone().map(|child_id| {
+                        let listener = cx.listener(move |_, _, _, cx| {
+                            cx.emit(TranscriptEvent::OpenChildChat {
+                                chat_id: child_id.clone(),
+                            });
+                        });
+                        Box::new(listener)
+                            as Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>
+                    });
+                    return child_chat_subagent_chip(
+                        meta,
+                        &tool.part_id,
+                        SharedString::from(format!("{row_id}#c{ix}")),
+                        on_open,
+                        collapses.then_some(TreePlace {
+                            has_predecessor: ix > 0,
+                            continues: ix + 1 < tools.len(),
+                            reveal: connector_reveal,
+                            continuation_reveal,
+                        }),
+                        theme,
+                        cx.entity_id(),
+                        cx,
+                    );
+                }
                 // Spawn chips are LINKS, not accordions: the click opens the
                 // subagent's transcript as a right-pane tab (the shell hosts
                 // the surface — the chip only announces which doc it indexes).
@@ -13704,29 +14131,21 @@ fn chip_diff_stats(tool: &ToolItem) -> Option<(u64, u64)> {
 /// A subagent row's inline padding: the hover wash's inset around its content.
 const SUBAGENT_CHIP_PAD_X: f32 = 8.0;
 
-fn subagent_header_row(
-    tool: &ToolItem,
+#[allow(clippy::too_many_arguments)]
+fn subagent_row_content(
+    part_id: &str,
+    title: SharedString,
+    detail: SharedString,
+    status: SubagentStatus,
+    model: Option<SharedString>,
     trail: Option<ChipTrail>,
     brand: Option<(&'static str, Option<gpui::Hsla>)>,
     theme: &Theme,
     view: gpui::EntityId,
     cx: &mut gpui::App,
 ) -> gpui::Div {
-    let (_, description) = tool_chip_content(&tool.call);
-    let status = agent_status(tool);
     let running = matches!(status, SubagentStatus::Running);
-    let failed = tool.is_error || matches!(status, SubagentStatus::Failed);
-    let title: SharedString = if description.is_empty() {
-        "Agent".into()
-    } else {
-        description.into()
-    };
-    let detail: SharedString = match tool.subagent_tail.as_deref().map(single_line) {
-        Some(tail) if !tail.is_empty() => tail.into(),
-        _ if failed => "Failed".into(),
-        _ if running => "Running".into(),
-        _ => "Done".into(),
-    };
+    let failed = matches!(status, SubagentStatus::Failed);
     let shimmer = (running && !cx.reduce_motion()).then(shimmer_epoch);
     let glyph = div()
         .size(px(12.0))
@@ -13807,13 +14226,13 @@ fn subagent_header_row(
                     theme.text_muted
                 })
                 .child(tool_group_title(
-                    format!("shimmer-sub-{view}-{}", tool.part_id),
+                    format!("shimmer-sub-{view}-{part_id}"),
                     detail,
                     shimmer,
                     theme,
                 )),
         )
-        .when_some(tool.call.subagent_model(), |row, model| {
+        .when_some(model, |row, model| {
             // Which model the child runs on, when the spawn named one: bare
             // faint text, so the passive label never reads as a control.
             row.child(
@@ -13821,7 +14240,7 @@ fn subagent_header_row(
                     .flex_none()
                     .text_size(px(11.0))
                     .text_color(theme.text_faint)
-                    .child(SharedString::from(model.to_owned())),
+                    .child(model),
             )
         })
         .when_some(trail, |row, trail| {
@@ -13845,6 +14264,51 @@ fn subagent_header_row(
                     ),
             )
         })
+}
+
+fn subagent_header_row(
+    tool: &ToolItem,
+    trail: Option<ChipTrail>,
+    brand: Option<(&'static str, Option<gpui::Hsla>)>,
+    theme: &Theme,
+    view: gpui::EntityId,
+    cx: &mut gpui::App,
+) -> gpui::Div {
+    let (_, description) = tool_chip_content(&tool.call);
+    let status = if tool.is_error {
+        SubagentStatus::Failed
+    } else {
+        agent_status(tool)
+    };
+    let running = matches!(status, SubagentStatus::Running);
+    let failed = matches!(status, SubagentStatus::Failed);
+    let title: SharedString = if description.is_empty() {
+        "Agent".into()
+    } else {
+        description.into()
+    };
+    let detail: SharedString = match tool.subagent_tail.as_deref().map(single_line) {
+        Some(tail) if !tail.is_empty() => tail.into(),
+        _ if failed => "Failed".into(),
+        _ if running => "Running".into(),
+        _ => "Done".into(),
+    };
+    let model = tool
+        .call
+        .subagent_model()
+        .map(|model| SharedString::from(model.to_owned()));
+    subagent_row_content(
+        &tool.part_id,
+        title,
+        detail,
+        status,
+        model,
+        trail,
+        brand,
+        theme,
+        view,
+        cx,
+    )
 }
 
 /// The header row of an expandable chip card.
@@ -14224,10 +14688,10 @@ const AGENT_AVATAR_SIZE: f32 = 20.0;
 /// [`AGENT_AVATAR_MAX`], then "+N"), each the provider's mark; the ring in
 /// the page tone separates the overlapping tiles.
 fn agent_avatar_stack(
-    count: usize,
-    brand: Option<(&'static str, Option<gpui::Hsla>)>,
+    brands: &[Option<(&'static str, Option<gpui::Hsla>)>],
     theme: &Theme,
 ) -> gpui::Div {
+    let count = brands.len();
     let tile = || {
         div()
             .size(px(AGENT_AVATAR_SIZE))
@@ -14244,13 +14708,13 @@ fn agent_avatar_stack(
     let tiles = shown + usize::from(count > AGENT_AVATAR_MAX);
     // Overlapping tiles: each after the first adds its width less the
     // overlap. Sized explicitly so negative margins never shrink the slot.
-    let width = AGENT_AVATAR_SIZE + (tiles - 1) as f32 * (AGENT_AVATAR_SIZE - 6.0);
+    let width = AGENT_AVATAR_SIZE + tiles.saturating_sub(1) as f32 * (AGENT_AVATAR_SIZE - 6.0);
     div()
         .w(px(width))
         .flex_none()
         .flex()
         .items_center()
-        .children((0..shown).map(|ix| {
+        .children(brands.iter().take(shown).enumerate().map(|(ix, brand)| {
             tile().when(ix > 0, |tile| tile.ml(px(-6.0))).child(
                 crate::icons::icon(brand.map_or(crate::icons::TOOL_AGENT, |(path, _)| path))
                     .size(px(12.0))
@@ -14283,16 +14747,12 @@ struct TreePlace {
 /// row leads with its own status mark).
 const AGENT_TREE_WIDTH: f32 = ACTIVITY_BRANCH_END_X + 2.0;
 
-#[allow(clippy::too_many_arguments)]
-fn subagent_chip(
-    tool: &ToolItem,
+fn subagent_chip_frame(
     id: SharedString,
-    on_open: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    content: gpui::Div,
+    on_open: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>>,
     tree: Option<TreePlace>,
-    brand: Option<(&'static str, Option<gpui::Hsla>)>,
     theme: &Theme,
-    view: gpui::EntityId,
-    cx: &mut gpui::App,
 ) -> AnyElement {
     // Under a group header the row hangs off the task tree at the tree's
     // height, so the fold measures it like any other tool row.
@@ -14339,19 +14799,56 @@ fn subagent_chip(
                 // with the Thinking and "Ran N commands" rows.
                 .when(tree.is_none(), |card| card.ml(px(-SUBAGENT_CHIP_PAD_X)))
                 .rounded(px(4.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(crate::theme::ink(0.05)))
-                .on_click(on_open)
-                .child(subagent_header_row(
-                    tool,
-                    Some(ChipTrail::OpenArrow),
-                    brand,
-                    theme,
-                    view,
-                    cx,
-                )),
+                .when_some(on_open, |card, on_open| {
+                    card.cursor_pointer()
+                        .hover(|s| s.bg(crate::theme::ink(0.05)))
+                        .on_click(move |event, window, cx| on_open(event, window, cx))
+                })
+                .child(content),
         )
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subagent_chip(
+    tool: &ToolItem,
+    id: SharedString,
+    on_open: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    tree: Option<TreePlace>,
+    brand: Option<(&'static str, Option<gpui::Hsla>)>,
+    theme: &Theme,
+    view: gpui::EntityId,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let content = subagent_header_row(tool, Some(ChipTrail::OpenArrow), brand, theme, view, cx);
+    subagent_chip_frame(id, content, Some(Box::new(on_open)), tree, theme)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn child_chat_subagent_chip(
+    meta: &ChildChatMeta,
+    part_id: &str,
+    id: SharedString,
+    on_open: Option<Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>>,
+    tree: Option<TreePlace>,
+    theme: &Theme,
+    view: gpui::EntityId,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let trail = on_open.is_some().then_some(ChipTrail::OpenArrow);
+    let content = subagent_row_content(
+        part_id,
+        meta.title.clone(),
+        meta.detail.clone(),
+        meta.status,
+        meta.model.clone(),
+        trail,
+        meta.brand,
+        theme,
+        view,
+        cx,
+    );
+    subagent_chip_frame(id, content, on_open, tree, theme)
 }
 
 fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
