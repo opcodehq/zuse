@@ -361,7 +361,7 @@ impl ChatSurface {
 
 impl Shell {
     /// The strip in front: the sidebar's thread tabs, the conversation tabs,
-    /// a thread's side chats, plus, and the chat's file and diff tabs.
+    /// plus, and the chat's file and diff tabs.
     pub(super) fn render_conversation_strip(
         &mut self,
         cx: &mut Context<Self>,
@@ -376,20 +376,17 @@ impl Shell {
             Owner::Thread(_) => self.thread_strip_tabs(&strip.open, cx),
             Owner::Computer(workspace) => self.computer_strip_tabs(workspace, &strip.open, cx),
         };
-        let (side_chips, can_add) = match &owner {
-            Owner::Thread(_) => (
-                self.render_side_chat_chips(&theme, cx),
-                self.state
-                    .read(cx)
-                    .selected_chat_row()
-                    .is_some_and(|chat| !chat.archived),
-            ),
-            Owner::Computer(_) => (Vec::new(), true),
+        let can_add = match &owner {
+            Owner::Thread(_) => self
+                .state
+                .read(cx)
+                .selected_chat_row()
+                .is_some_and(|chat| !chat.archived),
+            Owner::Computer(_) => true,
         };
         let main_chips = self.render_main_tab_chips(cx);
         let thread_chips = self.sidebar_thread_tab_chips(&theme, cx);
         if matches!(owner, Owner::Thread(_))
-            && side_chips.is_empty()
             && main_chips.is_empty()
             && thread_chips.is_empty()
             && self.thread_strip_waits(&strip, &tabs, cx)
@@ -512,7 +509,6 @@ impl Shell {
                         .gap(px(4.))
                         .children(thread_chips)
                         .children(chips)
-                        .children(side_chips)
                         .when(can_add, |d| {
                             d.child(
                                 tabs::strip_button(&theme, names.add, icons::PLUS, names.add_label)
