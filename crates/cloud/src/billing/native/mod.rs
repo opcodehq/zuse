@@ -13,6 +13,7 @@ mod projection;
 mod restricted_portal;
 mod seats;
 pub(in crate::billing) use follow_up::FollowUps;
+pub(crate) use models::validate_reservation;
 pub use models::{MODEL_HOLD_MS, ModelReservation};
 
 use super::BillingControl;

@@ -22,6 +22,9 @@ pub struct BillingControl {
         Arc<crate::github::native::NativeGithub>,
         crate::access::Access,
     )>,
+    /// Credit per provider-cost micro of credit-model usage, in basis points;
+    /// `None` when its setting is invalid, which refuses model requests.
+    pub(super) model_usage_rate: Option<i64>,
 }
 impl BillingControl {
     pub fn from_pool(pool: PgPool, accounts: impl Into<crate::access_policy::Accounts>) -> Self {
@@ -35,7 +38,13 @@ impl BillingControl {
             cutover_github: None,
             follow_ups: None,
             accounts: accounts.into(),
+            model_usage_rate: super::model_usage::rate_from_lookup(|name| std::env::var(name).ok()),
         }
+    }
+    /// Price credit-model usage at `basis_points` of provider cost.
+    pub fn with_model_usage_rate(mut self, basis_points: i64) -> Self {
+        self.model_usage_rate = Some(basis_points);
+        self
     }
     /// Billing on separate control and receipt pools. Receipts must commit
     /// while the control transaction keeps its ownership fence, so a separate
