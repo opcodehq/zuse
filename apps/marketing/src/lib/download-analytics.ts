@@ -2,6 +2,7 @@ import {
 	articleAttribution,
 	readPostHogCookie,
 } from "../analytics/article-attribution.ts";
+
 export function downloadAnalyticsIdentity(
 	request: Request,
 	key: string,

@@ -1,10 +1,9 @@
 import type { CaptureResult, PostHogConfig } from "posthog-js";
 import { ActiveTimeTracker } from "./active-time.ts";
 import {
-	articleAttribution,
 	blogArticleSlug,
-	readPostHogCookie,
 	rememberBlogArticle,
+	storedArticleAttribution,
 } from "./article-attribution.ts";
 
 export type PublicSiteSurface = "website" | "docs";
@@ -124,9 +123,9 @@ export function classifyPublicLink(
 						? "macos"
 						: /\.exe$/i.test(url.pathname)
 							? "windows"
-						: /\.deb$/i.test(url.pathname)
-							? "linux-deb"
-							: "linux-appimage"
+							: /\.deb$/i.test(url.pathname)
+								? "linux-deb"
+								: "linux-appimage"
 					: ["mac", "macos", "darwin"].includes(platform ?? "")
 						? "macos"
 						: ["windows", "win", "win32"].includes(platform ?? "")
@@ -187,13 +186,6 @@ export function installPublicSiteTracking(
 		if (surface === "website") rememberBlogArticle(sdk, location.pathname);
 	};
 	rememberArticle();
-	const storedAttribution = () => {
-		try {
-			return articleAttribution(readPostHogCookie(document.cookie));
-		} catch {
-			return {};
-		}
-	};
 	const emitEngaged = () => {
 		if (engaged || activeSeconds < 30 || (surface === "docs" && maxScroll < 50))
 			return;
@@ -263,7 +255,7 @@ export function installPublicSiteTracking(
 		const attribution =
 			classified.event === "website_download_clicked" && surface === "website"
 				? {
-						...storedAttribution(),
+						...storedArticleAttribution(sdk),
 						...(article
 							? {
 									source_article: article,

@@ -61,15 +61,14 @@ export function articleAttribution(
 /** Parses the PostHog persistence cookie (`ph_<key>_posthog`). */
 export function readPostHogCookie(
 	cookieHeader: string,
-	key?: string,
+	key: string,
 ): Record<string, unknown> | null {
 	for (const part of cookieHeader.split(";")) {
 		const trimmed = part.trim();
 		const eq = trimmed.indexOf("=");
 		if (eq < 0) continue;
 		const name = trimmed.slice(0, eq);
-		if (key ? name !== `ph_${key}_posthog` : !/^ph_.+_posthog$/.test(name))
-			continue;
+		if (name !== `ph_${key}_posthog`) continue;
 		try {
 			const value = JSON.parse(decodeURIComponent(trimmed.slice(eq + 1)));
 			return value && typeof value === "object" ? value : null;
@@ -85,6 +84,24 @@ type RegistrationSdk = {
 	register_once(properties: Record<string, unknown>): void;
 	get_property(key: string): unknown;
 };
+
+/** Attribution properties held by the loaded PostHog SDK. */
+export function storedArticleAttribution(
+	sdk: Pick<RegistrationSdk, "get_property">,
+): ArticleAttribution {
+	try {
+		return articleAttribution(
+			Object.fromEntries(
+				[FIRST_ARTICLE_KEY, LAST_ARTICLE_KEY, ARTICLES_SEEN_KEY].map((key) => [
+					key,
+					sdk.get_property(key),
+				]),
+			),
+		);
+	} catch {
+		return {};
+	}
+}
 
 /**
  * Records the article at `pathname` as the last article read, the first if
