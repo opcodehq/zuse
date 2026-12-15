@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { installPublicSiteTracking } from "./public-site";
+import { installPublicSiteTracking, publicSiteAnalyticsConfig } from "./public-site";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -122,5 +122,12 @@ it("credits an article read in another tab while this page was open", () => {
 		source_article: "a-post",
 		first_blog_article: "a-post",
 		download_from_article: false,
+	});
+});
+
+it("sends through the proxy and keeps app links on PostHog", () => {
+	expect(publicSiteAnalyticsConfig("https://j.zuse.sh")).toMatchObject({
+		api_host: "https://j.zuse.sh",
+		ui_host: "https://us.posthog.com",
 	});
 });

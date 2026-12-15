@@ -20,7 +20,7 @@ const ANONYMOUS_ID_KEY = "zuse.mobile.analytics.anonymous-id.v1";
 const IDENTITY_KIND_KEY = "zuse.mobile.analytics.identity-kind.v1";
 const PROJECT_KEY = (process.env.EXPO_PUBLIC_POSTHOG_KEY ?? "").trim();
 const HOST = (
-	process.env.EXPO_PUBLIC_POSTHOG_HOST ?? "https://us.i.posthog.com"
+	process.env.EXPO_PUBLIC_POSTHOG_HOST ?? "https://j.zuse.sh"
 ).trim();
 const ENABLED_FOR_BUILD =
 	PROJECT_KEY.length > 0 &&

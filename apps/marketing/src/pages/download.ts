@@ -65,7 +65,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
 			captureDownloadResolution({
 				request,
 				key,
-				host: import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
+				host: import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.sh",
 				target: target ?? "unsupported",
 				outcome,
 			}),

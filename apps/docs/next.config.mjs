@@ -13,7 +13,7 @@ const nextConfig = {
 			process.env.NEXT_PUBLIC_POSTHOG_HOST ||
 			process.env.VITE_POSTHOG_HOST ||
 			process.env.ZUSE_POSTHOG_HOST ||
-			"https://us.i.posthog.com",
+			"https://j.zuse.sh",
 	},
 	pageExtensions: ["js", "jsx", "md", "mdx", "ts", "tsx"],
 };

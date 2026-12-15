@@ -14,7 +14,7 @@ if (process.env.NODE_ENV === "production" && key && !privacySignal) {
 			posthog.init(
 				key,
 				publicSiteAnalyticsConfig(
-					process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
+					process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.sh",
 					"docs",
 				),
 			);
