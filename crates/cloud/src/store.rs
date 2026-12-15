@@ -470,6 +470,7 @@ impl Store {
         &self,
         access: &Access,
         project: Option<&str>,
+        chats_only: bool,
     ) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND ($2::text IS NULL OR project_id=$2) AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint) ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).bind(project).fetch_all(&self.pool).await?;
@@ -477,6 +478,10 @@ impl Store {
         let mut visible = Vec::new();
         let mut sharing = Vec::new();
         for row in rows {
+            // A Zapper's computer belongs to its Zapper (see `zapper_computers`).
+            if chats_only && Workspace::zapper_computer(&row) {
+                continue;
+            }
             if let Some(badge) =
                 crate::routes::chat_sharing::row_sharing(access, &row["request_config"])
             {
@@ -527,6 +532,30 @@ impl Store {
             }
         }
         Ok(visible)
+    }
+
+    /// The caller's Zapper computers: one per Zapper, keyed by it, each with
+    /// the launch that creates its Zapper. Only the Zapper's creator sees it.
+    pub async fn zapper_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
+        let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose'='zapper' OR idempotency_key LIKE 'zapper:%') ORDER BY created_at, workspace_id")
+            .bind(&access.owner_id).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| zapper_computer_entry(access, row))
+            .collect())
+    }
+
+    /// The caller's computer for Zapper `zapper`, if it still has one.
+    pub async fn zapper_computer(
+        &self,
+        access: &Access,
+        zapper: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        Ok(self
+            .zapper_computers(access)
+            .await?
+            .into_iter()
+            .find(|entry| entry["zapperId"] == zapper))
     }
 
     pub async fn workspace(&self, access: &Access, id: &str) -> Result<Workspace, ApiError> {
@@ -594,11 +623,52 @@ impl Store {
     }
 }
 
+/// A listed Zapper computer, or `None` when the caller did not create it.
+pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value> {
+    let zapper = Workspace::zapper_id(&row)?.to_owned();
+    if !access
+        .workspace_creator(&access.owner_id, &row["request_config"])
+        .ok()?
+    {
+        return None;
+    }
+    let launch = row["request_config"][zuse_protocol::zappers::LAUNCH_KEY].clone();
+    let workspace = Workspace { row }.public();
+    Some(json!({"zapperId": zapper, "workspace": workspace, "launch": launch}))
+}
+
 impl Workspace {
+    /// A Zapper's computer: it belongs to its Zapper and is never a chat.
+    pub(crate) fn zapper_computer(row: &Value) -> bool {
+        row["request_config"]["computerPurpose"] == zuse_protocol::zappers::COMPUTER_PURPOSE
+            || row["idempotency_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("zapper:"))
+    }
+    /// The Zapper owning this computer: its sealed launch names it, and
+    /// computers from before the launch carried it keep it in their key.
+    pub(crate) fn zapper_id(row: &Value) -> Option<&str> {
+        if !Self::zapper_computer(row) {
+            return None;
+        }
+        row["request_config"][zuse_protocol::zappers::LAUNCH_KEY]["zapperId"]
+            .as_str()
+            .or_else(|| row["idempotency_key"].as_str()?.strip_prefix("zapper:"))
+            .filter(|id| !id.is_empty())
+    }
     pub fn public(&self) -> Value {
         let row = &self.row;
         let config = &row["request_config"];
         let mut out = json!({});
+        if Self::zapper_computer(row) {
+            use zuse_protocol::zappers::{
+                COMPUTER_PURPOSE, COMPUTER_PURPOSE_FIELD, COMPUTER_ZAPPER_FIELD,
+            };
+            out[COMPUTER_PURPOSE_FIELD] = json!(COMPUTER_PURPOSE);
+            if let Some(zapper) = Self::zapper_id(row) {
+                out[COMPUTER_ZAPPER_FIELD] = json!(zapper);
+            }
+        }
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
@@ -978,3 +1048,5 @@ mod archive_projection_tests {
         assert_eq!(public["preparation"]["credentials"]["updatedAt"], 20);
     }
 }
+#[cfg(test)]
+pub(crate) mod zapper_computer_tests;

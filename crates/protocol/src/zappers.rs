@@ -188,6 +188,87 @@ pub const LAUNCH_KEY: &str = "zapperLaunch";
 /// The launch-request field carrying the Zapper creation command.
 pub const LAUNCH_FIELD: &str = "zapper";
 
+/// Workspace-row field naming what a cloud computer is for. A Zapper's
+/// computer carries [`COMPUTER_PURPOSE`]: it belongs to its Zapper and is
+/// never listed as a chat.
+pub const COMPUTER_PURPOSE_FIELD: &str = "computerPurpose";
+/// Workspace-row field naming the Zapper that owns a Zapper computer.
+pub const COMPUTER_ZAPPER_FIELD: &str = "zapperId";
+/// Asks `GET /v1/cloud/workspaces` for chats only, leaving Zapper computers
+/// out. Older apps omit it and still find their Zappers in the full list.
+pub const CHATS_ONLY_QUERY: &str = "chats";
+
+/// The launch key of a Zapper's computer: one computer per Zapper.
+pub fn computer_key(zapper_id: &str) -> String {
+    format!("zapper:{zapper_id}")
+}
+
+/// A cloud workspace row that is a Zapper's computer, not a chat.
+pub fn is_computer_row(row: &serde_json::Value) -> bool {
+    row[COMPUTER_PURPOSE_FIELD] == COMPUTER_PURPOSE
+}
+
+/// What a Zapper's computer is doing, read from its workspace row: the
+/// Zapper shows it beside its own status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputerStatus {
+    Starting,
+    Running,
+    Asleep,
+    Failed,
+}
+
+impl ComputerStatus {
+    /// `None` for a computer on its way out (deleting, deleted, archived).
+    pub fn of(row: &serde_json::Value) -> Option<Self> {
+        let state = row["state"].as_str().unwrap_or_default();
+        let desired = row["desiredState"].as_str().unwrap_or_default();
+        if matches!(desired, "deleted" | "archived")
+            || matches!(state, "deleting" | "deleted" | "archiving" | "archived")
+        {
+            return None;
+        }
+        Some(match state {
+            "failed" | "error" => Self::Failed,
+            "paused" | "pausing" => Self::Asleep,
+            "ready" | "running" | "active" => Self::Running,
+            _ => Self::Starting,
+        })
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Computer starting",
+            Self::Running => "Computer running",
+            Self::Asleep => "Computer asleep",
+            Self::Failed => "Computer failed to start",
+        }
+    }
+}
+
+/// The Zapper a computer's launch creates, shown until the computer
+/// publishes the real one (a computer still starting, or one that failed
+/// before it could).
+pub fn launch_placeholder(launch: &serde_json::Value) -> Option<Zapper> {
+    let command = parse_command(launch.clone()).ok()?;
+    let ZapperAction::Create { config } = command.action else {
+        return None;
+    };
+    (!command.zapper_id.is_empty()).then(|| Zapper {
+        id: command.zapper_id,
+        revision: 0,
+        activity_revision: 0,
+        config,
+        status: ZapperStatus::Active,
+        coordinator_chat_id: String::new(),
+        previous_coordinator_chats: vec![],
+        workers: vec![],
+        decisions: vec![],
+        issues: vec![],
+        folders: vec![],
+        folder_ids: None,
+    })
+}
+
 impl ZapperModel {
     /// The coordinator model a cloud Zapper runs on, decided by its computer's
     /// launch: the harness that executes `model` for `agent` (Zuse's own for
@@ -1424,6 +1505,45 @@ impl Zapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Zapper computer is told apart from chats by its row, its status
+    /// follows its state, and its launch stands in for the Zapper until the
+    /// computer publishes it.
+    #[test]
+    fn a_zapper_computer_row_is_its_zappers_not_a_chat() {
+        use serde_json::json;
+        assert!(is_computer_row(
+            &json!({"workspaceId": "w", "computerPurpose": "zapper", "zapperId": "captain"})
+        ));
+        assert!(!is_computer_row(&json!({"workspaceId": "w"})));
+        assert_eq!(computer_key("captain"), "zapper:captain");
+        let status = |state: &str, desired: &str| {
+            ComputerStatus::of(&json!({"state": state, "desiredState": desired}))
+        };
+        assert_eq!(
+            status("provisioning", "ready"),
+            Some(ComputerStatus::Starting)
+        );
+        assert_eq!(status("ready", "ready"), Some(ComputerStatus::Running));
+        assert_eq!(status("paused", "paused"), Some(ComputerStatus::Asleep));
+        assert_eq!(status("failed", "ready"), Some(ComputerStatus::Failed));
+        assert_eq!(status("ready", "deleted"), None);
+        let launch = json!({"commandId": "zapper-launch-captain", "zapperId": "captain",
+            "action": {"type": "create", "config": {"name": "Captain", "purpose": "Ship it",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let placeholder = launch_placeholder(&launch).unwrap();
+        assert_eq!(
+            (placeholder.id.as_str(), placeholder.revision),
+            ("captain", 0)
+        );
+        assert_eq!(placeholder.config.name, "Captain");
+        assert!(
+            launch_placeholder(&json!({"zapperId": "captain", "action": {"type": "delete"}}))
+                .is_none()
+        );
+    }
 
     /// A Zapper computer's launch carries its Zapper on the wire, and its
     /// coordinator follows the launch: Zuse's harness for native and credit
