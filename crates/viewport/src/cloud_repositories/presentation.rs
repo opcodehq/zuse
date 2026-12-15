@@ -1,4 +1,5 @@
 //! Cloud Setup catalog presentation. Mutations remain owned by RepositoryPanel.
+use super::repository_setup::RepositorySetup;
 use super::*;
 use crate::cloud_settings::kit;
 use crate::tooltip::TooltipExt as _;
@@ -204,6 +205,9 @@ impl RepositoryPanel {
         let can_manage = self.can_manage();
         let empty = self.projects.is_empty() && self.adding.is_empty();
         let mut body = column();
+        if !self.projects.is_empty() && self.page != CloudPage::All {
+            body = body.child(self.repositories_intro(cx));
+        }
         if empty {
             body = body.child(if busy && self.github.is_none() {
                 kit::empty_state(
@@ -266,11 +270,46 @@ impl RepositoryPanel {
                     }
                 }),
             };
+            let setup = RepositorySetup::of(project);
+            let start = RepositoryPanel::repository_setup_chat(project);
+            // The action the button doesn't take sits in the menu.
+            let other = if setup.agent_first() {
+                MenuItem {
+                    id: SharedString::from(format!("edit-cloud-repository-setup-{id}")),
+                    glyph: "tuning",
+                    label: "Edit setup script".into(),
+                    danger: false,
+                    run: std::rc::Rc::new({
+                        let id = id.clone();
+                        move |this: &mut RepositoryPanel,
+                              _: &mut Window,
+                              cx: &mut Context<RepositoryPanel>| {
+                            this.select_environment(id.clone(), cx);
+                            cx.emit(OpenPage(CloudPage::Environments));
+                        }
+                    }),
+                }
+            } else {
+                MenuItem {
+                    id: SharedString::from(format!("agent-cloud-repository-setup-{id}")),
+                    glyph: "chat-round-line",
+                    label: "Set up again with agent".into(),
+                    danger: false,
+                    run: std::rc::Rc::new({
+                        let start = start.clone();
+                        move |_: &mut RepositoryPanel,
+                              _: &mut Window,
+                              cx: &mut Context<RepositoryPanel>| {
+                            cx.emit(start.clone());
+                        }
+                    }),
+                }
+            };
             let overflow = self.overflow_menu(
                 SharedString::from(format!("cloud-repository-more-{id}")),
                 format!("More for {name}").into(),
                 busy || !can_manage || removing,
-                vec![remove],
+                vec![other, remove],
                 cx,
             );
             body = body.child(
@@ -307,12 +346,23 @@ impl RepositoryPanel {
                                     )),
                             ),
                     )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cloud-repository-status-{id}")))
+                            .child(setup.pill())
+                            .tip(setup.tip()),
+                    )
                     .when(self.page != CloudPage::All, |v| {
                         let id = id.clone();
-                        v.child(
+                        let button_id = SharedString::from(format!("cloud-repository-setup-{id}"));
+                        // Members can't change setup; they can still read it.
+                        v.child(if setup.agent_first() && can_manage {
+                            cs::button(button_id, setup.agent_label(), false, false, false)
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(start.clone())))
+                        } else {
                             cs::button(
-                                SharedString::from(format!("cloud-repository-setup-{id}")),
-                                "Setup",
+                                button_id,
+                                if can_manage { "Edit setup" } else { "View setup" },
                                 false,
                                 false,
                                 false,
@@ -320,8 +370,8 @@ impl RepositoryPanel {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_environment(id.clone(), cx);
                                 cx.emit(OpenPage(CloudPage::Environments));
-                            })),
-                        )
+                            }))
+                        })
                     })
                     .when(can_manage, |v| v.child(overflow)),
             );

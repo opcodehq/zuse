@@ -31,6 +31,7 @@ mod overview;
 mod plan;
 mod presentation;
 mod repository_palette;
+mod repository_setup;
 mod secrets;
 pub use base_computer::{BaseBuild, BaseComputer, setup_chat_prompt};
 pub use checkout::PlanCheckout;

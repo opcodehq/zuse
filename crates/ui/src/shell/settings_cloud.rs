@@ -24,7 +24,7 @@ impl Shell {
                     }
                     this.open_settings(SettingsSection::from_cloud_view(*view), cx)
                 }
-                Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
+                Navigate::StartSetupChat(start) => this.open_setup_chat(start, cx),
             },
         ));
         self.cloud_billing_page = Some(page.clone());
@@ -211,6 +211,22 @@ impl Shell {
         project[SETUP_PROJECT_FLAG] = serde_json::json!(true);
         self.cloud_first_chat = None;
         self.start_cloud_canvas(project, None, cx);
+    }
+
+    /// Opens the setup chat with its first message drafted, as onboarding
+    /// does. Settings' repository rows and the sidebar checklist use it.
+    pub(super) fn open_setup_chat(
+        &mut self,
+        start: &zuse_viewport::cloud_repositories::StartSetupChat,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_machine_setup_chat(start, cx);
+        if let Some(prompt) = start.prompt.clone() {
+            self.chat(cx)
+                .composer()
+                .clone()
+                .update(cx, |composer, cx| composer.seed_draft(prompt, cx));
+        }
     }
 }
 
