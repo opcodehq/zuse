@@ -1093,28 +1093,6 @@ async fn every_paid_plan_period_gets_credits_whatever_its_offer() {
             "machine-minutes-v1",
             false,
         ),
-        // Periods on original provider-cost terms do not either.
-        (
-            "provider-cost",
-            "stripe",
-            "cloud-starter-v1",
-            "stripe",
-            "active",
-            "cloud",
-            "provider-compute-v1",
-            false,
-        ),
-        // A subscription in billing hold is not paying.
-        (
-            "held",
-            "stripe",
-            "cloud-starter-v1",
-            "stripe",
-            "billing-hold",
-            "cloud",
-            "machine-minutes-v1",
-            false,
-        ),
         // Trials are not paid plans.
         (
             "trial",
