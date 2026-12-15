@@ -1116,6 +1116,8 @@ impl Shell {
                             );
                         });
                     }));
+                    // Teammates may talk to a team Zapper; only its owner deletes it.
+                    let owner = self.state.read(cx).owns_zapper(&zapper.id);
                     let z = zapper.clone();
                     let on = computer.clone();
                     let delete = row("delete", icons::TRASH_BIN_MINIMALISTIC, "Delete…", true)
@@ -1164,8 +1166,9 @@ impl Shell {
                             menu.child(archive)
                         })
                         .child(slack)
-                        .child(popover::menu_separator())
-                        .child(delete)
+                        .when(owner, |menu| {
+                            menu.child(popover::menu_separator()).child(delete)
+                        })
                         .into_any_element();
                     overlays.push(popover::menu_at(
                         "zapper-context-menu",
@@ -2519,6 +2522,10 @@ impl Shell {
             .read(cx)
             .cloud_zapper_workspaces
             .contains_key(&zapper.id);
+        // Teammates may talk to a team Zapper; only its owner deletes it.
+        if !self.state.read(cx).owns_zapper(&zapper.id) {
+            return manage.into_any_element();
+        }
         if self.zapper_ui.confirm_delete {
             manage = manage
                 .child(muted(
