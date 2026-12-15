@@ -495,6 +495,11 @@ default off.
 The chat shows a reply's first three progress messages. Later short ones fold
 into one row that opens; long ones and the last message always stay.
 
+Enter in a Zapper's chat reaches it mid-turn, at its next step, whatever the
+"Direct steer" setting says; Alt+Enter queues instead. Agents that cannot take
+a message mid-turn, and messages with attachments, wait for the turn to end.
+Slack requests always queue, so one person never redirects another's reply.
+
 ## Cloud Zapper files
 
 On a cloud computer whose server offers Drive (`zapperFilesOnDrive` in the
