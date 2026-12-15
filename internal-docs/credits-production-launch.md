@@ -119,8 +119,23 @@ Staging needs the inference config staged in `/etc/zuse/cloud/inference.env` and
 7. **Kill switch:**
    1. Set `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS=0` and restart the API. A credit turn now fails with `model_usage_rate_invalid`.
    2. Unset it and restart.
-8. **Failure release:** cut the turn off mid-stream (stop the computer). Expect `released`, no ledger rows, and the hold no longer counted.
+8. **Cut-off turn:** delete the computer while the turn is streaming. Expect `settled` for the usage the provider reported, not `released`.
+   - Once a turn is admitted, the server finishes the upstream request even if the computer goes away, and charges the real usage.
+   - Holds are released only when dispatch fails, when no usage is reported, or when the hold expires. Refused turns sit in `reservation_unknown` or `admission_retired` until reconciliation releases them (up to 2 h).
 9. Run the "Production checks after" queries against staging. All must return no rows, except the summaries.
+
+## Staging rehearsal result (2026-12-15)
+
+Staging server `cloud-staging-main-07e28809` (#964 merged with #959), on the comp period of the test account:
+
+- Reply: a credit turn settled 15,303 micros as `model-usage`, `provider-cost` and `included-allowance`.
+- Overage: with the allowance set to $0.02, a turn split into 4,697 inside the allowance and 10,594 of overage. The overage was credited (`manual-entitlement-credit`) and not exported.
+- Cap refusal: the turn was refused before any provider call. No hold was written and no hold was set.
+- Shared hold: model usage past a lowered cap set `usage_hold` with reason `cap-reached`, and computer creation was refused with `cloud_usage_hold`. Raising the cap cleared it.
+- Kill switch: with rate `0`, the turn was refused before any provider call.
+- Cut-off turn: the turn settled at 34,082 micros of actual usage.
+- Every "after" check came back clean. Two refused turns were waiting for reconciliation.
+- The released runtime shows a 403 refusal as `auth_failed`. The readable cap text needs a runtime built from #964.
 
 ## Production checks before
 
@@ -165,7 +180,7 @@ AND ((i.state='settled' AND (m.state IS DISTINCT FROM 'settled' OR m.actual_micr
 -- reconciliation releases it; anything with a held row older than an hour is stuck.
 SELECT i.state, m.state, count(*) FROM zuse_inference_requests i
 LEFT JOIN api_cloud_model_usage m ON m.account_id=i.account_id AND m.request_id='inference:'||i.request_id
-WHERE i.created_at > :deployed_at AND i.state IN ('reserving','reservation_unknown','reconciliation') GROUP BY 1,2;
+WHERE i.created_at > :deployed_at AND i.state IN ('reserving','reservation_unknown','reconciliation','admission_retired') GROUP BY 1,2;
 
 -- Exported pay-as-you-go matches the ledger per period (expect no rows).
 SELECT p.period_id FROM api_cloud_billing_periods p
