@@ -31,6 +31,7 @@ mod overview;
 mod plan;
 mod presentation;
 mod repository_palette;
+mod repository_setup;
 mod secrets;
 pub use base_computer::{BaseBuild, BaseComputer, setup_chat_prompt};
 pub use checkout::PlanCheckout;
@@ -462,6 +463,9 @@ impl RepositoryPanel {
                     || value["organizationId"].as_str() != pending.owner.1.as_deref()
                 {
                     Err("Your account changed. Refresh to continue.".into())
+                } else if pending.kind == "model-catalog" {
+                    // `CLOUD_CONTEXT` answers unwrapped.
+                    Ok(value)
                 } else {
                     Ok(value["data"].clone())
                 }

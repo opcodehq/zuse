@@ -25,9 +25,23 @@ pub(super) struct ConnectionsView {
     protocol: Option<&'static str>,
     models: Entity<TextInput>,
     endpoint: Entity<TextInput>,
-    /// Policy draft; saved through the unsaved bar.
+    /// Policy draft; saved through the unsaved bar. Empty allows every model.
     allow_personal: bool,
-    allowed_models: Entity<TextInput>,
+    allowed: Vec<String>,
+    /// The allowed-models picker: open, its search, and the models the
+    /// workspace's cloud chats can run (`CLOUD_CONTEXT`'s catalogs).
+    model_menu: bool,
+    model_search: Entity<TextInput>,
+    catalog: Vec<ModelGroup>,
+    /// `CLOUD_MODEL_POLICY`'s `creditCatalog`: every Zuse-credit model, sent
+    /// to policy editors because `CLOUD_CONTEXT` lists only the ones the saved
+    /// policy allows. Merged into `catalog`; older servers leave it null.
+    credit_catalog: Value,
+    /// The catalog request failed; the picker says so and offers a retry.
+    catalog_error: Option<String>,
+    /// Agent connections changed since the catalog loaded: opening the
+    /// picker loads it again.
+    catalog_stale: bool,
     /// Remaining priority writes for a reorder, one request at a time.
     queue: VecDeque<Value>,
     pub error: Option<String>,
@@ -37,8 +51,8 @@ impl ConnectionsView {
     pub fn new(window: &mut Window, cx: &mut Context<RepositoryPanel>) -> Self {
         let models = cx.new(|cx| TextInput::new("Every model the key can run", window, cx));
         let endpoint = cx.new(|cx| TextInput::new("https://gateway.example/v1", window, cx));
-        let allowed_models = cx.new(|cx| TextInput::new("Every model", window, cx));
-        for input in [&models, &endpoint, &allowed_models] {
+        let model_search = cx.new(|cx| TextInput::new("Search models", window, cx));
+        for input in [&models, &endpoint, &model_search] {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
         Self {
@@ -50,7 +64,13 @@ impl ConnectionsView {
             models,
             endpoint,
             allow_personal: true,
-            allowed_models,
+            allowed: Vec::new(),
+            model_menu: false,
+            model_search,
+            catalog: Vec::new(),
+            credit_catalog: Value::Null,
+            catalog_error: None,
+            catalog_stale: false,
             queue: VecDeque::new(),
             error: None,
         }
@@ -62,9 +82,15 @@ impl ConnectionsView {
         self.selected = None;
         self.protocol = None;
         self.allow_personal = true;
+        self.allowed.clear();
+        self.model_menu = false;
+        self.catalog.clear();
+        self.credit_catalog = Value::Null;
+        self.catalog_error = None;
+        self.catalog_stale = false;
         self.queue.clear();
         self.error = None;
-        for input in [&self.models, &self.endpoint, &self.allowed_models] {
+        for input in [&self.models, &self.endpoint, &self.model_search] {
             input.update(cx, |input, cx| input.set_value(String::new(), cx));
         }
     }
@@ -77,6 +103,96 @@ impl ConnectionsView {
             .as_ref()
             .is_none_or(|p| p["allowPersonalKeys"] != false)
     }
+}
+
+/// One provider's models in the allowed-models picker.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ModelGroup {
+    /// Harness id, e.g. `claude-code`, for the provider icon.
+    pub provider: String,
+    pub name: String,
+    /// `(id, label)`.
+    pub models: Vec<(String, String)>,
+}
+
+/// Every model a cloud chat in this workspace can pick, by provider:
+/// `CLOUD_CONTEXT`'s account catalog plus each computer provider's, without
+/// repeats. These are the ids the policy matches.
+pub(super) fn model_groups(context: &Value) -> Vec<ModelGroup> {
+    let catalogs = std::iter::once(&context["agentCatalog"]).chain(
+        context["providerAgentCatalogs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|catalogs| catalogs.values()),
+    );
+    let mut groups: Vec<ModelGroup> = Vec::new();
+    for catalog in catalogs {
+        add_catalog(&mut groups, catalog);
+    }
+    groups
+}
+
+/// Adds one `{providers: [...]}` catalog's models to the picker's groups,
+/// skipping ids already listed.
+fn add_catalog(groups: &mut Vec<ModelGroup>, catalog: &Value) {
+    for provider in catalog["providers"].as_array().into_iter().flatten() {
+        let Some(id) = provider["id"].as_str() else {
+            continue;
+        };
+        let at = match groups.iter().position(|g| g.provider == id) {
+            Some(at) => at,
+            None => {
+                groups.push(ModelGroup {
+                    provider: id.to_owned(),
+                    name: provider["name"].as_str().unwrap_or(id).to_owned(),
+                    models: Vec::new(),
+                });
+                groups.len() - 1
+            }
+        };
+        let group = &mut groups[at];
+        for model in provider["models"].as_array().into_iter().flatten() {
+            let Some(model_id) = model["id"].as_str().filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            if group.models.iter().any(|(m, _)| m == model_id) {
+                continue;
+            }
+            let label = model["label"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .unwrap_or(model_id);
+            group.models.push((model_id.to_owned(), label.to_owned()));
+        }
+    }
+    groups.retain(|g| !g.models.is_empty());
+}
+
+/// A model's name in the picker, else its id.
+pub(super) fn model_label<'a>(groups: &'a [ModelGroup], id: &'a str) -> &'a str {
+    groups
+        .iter()
+        .flat_map(|g| &g.models)
+        .find(|(m, _)| m == id)
+        .map_or(id, |(_, label)| label.as_str())
+}
+
+/// The picker's trigger: "Every model", or up to two names and a count of
+/// the rest ("Sonnet 5, GPT-5.5 +1").
+pub(super) fn allowed_summary(groups: &[ModelGroup], allowed: &[String]) -> String {
+    if allowed.is_empty() {
+        return "Every model".into();
+    }
+    let names: Vec<&str> = allowed
+        .iter()
+        .take(2)
+        .map(|id| model_label(groups, id))
+        .collect();
+    let mut summary = names.join(", ");
+    if allowed.len() > 2 {
+        summary.push_str(&format!(" +{}", allowed.len() - 2));
+    }
+    summary
 }
 
 pub(super) fn model_list(text: &str) -> Vec<String> {
@@ -96,6 +212,9 @@ fn strings(value: &Value) -> Vec<&str> {
 }
 fn list_text(value: &Value) -> String {
     strings(value).join(", ")
+}
+fn owned(value: &Value) -> Vec<String> {
+    strings(value).into_iter().map(str::to_owned).collect()
 }
 /// "Every model", "gpt-x" or "4 models".
 fn serves(value: &Value) -> String {
@@ -225,6 +344,25 @@ impl RepositoryPanel {
         if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
             self.call("model-policy", methods::CLOUD_MODEL_POLICY, json!({}), cx);
             self.call("model-role", methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+            self.load_model_catalog(cx);
+        }
+    }
+    /// The models cloud chats can run, for the policy picker. The policy
+    /// draft is left alone.
+    pub(super) fn load_model_catalog(&mut self, cx: &mut Context<Self>) {
+        self.connections.catalog_stale = false;
+        self.call("model-catalog", methods::CLOUD_CONTEXT, json!({}), cx);
+    }
+    /// Agent connections changed: reload the catalog now if the picker is
+    /// open, otherwise when it next opens.
+    pub(super) fn invalidate_model_catalog(&mut self, cx: &mut Context<Self>) {
+        if !self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
+            return;
+        }
+        if self.connections.model_menu {
+            self.load_model_catalog(cx);
+        } else {
+            self.connections.catalog_stale = true;
         }
     }
     pub(super) fn receive_connections(
@@ -239,8 +377,12 @@ impl RepositoryPanel {
                 if kind == "model-update" {
                     self.connections.queue.clear();
                 }
-                // A missing role only hides admin actions.
-                if kind != "model-role" {
+                // A missing role only hides admin actions; a missing
+                // catalog leaves saved models listed by id, and the picker
+                // reports it with a retry.
+                if kind == "model-catalog" {
+                    self.connections.catalog_error = Some(error);
+                } else if kind != "model-role" {
                     self.connections.error = Some(error);
                 }
                 cx.notify();
@@ -252,9 +394,11 @@ impl RepositoryPanel {
             "model-preferences" => self.connections.preferences = Some(data),
             "model-policy" | "model-policy-update" => {
                 self.connections.allow_personal = data["allowPersonalKeys"] != false;
-                self.connections.allowed_models.update(cx, |input, cx| {
-                    input.set_value(list_text(&data["allowedModels"]), cx)
-                });
+                self.connections.allowed = owned(&data["allowedModels"]);
+                if !data["creditCatalog"].is_null() {
+                    self.connections.credit_catalog = data["creditCatalog"].clone();
+                    add_catalog(&mut self.connections.catalog, &data["creditCatalog"]);
+                }
                 self.connections.policy = Some(data);
                 if kind == "model-policy-update" {
                     self.call(
@@ -267,6 +411,14 @@ impl RepositoryPanel {
             }
             "model-role" => {
                 self.connections.role = data["role"].as_str().map(str::to_owned);
+            }
+            "model-catalog" => {
+                self.connections.catalog = model_groups(&data);
+                add_catalog(
+                    &mut self.connections.catalog,
+                    &self.connections.credit_catalog,
+                );
+                self.connections.catalog_error = None;
             }
             "model-update" => {
                 if let Some(next) = self.connections.queue.pop_front() {
@@ -448,22 +600,28 @@ impl RepositoryPanel {
             cx,
         );
     }
-    pub(super) fn policy_dirty(&self, cx: &App) -> bool {
+    pub(super) fn policy_dirty(&self, _cx: &App) -> bool {
         let Some(policy) = &self.connections.policy else {
             return false;
         };
-        self.connections.allow_personal != self.connections.saved_allow_personal()
-            || model_list(&self.connections.allowed_models.read(cx).value(cx))
-                != strings(&policy["allowedModels"])
+        let mut draft: Vec<&str> = self
+            .connections
+            .allowed
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut saved = strings(&policy["allowedModels"]);
+        draft.sort_unstable();
+        saved.sort_unstable();
+        self.connections.allow_personal != self.connections.saved_allow_personal() || draft != saved
     }
     fn reset_policy(&mut self, cx: &mut Context<Self>) {
         let Some(policy) = self.connections.policy.clone() else {
             return;
         };
         self.connections.allow_personal = policy["allowPersonalKeys"] != false;
-        self.connections.allowed_models.update(cx, |input, cx| {
-            input.set_value(list_text(&policy["allowedModels"]), cx)
-        });
+        self.connections.allowed = owned(&policy["allowedModels"]);
+        self.connections.model_menu = false;
         cx.notify();
     }
     pub(super) fn save_policy(&mut self, cx: &mut Context<Self>) {
@@ -473,7 +631,8 @@ impl RepositoryPanel {
         if !self.connections.admin() || self.connections_busy() {
             return;
         }
-        let allowed = model_list(&self.connections.allowed_models.read(cx).value(cx));
+        let allowed = self.connections.allowed.clone();
+        self.connections.model_menu = false;
         self.call(
             "model-policy-update",
             methods::CLOUD_MODEL_POLICY_UPDATE,
@@ -708,6 +867,113 @@ impl RepositoryPanel {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn the_picker_lists_each_providers_models_once() {
+        let context = json!({
+            "agentCatalog": {"providers": [{"id": "claude-code", "name": "Claude Code",
+                "models": [{"id": "claude-opus-5", "label": "Opus 5"}]}]},
+            "providerAgentCatalogs": {"boxd": {"providers": [
+                {"id": "claude-code", "name": "Claude Code", "models": [
+                    {"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-haiku-5", "label": ""}]},
+                {"id": "codex", "name": "Codex", "models": [{"id": "gpt-5.5", "label": "GPT-5.5"}]},
+                {"id": "grok", "name": "Grok", "models": []}]}}
+        });
+        let groups = model_groups(&context);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| (g.provider.as_str(), g.models.len()))
+                .collect::<Vec<_>>(),
+            [("claude-code", 2), ("codex", 1)]
+        );
+        assert_eq!(model_label(&groups, "claude-haiku-5"), "claude-haiku-5");
+        assert_eq!(allowed_summary(&groups, &[]), "Every model");
+        assert_eq!(allowed_summary(&groups, &["gpt-5.5".into()]), "GPT-5.5");
+        assert_eq!(
+            allowed_summary(&groups, &["gpt-5.5".into(), "custom".into()]),
+            "GPT-5.5, custom"
+        );
+        assert_eq!(
+            allowed_summary(
+                &groups,
+                &["claude-opus-5".into(), "gpt-5.5".into(), "custom".into()]
+            ),
+            "Opus 5, GPT-5.5 +1"
+        );
+    }
+    #[gpui::test]
+    fn the_picker_offers_credit_models_the_policy_excludes(cx: &mut TestAppContext) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(RepositoryPanel::new);
+        let credits = |models: Value| json!({"providers": [{"id": "zuse", "name": "Zuse", "models": models}]});
+        // `CLOUD_CONTEXT` lists only what the saved policy allows.
+        let context = json!({"agentCatalog": credits(json!([{"id": "managed/a", "label": "A"}]))});
+        let ids = |panel: &RepositoryPanel| -> Vec<String> {
+            panel
+                .connections
+                .catalog
+                .iter()
+                .flat_map(|g| g.models.iter().map(|(id, _)| id.clone()))
+                .collect()
+        };
+        window
+            .update(cx, |panel, _, cx| {
+                panel.bind_owner(Some(("alice".into(), Some("team".into()))), cx);
+                panel.receive_connections("model-catalog", Ok(context.clone()), cx);
+                // An older server sends no credit catalog: nothing changes.
+                panel.receive_connections(
+                    "model-policy",
+                    Ok(json!({"revision": 1, "allowPersonalKeys": true, "allowedModels": ["managed/a"]})),
+                    cx,
+                );
+                assert_eq!(ids(panel), ["managed/a"]);
+                panel.receive_connections(
+                    "model-policy",
+                    Ok(json!({"revision": 1, "allowPersonalKeys": true,
+                        "allowedModels": ["managed/a"],
+                        "creditCatalog": credits(json!([
+                            {"id": "managed/a", "label": "A"}, {"id": "managed/b", "label": "B"}]))})),
+                    cx,
+                );
+                assert_eq!(ids(panel), ["managed/a", "managed/b"]);
+                assert_eq!(model_label(&panel.connections.catalog, "managed/b"), "B");
+                // Reloading the run-time catalog keeps the excluded model.
+                panel.receive_connections("model-catalog", Ok(context.clone()), cx);
+                assert_eq!(ids(panel), ["managed/a", "managed/b"]);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn picked_models_save_as_the_policy_list(cx: &mut TestAppContext) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(RepositoryPanel::new);
+        window
+            .update(cx, |panel, _, cx| {
+                panel.bind_owner(Some(("alice".into(), Some("team".into()))), cx);
+                panel.connections.role = Some("owner".into());
+                panel.connections.policy = Some(
+                    json!({"revision": 3, "allowPersonalKeys": true, "allowedModels": ["gpt-5.5"]}),
+                );
+                panel.connections.allowed = vec!["gpt-5.5".into()];
+                assert!(!panel.policy_dirty(cx));
+                panel.toggle_allowed_model("claude-opus-5", cx);
+                panel.toggle_allowed_model("gpt-5.5", cx);
+                assert!(panel.policy_dirty(cx));
+                panel.save_policy(cx);
+            })
+            .unwrap();
+        window
+            .update(cx, |panel, _, _| {
+                assert_eq!(panel.connections.allowed, ["claude-opus-5"]);
+                assert!(
+                    panel
+                        .pending
+                        .values()
+                        .any(|p| p.kind == "model-policy-update")
+                );
+            })
+            .unwrap();
+    }
     #[gpui::test]
     fn reordering_writes_scope_priorities_one_at_a_time(cx: &mut TestAppContext) {
         cx.update(crate::initialize);

@@ -12,6 +12,7 @@ fn main() -> anyhow::Result<()> {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
         settings.sidebar_show_branch = true;
+        settings.onboarding_completed = true;
         if let Ok(path) = std::env::var("ZUSE_FIXTURE_BACKGROUND") {
             settings.new_thread_composer_background = Some(settings::NewThreadComposerBackground {
                 path,
@@ -75,10 +76,33 @@ fn main() -> anyhow::Result<()> {
             ..Default::default()
         }, |_, cx| cx.new(|cx| shell::Shell::new(state.clone(), boot, cx))).unwrap();
         let project_fixture_mode = std::env::var("ZUSE_PROJECT_FIXTURE_MODE").ok();
+        // `FIXTURE_OUT=path.png`: render the window there after the mode
+        // settles, then exit.
+        let out = std::env::var("FIXTURE_OUT").ok();
         cx.spawn(async move |cx| {
             if let Some(mode) = project_fixture_mode {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 window.update(cx, |shell, _, cx| shell.fixture_open_project_setup(&mode, cx)).unwrap();
+            }
+            if let Some(out) = out {
+                cx.background_executor().timer(std::time::Duration::from_millis(2000)).await;
+                let any: gpui::AnyWindowHandle = window.into();
+                any.update(cx, |_, window, cx| {
+                    window.draw(cx).clear();
+                    window.present_if_needed();
+                    match window.render_to_image() {
+                        Ok(image) => image.save(&out).expect("save"),
+                        // X11 under Xvfb: grab the screen instead.
+                        Err(_) => {
+                            let status = std::process::Command::new("import")
+                                .args(["-window", "root", &out])
+                                .status()
+                                .expect("import");
+                            assert!(status.success(), "X11 capture failed");
+                        }
+                    }
+                }).unwrap();
+                std::process::exit(0);
             }
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(100)).await;

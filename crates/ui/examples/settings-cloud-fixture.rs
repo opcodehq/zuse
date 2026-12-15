@@ -19,9 +19,15 @@
 //! `FIXTURE_KEYS=Down,space` then presses those X keysyms.
 //! `FIXTURE_NEW_INSTALL=1` adds the organization's repositories on the
 //! second GitHub read, as a fresh installation would.
+//! `FIXTURE_PROJECT_STATES=ready,connected,failed` sets each repository's
+//! setup state, in order. `FIXTURE_CHECKLIST=open|collapsed` shows the
+//! sidebar's "Get started" checklist as after onboarding (`FIXTURE_NO_CHATS=1`
+//! drops the chats, so starting one is still to do).
 //! `FIXTURE_AGENTS=multi` adds a second Codex account. Device sign-in hands
 //! out a code and keeps waiting; `FIXTURE_LOGIN=connect` finishes it after a
-//! few status checks.
+//! few status checks. `FIXTURE_WORKSPACE=1` signs in to a team workspace
+//! you own, with its model policy; `FIXTURE_ALLOWED=a,b` presets the
+//! policy's allowed models.
 use chrono::{Duration, Utc};
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -39,8 +45,16 @@ const DAY: i64 = 86_400_000;
 fn now() -> i64 {
     Utc::now().timestamp_millis()
 }
+/// `FIXTURE_WORKSPACE=1`: the team workspace in the foreground.
+fn organization() -> Value {
+    if std::env::var_os("FIXTURE_WORKSPACE").is_some() {
+        json!("fixture-team")
+    } else {
+        Value::Null
+    }
+}
 fn bound(data: Value) -> Result<RpcReply, RpcError> {
-    RpcReply::value(&json!({"accountId": OWNER, "organizationId": null, "data": data}))
+    RpcReply::value(&json!({"accountId": OWNER, "organizationId": organization(), "data": data}))
 }
 fn iso(days_ago: i64) -> String {
     (Utc::now() - Duration::days(days_ago)).to_rfc3339()
@@ -102,7 +116,22 @@ fn projects() -> Value {
         "repositoryUrl": format!("https://github.com/{name}"), "displayName": name,
         "defaultBranch": "main", "visibility": vis, "state": "ready",
         "activeBuilds": {}, "latestBuilds": {}, "createdAt": now() - 9 * DAY, "updatedAt": now() - DAY,
-    })).collect::<Vec<_>>()})
+    })).zip(project_states()).map(|(mut project, state)| {
+        if let Some(state) = state {
+            project["state"] = json!(state);
+        }
+        project
+    }).collect::<Vec<_>>()})
+}
+
+fn project_states() -> impl Iterator<Item = Option<String>> {
+    let states = std::env::var("FIXTURE_PROJECT_STATES").unwrap_or_default();
+    let states: Vec<String> = states
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (0..).map(move |i| states.get(i).cloned())
 }
 
 /// Computers that ran this period, named by their chats.
@@ -405,17 +434,26 @@ fn machine(image: &str) -> Value {
 /// What the composer's pickers read to offer Cloud: the repositories, a
 /// ready computer and one connected agent.
 fn cloud_context() -> Value {
-    let projects: Vec<Value> = projects()["projects"].as_array().unwrap().iter().map(|p| json!({
+    let projects: Vec<Value> = if std::env::var("FIXTURE_NO_REPOS").is_ok() {
+        vec![]
+    } else {
+        projects()["projects"].as_array().unwrap().clone()
+    };
+    let projects: Vec<Value> = projects.iter().map(|p| json!({
         "projectId": p["projectId"], "repositoryIdentity": p["repositoryIdentity"], "displayName": p["displayName"],
         "repositoryUrl": p["repositoryUrl"], "defaultBranch": "main", "state": "ready", "canCreate": true})).collect();
-    json!({"accountId": OWNER, "organizationId": null, "ownerId": OWNER, "apiOrigin": "https://cloud.example.test",
+    json!({"accountId": OWNER, "organizationId": organization(), "ownerId": OWNER, "apiOrigin": "https://cloud.example.test",
         "projects": projects, "commandAdmissionVersion": 2,
         "computerCapabilities": {"defaultProvider": "boxd", "providers": [{"id": "boxd", "configured": true, "managedBaseReady": true,
             "commandAdmissionVersion": 2, "preservesDisk": true, "preservesMemory": true, "supportsSnapshots": true, "supportsDocker": false,
             "sizes": [{"id": "default", "label": "Standard", "vcpus": 4, "memoryMib": 16384, "diskGib": 40}], "unavailableReason": null}],
             "computerSizes": [{"id": "default", "label": "Standard · 4 vCPU · 16 GB", "vcpus": 4, "memoryMib": 16384, "machineRate": 4, "available": true}]},
+        "agentCatalog": {"providers": [{"id": "claude-code", "name": "Claude Code", "defaultModel": "claude-sonnet-5",
+            "models": [{"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-sonnet-5", "label": "Sonnet 5"},
+                {"id": "claude-haiku-5", "label": "Haiku 5"}]}]},
         "providerAgentCatalogs": {"boxd": {"providers": [{"id": "codex", "name": "Codex", "defaultModel": "gpt-5.5",
-            "models": [{"id": "gpt-5.5", "label": "GPT-5.5"}]}]}},
+            "models": [{"id": "gpt-5.5", "label": "GPT-5.5"}, {"id": "gpt-5.5-mini", "label": "GPT-5.5 mini"}]},
+            {"id": "grok", "name": "Grok", "defaultModel": "grok-5", "models": [{"id": "grok-5", "label": "Grok 5"}]}]}},
         "agentConnections": [{"agent": "codex", "state": "connected", "connectionId": "codex"}]})
 }
 
@@ -573,9 +611,27 @@ impl RpcService for Controller {
             methods::CLOUD_MACHINE => bound(machine(&self.image)),
             // Saving or a rebuild starts the image build.
             methods::CLOUD_MACHINE_SAVE | methods::CLOUD_MACHINE_REBUILD => {
-                bound(machine("building"))
+                let mut building = machine("building");
+                // The first build of an account with no setup script yet.
+                if self.image == "none" {
+                    building["recipe"]["setupScript"] = json!("");
+                }
+                bound(building)
             }
             methods::CLOUD_CONTEXT => RpcReply::value(&cloud_context()),
+            methods::CLOUD_WORKSPACE_TEAM => bound(json!({"role": "owner"})),
+            methods::CLOUD_MODEL_PREFERENCES => bound(json!({"connections": []})),
+            methods::CLOUD_MODEL_POLICY => {
+                let allowed: Vec<String> = std::env::var("FIXTURE_ALLOWED")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                bound(json!({"revision": 1, "allowPersonalKeys": true, "allowedModels": allowed}))
+            }
+            methods::CLOUD_MODEL_POLICY_UPDATE => bound(json!({"revision": 2,
+                "allowPersonalKeys": _params["allowPersonalKeys"], "allowedModels": _params["allowedModels"]})),
             methods::CLOUD_PROJECT_ENVIRONMENT => bound(
                 json!({"projectId": _params["projectId"], "revision": 2, "source": "project", "createdAt": now() - DAY,
                 "recipe": {"version": 1, "scripts": {"initialize": "pnpm install", "refresh": "pnpm install --frozen-lockfile"},
@@ -599,10 +655,10 @@ impl RpcService for Controller {
             methods::CLOUD_PREPAID_BALANCE => bound(
                 json!({"available": true, "creditCents": 1250, "debitCents": 0, "currency": "USD"}),
             ),
-            methods::CLOUD_WORKSPACES => {
-                RpcReply::value(&json!({"accountId": OWNER, "organizationId": null,
-                "workspaces": MACHINES.iter().map(|(ws, chat, branch)| json!({"workspaceId": ws, "chatId": chat, "branch": branch, "state": "ready"})).collect::<Vec<_>>()}))
-            }
+            methods::CLOUD_WORKSPACES => RpcReply::value(
+                &json!({"accountId": OWNER, "organizationId": organization(),
+                "workspaces": MACHINES.iter().map(|(ws, chat, branch)| json!({"workspaceId": ws, "chatId": chat, "branch": branch, "state": "ready"})).collect::<Vec<_>>()}),
+            ),
             zuse_protocol::usage::OVERVIEW => RpcReply::value(&overview()),
             zuse_protocol::usage::SESSIONS => RpcReply::value(&sessions()),
             methods::LIST_AGENT_ACCOUNTS => {
@@ -635,7 +691,24 @@ fn main() {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx);
         gpui_base::init(cx);
-        let settings = settings::UiSettings::default();
+        let mut settings = settings::UiSettings::default();
+        settings.onboarding_completed = true;
+        // As after onboarding: the workspace finished it, so its next steps
+        // continue in the sidebar.
+        if let Ok(checklist) = std::env::var("FIXTURE_CHECKLIST") {
+            // The workspace in the foreground: the team one with
+            // FIXTURE_WORKSPACE, the personal one otherwise.
+            let workspace = match organization().as_str() {
+                Some(team) => format!("workspace:{team}"),
+                None => format!("personal:{OWNER}"),
+            };
+            settings.onboarding_completed_workspaces.insert(workspace);
+            settings.tour_completed = true;
+            if checklist == "collapsed" {
+                // The fixture's computer is a local-scope profile.
+                settings.setup_checklists_collapsed.insert("local".into());
+            }
+        }
         settings::init(settings.clone(), data.clone(), cx);
         let fonts = typography::register_fonts(cx);
         typography::init(settings.ui_font_family.clone(), settings.ui_font_size,
@@ -666,18 +739,20 @@ fn main() {
             if std::env::var("FIXTURE_ACCOUNT").as_deref() == Ok("signed-out") {
                 s.apply_cloud_account(json!({"user": null, "orgId": null}));
             } else {
-                s.apply_cloud_account(json!({"user":{"id": OWNER,"email":"you@example.com"},"orgId":null}));
+                s.apply_cloud_account(json!({"user":{"id": OWNER,"email":"you@example.com"},"orgId":organization()}));
                 s.fixture_cloud_subscription(plan != PlanState::None);
             }
+            if std::env::var("FIXTURE_NO_CHATS").is_err() {
             s.chats = MACHINES.iter().zip(TITLES).map(|((_, chat, branch), title)| serde_json::from_value(json!({
                 "id": chat, "deviceId": "fixture-local", "title": title, "branch": branch, "archived": false,
                 "createdAt": "2026-11-02T12:00:00Z"})).unwrap()).collect();
+            }
             if std::env::var("FIXTURE_ARCHIVED").is_ok()
                 && let Some(chat) = s.chats.first_mut()
             {
                 chat.archived = true;
             }
-            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}), cx);
+            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": organization(), "workspaces": []}), cx);
             // `FIXTURE_LOCAL_SPACE=1`: a checkout of opcodehq/zuse on this
             // computer, the same repository as a Cloud one.
             if std::env::var("FIXTURE_LOCAL_SPACE").is_ok() {

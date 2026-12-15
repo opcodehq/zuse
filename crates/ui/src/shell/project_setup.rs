@@ -6,7 +6,7 @@ use zuse_i18n::messages as msg;
 use zuse_protocol::{Device, Space, project_creation::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Choose,
     Clone,
     Create,
@@ -17,7 +17,7 @@ pub(super) struct ProjectSetup {
     // the same engine even if the user changes conversations.
     owner: Entity<AppState>,
     generation: String,
-    device: Option<Device>,
+    pub(super) device: Option<Device>,
     mode: Mode,
     /// Cloning: a repository or URL is chosen and the destination is next.
     clone_confirm: bool,
@@ -26,7 +26,7 @@ pub(super) struct ProjectSetup {
     /// completes the step.
     navigating: bool,
     query: Entity<ComposerInput>,
-    name: Entity<ComposerInput>,
+    pub(super) name: Entity<ComposerInput>,
     pub(super) parent: Entity<ComposerInput>,
     url: Entity<ComposerInput>,
     template: ProjectTemplate,
@@ -72,7 +72,7 @@ impl Shell {
             .unwrap_or(&self.state)
     }
 
-    fn open_project_setup_on(
+    pub(super) fn open_project_setup_on(
         &mut self,
         owner: Entity<AppState>,
         device: Option<String>,
@@ -226,7 +226,7 @@ impl Shell {
         }
     }
 
-    fn project_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn project_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if let Some(setup) = &mut self.project_setup {
             setup.folder_task = None;
             setup.mode = mode;
@@ -491,7 +491,7 @@ impl Shell {
         self.project_enter_clone_confirm(cx);
     }
 
-    fn submit_project_creation(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit_project_creation(&mut self, cx: &mut Context<Self>) {
         let owner = self.project_owner().clone();
         let Some(engine) = owner.read(cx).engine().cloned() else {
             return;
@@ -814,7 +814,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn project_continue_with_url(&mut self, url: String, cx: &mut Context<Self>) {
+    pub(super) fn project_continue_with_url(&mut self, url: String, cx: &mut Context<Self>) {
         let Some(setup) = &mut self.project_setup else {
             return;
         };
@@ -1662,7 +1662,7 @@ impl ProjectSetup {
     }
 }
 
-fn clone_name(url: &str) -> String {
+pub(super) fn clone_name(url: &str) -> String {
     url.trim()
         .trim_end_matches('/')
         .rsplit(['/', ':'])
@@ -1688,8 +1688,19 @@ fn repository_label(url: &str) -> String {
 impl Shell {
     /// Deterministic project surfaces for the isolated native fixture.
     pub fn fixture_open_project_setup(&mut self, mode: &str, cx: &mut Context<Self>) {
-        if matches!(mode, "missing" | "missing-remote" | "missing-confirm") {
-            let remote = mode != "missing";
+        if matches!(
+            mode,
+            "missing"
+                | "missing-remote"
+                | "missing-confirm"
+                | "missing-here"
+                | "missing-empty"
+                | "missing-other"
+        ) {
+            let folder = mode
+                .strip_prefix("missing-")
+                .filter(|case| matches!(*case, "here" | "empty" | "other"));
+            let remote = mode != "missing" && folder.is_none();
             self.show_front(super::front_conversation::Front::Canvas, cx);
             self.state.update(cx, |state, cx| {
                 state.select_space(None, cx);
@@ -1700,6 +1711,9 @@ impl Shell {
                 );
                 cx.notify();
             });
+            if let Some(case) = folder {
+                self.fixture_missing_folder(case, cx);
+            }
             if mode == "missing-confirm" {
                 self.clone_missing_project(cx);
                 if let Some(setup) = &self.project_setup {

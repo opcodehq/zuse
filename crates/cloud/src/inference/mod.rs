@@ -112,17 +112,41 @@ impl Inference {
             Err(ApiError::forbidden("managed_inference_not_enabled"))
         }
     }
+    /// The Zuse-credit models a chat for `owner` may run: the plan's models
+    /// narrowed by the workspace model policy.
     pub(crate) async fn launch_catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        self.catalog(connection, owner, true).await
+    }
+    /// Every Zuse-credit model the plan offers, ignoring the workspace model
+    /// policy, so the policy editor can allow models the policy excludes.
+    /// Never used to run a chat.
+    pub(crate) async fn policy_catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        self.catalog(connection, owner, false).await
+    }
+    async fn catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+        apply_policy: bool,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
         if self.authorize(owner).is_err()
             || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
             return Ok(None);
         }
-        let allowed = workspace_allowed_models(connection, owner).await?;
+        let allowed = if apply_policy {
+            workspace_allowed_models(connection, owner).await?
+        } else {
+            vec![]
+        };
         let models: Vec<_> = self
             .models
             .iter()

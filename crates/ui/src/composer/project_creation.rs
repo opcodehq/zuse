@@ -1,4 +1,4 @@
-use super::tray::{TrayPill, TrayTone, tray_text_action};
+use super::tray::{TrayPill, TrayTone, tray_primary_action, tray_quiet_action, tray_text_action};
 use super::*;
 use zuse_protocol::project_creation::*;
 
@@ -15,9 +15,8 @@ impl Composer {
             let name =
                 zuse_protocol::presentation::repository_owner_and_name(&repository.clone_url)?;
             let device = state.effective_device_id();
-            let computer = if crate::computers::is_this_computer(self.state.entity_id(), cx)
-                && device == state.local_device_id
-            {
+            let here = crate::computers::picks_folders_here(&self.state, cx);
+            let computer = if here {
                 "this computer"
             } else {
                 device
@@ -25,19 +24,37 @@ impl Composer {
                     .and_then(|id| state.device_name(id))
                     .unwrap_or("the selected computer")
             };
+            let pill = TrayPill::new(
+                "composer-missing-project",
+                format!("{name} isn’t on {computer}"),
+            )
+            .tone(TrayTone::Warning)
+            .glyph(crate::icons::DANGER_TRIANGLE);
+            // On this computer a folder may already hold it, or be where it
+            // should go: that's the main action, with Clone (to the default
+            // location) beside it. Elsewhere Clone is the only way.
+            let clone = |primary: bool| {
+                let action = if primary {
+                    tray_primary_action("composer-clone-project", "Clone", theme)
+                } else {
+                    tray_quiet_action("composer-clone-project", "Clone", theme)
+                };
+                action.on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
+                })
+            };
+            if !here {
+                return Some(pill.action(clone(true)));
+            }
             return Some(
-                TrayPill::new(
-                    "composer-missing-project",
-                    format!("{name} isn’t on {computer}"),
-                )
-                .tone(TrayTone::Warning)
-                .glyph(crate::icons::INFO_CIRCLE)
-                .action(
-                    tray_text_action("composer-clone-project", "Clone", None, theme).on_click(
-                        |_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
-                        },
-                    ),
+                pill.action(clone(false)).action(
+                    tray_primary_action("composer-missing-project-folder", "Choose folder", theme)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::shell::ChooseMissingProjectFolder),
+                                cx,
+                            )
+                        }),
                 ),
             );
         }

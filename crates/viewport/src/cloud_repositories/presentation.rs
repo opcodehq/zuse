@@ -1,4 +1,5 @@
 //! Cloud Setup catalog presentation. Mutations remain owned by RepositoryPanel.
+use super::repository_setup::RepositorySetup;
 use super::*;
 use crate::cloud_settings::kit;
 use crate::tooltip::TooltipExt as _;
@@ -204,6 +205,10 @@ impl RepositoryPanel {
         let can_manage = self.can_manage();
         let empty = self.projects.is_empty() && self.adding.is_empty();
         let mut body = column();
+        let setup_page = self.page != CloudPage::All;
+        if setup_page {
+            body = body.children(self.repositories_next_step_row(cx));
+        }
         if empty {
             body = body.child(if busy && self.github.is_none() {
                 kit::empty_state(
@@ -266,11 +271,46 @@ impl RepositoryPanel {
                     }
                 }),
             };
+            let setup = RepositorySetup::of(project);
+            let start = RepositoryPanel::repository_setup_chat(project);
+            // The action the button doesn't take sits in the menu.
+            let other = if setup.agent_first() {
+                MenuItem {
+                    id: SharedString::from(format!("edit-cloud-repository-setup-{id}")),
+                    glyph: "tuning",
+                    label: "Edit setup script".into(),
+                    danger: false,
+                    run: std::rc::Rc::new({
+                        let id = id.clone();
+                        move |this: &mut RepositoryPanel,
+                              _: &mut Window,
+                              cx: &mut Context<RepositoryPanel>| {
+                            this.select_environment(id.clone(), cx);
+                            cx.emit(OpenPage(CloudPage::Environments));
+                        }
+                    }),
+                }
+            } else {
+                MenuItem {
+                    id: SharedString::from(format!("agent-cloud-repository-setup-{id}")),
+                    glyph: "chat-round-line",
+                    label: "Set up again with agent".into(),
+                    danger: false,
+                    run: std::rc::Rc::new({
+                        let start = start.clone();
+                        move |_: &mut RepositoryPanel,
+                              _: &mut Window,
+                              cx: &mut Context<RepositoryPanel>| {
+                            cx.emit(start.clone());
+                        }
+                    }),
+                }
+            };
             let overflow = self.overflow_menu(
                 SharedString::from(format!("cloud-repository-more-{id}")),
                 format!("More for {name}").into(),
                 busy || !can_manage || removing,
-                vec![remove],
+                vec![other, remove],
                 cx,
             );
             body = body.child(
@@ -307,21 +347,36 @@ impl RepositoryPanel {
                                     )),
                             ),
                     )
-                    .when(self.page != CloudPage::All, |v| {
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cloud-repository-status-{id}")))
+                            .flex_none()
+                            .w(px(STATUS_WIDTH))
+                            .child(setup.status())
+                            .tip(setup.tip()),
+                    )
+                    .when(setup_page, |v| {
                         let id = id.clone();
-                        v.child(
-                            cs::button(
-                                SharedString::from(format!("cloud-repository-setup-{id}")),
-                                "Setup",
-                                false,
-                                false,
+                        let button_id = SharedString::from(format!("cloud-repository-setup-{id}"));
+                        // One action per row, in one column: setting up or
+                        // fixing goes to the agent, the rest edit the script.
+                        // Members can't change setup; they can still read it.
+                        let button = if setup.agent_first() && can_manage {
+                            let failed = setup == RepositorySetup::Failed;
+                            row_action(button_id, setup.agent_label(), failed)
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(start.clone())))
+                        } else {
+                            row_action(
+                                button_id,
+                                if can_manage { "Edit setup" } else { "View setup" },
                                 false,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_environment(id.clone(), cx);
                                 cx.emit(OpenPage(CloudPage::Environments));
-                            })),
-                        )
+                            }))
+                        };
+                        v.child(button)
                     })
                     .when(can_manage, |v| v.child(overflow)),
             );
@@ -389,14 +444,24 @@ impl RepositoryPanel {
                     .into_any_element(),
             )
         };
-        kit::section(
-            "Repositories",
-            if workspace {
-                "Shared with everyone in this workspace: every member's cloud chats can check these out."
-            } else {
-                "Personal, organization and collaborator repositories cloud chats can check out."
-            },
-            header_action,
+        let help = if workspace {
+            "Shared with everyone in this workspace: every member's cloud chats can check these out."
+        } else {
+            "Personal, organization and collaborator repositories cloud chats can check out."
+        };
+        if !setup_page || empty {
+            return kit::section("Repositories", help, header_action, body);
+        }
+        // The setup page explains setup once, as the card's subtitle.
+        s::section(
+            s::header_bar(
+                column()
+                    .gap(px(2.))
+                    .child(kit::title_with_tip("Repositories", help))
+                    .child(s::description_text(super::repository_setup::EXPLANATION)),
+                header_action,
+            )
+            .items_start(),
             body,
         )
     }
@@ -665,5 +730,20 @@ impl RepositoryPanel {
             root = root.child(github).child(repos);
         }
         root.child(agents).child(machine).child(environment)
+    }
+}
+
+/// Width of the status column, so every row's action lines up.
+const STATUS_WIDTH: f32 = 84.;
+
+/// A repository row's one action: a borderless button of one width, so they
+/// form a column. `strong` gives a failure that needs fixing a soft red fill.
+pub(super) fn row_action(id: SharedString, label: &'static str, strong: bool) -> Stateful<Div> {
+    let button = cs::button(id, label, false, false, false).w(px(116.));
+    if strong {
+        let danger = s::destructive_text();
+        button.bg(danger.opacity(0.12)).text_color(danger)
+    } else {
+        button
     }
 }

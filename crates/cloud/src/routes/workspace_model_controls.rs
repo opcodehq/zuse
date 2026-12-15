@@ -134,7 +134,30 @@ async fn policy_get(
         .owner_id
         .strip_prefix("organization:")
         .ok_or_else(|| ApiError::bad_request("workspace_scope_required"))?;
-    Ok(Json(policy(&state.store.pool, org).await?))
+    Ok(Json(policy_read(&state.store, &access, org).await?))
+}
+/// The saved policy. Callers who may edit it also get `creditCatalog`: every
+/// Zuse-credit model the plan offers, in the `CLOUD_CONTEXT` catalog shape.
+/// The run-time catalogs are already narrowed by this policy, so without it
+/// an editor could never allow an excluded credit model again.
+pub(crate) async fn policy_read(
+    store: &crate::store::Store,
+    access: &crate::access::Access,
+    org: &str,
+) -> Result<Value, ApiError> {
+    let mut connection = store.pool.acquire().await?;
+    let mut policy = policy_in(&mut connection, org).await?;
+    let editor = access
+        .workspace_role()
+        .is_some_and(zuse_protocol::workspace_account::WorkspaceRole::can_manage);
+    if let Some(inference) = store.inference.as_ref().filter(|_| editor)
+        && let Some(credits) = inference
+            .policy_catalog(&mut connection, &access.owner_id)
+            .await?
+    {
+        policy["creditCatalog"] = json!({ "providers": [credits] });
+    }
+    Ok(policy)
 }
 pub(crate) async fn policy(pool: &sqlx::PgPool, org: &str) -> Result<Value, ApiError> {
     policy_in(&mut *pool.acquire().await?, org).await
@@ -340,6 +363,108 @@ pub(crate) async fn require_raw_grant_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn policy_editors_see_credit_models_the_policy_excludes() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        let mut scoped = reqwest::Url::parse(&url).unwrap();
+        assert!(matches!(
+            scoped.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ));
+        let schema = format!("policy_catalog_{}", uuid::Uuid::new_v4().simple());
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        scoped
+            .query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema}"));
+        let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        crate::inference::tests::subscription_fixture(&pool).await;
+        crate::inference::tests::fixture_subscription(&pool, "organization:team", "cloud", now)
+            .await;
+        sqlx::raw_sql("CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'[\"managed/fixture/a\"]')").execute(&pool).await.unwrap();
+        let model = |id: &str, label: &str| crate::inference::Model {
+            id: id.into(),
+            label: label.into(),
+            context_window_tokens: 10_000,
+            max_output_tokens: 100,
+            input_micros_per_million: 1_000_000,
+            output_micros_per_million: 2_000_000,
+            price_version: "v1".into(),
+            reasoning: vec![],
+        };
+        let store = crate::store::Store::from_pool(pool.clone()).with_inference(
+            crate::inference::Inference::new(
+                "fixture-key".into(),
+                vec![model("fixture/a", "A"), model("fixture/b", "B")],
+                None,
+            )
+            .unwrap(),
+            pool.clone(),
+        );
+        let access = |role: &str| crate::access::Access {
+            actor: crate::auth::Principal {
+                account_id: "alice".into(),
+            },
+            scope: crate::access::Scope::Organization {
+                organization_id: "team".into(),
+            },
+            owner_id: "organization:team".into(),
+            membership: Some(crate::auth::Membership {
+                id: "membership".into(),
+                user_id: "alice".into(),
+                organization_id: "team".into(),
+                status: "active".into(),
+                role: crate::auth::MembershipRole { slug: role.into() },
+            }),
+        };
+        let ids = |catalog: &Value| -> Vec<String> {
+            catalog["providers"][0]["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+
+        let read = policy_read(&store, &access("admin"), "team").await.unwrap();
+        assert_eq!(read["allowedModels"], json!(["managed/fixture/a"]));
+        assert_eq!(read["creditCatalog"]["providers"][0]["id"], "zuse");
+        assert_eq!(
+            ids(&read["creditCatalog"]),
+            ["managed/fixture/a", "managed/fixture/b"]
+        );
+        let member = policy_read(&store, &access("member"), "team")
+            .await
+            .unwrap();
+        assert!(member.get("creditCatalog").is_none());
+
+        // Chats still run only what the policy allows.
+        let inference = store.inference.as_ref().unwrap();
+        let running = inference
+            .launch_catalog(&mut *pool.acquire().await.unwrap(), "organization:team")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            running
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["managed/fixture/a"]
+        );
+        drop(pool);
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
     #[tokio::test]
     async fn gateway_rejects_local_and_untrusted_urls_before_connecting() {
         for endpoint in [

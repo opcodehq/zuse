@@ -402,10 +402,7 @@ impl TeamCard {
                     false,
                 )
                 .on_click(move |_, _, cx| {
-                    invite_entity.update(cx, |view, cx| {
-                        view.open_settings_request(cx);
-                        view.open_invite(cx);
-                    })
+                    invite_entity.update(cx, |view, cx| view.invite_people(cx))
                 }),
             )
         })

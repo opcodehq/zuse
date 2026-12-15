@@ -585,6 +585,21 @@ pub struct FolderListing {
     pub truncated: bool,
 }
 
+/// What a chosen folder holds, for linking or cloning a project into it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInspection {
+    pub path: String,
+    /// Nothing inside, hidden entries included (a stray `.DS_Store` aside).
+    pub empty: bool,
+    /// The checkout's top folder when the folder is inside a Git repository.
+    #[serde(default)]
+    pub git_root: Option<String>,
+    /// The checkout's `origin` (else first) remote as `host/owner/repo`.
+    #[serde(default)]
+    pub remote_repository: Option<String>,
+}
+
 /// Device-local preferences, used only when creating a new worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

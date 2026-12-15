@@ -24,7 +24,9 @@ impl Shell {
                     }
                     this.open_settings(SettingsSection::from_cloud_view(*view), cx)
                 }
-                Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
+                Navigate::StartSetupChat(start) => {
+                    this.open_setup_chat(start, cx);
+                }
             },
         ));
         self.cloud_billing_page = Some(page.clone());
@@ -198,19 +200,41 @@ impl Shell {
     /// "Configure with an agent": a new cloud chat on `start`'s repository
     /// marked as a setup chat, so its computer and agent configure the
     /// account's machine image (see `zuse_protocol::machine_setup`).
+    /// Returns whether the setup canvas opened.
     pub(super) fn start_machine_setup_chat(
         &mut self,
         start: &zuse_viewport::cloud_repositories::StartSetupChat,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(mut project) =
             first_chat_project(self.state.read(cx), Some(&start.repository), cx)
         else {
-            return;
+            return false;
         };
         project[SETUP_PROJECT_FLAG] = serde_json::json!(true);
         self.cloud_first_chat = None;
-        self.start_cloud_canvas(project, None, cx);
+        self.start_cloud_canvas(project, None, cx)
+    }
+
+    /// Opens the setup chat with its first message drafted, as onboarding
+    /// does. Settings' repository rows and the sidebar checklist use it.
+    /// The draft is seeded only into a canvas that opened: a refused
+    /// navigation leaves the composer in front, and its unsent text, alone.
+    pub(super) fn open_setup_chat(
+        &mut self,
+        start: &zuse_viewport::cloud_repositories::StartSetupChat,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.start_machine_setup_chat(start, cx) {
+            return false;
+        }
+        if let Some(prompt) = start.prompt.clone() {
+            self.chat(cx)
+                .composer()
+                .clone()
+                .update(cx, |composer, cx| composer.seed_draft(prompt, cx));
+        }
+        true
     }
 }
 
