@@ -12,6 +12,7 @@ pub use exports::{ExportReport, MeterEvent, MeterExportConfig};
 pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
 pub(crate) mod member_limits;
+pub mod model_usage;
 pub mod native;
 mod payments;
 pub(crate) mod phones;
