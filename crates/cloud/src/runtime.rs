@@ -927,6 +927,7 @@ impl RuntimeControl {
             response["launchIntent"] = intent;
         }
         for (key, value) in sealed_launch_fields(&config) {
+            tracing::info!(workspace = %id, field = key, "Runtime bootstrap carries its sealed launch");
             response[key] = value;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {

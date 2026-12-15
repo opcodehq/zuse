@@ -86,9 +86,28 @@ pub async fn keep_creating_launched(
     command: serde_json::Value,
     cancel: CancellationToken,
 ) {
+    let zapper = command["zapperId"].as_str().unwrap_or_default().to_owned();
     let mut wait = Duration::from_secs(1);
+    let mut attempt = 0u32;
     loop {
-        match create_launched(&core, &command).await {
+        attempt += 1;
+        tracing::info!(%zapper, attempt, "Creating the launched Zapper");
+        // The engine command runs synchronous storage work; a stall there
+        // must still say so instead of leaving the computer silent.
+        let created = {
+            let creating = create_launched(&core, &command);
+            tokio::pin!(creating);
+            let started = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    result = &mut creating => break result,
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                        tracing::warn!(%zapper, attempt, waited_s = started.elapsed().as_secs(), "Launched Zapper creation is still waiting");
+                    }
+                }
+            }
+        };
+        match created {
             Ok(zapper) => {
                 tracing::info!(zapper = %zapper.id, "Launched Zapper is on this computer");
                 return;

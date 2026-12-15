@@ -1617,6 +1617,9 @@ async fn run() -> Result<()> {
             .get(zuse_protocol::zappers::LAUNCH_KEY)
             .filter(|command| command.is_object())
             .cloned();
+        if let Some(command) = &launched_zapper {
+            tracing::info!(zapper = %command["zapperId"].as_str().unwrap_or_default(), "This computer hosts a launched Zapper");
+        }
         let _launched_zapper = launched_zapper.map(|command| {
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
                 zuse_cloud_runtime::zappers::keep_creating_launched(
