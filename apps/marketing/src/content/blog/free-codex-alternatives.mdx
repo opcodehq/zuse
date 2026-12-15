@@ -1,0 +1,194 @@
+---
+title: "Free Codex alternatives: what actually costs $0"
+seoTitle: "Free Codex Alternatives: What Actually Costs $0"
+description: "Which Codex alternatives cost $0, which are free software that still bills for models, and which reuse the ChatGPT or Claude plan you already pay for."
+date: "2026-12-15"
+updated: "2026-12-15"
+category: "Guide"
+related: ["run-cloud-coding-agents-on-your-claude-chatgpt-plan", "codex-desktop-app-linux-windows", "openhands-vs-zuse"]
+timeToRead: "10 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Is the Codex CLI free?"
+    a: "The Codex CLI is open source under Apache-2.0 and free to install, but it will not run a task until you sign in with ChatGPT or set an API key. With an API key you pay OpenAI's API prices instead of using a ChatGPT plan's allowance."
+  - q: "Is Gemini CLI still free?"
+    a: "No, not for individuals. Free individual access moved to Antigravity CLI on 18 June 2026, and Antigravity's individual plan is $0 with a weekly quota."
+  - q: "What is a free Codex alternative for VS Code?"
+    a: "GitHub Copilot Free includes agent mode in VS Code with limited chat and agent usage, and needs no credit card. Cline and Kilo Code are free VS Code extensions where you pay the model provider, and Kilo Code can also run local models."
+  - q: "Can I use my ChatGPT subscription outside Codex?"
+    a: "Yes. OpenCode can sign in with ChatGPT Plus or Pro, goose has a ChatGPT provider for Plus or Pro, and Cline can sign in with your OpenAI account. Zuse runs the Codex CLI itself on your ChatGPT plan."
+  - q: "Is Zuse free?"
+    a: "Running Zuse on your own computer is free during the beta, and Zuse never charges for model tokens, so your agents still run on your own plans or keys. Cloud computers are paid: $1 for the first week, then $20/month."
+---
+
+**Short answer:** $0 starts that need no API key include OpenCode's free models in the terminal, Google Antigravity's free plan, and GitHub Copilot Free inside VS Code. Each has a catch: "free for a limited time", a weekly cap, or a usage limit. Codex itself is free only as one model in the desktop app on ChatGPT Free. If you already pay for ChatGPT or Claude, reuse that plan rather than add a second bill: OpenCode, Cline and goose can sign in with ChatGPT, and Zuse runs Codex and Claude Code on your own plans, free on your computer during the beta. Gemini CLI is no longer free for individuals.
+
+We make Zuse.
+
+## "Free" means four different things
+
+- **A free model allowance, no key needed.** The vendor gives you model use at no cost, for example Antigravity's individual plan, OpenCode's free models, Copilot Free, and Codex on ChatGPT Free (desktop app only).
+- **Free software, paid models.** Cline, Kilo Code, Aider, goose, OpenHands, and the Codex CLI with an API key cost nothing to install, but you pay your model provider for what you use, unless you run a local model, pick a free model where one is offered (Kilo's Auto Free), or sign in with a plan you already pay for. Our [subscription vs API prices](/blog/your-subscription-vs-api-prices) post compares the two ways of paying.
+- **A plan you already pay for.** ChatGPT Plus or Pro, Claude Pro, or Copilot, signed in to the agent of your choice.
+- **Local models.** Kilo Code, Aider and goose can run a model on your own machine. There is no bill, but your hardware does the work, and Aider, for one, warns that less capable models may not work well.
+
+## Pick by situation
+
+| Situation | Pick | Why |
+| --- | --- | --- |
+| $0, in the terminal, starting today | OpenCode with a free model | In our test it needed no account at all |
+| $0, and Google's models are fine | Antigravity's free plan | App, CLI and IDE extensions on a $0 plan with a weekly quota |
+| $0, inside VS Code | Copilot Free, or Kilo Code with a local model | Copilot Free includes agent mode; Kilo Code is free and runs Ollama or LM Studio models |
+| You already pay for ChatGPT Plus | Codex itself, or OpenCode, Cline or goose signed in with ChatGPT | No second bill |
+| You pay for ChatGPT and Claude and want both agents on one repo | Zuse on your computer | Free during the beta; runs Codex and Claude Code side by side on your plans |
+| No model bill at all | Aider, goose or Kilo Code with a local model | Costs you hardware, not money |
+| Agents that keep working with your laptop closed | Codex cloud on ChatGPT Plus, or Zuse Cloud | Codex cloud needs a ChatGPT sign-in; Zuse Cloud is $1 for the first week, then $20/month |
+
+## At a glance
+
+| Option | How it's free | The catch | Where it runs |
+| --- | --- | --- | --- |
+| Codex | ChatGPT Free: GPT-6 Luna in the desktop app, subject to rollout | CLI, IDE extension and web are listed from ChatGPT Plus ($20/month) | Desktop app, CLI, IDE extension, web |
+| OpenCode | Free models; no account needed in our test | Free "for a limited time"; some have daily limits | Terminal |
+| Google Antigravity | $0 individual plan | Weekly quota; the pricing page gives no number | App on macOS, Windows, Linux; CLI; IDE extensions |
+| GitHub Copilot Free | $0, no credit card | Limited chat and agent usage; no cloud agent | VS Code and other IDEs; CLI |
+| Cline, Kilo Code | Free extensions and CLI | You pay the model provider (or run a local model in Kilo Code) | VS Code and CLI; Kilo Code also JetBrains |
+| Aider, goose, OpenHands | Free, open-source software | You pay the model provider or run a local model | Terminal; desktop app and CLI; self-hosted |
+| Zuse | Desktop app free during the beta | Agents still need your plan or key; cloud computers are paid | macOS, Windows, Linux; optional cloud |
+
+## What Codex gives you for free
+
+On ChatGPT Free ($0), [OpenAI's pricing page](https://developers.openai.com/codex/pricing) lists Codex as GPT-6 Luna at Standard speed in the desktop app, subject to rollout. ChatGPT Go ($8/month) lists the same. ChatGPT Plus ($20/month) is the first plan that lists Codex on the web, in the CLI, in the IDE extension and on iOS. On ChatGPT plans, local messages and cloud chats share one allowance, and weekly limits may also apply.
+
+![OpenAI's Codex pricing page with the Individual tab selected, showing the Free plan at $0/month and the Go plan at $8/month.](/blog/free-codex-alternatives/codex-pricing.png)
+
+The [Codex CLI](https://github.com/openai/codex) is open source under Apache-2.0 and runs on your computer, but it won't do anything until you sign in or set a key: our test run stopped at "Not logged in". With an API key you pay API prices instead of using a ChatGPT allowance, and you lose cloud features such as GitHub code review and Slack. Codex cloud requires a ChatGPT sign-in.
+
+If you're on ChatGPT Free and one model in the desktop app covers your work, you don't need an alternative yet. Installing the app on each OS is covered in our [Codex desktop app for Linux and Windows](/blog/codex-desktop-app-linux-windows) guide.
+
+## Free with no key and no paid plan
+
+Three $0 options that need no API key. Each has a limit worth knowing before you build on it.
+
+### OpenCode's free models: $0 in a terminal, no account
+
+[OpenCode](https://github.com/anomalyco/opencode) is an open-source (MIT) coding agent. It offers several models that are [free on OpenCode for a limited time](https://opencode.ai/docs/console/models/), such as DeepSeek V4.1 Flash Free, whose provider follows a zero-retention policy and does not use your data for training. In our test, a fresh install with no account ran that model and fixed a bug (output below).
+
+- **The catch:** "for a limited time" comes with no end date. Some free models are free so their teams can collect feedback and improve the model. Some have their own daily request limit and are only available in certain regions. Paid models are charged per request from credits you add.
+- **Choose it if** you work in a terminal and want an agent running in a couple of minutes without an account, and you can live with the free lineup changing.
+
+### Google Antigravity's free plan: Google's agent with a weekly cap
+
+[Antigravity's individual plan](https://antigravity.google/pricing) costs $0/month and covers the Antigravity app, CLI, IDE extensions and Python SDK. It includes a baseline agent quota refreshed weekly and the Gemini 4 Hydrogen model. Google AI Pro raises that to a quota refreshed every 5 hours, with higher weekly limits.
+
+- **The catch:** Antigravity's pricing page gives no number for the free quota; it says rate limits vary by plan, trial status and task complexity.
+- **Platforms:** the [app](https://antigravity.google/download) runs on macOS 13 or later, Windows 10 (64-bit) or later, and Linux with glibc 2.28 or later; the CLI installs on macOS, Linux and Windows.
+- **Choose it if** you're happy on Google's model and can work within a weekly cap you can't see in advance.
+
+**What happened to Gemini CLI:** it is no longer free for individuals. Free individual access [moved to Antigravity CLI on 18 June 2026](https://github.com/google-gemini/gemini-cli).
+
+### GitHub Copilot Free: an agent inside VS Code
+
+[Copilot Free](https://github.com/features/copilot/plans) costs $0 and needs no credit card. It includes agent mode in VS Code, Visual Studio, JetBrains, Eclipse and Xcode, plus the Copilot CLI, with what GitHub calls limited chat and agent usage.
+
+![GitHub Copilot's plans page for individuals: Free at $0, Pro at $10, Pro+ at $39 and Max at $100 per user per month.](/blog/free-codex-alternatives/copilot-plans.png)
+
+- **The catch:** usage is limited, and Copilot Free doesn't include assigning work to Copilot in the cloud. Copilot Pro is $10/month.
+- **Choose it if** you work in VS Code or another supported IDE and want an agent for $0 without managing a key.
+
+## What we ran
+
+We installed both CLIs from npm on Linux, with no accounts and no API keys, and gave each the same one-line bug: an add() function in calc.py that subtracted.
+
+```text
+$ npm install @opencode/cli @openai/codex
+$ opencode --version
+opencode v2.5.1
+$ codex --version
+codex-cli 0.177.4
+
+$ codex exec "fix calc.py"
+Error: Not logged in. Run `codex login` or set CODEX_API_KEY.
+
+$ opencode models
+opencode/big-pickle
+opencode/deepseek-v4.1-flash-free
+opencode/flint-v1.1-free
+…
+
+$ opencode run -m opencode/deepseek-v4.1-flash-free "calc.py has a bug: add() subtracts. Fix it so add returns a + b. Edit the file only."
+→ Read calc.py
+← Edit calc.py
+-    return a - b
++    return a + b
+Fixed `calc.py`: `add()` now returns `a + b`.
+```
+
+What surprised us: OpenCode needed no account at all to use a free model, while the Codex CLI couldn't start until we signed in or set a key. It was one small fix, so it tells you the free path works, not how the free model handles larger work.
+
+## Free to install, you pay for the model (or run it locally)
+
+These tools cost nothing, but the model behind them does, unless you run one on your own machine.
+
+### Cline: free VS Code extension and CLI
+
+[Cline](https://cline.bot/pricing) is free for individual developers and open source under Apache-2.0; the free tier includes the VS Code extension and a CLI. You pay only for model use, with your own keys from OpenAI, Anthropic, Google and others, or you can [sign in with your OpenAI account](https://docs.cline.bot/provider-config/openai-codex) to use your subscription. The JetBrains extension is part of Cline's Enterprise plan.
+
+**Choose it if** you work in VS Code and already have an API key or a ChatGPT subscription.
+
+### Kilo Code: free in VS Code, JetBrains and the CLI, with local models
+
+[Kilo Code](https://kilo.ai/pricing) is MIT-licensed, and its individual plan is free for the VS Code, JetBrains and CLI extensions, with model usage billed separately. Its Auto Free option routes to free models through Kilo Gateway where available, and you can bring your own keys or run local models with Ollama or LM Studio. Credit purchases carry a 5% processing fee, and Kilo's cloud agents bill per second ($1.20/hour on Standard) with model use charged on top.
+
+**Choose it if** you work in JetBrains, or want a local model inside your editor.
+
+### Aider: a terminal pair programmer, with a maintenance caveat
+
+[Aider](https://aider.chat/) is an Apache-2.0 terminal tool that works with most models, including [local models through Ollama](https://aider.chat/docs/llms.html). Two caveats: Aider warns that it may not work well with less capable models, and its repository was last updated in May 2026 while its docs still recommend models such as Claude 3.7 Sonnet and Gemini 2.5 Pro.
+
+**Choose it if** you already know Aider's workflow and have confirmed it works with the model you plan to use.
+
+### goose: desktop app and CLI, local models built in
+
+[goose](https://github.com/aaif-goose/goose) is Apache-2.0, with a desktop app for macOS, Linux and Windows and a CLI. It can load local models directly, without a separate model server, or connect to over 85 providers.
+
+**Choose it if** you want a desktop app and a local model with no extra setup.
+
+### OpenHands: self-host it, bring your own key
+
+[OpenHands](https://openhands.dev/pricing)' open-source edition is MIT-licensed and free to self-host on your laptop or a shared VM, with your own model key. It can also run other agents, including Codex, Claude Code and OpenCode. Its Docker sandbox needs Docker Desktop or Docker Engine, and the Teams plan is $500/month for 10 users. Our [OpenHands vs Zuse](/blog/openhands-vs-zuse) comparison goes further.
+
+**Choose it if** you want to self-host agents for yourself and are comfortable running your own server (Docker is optional).
+
+## Already paying for ChatGPT or Claude? Reuse the plan
+
+If you pay $20/month for ChatGPT Plus, you may not need an alternative at all: Plus includes Codex on the web, in the CLI, in the IDE extension and on iOS, and OpenAI recommends signing in with your ChatGPT account. If you want a different tool on the same plan:
+
+- **OpenCode** signs in with ChatGPT Plus or Pro instead of an API key, and usage counts against your plan. It can also sign in with GitHub Copilot, including Copilot Free.
+- **Cline** signs in with your OpenAI account to use your subscription instead of a key.
+- **goose** has a ChatGPT Codex provider that needs Plus or Pro and signs in through your browser.
+
+Claude Code isn't included in Claude's Free plan; it starts with Claude Pro at $20/month, or $17/month billed annually. To run these agents on your plan away from your laptop, see [run cloud coding agents on your Claude or ChatGPT plan](/blog/run-cloud-coding-agents-on-your-claude-chatgpt-plan).
+
+## Zuse: Codex and Claude Code side by side on your own plans
+
+[Zuse](https://github.com/opcodehq/zuse) is an open-source (AGPL-3.0) desktop app for macOS, Windows and Linux. It runs the coding agents you already use, such as Codex, Claude Code, OpenCode and Cursor, in parallel chats with their own worktrees, with local files, a terminal and diff review in one window.
+
+- **How it's free:** running Zuse on your computer is free during the beta, and Zuse never charges for model tokens. [Codex runs on your ChatGPT plan](https://docs.zuse.sh/providers/codex); add several accounts under **Accounts** and switch when one runs low. OpenCode in Zuse can sign in with your ChatGPT or GitHub Copilot plan.
+- **Where it fits:** if you already pay for ChatGPT and Claude, you can run Codex and Claude Code on the same repo at the same time, each in its own worktree, and review both diffs in one place.
+- **Where it stops:** Zuse doesn't provide a model; each agent needs its own plan or key. It's a desktop app, not a VS Code extension. Cloud computers cost money: Cloud is $1 for the first week, then $20/month ([pricing](/pricing)), and cloud chats need a GitHub account plus a Codex, Claude or Grok account. Local chats don't need a Cloud plan.
+- **Choose it if** you already pay for one or more agent plans and want to use them side by side without another subscription.
+
+## Who should not pick Zuse
+
+- **You want the agent inside VS Code.** Zuse is a desktop app, not an editor extension. Copilot Free, Cline and Kilo Code run inside VS Code.
+- **You have no plan, no key and want a model for $0.** Zuse doesn't provide models; it runs agents on your own subscriptions and keys. Start with OpenCode's free models or Antigravity's free plan.
+- **You want free hosted machines.** Zuse's cloud computers are paid, from $1 for the first week and then $20/month, and they need GitHub plus a Codex, Claude or Grok account.
+- **You only ever run one agent in one terminal.** The Codex CLI or OpenCode on its own is enough.
+
+## Next step
+
+Start with the row that matches you in the [situation table](#pick-by-situation) above. If you pay for ChatGPT Plus, [download Zuse](/download), start a chat with Codex on your ChatGPT plan, then open a second chat on the same repo with OpenCode signed in with ChatGPT (or Claude Code, if you also pay for Claude) and compare the two diffs before you keep either.
