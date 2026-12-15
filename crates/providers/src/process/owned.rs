@@ -26,7 +26,7 @@ impl Child {
     pub(crate) fn new(inner: ProcessChild) -> Self {
         Self {
             #[cfg(unix)]
-            group: Some(-(inner.id().expect("newly spawned child") as i32)),
+            group: inner.id().map(|id| -(id as i32)),
             inner,
         }
     }

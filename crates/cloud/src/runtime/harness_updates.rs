@@ -240,7 +240,7 @@ impl RuntimeControl {
         }
         tx.commit().await?;
         if adoption_changed {
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
         }
         self.notify_task_drain();
         Ok(wire::HarnessOffer { directives })
@@ -380,7 +380,7 @@ impl RuntimeControl {
         Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
         Self::hint_update_mailbox_tx(&mut tx, id).await?;
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         self.notify_task_drain();
         Ok(json!({"recorded": true}))
     }

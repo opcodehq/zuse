@@ -172,7 +172,7 @@ impl RuntimeControl {
             )
             .await?;
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         Ok(public(&op))
     }
     /// Whether a send to this computer should restart its setup by itself:
@@ -382,7 +382,7 @@ impl RuntimeControl {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         Ok(public(&op))
     }
 }

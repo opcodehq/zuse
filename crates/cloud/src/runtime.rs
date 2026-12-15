@@ -184,7 +184,7 @@ pub struct RuntimeControl {
     /// their own few writers instead of queueing behind transcript writes.
     asset_writes: Arc<tokio::sync::Semaphore>,
     pub(crate) automations: Option<Arc<automations::Settings>>,
-    pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<()>,
+    pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<Arc<str>>,
     /// Set once database NOTIFY forwards mailbox changes from other processes.
     mailbox_push: std::sync::atomic::AtomicBool,
     /// A computer request changed (made, decided, claimed, finished or
@@ -593,13 +593,13 @@ impl RuntimeControl {
                 let Some(control) = weak.upgrade() else { break };
                 match work {
                     Ok(Work::Mailbox) => {
-                        let _ = control.mailbox_changes.send(());
+                        let _ = control.mailbox_changes.send(Arc::from(""));
                     }
                     Ok(Work::Bridge) => {
                         let _ = control.bridge_changes.send(());
                     }
                     Ok(Work::All) | Err(RecvError::Lagged(_)) => {
-                        let _ = control.mailbox_changes.send(());
+                        let _ = control.mailbox_changes.send(Arc::from(""));
                         let _ = control.bridge_changes.send(());
                     }
                     Ok(_) => {}

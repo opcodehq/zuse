@@ -13,8 +13,12 @@ impl RuntimeControl {
         let mut listener = PgListener::connect_with(&self.pool).await?;
         listener.listen("zuse_automation_work").await?;
         loop {
-            listener.recv().await?;
-            let _ = self.mailbox_changes.send(());
+            let notification = listener.recv().await?;
+            let workspace = match notification.payload() {
+                "ingress" | "outbox" | "cancel-launch" => "",
+                payload => payload,
+            };
+            let _ = self.mailbox_changes.send(Arc::from(workspace));
         }
     }
     /// Dedicated deadline/notification-driven worker. It does not scan on a cron.
@@ -185,7 +189,7 @@ impl RuntimeControl {
             sqlx::query("UPDATE zuse_rust_automation_outbox SET state=$3,lease_token=NULL,lease_until=NULL,next_attempt_at=$4,error_code=$5 WHERE id=$1 AND lease_token=$2 AND lease_until>$6").bind(required(&row,"id")?).bind(token).bind(state).bind(time+retry_delay(row["attempts"].as_i64().unwrap_or(1))).bind(error).bind(now()).execute(&self.pool).await?;
             outbox += 1;
         }
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(""));
         Ok(json!({"scheduled":scheduled,"ingress":ingress,"outbox":outbox}))
     }
     pub(super) async fn advance_automation_schedule(

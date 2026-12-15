@@ -262,7 +262,7 @@ impl RuntimeControl {
             }
         }
         let email = settings.email_api_key.is_some() && settings.email_from.is_some();
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         Ok(
             json!({"hooks":hooks,"emailNotifications":email,"slackNotifications":settings.slack_signing_secret.is_some(),"integrations":{"slackConfigured":settings.slack_signing_secret.is_some(),"githubConfigured":settings.github_webhook_secret.is_some(),"emailConfigured":email,"slackConnectUrl":settings.slack_connect_url,"slackTeams":slack_teams}}),
         )

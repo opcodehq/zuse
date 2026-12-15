@@ -316,7 +316,7 @@ impl RuntimeControl {
             }
             tx.commit().await?;
         }
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(""));
         Ok(count)
     }
     pub(super) async fn normalize_ingress(

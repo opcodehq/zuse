@@ -318,7 +318,7 @@ impl RuntimeControl {
         sqlx::query("UPDATE zuse_rust_launch_assets SET manifest=$3,state='ready',updated_at=$4 WHERE workspace_id=$1 AND asset_id=$2").bind(&workspace).bind(&asset.asset_id).bind(envelope).bind(at).execute(&mut *tx).await?;
         tx.commit().await?;
         // A first turn waiting for this file may go to the computer now.
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(workspace.as_str()));
         Ok(json!({"workspaceId":workspace,"asset":asset}))
     }
     /// Whether this server can hold a new chat's first turn for files still

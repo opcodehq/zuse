@@ -37,6 +37,30 @@ enum Incoming {
         signal: Signal,
     },
 }
+const INITIAL_BACKOFF_SECS: u64 = 1;
+const MAX_BACKOFF_SECS: u64 = 20;
+const HEALTHY_CONNECTION: Duration = Duration::from_secs(15);
+
+fn is_loopback_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let stripped = host.trim_start_matches('[').trim_end_matches(']');
+    stripped
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn backoff_delay(backoff_secs: u64) -> Duration {
+    let base_ms = backoff_secs.saturating_mul(1000);
+    let max_jitter_ms = (base_ms / 4).max(1);
+    let jitter_ms = (uuid::Uuid::new_v4().as_u128() % u128::from(max_jitter_ms)) as u64;
+    Duration::from_millis(base_ms.saturating_add(jitter_ms))
+}
+
 pub async fn run(
     config: Config,
     catalog: Catalog,
@@ -44,15 +68,28 @@ pub async fn run(
     mut outgoing: mpsc::Receiver<OutgoingSignal>,
     stop: CancellationToken,
 ) {
+    let mut backoff_secs = INITIAL_BACKOFF_SECS;
     loop {
-        let connected = connect(&config, &catalog, &peers, &mut outgoing);
+        let mut established_at = None;
+        let connected = connect(
+            &config,
+            &catalog,
+            &peers,
+            &mut outgoing,
+            &mut established_at,
+        );
         tokio::select! { _ = stop.cancelled() => break, result = connected => {
             if let Err(error) = result { tracing::debug!(%error, "preview coordinator disconnected"); }
         } }
         catalog.clear_remote();
         peers.clear().await;
         while outgoing.try_recv().is_ok() {} // signaling from the old lease is stale
-        tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(3)) => {} }
+        if established_at.is_some_and(|at| at.elapsed() >= HEALTHY_CONNECTION) {
+            backoff_secs = INITIAL_BACKOFF_SECS;
+        }
+        let delay = backoff_delay(backoff_secs);
+        backoff_secs = (backoff_secs.saturating_mul(2)).min(MAX_BACKOFF_SECS);
+        tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(delay) => {} }
     }
     catalog.clear_remote();
     peers.clear().await;
@@ -62,10 +99,18 @@ async fn connect(
     catalog: &Catalog,
     peers: &Peers,
     outgoing: &mut mpsc::Receiver<OutgoingSignal>,
+    established_at: &mut Option<tokio::time::Instant>,
 ) -> anyhow::Result<()> {
     let token = config.tokens.token().await?;
     let mut url = reqwest::Url::parse(&config.edge_url)?;
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    let scheme = match url.scheme() {
+        "https" => {
+            anyhow::ensure!(url.host_str().is_some(), "invalid preview coordinator URL");
+            "wss"
+        }
+        "http" if is_loopback_host(url.host_str()) => "ws",
+        _ => anyhow::bail!("preview coordinator URL must use HTTPS"),
+    };
     url.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid preview coordinator URL"))?;
     url.set_path(&format!("/preview/{}/ws", config.org_id));
@@ -84,6 +129,7 @@ async fn connect(
         tokio_tungstenite::connect_async_with_config(request, Some(websocket_config), false),
     )
     .await??;
+    *established_at = Some(tokio::time::Instant::now());
     let (mut write, mut read) = socket.split();
     let mut changes = catalog.subscribe();
     let mut advertised = if config.private_projects {

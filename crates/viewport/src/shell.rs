@@ -116,6 +116,36 @@ impl WorkspaceView {
         }
     }
 
+    fn cached_markdown(&self, key: &str, text: &str) -> std::sync::Arc<zuse_markdown::BlockTree> {
+        use std::hash::{Hash, Hasher};
+        const MAX_MARKDOWN_CACHE: usize = 512;
+        const EVICT_COUNT: usize = 64;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let hash = hasher.finish();
+        let len = text.len();
+        let mut cache = self.markdown_cache.borrow_mut();
+        if let Some((cached_hash, cached_len, tree)) = cache.get(key)
+            && *cached_hash == hash
+            && *cached_len == len
+        {
+            return tree.clone();
+        }
+        let tree = std::sync::Arc::new(parse_full(text));
+        if cache.len() >= MAX_MARKDOWN_CACHE && !cache.contains_key(key) {
+            let mut keys: Vec<String> = cache.keys().cloned().collect();
+            let evict = EVICT_COUNT.min(keys.len());
+            if evict > 0 {
+                keys.select_nth_unstable(evict - 1);
+                for old_key in keys.into_iter().take(evict) {
+                    cache.remove(&old_key);
+                }
+            }
+        }
+        cache.insert(key.to_owned(), (hash, len, tree.clone()));
+        tree
+    }
+
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         row()
             .h(px(36.))
@@ -820,11 +850,13 @@ impl WorkspaceView {
                         .on_click(cx.listener(|this, _, _, cx| { this.project = None; this.set_creation_destination(false, cx); cx.notify(); })))))
             })
             .children(self.messages.iter().enumerate().map(|(i, entry)| {
-                let message = serde_json::to_value(entry).unwrap_or(Value::Null);
-                let user = message["role"] == "user";
-                let source=entry.parts.iter().find_map(|part|match part {zuse_model::MessagePart::MessageSource {source,..}=>Some(source),_=>None});
+                let user = entry.role == zuse_model::MessageRole::User;
+                let source = entry.parts.iter().find_map(|part| match part {
+                    zuse_model::MessagePart::MessageSource { source, .. } => Some(source),
+                    _ => None,
+                });
                 column()
-                    .id(SharedString::from(format!("message-{}",entry.id)))
+                    .id(SharedString::from(format!("message-{}", entry.id)))
                     .group("message")
                     .relative()
                     .w_full().max_w(px(796.)).self_center()
@@ -836,99 +868,126 @@ impl WorkspaceView {
                         } else { None }
                     }))
                     .children(
-                        message["parts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|part| {
-                                let kind = part["kind"].as_str().unwrap_or_default();
-                                match kind {
-                                    "text" => {
-                                        let text = if user {source.and_then(|s|s.text()).unwrap_or_else(||part["text"].as_str().unwrap_or_default())}else{part["text"].as_str().unwrap_or_default()};
-                                        Some(if user {
-                                            let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.and_then(|s| crate::zapper_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
-                                            let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_,body)|*body).unwrap_or(text));
-                                            if let Some((sender, body)) = attribution.as_ref().filter(|(s,_)|s.activity) {
-                                                crate::zapper_issues::activity_notice(sender, body, entry.created_at).into_any_element()
-                                            } else { column().when(attribution.is_none(),|d|d.items_end()).gap_3()
-
-                                                .when(!parsed.text.is_empty(), |d|d.child(
-                                                    div().max_w(relative(if attribution.is_some(){1.0}else{0.85})).px_4().py_3().rounded_xl()
-                                                        .bg(rgb(0x1d1d1d)).text_size(px(if attribution.is_some(){13.}else{14.})).line_height(px(20.))
-                                                        .when_some(attribution.as_ref(),|d,(sender,_)|d.child(if matches!(source,Some(zuse_protocol::slack::MessageSource::Zapper{..})){crate::zapper_issues::sender_header_labeled(sender,zuse_protocol::slack::MessageSource::ZAPPER_LABEL)}else{crate::zapper_issues::sender_header(sender,entry.created_at)}))
-                                                        .child(parsed.text.clone())))
-                                                .when(attribution.is_some(),|d|d.child(crate::zapper_issues::sender_footer(parsed.text.clone(),entry.created_at)))
-                                                .children(parsed.attachments.iter().map(|attachment| {
-                                                    if zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
-                                                        self.image_preview(&attachment.path,&attachment.name,384.,cx)
-                                                    } else {
-                                                        row().gap_2().px_3().py_2().rounded_lg().bg(rgb(RAISED))
-                                                            .child(icon("paperclip").size(px(14.)))
-                                                            .child(label(attachment.name.clone())).into_any_element()
-                                                    }
-                                                }))
-                                                .into_any_element() }
-                                        } else {
-                                            column()
-                                                .text_size(px(14.))
-                                                .line_height(px(24.))
-                                                .gap_3()
-                                                .children(
-                                                    parse_full(text)
-                                                        .blocks
-                                                        .iter()
-                                                        .map(|b| markdown_block(&b.block)),
-                                                )
-                                                .into_any_element()
-                                        })
+                        entry.parts.iter().filter_map(|part| match part {
+                            zuse_model::MessagePart::Text { id, text } => {
+                                let text = if user {
+                                    source.and_then(|s| s.text()).unwrap_or(text.as_str())
+                                } else {
+                                    text.as_str()
+                                };
+                                Some(if user {
+                                    let attribution = zuse_protocol::presentation::zapper_message::parse_display(text).or_else(|| source.and_then(|s| crate::zapper_issues::visible_sender(Some(s.sender()), cx)).map(|sender| (sender, text)));
+                                    let parsed = zuse_protocol::message_attachments::parse(attribution.as_ref().map(|(_, body)| *body).unwrap_or(text));
+                                    if let Some((sender, body)) = attribution.as_ref().filter(|(s, _)| s.activity) {
+                                        crate::zapper_issues::activity_notice(sender, body, entry.created_at).into_any_element()
+                                    } else {
+                                        column().when(attribution.is_none(), |d| d.items_end()).gap_3()
+                                            .when(!parsed.text.is_empty(), |d| d.child(
+                                                div().max_w(relative(if attribution.is_some() { 1.0 } else { 0.85 })).px_4().py_3().rounded_xl()
+                                                    .bg(rgb(0x1d1d1d)).text_size(px(if attribution.is_some() { 13. } else { 14. })).line_height(px(20.))
+                                                    .when_some(attribution.as_ref(), |d, (sender, _)| d.child(if matches!(source, Some(zuse_protocol::slack::MessageSource::Zapper { .. })) { crate::zapper_issues::sender_header_labeled(sender, zuse_protocol::slack::MessageSource::ZAPPER_LABEL) } else { crate::zapper_issues::sender_header(sender, entry.created_at) }))
+                                                    .child(parsed.text.clone())))
+                                            .when(attribution.is_some(), |d| d.child(crate::zapper_issues::sender_footer(parsed.text.clone(), entry.created_at)))
+                                            .children(parsed.attachments.iter().map(|attachment| {
+                                                if zuse_protocol::attachment_mentions::is_image_path(&attachment.path) {
+                                                    self.image_preview(&attachment.path, &attachment.name, 384., cx)
+                                                } else {
+                                                    row().gap_2().px_3().py_2().rounded_lg().bg(rgb(RAISED))
+                                                        .child(icon("paperclip").size(px(14.)))
+                                                        .child(label(attachment.name.clone())).into_any_element()
+                                                }
+                                            }))
+                                            .into_any_element()
                                     }
-                                    "error" => Some(
-                                        column()
-                                            .p_3()
-                                            .rounded_lg()
-                                            .bg(rgb(0x251715))
-                                            .text_color(rgb(0xe6a094))
-                                            .text_size(px(12.))
-                                            .line_height(px(20.))
-                                            .child(
-                                                part["message"]
-                                                    .as_str()
-                                                    .unwrap_or("The agent reported an error.")
-                                                    .to_owned(),
-                                            )
-                                            .into_any_element(),
-                                    ),
-                                    "input" => {
-                                        let in_composer = part["resolved"] != true && self.pending_composer_question().is_some_and(|(id,_)| part["requestId"] == id);
-                                        if in_composer { None } else { Some(self.input_card(part, cx)) }
-                                    },
-                                    "fork" => Some(
-                                        row()
-                                            .gap_2()
-                                            .text_color(rgb(FAINT))
-                                            .child(icon("split-columns").size(px(12.)))
-                                            .child(label(format!(
-                                                "Branched from {}",
-                                                part["sourceTitle"]
-                                                    .as_str()
-                                                    .unwrap_or("conversation")
-                                            )))
-                                            .into_any_element(),
-                                    ),
-                                    "visual" => Some(self.visual_part(part,cx)),
-                                    "uiBlock" => Some(self.ui_block_part(part, i + 1 == self.messages.len(), cx)),
-                                    "tool" | "reasoning" => Some(self.activity_part(&entry.id,part,cx)),
-                                    "image" => Some(self.image_preview(
-                                        part["path"].as_str().unwrap_or_default(),
-                                        part["name"].as_str().unwrap_or("Image attachment"),384.,cx)),
-                                    _ => None,
+                                } else {
+                                    let tree = self.cached_markdown(id, text);
+                                    column()
+                                        .text_size(px(14.))
+                                        .line_height(px(24.))
+                                        .gap_3()
+                                        .children(
+                                            tree.blocks
+                                                .iter()
+                                                .map(|b| markdown_block(&b.block)),
+                                        )
+                                        .into_any_element()
+                                })
+                            }
+                            zuse_model::MessagePart::Error { message, .. } => Some(
+                                column()
+                                    .p_3()
+                                    .rounded_lg()
+                                    .bg(rgb(0x251715))
+                                    .text_color(rgb(0xe6a094))
+                                    .text_size(px(12.))
+                                    .line_height(px(20.))
+                                    .child(message.clone())
+                                    .into_any_element(),
+                            ),
+                            zuse_model::MessagePart::Input { request_id, resolved, .. } => {
+                                let in_composer = !*resolved
+                                    && self
+                                        .pending_composer_question()
+                                        .is_some_and(|(id, _)| id == request_id.as_str());
+                                if in_composer {
+                                    None
+                                } else {
+                                    serde_json::to_value(part)
+                                        .ok()
+                                        .map(|value| self.input_card(&value, cx))
                                 }
-                            }),
+                            }
+                            zuse_model::MessagePart::Fork { source_title, .. } => Some(
+                                row()
+                                    .gap_2()
+                                    .text_color(rgb(FAINT))
+                                    .child(icon("split-columns").size(px(12.)))
+                                    .child(label(format!(
+                                        "Branched from {}",
+                                        source_title
+                                    )))
+                                    .into_any_element(),
+                            ),
+                            zuse_model::MessagePart::Visual { .. } => {
+                                serde_json::to_value(part)
+                                    .ok()
+                                    .map(|value| self.visual_part(&value, cx))
+                            }
+                            zuse_model::MessagePart::UiBlock { .. } => {
+                                serde_json::to_value(part)
+                                    .ok()
+                                    .map(|value| self.ui_block_part(&value, i + 1 == self.messages.len(), cx))
+                            }
+                            zuse_model::MessagePart::Tool { .. }
+                            | zuse_model::MessagePart::Reasoning { .. } => {
+                                serde_json::to_value(part)
+                                    .ok()
+                                    .map(|value| self.activity_part(&entry.id, &value, cx))
+                            }
+                            zuse_model::MessagePart::Image { path, name, .. } => Some(
+                                self.image_preview(path, name, 384., cx),
+                            ),
+                            _ => None,
+                        }),
                     )
-                    .child(row().absolute().left_0().right_0().bottom(px(-25.)).h(px(22.)).when(user,|d|d.justify_end()).child(
-                        icon_button(SharedString::from(format!("copy-message-{}",entry.id)),"copy",crate::localization::text("chat-assistant_message_actions_copy_message", cx))
-                            .opacity(0.).group_hover("message",|d|d.opacity(1.))
-                            .on_click({let text=entry.parts.iter().filter_map(|p|serde_json::to_value(p).ok()).filter_map(|p|p["text"].as_str().map(str::to_owned)).collect::<Vec<_>>().join("\n");move|_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))})
+                    .child(row().absolute().left_0().right_0().bottom(px(-25.)).h(px(22.)).when(user, |d| d.justify_end()).child(
+                        icon_button(SharedString::from(format!("copy-message-{}", entry.id)), "copy", crate::localization::text("chat-assistant_message_actions_copy_message", cx))
+                            .opacity(0.).group_hover("message", |d| d.opacity(1.))
+                            .on_click({
+                                let text = entry
+                                    .parts
+                                    .iter()
+                                    .filter_map(|p| match p {
+                                        zuse_model::MessagePart::Text { text, .. }
+                                        | zuse_model::MessagePart::Reasoning { text, .. } => {
+                                            Some(text.as_str())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                            })
                     ))
             }))
             .into_any_element()

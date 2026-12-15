@@ -43,3 +43,21 @@ test("native host requests use only the workspace binding for the current connec
   await rpc.call(M.LIST_REPOS);
   assert.deepEqual(direct.frames[1]?.params, {});
 });
+
+test("call rejects and cleans up pending entry on explicit timeoutMs", async () => {
+  const rpc = new RpcClient();
+  const silent: Transport = {
+    onMessage: null,
+    onClose: null,
+    async open() {},
+    close() {},
+    send() {},
+  };
+  rpc.attach(silent);
+  await assert.rejects(
+    rpc.call(M.LIST_REPOS, {}, { timeoutMs: 25 }),
+    (error: unknown) => error instanceof Error && /timed out/i.test(error.message),
+  );
+  // Pending entry was cleaned up so detach sees no in-flight mutations.
+  assert.equal(rpc.detach("closed"), 0);
+});

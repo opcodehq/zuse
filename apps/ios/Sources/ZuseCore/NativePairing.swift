@@ -63,7 +63,7 @@ public final class NativePairing: @unchecked Sendable {
     }
     guard let result else { throw ClientError("Native pairing is unavailable.") }
     defer { release(result) }
-    let decoded = try JSONValue(json: Data(String(cString: result).utf8))
+    let decoded = try JSONValue(json: Data(bytes: result, count: strlen(result)))
     guard decoded["error"].string == nil else {
       throw ClientError("Paired connection unavailable. Reconnect with a valid invitation.")
     }

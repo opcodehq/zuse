@@ -2235,7 +2235,8 @@ pub struct ComposerInput {
     last_width: f32,
     /// Raw Markdown → chip display projection from the last layout pass.
     projection: TextProjection,
-    syntax_source: String,
+    syntax_source: std::sync::Arc<str>,
+    syntax_completed_source: Option<std::sync::Arc<str>>,
     syntax_spans: Vec<zuse_syntax::HighlightSpan>,
     syntax_task: Option<Task<()>>,
     /// Inline completion preview: painted in faint ink after the text while
@@ -2359,7 +2360,8 @@ impl ComposerInput {
             max_line_width: 0.0,
             last_width: 0.0,
             projection: TextProjection::default(),
-            syntax_source: String::new(),
+            syntax_source: std::sync::Arc::from(""),
+            syntax_completed_source: None,
             syntax_spans: Vec::new(),
             syntax_task: None,
             ghost: None,
@@ -4789,15 +4791,21 @@ impl ComposerInput {
         } else {
             Vec::new()
         };
-        let syntax: Vec<_> = if self.mentions_enabled && self.syntax_source == self.content {
+        let syntax: Vec<_> = if self.mentions_enabled && !self.syntax_spans.is_empty() {
+            let raw_len = self.content.len();
+            let display_len = display.len();
             self.syntax_spans
                 .iter()
-                .map(|span| {
-                    (
-                        self.projection.raw_to_display(span.range.start)
-                            ..self.projection.raw_to_display(span.range.end),
-                        span.kind,
-                    )
+                .filter_map(|span| {
+                    let raw_start = self
+                        .content
+                        .floor_char_boundary(span.range.start.min(raw_len));
+                    let raw_end = self
+                        .content
+                        .floor_char_boundary(span.range.end.min(raw_len));
+                    let start = self.projection.raw_to_display(raw_start).min(display_len);
+                    let end = self.projection.raw_to_display(raw_end).min(display_len);
+                    (start < end).then_some((start..end, span.kind))
                 })
                 .collect()
         } else {
@@ -5851,18 +5859,27 @@ impl Render for ComposerInput {
         if self.mentions_enabled {
             if !self.content.contains("```") && !self.content.contains("~~~") {
                 self.syntax_task = None;
-                self.syntax_source.clear();
+                self.syntax_source = std::sync::Arc::from("");
+                self.syntax_completed_source = None;
                 if !self.syntax_spans.is_empty() {
                     self.syntax_spans.clear();
                     self.needs_measure = true;
                 }
-            } else if self.syntax_source != self.content {
-                self.syntax_source = self.content.clone();
-                self.syntax_spans.clear();
-                let source = self.syntax_source.clone();
-                // Keep grammar loading and parsing off the input/paint thread. A
-                // dropped task and source check prevent stale edits recoloring text.
+            } else if self.syntax_source.as_ref() != self.content.as_str()
+                || (self.syntax_task.is_none()
+                    && self.syntax_completed_source.as_deref() != Some(self.content.as_str()))
+            {
+                let source: std::sync::Arc<str> = std::sync::Arc::from(self.content.as_str());
+                let debounce = !self.syntax_spans.is_empty();
+                self.syntax_source = std::sync::Arc::clone(&source);
+                // Keep stale syntax spans visible while re-highlighting on the
+                // background thread so typing doesn't flicker unhighlighted text.
                 self.syntax_task = Some(cx.spawn(async move |input, cx| {
+                    if debounce {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(60))
+                            .await;
+                    }
                     let (source, spans) = cx
                         .background_executor()
                         .spawn(async move {
@@ -5872,10 +5889,18 @@ impl Render for ComposerInput {
                         .await;
                     input
                         .update(cx, |input, cx| {
-                            if input.content == source && input.syntax_spans != spans {
-                                input.syntax_spans = spans;
-                                input.needs_measure = true;
-                                cx.notify();
+                            if input.syntax_source.as_ref() == source.as_ref() {
+                                input.syntax_task = None;
+                            }
+                            if input.content.as_str() == source.as_ref() {
+                                input.syntax_completed_source = Some(source);
+                                if input.syntax_spans != spans {
+                                    input.syntax_spans = spans;
+                                    input.needs_measure = true;
+                                    cx.notify();
+                                }
+                            } else if input.syntax_source.as_ref() == source.as_ref() {
+                                input.syntax_source = std::sync::Arc::from("");
                             }
                         })
                         .ok();

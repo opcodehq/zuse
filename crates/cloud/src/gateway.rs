@@ -122,7 +122,7 @@ trait LeaseControl: Send + Sync + 'static {
     }
     /// Mailbox changes committed in this process (and, where the database
     /// forwards them, in others). None: this control sends no command hints.
-    fn mailbox_changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+    fn mailbox_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Arc<str>>> {
         None
     }
     async fn mailbox_revision(&self, _workspace: &str) -> Result<i64, ApiError> {
@@ -148,7 +148,7 @@ impl LeaseControl for RuntimeControl {
     fn runtime_control(self: &Arc<Self>) -> Option<Arc<RuntimeControl>> {
         Some(self.clone())
     }
-    fn mailbox_changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+    fn mailbox_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Arc<str>>> {
         Some(self.mailbox_changes.subscribe())
     }
     async fn mailbox_revision(&self, workspace: &str) -> Result<i64, ApiError> {
@@ -158,7 +158,7 @@ impl LeaseControl for RuntimeControl {
 
 /// How often a room re-reads its mailbox revision when no change event
 /// arrives. Commands committed by another process are seen within this.
-const COMMAND_HINT_RECHECK: Duration = Duration::from_secs(2);
+const COMMAND_HINT_RECHECK: Duration = Duration::from_secs(10);
 const COMMAND_HINT: &str = "runtime.command";
 
 /// Tells the room's runtime "you have a command" whenever its mailbox
@@ -166,20 +166,48 @@ const COMMAND_HINT: &str = "runtime.command";
 async fn push_command_hints<C: LeaseControl>(
     room: Weak<Room>,
     control: Arc<C>,
-    mut changes: tokio::sync::broadcast::Receiver<()>,
+    mut changes: tokio::sync::broadcast::Receiver<Arc<str>>,
 ) {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     let mut hinted: Option<i64> = None;
+    let mut fallback = tokio::time::interval_at(
+        tokio::time::Instant::now() + COMMAND_HINT_RECHECK,
+        COMMAND_HINT_RECHECK,
+    );
+    fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        let mut matched = false;
+        let workspace = room.upgrade().map(|r| r.workspace.clone());
+        let Some(workspace) = workspace else { break };
         tokio::select! {
-            change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { break },
-            _ = tokio::time::sleep(COMMAND_HINT_RECHECK) => {}
+            change = changes.recv() => match change {
+                Err(RecvError::Closed) => break,
+                Err(RecvError::Lagged(_)) => matched = true,
+                Ok(ws) => {
+                    if ws.is_empty() || ws.as_ref() == workspace.as_str() {
+                        matched = true;
+                    }
+                }
+            },
+            _ = fallback.tick() => {
+                matched = true;
+            }
         }
-        // One read covers every change queued so far.
-        while !matches!(
-            changes.try_recv(),
-            Err(TryRecvError::Empty | TryRecvError::Closed)
-        ) {}
+        // Drain any queued changes (bounded per iteration); one read covers every matching change so far.
+        for _ in 0..256 {
+            match changes.try_recv() {
+                Ok(ws) => {
+                    if ws.is_empty() || ws.as_ref() == workspace.as_str() {
+                        matched = true;
+                    }
+                }
+                Err(TryRecvError::Lagged(_)) => matched = true,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        if !matched {
+            continue;
+        }
         let Some(room) = room.upgrade() else { break };
         if lock(&room.state).closed {
             break;
@@ -1013,8 +1041,8 @@ impl Room {
             }
         }
     }
-    /// Where a frame from `id` goes: destination id, its queue and the
-    /// message, or `None` when it is not routable.
+    /// Where a frame from `id` goes: destination id, its queue, and the
+    /// message; or `None` when it is not routable.
     fn route(
         &self,
         id: &str,

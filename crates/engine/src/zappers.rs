@@ -350,6 +350,7 @@ impl Zappers {
             migrate::move_state(legacy, &root)?;
         }
         let mut db = Connection::open(root.join("state.sqlite"))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate::rename_tables(&mut db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS zappers(id TEXT PRIMARY KEY, state TEXT NOT NULL);
@@ -377,7 +378,10 @@ impl Zappers {
                 emoji TEXT NOT NULL, excerpt TEXT NOT NULL, on_reply INTEGER NOT NULL,
                 PRIMARY KEY(chat,entry));
             CREATE TABLE IF NOT EXISTS zapper_coordinator_turns(chat TEXT PRIMARY KEY, zapper TEXT NOT NULL, ledger TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS zapper_queue(id TEXT PRIMARY KEY);")?;
+            CREATE TABLE IF NOT EXISTS zapper_queue(id TEXT PRIMARY KEY);
+            CREATE INDEX IF NOT EXISTS idx_zapper_events_zapper ON zapper_events(zapper);
+            CREATE INDEX IF NOT EXISTS idx_zapper_outbox_phase ON zapper_outbox(phase);
+            CREATE INDEX IF NOT EXISTS idx_zapper_outbox_zapper_chat_phase ON zapper_outbox(zapper, chat, phase);")?;
         files::create_tables(&db)?;
         remote_threads::create_tables(&db)?;
         // Holds note the thread's last finished turn once it is seen stopped,
@@ -524,6 +528,23 @@ impl Zappers {
             .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
     }
 
+    fn hydrate(&self, db: &Connection, state: &str) -> Result<Zapper> {
+        let mut zapper: Zapper = serde_json::from_str(state)?;
+        zapper.activity_revision = db.query_row(
+            "SELECT COUNT(*)+COALESCE(SUM(acknowledged),0) FROM zapper_events WHERE zapper=?1",
+            [&zapper.id],
+            |r| r.get(0),
+        )?;
+        // A cloud Zapper's folders are on the Drive; its state keeps them.
+        if self.remote_files().is_none() {
+            zapper.folders = files::folders(db, &zapper.id)?;
+            zapper.folder_ids = None;
+        }
+        mark_queue(db, &mut zapper)?;
+        issues::mark_deliveries(db, &mut zapper)?;
+        Ok(zapper)
+    }
+
     pub fn list(&self) -> Result<Vec<Zapper>> {
         let db = self
             .inner
@@ -532,30 +553,25 @@ impl Zappers {
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
         let mut stmt = db.prepare("SELECT state FROM zappers ORDER BY id")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.map(|row| {
-            let mut zapper: Zapper = serde_json::from_str(&row?)?;
-            zapper.activity_revision = db.query_row(
-                "SELECT COUNT(*)+COALESCE(SUM(acknowledged),0) FROM zapper_events WHERE zapper=?1",
-                [&zapper.id],
-                |r| r.get(0),
-            )?;
-            // A cloud Zapper's folders are on the Drive; its state keeps them.
-            if self.remote_files().is_none() {
-                zapper.folders = files::folders(&db, &zapper.id)?;
-                zapper.folder_ids = None;
-            }
-            mark_queue(&db, &mut zapper)?;
-            issues::mark_deliveries(&db, &mut zapper)?;
-            Ok(zapper)
-        })
-        .collect()
+        rows.map(|row| self.hydrate(&db, &row?)).collect()
     }
 
     pub fn get(&self, id: &str) -> Result<Zapper> {
-        self.list()?
-            .into_iter()
-            .find(|z| z.id == id)
-            .context("Zapper not found")
+        let mut db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        let tx = db.transaction()?;
+        let state: Option<String> = tx
+            .query_row("SELECT state FROM zappers WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let state = state.context("Zapper not found")?;
+        let zapper = self.hydrate(&tx, &state)?;
+        tx.commit()?;
+        Ok(zapper)
     }
 
     pub fn coordinator(&self, chat: &str) -> Result<Option<Zapper>> {

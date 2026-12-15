@@ -29,8 +29,10 @@ pub(super) struct ZapperUi {
     overflow: popover::Popup<()>,
     /// Scroll of the open tabs, so a newly shown tab is brought into view.
     open_scroll: gpui::ScrollHandle,
-    /// Parsed Drive documents by path, with the version they were parsed at.
-    documents: std::collections::HashMap<String, (u32, std::sync::Arc<crate::markdown::BlockTree>)>,
+    /// Parsed Drive documents by path, with the version and LRU tick they were parsed/used at.
+    documents:
+        std::collections::HashMap<String, (u32, u64, std::sync::Arc<crate::markdown::BlockTree>)>,
+    documents_tick: u64,
     pub(super) issues: Option<Entity<zuse_viewport::zapper_issues::IssuePanel>>,
     /// The issue surface's selection when it last notified. Only a change
     /// in it is the surface opening an issue; its other notifications (a
@@ -3204,13 +3206,32 @@ impl Shell {
                 ))
                 .into_any_element();
         };
-        let tree = match self.zapper_ui.documents.get(path) {
-            Some((version, tree)) if *version == file.version => tree.clone(),
+        const MAX_ZAPPER_DOCUMENTS: usize = 64;
+        self.zapper_ui.documents_tick = self.zapper_ui.documents_tick.wrapping_add(1);
+        let tick = self.zapper_ui.documents_tick;
+        let tree = match self.zapper_ui.documents.get_mut(path) {
+            Some((version, last_used, tree)) if *version == file.version => {
+                *last_used = tick;
+                tree.clone()
+            }
             _ => {
                 let tree = std::sync::Arc::new(crate::markdown::parse_full(&file.content));
+                if !self.zapper_ui.documents.contains_key(path)
+                    && self.zapper_ui.documents.len() >= MAX_ZAPPER_DOCUMENTS
+                {
+                    if let Some(oldest) = self
+                        .zapper_ui
+                        .documents
+                        .iter()
+                        .min_by_key(|(_, (_, last_used, _))| *last_used)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.zapper_ui.documents.remove(&oldest);
+                    }
+                }
                 self.zapper_ui
                     .documents
-                    .insert(path.to_owned(), (file.version, tree.clone()));
+                    .insert(path.to_owned(), (file.version, tick, tree.clone()));
                 tree
             }
         };

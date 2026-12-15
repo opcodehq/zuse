@@ -714,7 +714,7 @@ impl RuntimeControl {
                 .memory_recovery_report_tx(&mut tx, &row, &op, &d, operation_id, code, now)
                 .await?;
             tx.commit().await?;
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
             return Ok(result);
         }
         if let Some(recovery) = memory_recovery_for(&row, &op) {
@@ -733,7 +733,7 @@ impl RuntimeControl {
                 .await?
             {
                 tx.commit().await?;
-                let _ = self.mailbox_changes.send(());
+                let _ = self.mailbox_changes.send(Arc::from(id));
                 return Ok(result);
             }
         }

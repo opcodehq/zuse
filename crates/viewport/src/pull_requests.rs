@@ -27,6 +27,8 @@ pub(super) struct PullRequests {
     watch_error: Option<String>,
     selected: Option<String>,
     detail: Option<ChangeRequestDetail>,
+    detail_body: Option<Arc<zuse_markdown::BlockTree>>,
+    detail_comments: Vec<Arc<zuse_markdown::BlockTree>>,
     patch: Arc<Vec<String>>,
     tab: &'static str,
     comment: Entity<input::TextInput>,
@@ -52,6 +54,8 @@ impl PullRequests {
             watch_error: None,
             selected: None,
             detail: None,
+            detail_body: None,
+            detail_comments: vec![],
             patch: Arc::new(vec![]),
             tab: "overview",
             comment: cx.new(|cx| input::TextInput::multiline("Write a comment…", window, cx)),
@@ -63,6 +67,20 @@ impl PullRequests {
             scroll: Default::default(),
             diff_scroll: Default::default(),
         }
+    }
+
+    fn set_detail(&mut self, detail: Option<ChangeRequestDetail>) {
+        if let Some(ref detail) = detail {
+            self.detail_body = Some(Arc::new(zuse_markdown::parse_full(&detail.body)));
+            self.detail_comments = detail
+                .activity_comments()
+                .map(|comment| Arc::new(zuse_markdown::parse_full(&comment.body)))
+                .collect();
+        } else {
+            self.detail_body = None;
+            self.detail_comments.clear();
+        }
+        self.detail = detail;
     }
 }
 impl WorkspaceView {
@@ -108,7 +126,7 @@ impl WorkspaceView {
         self.pull_requests.next = None;
         self.pull_requests.total = None;
         self.pull_requests.selected = None;
-        self.pull_requests.detail = None;
+        self.pull_requests.set_detail(None);
         self.pull_requests.patch = Arc::new(vec![]);
         self.pull_requests.error = None;
         self.pull_requests.notice = None;
@@ -194,7 +212,7 @@ impl WorkspaceView {
         self.pull_requests.watch = Some(watch);
         self.pull_requests.watch_seeded = false;
         self.pull_requests.selected = Some(url.clone());
-        self.pull_requests.detail = None;
+        self.pull_requests.set_detail(None);
         self.pull_requests.patch = Arc::new(vec![]);
         self.pull_requests.tab = "overview";
         self.pull_requests.error = None;
@@ -285,7 +303,7 @@ impl WorkspaceView {
                 >(value.clone())
                 {
                     if status.reset {
-                        self.pull_requests.detail = None;
+                        self.pull_requests.set_detail(None);
                         self.pull_requests.patch = Arc::new(vec![]);
                     }
                     reconcile_watch_error(
@@ -332,7 +350,7 @@ impl WorkspaceView {
                                 }
                             }
                         }
-                        self.pull_requests.detail = Some(detail);
+                        self.pull_requests.set_detail(Some(detail));
                         if revisions_changed && self.pull_requests.tab == "diff" {
                             self.pr_tab("diff", cx);
                         }
@@ -474,7 +492,7 @@ impl WorkspaceView {
                             self.cancel(id);
                         }
                     }
-                    self.pull_requests.detail = Some(detail);
+                    self.pull_requests.set_detail(Some(detail));
                     self.pull_requests.error = None;
                     if self.pull_requests.tab == "diff" {
                         self.pr_tab("diff", cx);
@@ -619,7 +637,7 @@ impl WorkspaceView {
                                     this.cancel(id);
                                 }
                                 this.pull_requests.selected = None;
-                                this.pull_requests.detail = None;
+                                this.pull_requests.set_detail(None);
                                 cx.notify();
                             }),
                         ),
@@ -704,37 +722,42 @@ impl WorkspaceView {
                     } else {
                         body = body
                             .children(
-                                zuse_markdown::parse_full(&detail.body)
-                                    .blocks
+                                self.pull_requests
+                                    .detail_body
                                     .iter()
+                                    .flat_map(|tree| tree.blocks.iter())
                                     .map(|b| markdown_block(&b.block)),
                             )
                             .child(label(format!(
                                 "Review: {} · Merge: {}",
                                 detail.review_decision, detail.mergeable
                             )))
-                            .children(detail.activity_comments().map(|comment| {
-                                column()
-                                    .gap_1()
-                                    .py_2()
-                                    .border_t_1()
-                                    .border_color(crate::palette::rgb(0x343434))
-                                    .child(label(format!(
-                                        "{} · {}",
-                                        comment.author.login,
-                                        if comment.submitted_at.is_empty() {
-                                            &comment.created_at
-                                        } else {
-                                            &comment.submitted_at
-                                        }
-                                    )))
-                                    .children(
-                                        zuse_markdown::parse_full(&comment.body)
-                                            .blocks
-                                            .iter()
-                                            .map(|b| markdown_block(&b.block)),
-                                    )
-                            }));
+                            .children(detail.activity_comments().enumerate().map(
+                                |(idx, comment)| {
+                                    column()
+                                        .gap_1()
+                                        .py_2()
+                                        .border_t_1()
+                                        .border_color(crate::palette::rgb(0x343434))
+                                        .child(label(format!(
+                                            "{} · {}",
+                                            comment.author.login,
+                                            if comment.submitted_at.is_empty() {
+                                                &comment.created_at
+                                            } else {
+                                                &comment.submitted_at
+                                            }
+                                        )))
+                                        .children(
+                                            self.pull_requests
+                                                .detail_comments
+                                                .get(idx)
+                                                .into_iter()
+                                                .flat_map(|tree| tree.blocks.iter())
+                                                .map(|b| markdown_block(&b.block)),
+                                        )
+                                },
+                            ));
                     }
                     view = view.child(body);
                 }

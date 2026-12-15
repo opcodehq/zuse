@@ -41,7 +41,7 @@ impl RuntimeControl {
         Ok(())
     }
     pub(in crate::runtime) fn notify_task_drain(&self) {
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(std::sync::Arc::from(""));
         super::super::lifecycle::wakeup::send();
     }
     pub(super) async fn queued_run_tx(

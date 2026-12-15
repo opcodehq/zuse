@@ -167,7 +167,7 @@ impl RuntimeControl {
         }
         tx.commit().await?;
         if released {
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
         }
         Ok(json!({"released":true}))
     }

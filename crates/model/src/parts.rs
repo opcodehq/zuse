@@ -354,15 +354,31 @@ impl MessagePart {
     }
 
     pub fn byte_len(&self) -> usize {
-        match self {
-            MessagePart::MessageSource { source, .. } => {
-                serde_json::to_vec(source).map_or(0, |v| v.len())
+        struct CountingWriter(usize);
+
+        impl std::io::Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
             }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn json_byte_len<T: Serialize + ?Sized>(value: &T) -> usize {
+            let mut writer = CountingWriter(0);
+            serde_json::to_writer(&mut writer, value).map_or(0, |()| writer.0)
+        }
+
+        match self {
+            MessagePart::MessageSource { source, .. } => json_byte_len(source),
             MessagePart::AgentContext {
                 agent,
                 previous_agent,
                 ..
-            } => serde_json::to_vec(&(agent, previous_agent)).map_or(0, |value| value.len()),
+            } => json_byte_len(&(agent, previous_agent)),
             MessagePart::Text { text, .. } | MessagePart::Reasoning { text, .. } => text.len(),
             MessagePart::Tool {
                 call,
@@ -371,18 +387,12 @@ impl MessagePart {
                 diff_stats,
                 ..
             } => {
-                serde_json::to_vec(call).map_or(0, |v| v.len())
+                json_byte_len(call)
                     + output.as_ref().map_or(0, String::len)
-                    + diff
-                        .as_ref()
-                        .map_or(0, |d| serde_json::to_vec(d).map_or(0, |v| v.len()))
-                    + diff_stats
-                        .as_ref()
-                        .map_or(0, |s| serde_json::to_vec(s).map_or(0, |v| v.len()))
+                    + diff.as_ref().map_or(0, json_byte_len)
+                    + diff_stats.as_ref().map_or(0, json_byte_len)
             }
-            MessagePart::Input { questions, .. } => {
-                serde_json::to_vec(questions).map_or(0, |v| v.len())
-            }
+            MessagePart::Input { questions, .. } => json_byte_len(questions),
             MessagePart::Image {
                 id,
                 path,

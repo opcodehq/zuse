@@ -369,7 +369,11 @@ impl CheckoutDiffSync {
                 workspace: workspace.clone(),
                 device_id: device_id.to_string(),
                 edge,
-                http: reqwest::Client::new(),
+                http: reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(10))
+                    .timeout(Duration::from_secs(60))
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new()),
                 entries: Mutex::new(HashMap::new()),
                 reconcile_gate: tokio::sync::Mutex::new(()),
                 identities: Mutex::new(HashMap::new()),

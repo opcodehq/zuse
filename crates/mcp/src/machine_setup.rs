@@ -260,7 +260,20 @@ async fn run_script(
         "zuse-setup-test-{}.sh",
         uuid::Uuid::new_v4().simple()
     ));
-    tokio::fs::write(&path, script).await?;
+    let mut cleanup = Cleanup {
+        path: path.clone(),
+        group: None,
+    };
+    {
+        use tokio::io::AsyncWriteExt as _;
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&path).await?;
+        file.write_all(script.as_bytes()).await?;
+        file.flush().await?;
+    }
     let started = std::time::Instant::now();
     let mut command = tokio::process::Command::new("bash");
     // One stream, in order, like the build log, and the build's umask:
@@ -277,10 +290,6 @@ async fn run_script(
     command.process_group(0);
     // From here on, a cancelled call (the agent stopped) or a deadline
     // still stops the script's whole process group and removes the file.
-    let mut cleanup = Cleanup {
-        path: path.clone(),
-        group: None,
-    };
     let mut child = command.spawn()?;
     cleanup.group = child.id();
     let mut stdout = child.stdout.take().context("script output unavailable")?;
