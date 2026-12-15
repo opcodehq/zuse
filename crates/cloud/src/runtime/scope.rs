@@ -506,6 +506,9 @@ mod tests {
     fn organization_credits_require_the_exact_managed_contract() {
         let row = credit_task();
         assert!(native_organization_task(&row));
+        let mut no_default = row.clone();
+        no_default["request_config"]["managedInferenceCatalog"]["defaultModel"] = json!("");
+        assert!(native_organization_task(&no_default));
         for key in [
             "rustActorId",
             "rustOrganizationExecutionVersion",
