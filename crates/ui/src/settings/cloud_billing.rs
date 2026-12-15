@@ -1007,8 +1007,10 @@ impl Render for CloudBillingPage {
         if self.events_owner != self.owner {
             self.watch_events(cx);
         }
-        self.slack_panel
-            .update(cx, |panel, cx| panel.bind_owner(self.owner.clone(), cx));
+        self.slack_panel.update(cx, |panel, cx| {
+            panel.bind_owner(self.owner.clone(), cx);
+            panel.set_workspace_name(self.workspace_name.as_deref());
+        });
         let theme = Theme::of(cx).for_settings_surface();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
         let busy = self.task.is_some();
@@ -1243,8 +1245,10 @@ impl CloudBillingPage {
             panel.bind_owner(owner.clone(), cx);
             panel.set_cloud_subscribed(subscribed, cx);
         });
-        self.slack_panel
-            .update(cx, |panel, cx| panel.bind_owner(owner, cx));
+        self.slack_panel.update(cx, |panel, cx| {
+            panel.bind_owner(owner, cx);
+            panel.set_workspace_name(self.workspace_name.as_deref());
+        });
         (self.repository_panel.clone(), self.slack_panel.clone())
     }
     /// Names each cloud computer by the chat it ran, for the usage map.

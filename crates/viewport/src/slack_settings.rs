@@ -82,7 +82,7 @@ impl SlackPanel {
         };
         if let Some((_, Some(id))) = &owner {
             self.workspaces
-                .push(json!({"id":format!("organization:{id}"),"name":"Current organization"}));
+                .push(json!({"id":format!("organization:{id}"),"name":id}));
         }
         self.workspaces_open = false;
         self.connections.clear();
@@ -98,6 +98,15 @@ impl SlackPanel {
         self.execution_available = false;
         self.owner = owner;
         cx.notify();
+    }
+    /// The host already knows the active organization's display name.
+    pub fn set_workspace_name(&mut self, name: Option<&str>) {
+        if let (Some((_, Some(id))), Some(name)) = (&self.owner, name) {
+            let key = format!("organization:{id}");
+            if let Some(workspace) = self.workspaces.iter_mut().find(|w| w["id"] == key) {
+                workspace["name"] = json!(name);
+            }
+        }
     }
     pub fn interrupted(&mut self, cx: &mut Context<Self>) {
         self.pending.clear();
