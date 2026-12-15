@@ -396,15 +396,7 @@ impl NativeTransport {
                 body.extend_from_slice(&chunk);
             }
             let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let code = match value["error"]["code"].as_str() {
-                Some("subscription_sharing_usage_limit_exceeded") => {
-                    "subscription_sharing_usage_limit_exceeded".into()
-                }
-                Some("subscription_sharing_unavailable") => {
-                    "subscription_sharing_unavailable".into()
-                }
-                _ => format!("http_{}", status.as_u16()),
-            };
+            let code = refusal_code(&value, status.as_u16());
             return Err(Error::Model {
                 code,
                 status: Some(status.as_u16()),
@@ -586,5 +578,41 @@ impl Drop for AttemptGuard {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (self.report)(self.attempt.clone())
         }));
+    }
+}
+/// The code of a refused model request. Zuse's gateway answers
+/// `{"error":"<code>"}`; only codes listed here are kept, never provider text.
+fn refusal_code(body: &Value, status: u16) -> String {
+    match body["error"]["code"].as_str().or(body["error"].as_str()) {
+        Some(
+            code @ ("cloud_usage_cap_reached"
+            | "subscription_sharing_usage_limit_exceeded"
+            | "subscription_sharing_unavailable"),
+        ) => code.into(),
+        _ => format!("http_{status}"),
+    }
+}
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    #[test]
+    fn refusals_keep_only_known_codes() {
+        for (body, code) in [
+            (
+                serde_json::json!({"error":"cloud_usage_cap_reached"}),
+                "cloud_usage_cap_reached",
+            ),
+            (
+                serde_json::json!({"error":{"code":"subscription_sharing_unavailable"}}),
+                "subscription_sharing_unavailable",
+            ),
+            (
+                serde_json::json!({"error":"private prompt text"}),
+                "http_403",
+            ),
+            (serde_json::Value::Null, "http_403"),
+        ] {
+            assert_eq!(refusal_code(&body, 403), code);
+        }
     }
 }
