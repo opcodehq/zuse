@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use zuse_protocol::presentation::git_history::{compact_commits_to_visible, git_history_matches};
 use zuse_protocol::{
-    DriveEntry, FileSearchMatch, FolderEntry, FolderListing, GitHistoryCommit,
+    DriveEntry, FileSearchMatch, FolderEntry, FolderInspection, FolderListing, GitHistoryCommit,
     GitHistoryComparison, GitHistoryPage, GitHistoryRef, GitHistoryRefKind, HomeFolderMatch,
     HomeFolderSearchResult, Repo, RepoRef, Worktree,
 };
@@ -2249,6 +2249,40 @@ impl Repos {
     pub async fn list_folders(&self, path: Option<String>) -> Result<FolderListing, EngineError> {
         self.list_folders_with(path, FOLDER_LIST_TIMEOUT, false)
             .await
+    }
+
+    /// What `path` holds: empty, or a checkout of which repository. Linking
+    /// a project to a folder or cloning into it starts here.
+    pub async fn inspect_folder(&self, path: &str) -> Result<FolderInspection, EngineError> {
+        let target = absolutize(Path::new(
+            &expand_home(path.trim()).map_err(|error| EngineError::Other(error.into()))?,
+        ));
+        let listing = target.clone();
+        let empty = tokio::task::spawn_blocking(move || {
+            let read = std::fs::read_dir(&listing)?;
+            Ok::<_, std::io::Error>(read.flatten().all(|entry| entry.file_name() == ".DS_Store"))
+        })
+        .await
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .map_err(|e| EngineError::Other(format!("could not read that folder: {e}")))?;
+        let git_root = if empty {
+            None
+        } else {
+            self.git(&["rev-parse", "--show-toplevel"], Some(&target))
+                .await
+                .ok()
+                .filter(|root| !root.is_empty())
+        };
+        let remote_repository = match &git_root {
+            Some(_) => self.remote_repository(&target).await,
+            None => None,
+        };
+        Ok(FolderInspection {
+            path: folder_browser_path(&target),
+            empty,
+            git_root,
+            remote_repository,
+        })
     }
 
     // ── SearchHomeFolders ───────────────────────────────────────────────────

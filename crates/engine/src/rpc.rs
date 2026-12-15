@@ -275,6 +275,12 @@ struct ListFoldersParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct InspectFolderParams {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateFolderParams {
     parent: String,
     name: String,
@@ -6459,6 +6465,15 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&listing)
+            }
+            methods::INSPECT_FOLDER => {
+                let p: InspectFolderParams = parse_params(params)?;
+                let inspection = self
+                    .repos
+                    .inspect_folder(&p.path)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&inspection)
             }
             methods::SEARCH_HOME_FOLDERS => {
                 let request: zuse_protocol::SearchHomeFoldersRequest = parse_params(params)?;
