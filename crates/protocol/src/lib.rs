@@ -19,6 +19,7 @@ pub mod cloud_computers;
 pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_handoff;
+pub mod cloud_launch;
 pub mod cloud_orchestration;
 pub mod cloud_phones;
 pub mod cloud_previews;
