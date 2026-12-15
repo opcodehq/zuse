@@ -187,6 +187,10 @@ impl RepositoryPanel {
         cx.notify();
     }
     fn set_model_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open && (self.connections.catalog_stale || self.connections.catalog_error.is_some()) {
+            self.connections.catalog_error = None;
+            self.load_model_catalog(cx);
+        }
         self.connections.model_menu = open;
         self.connections.model_search.update(cx, |input, cx| {
             input.set_value(String::new(), cx);
@@ -390,7 +394,27 @@ impl RepositoryPanel {
                 );
             }
         }
-        if shown == 0 {
+        if let Some(error) = connections.catalog_error.clone() {
+            list = list.child(
+                row()
+                    .px(px(8.))
+                    .py(px(10.))
+                    .gap(px(8.))
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(s::description_text(format!(
+                        "Couldn’t load models. {error}"
+                    ))))
+                    .child(
+                        kit::quiet_button("cloud-policy-models-retry", "Retry").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.connections.catalog_error = None;
+                                this.load_model_catalog(cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        } else if shown == 0 {
             list = list.child(div().px(px(8.)).py(px(10.)).child(s::description_text(
                 if connections.catalog.is_empty() && query.is_empty() {
                     "Models appear once a coding agent is connected."

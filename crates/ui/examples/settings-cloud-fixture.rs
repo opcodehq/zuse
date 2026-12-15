@@ -696,9 +696,18 @@ fn main() {
         // As after onboarding: the workspace finished it, so its next steps
         // continue in the sidebar.
         if let Ok(checklist) = std::env::var("FIXTURE_CHECKLIST") {
-            settings.onboarding_completed_workspaces.insert(format!("personal:{OWNER}"));
+            // The workspace in the foreground: the team one with
+            // FIXTURE_WORKSPACE, the personal one otherwise.
+            let workspace = match organization().as_str() {
+                Some(team) => format!("workspace:{team}"),
+                None => format!("personal:{OWNER}"),
+            };
+            settings.onboarding_completed_workspaces.insert(workspace);
             settings.tour_completed = true;
-            settings.setup_checklist_collapsed = checklist == "collapsed";
+            if checklist == "collapsed" {
+                // The fixture's computer is a local-scope profile.
+                settings.setup_checklists_collapsed.insert("local".into());
+            }
         }
         settings::init(settings.clone(), data.clone(), cx);
         let fonts = typography::register_fonts(cx);

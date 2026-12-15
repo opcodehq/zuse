@@ -2259,8 +2259,12 @@ impl Repos {
         ));
         let listing = target.clone();
         let empty = tokio::task::spawn_blocking(move || {
-            let read = std::fs::read_dir(&listing)?;
-            Ok::<_, std::io::Error>(read.flatten().all(|entry| entry.file_name() == ".DS_Store"))
+            for entry in std::fs::read_dir(&listing)? {
+                if entry?.file_name() != ".DS_Store" {
+                    return Ok(false);
+                }
+            }
+            Ok::<_, std::io::Error>(true)
         })
         .await
         .map_err(|e| EngineError::Other(e.to_string()))?

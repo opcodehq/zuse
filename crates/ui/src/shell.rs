@@ -4389,6 +4389,7 @@ impl Shell {
         self.background_stop_armed_at = None;
         self.add_space = None;
         self.project_setup = None;
+        self.missing_folder = None;
         self.sidebar_session_transfer = None;
         self.pinned_session_drag = None;
         self.cloud_delete_commands.clear();
@@ -8578,6 +8579,7 @@ impl Shell {
             || self.section_menu.is_some()
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
+            || self.missing_folder.is_some()
             || self
                 .chat(cx)
                 .composer()
@@ -13170,6 +13172,10 @@ impl Shell {
             cx.notify();
             return true;
         }
+        if self.missing_folder.is_some() {
+            self.close_missing_folder(cx);
+            return true;
+        }
         if self
             .chat_menu
             .as_open()
@@ -13413,9 +13419,9 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
-            // The Snooze dialog is modal but doesn't trap focus itself: consume
-            // Tab so it can't walk to a control behind the open dialog.
-            if self.snooze_dialog.is_some() {
+            // The Snooze and folder dialogs are modal but don't trap focus
+            // themselves: consume Tab so it can't walk behind the open dialog.
+            if self.snooze_dialog.is_some() || self.missing_folder.is_some() {
                 cx.stop_propagation();
                 return;
             }

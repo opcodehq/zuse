@@ -5068,6 +5068,12 @@ impl AppState {
                     .is_some_and(|engine| !engine.connection_stopped()))
     }
 
+    /// Whether this state opens another computer (paired, account, or
+    /// cloud) rather than the one the app runs on.
+    pub(crate) fn opens_another_computer(&self) -> bool {
+        self.boot_attempt.remote.is_some() || self.boot_attempt.cloud.is_some()
+    }
+
     pub(crate) fn remote_computer_connecting(&self) -> bool {
         self.boot_attempt.remote.is_some() && self.connection == ConnectionStatus::Connecting
     }

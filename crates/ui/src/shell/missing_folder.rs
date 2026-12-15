@@ -70,6 +70,11 @@ fn split_folder(path: &str) -> Option<(String, String)> {
     Some((parent, name))
 }
 
+/// Whether submitting `field` through the project flow keeps it as chosen.
+fn untrimmed(field: &str) -> bool {
+    field.trim() == field
+}
+
 impl Shell {
     /// The missing project's computer and repository, when its folder can be
     /// picked with the system picker (this computer, native window).
@@ -82,9 +87,7 @@ impl Shell {
         let state = owner.read(cx);
         let repository = state.missing_repository.clone()?;
         let device = state.effective_device_id()?;
-        let native = self.boot.target.is_none()
-            && owner == self.state
-            && state.local_device_id.as_deref() == Some(device.as_str());
+        let native = owner == self.state && crate::computers::picks_folders_here(&owner, cx);
         native.then_some((owner, device, repository))
     }
 
@@ -96,6 +99,8 @@ impl Shell {
             self.clone_missing_project(cx);
             return;
         };
+        // A workspace switch while the picker is up retires this flow.
+        let scope = self.private_pane_scope.clone();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -111,7 +116,9 @@ impl Shell {
             };
             let path = path.to_string_lossy().into_owned();
             this.update(cx, |shell, cx| {
-                shell.inspect_missing_folder(owner, device, repository, path, cx)
+                if shell.private_pane_scope == scope {
+                    shell.inspect_missing_folder(owner, device, repository, path, cx)
+                }
             })
             .ok();
         })
@@ -202,6 +209,17 @@ impl Shell {
     /// Clone the repository as `parent/name` through the project flow, which
     /// shows progress and errors in the composer.
     fn clone_missing_into(&mut self, parent: String, name: String, cx: &mut Context<Self>) {
+        // The project flow trims its fields; a folder whose path starts or
+        // ends with whitespace would land somewhere other than the one chosen.
+        if !untrimmed(&parent) || !untrimmed(&name) {
+            if let Some(dialog) = self.missing_folder.as_mut() {
+                dialog.found = FolderMatch::Failed(
+                    "Zuse can’t clone into a folder whose name starts or ends with a space. Choose another folder.".into(),
+                );
+                cx.notify();
+            }
+            return;
+        }
         let Some(dialog) = self.missing_folder.take() else {
             return;
         };
@@ -217,7 +235,7 @@ impl Shell {
         self.submit_project_creation(cx);
     }
 
-    fn close_missing_folder(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_missing_folder(&mut self, cx: &mut Context<Self>) {
         self.missing_folder = None;
         self.focus_composer(cx);
         cx.notify();
@@ -500,6 +518,13 @@ mod tests {
             folder_match(&repository(), &inspection(false, None, None)),
             FolderMatch::Other { repository: None }
         );
+    }
+
+    #[test]
+    fn padded_folder_names_are_not_submitted() {
+        let (parent, name) = split_folder("/tmp/ api").unwrap();
+        assert!(untrimmed(&parent));
+        assert!(!untrimmed(&name));
     }
 
     #[test]

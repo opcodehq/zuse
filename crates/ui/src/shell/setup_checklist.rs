@@ -109,6 +109,15 @@ fn base_computer_configured(
     ))
 }
 
+/// Whether the machine image is still being built: a saved script counts
+/// as set up only until that build fails, so keep watching it.
+fn base_computer_building(value: &serde_json::Value) -> bool {
+    matches!(
+        value["data"]["imageState"].as_str(),
+        Some("queued" | "building")
+    )
+}
+
 /// The setup chat onboarding opens, from the sidebar's Cloud projects: on
 /// the newest repository, asking the agent to read every one.
 fn base_setup_chat(
@@ -140,6 +149,20 @@ fn base_setup_chat(
         },
         prompt: Some(setup_chat_prompt(&names)),
     })
+}
+
+/// A focusable button: a tab stop with a focus ring. GPUI activates the
+/// focused control's click on Enter or Space key-up; the key-down stops here
+/// so it doesn't also reach the sidebar or the shell.
+fn keyboard_button(el: gpui::Stateful<gpui::Div>, ring: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+    el.role(gpui::Role::Button)
+        .tab_index(0)
+        .focus_visible(move |el| el.border_1().border_color(ring))
+        .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+            }
+        })
 }
 
 impl Shell {
@@ -232,6 +255,7 @@ impl Shell {
                     .client()
                     .call_scoped(methods::CLOUD_MACHINE, params)
                     .await;
+                let building = machine.as_ref().is_ok_and(base_computer_building);
                 let configured = machine.ok().and_then(|value| {
                     base_computer_configured(&value, &account, organization.as_deref())
                 });
@@ -257,8 +281,8 @@ impl Shell {
                             cloud.base_computer = configured;
                             cx.notify();
                         }
-                        // Set up, or not this person's to change: done.
-                        !matches!(configured, Some(Some(true) | None))
+                        // Set up and built, or not this person's to change: done.
+                        building || !matches!(configured, Some(Some(true) | None))
                     })
                     .unwrap_or(false);
                 if !keep_watching {
@@ -281,7 +305,9 @@ impl Shell {
             SetupTask::BaseComputer => {
                 let projects = self.state.read(cx).cloud_sidebar_projects(cx);
                 match base_setup_chat(&projects) {
-                    Some(start) => self.open_setup_chat(&start, cx),
+                    Some(start) => {
+                        self.open_setup_chat(&start, cx);
+                    }
                     // A setup chat needs a repository: add one first.
                     None => self.open_settings(SettingsSection::CloudRepositories, cx),
                 }
@@ -312,8 +338,11 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_setup_checklist(&mut self, cx: &mut Context<Self>) {
-        self.settings.setup_checklist_collapsed = !self.settings.setup_checklist_collapsed;
+    fn toggle_setup_checklist(&mut self, profile: &str, cx: &mut Context<Self>) {
+        let collapsed = &mut self.settings.setup_checklists_collapsed;
+        if !collapsed.remove(profile) {
+            collapsed.insert(profile.to_owned());
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -367,13 +396,13 @@ impl Shell {
         let done = tasks.iter().filter(|(_, done)| *done).count();
         let total = tasks.len();
         let next = tasks.iter().find(|(_, done)| !done)?.0;
-        let collapsed = self.settings.setup_checklist_collapsed;
+        let collapsed = self.settings.setup_checklists_collapsed.contains(&profile);
         let hover = theme.glass_hover();
-        // Rows line their icons up with the sidebar's nav rows above.
+        let ring = theme.accent;
+        // Rows line their icons up with the sidebar's nav rows above. Every
+        // control is a tab stop that Enter or Space activates.
         let row = |id: gpui::ElementId| {
-            div()
-                .id(id)
-                .role(gpui::Role::Button)
+            keyboard_button(div().id(id), ring)
                 .cursor_pointer()
                 .h(px(28.))
                 .px(px(6.))
@@ -393,7 +422,10 @@ impl Shell {
                 "Fold Get started"
             })
             .aria_expanded(!collapsed)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_setup_checklist(cx)))
+            .on_click({
+                let profile = profile.clone();
+                cx.listener(move |this, _, _, cx| this.toggle_setup_checklist(&profile, cx))
+            })
             .child(
                 div()
                     .flex_none()
@@ -425,9 +457,7 @@ impl Shell {
                     .child(format!("{done}/{total}")),
             )
             .child(
-                div()
-                    .id("dismiss-setup-checklist")
-                    .role(gpui::Role::Button)
+                keyboard_button(div().id("dismiss-setup-checklist"), ring)
                     .aria_label("Hide Get started")
                     .flex_none()
                     .size(px(18.))
@@ -577,7 +607,9 @@ mod tests {
         settings
             .setup_checklists
             .insert("synced:org:user".into(), false);
-        settings.setup_checklist_collapsed = true;
+        settings
+            .setup_checklists_collapsed
+            .insert("synced:org:user".into());
         let saved = serde_json::to_string(&settings).unwrap();
         let loaded: UiSettings = serde_json::from_str(&saved).unwrap();
         let open = tasks(Signals::default());
@@ -591,7 +623,13 @@ mod tests {
             false,
             &open
         ));
-        assert!(loaded.setup_checklist_collapsed);
+        // Folding is per workspace too.
+        assert!(
+            loaded
+                .setup_checklists_collapsed
+                .contains("synced:org:user")
+        );
+        assert!(!loaded.setup_checklists_collapsed.contains("local"));
     }
 
     #[test]
@@ -617,6 +655,19 @@ mod tests {
             check(machine("apt-get install -y jq", "failed")),
             Some(Some(false))
         );
+        // A build still running may fail: the watch keeps reading it.
+        assert!(base_computer_building(&machine(
+            "apt-get install -y jq",
+            "building"
+        )));
+        assert!(base_computer_building(&machine(
+            "apt-get install -y jq",
+            "queued"
+        )));
+        assert!(!base_computer_building(&machine(
+            "apt-get install -y jq",
+            "ready"
+        )));
         // Members who can't change it don't get the task.
         assert_eq!(
             check(reply(

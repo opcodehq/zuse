@@ -33,6 +33,11 @@ pub(super) struct ConnectionsView {
     model_menu: bool,
     model_search: Entity<TextInput>,
     catalog: Vec<ModelGroup>,
+    /// The catalog request failed; the picker says so and offers a retry.
+    catalog_error: Option<String>,
+    /// Agent connections changed since the catalog loaded: opening the
+    /// picker loads it again.
+    catalog_stale: bool,
     /// Remaining priority writes for a reorder, one request at a time.
     queue: VecDeque<Value>,
     pub error: Option<String>,
@@ -59,6 +64,8 @@ impl ConnectionsView {
             model_menu: false,
             model_search,
             catalog: Vec::new(),
+            catalog_error: None,
+            catalog_stale: false,
             queue: VecDeque::new(),
             error: None,
         }
@@ -73,6 +80,8 @@ impl ConnectionsView {
         self.allowed.clear();
         self.model_menu = false;
         self.catalog.clear();
+        self.catalog_error = None;
+        self.catalog_stale = false;
         self.queue.clear();
         self.error = None;
         for input in [&self.models, &self.endpoint, &self.model_search] {
@@ -324,7 +333,25 @@ impl RepositoryPanel {
         if self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
             self.call("model-policy", methods::CLOUD_MODEL_POLICY, json!({}), cx);
             self.call("model-role", methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
-            self.call("model-catalog", methods::CLOUD_CONTEXT, json!({}), cx);
+            self.load_model_catalog(cx);
+        }
+    }
+    /// The models cloud chats can run, for the policy picker. The policy
+    /// draft is left alone.
+    pub(super) fn load_model_catalog(&mut self, cx: &mut Context<Self>) {
+        self.connections.catalog_stale = false;
+        self.call("model-catalog", methods::CLOUD_CONTEXT, json!({}), cx);
+    }
+    /// Agent connections changed: reload the catalog now if the picker is
+    /// open, otherwise when it next opens.
+    pub(super) fn invalidate_model_catalog(&mut self, cx: &mut Context<Self>) {
+        if !self.owner.as_ref().is_some_and(|o| o.1.is_some()) {
+            return;
+        }
+        if self.connections.model_menu {
+            self.load_model_catalog(cx);
+        } else {
+            self.connections.catalog_stale = true;
         }
     }
     pub(super) fn receive_connections(
@@ -340,8 +367,11 @@ impl RepositoryPanel {
                     self.connections.queue.clear();
                 }
                 // A missing role only hides admin actions; a missing
-                // catalog leaves saved models listed by id.
-                if !matches!(kind, "model-role" | "model-catalog") {
+                // catalog leaves saved models listed by id, and the picker
+                // reports it with a retry.
+                if kind == "model-catalog" {
+                    self.connections.catalog_error = Some(error);
+                } else if kind != "model-role" {
                     self.connections.error = Some(error);
                 }
                 cx.notify();
@@ -367,7 +397,10 @@ impl RepositoryPanel {
             "model-role" => {
                 self.connections.role = data["role"].as_str().map(str::to_owned);
             }
-            "model-catalog" => self.connections.catalog = model_groups(&data),
+            "model-catalog" => {
+                self.connections.catalog = model_groups(&data);
+                self.connections.catalog_error = None;
+            }
             "model-update" => {
                 if let Some(next) = self.connections.queue.pop_front() {
                     self.call(

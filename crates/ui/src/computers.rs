@@ -615,6 +615,17 @@ pub(crate) fn is_this_computer(state: gpui::EntityId, cx: &App) -> bool {
     this_computer_state(cx).is_none_or(|this| this.entity_id() == state)
 }
 
+/// Whether `state`'s selected device is the computer the app runs on, so
+/// its folders can be picked with the system folder picker. The composer's
+/// missing-project row and the shell's "Choose folder" share this check.
+pub(crate) fn picks_folders_here(state: &Entity<AppState>, cx: &App) -> bool {
+    let read = state.read(cx);
+    is_this_computer(state.entity_id(), cx)
+        && !read.opens_another_computer()
+        && read.effective_device_id().is_some()
+        && read.effective_device_id() == read.local_device_id
+}
+
 /// This computer's engine: the one engine every cloud path uses, whichever
 /// computer's view asks. `None` while it has none; never another computer's.
 pub(crate) fn local_engine(cx: &App) -> Option<EngineHandle> {

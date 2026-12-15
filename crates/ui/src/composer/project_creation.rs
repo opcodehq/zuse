@@ -15,8 +15,7 @@ impl Composer {
             let name =
                 zuse_protocol::presentation::repository_owner_and_name(&repository.clone_url)?;
             let device = state.effective_device_id();
-            let here = crate::computers::is_this_computer(self.state.entity_id(), cx)
-                && device == state.local_device_id;
+            let here = crate::computers::picks_folders_here(&self.state, cx);
             let computer = if here {
                 "this computer"
             } else {

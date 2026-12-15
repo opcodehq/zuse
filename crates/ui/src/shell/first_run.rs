@@ -26,8 +26,9 @@ impl Shell {
                 });
             }
             Request::StartSetupChat(start) => {
-                self.open_setup_chat(start, cx);
-                self.tour_setup_chat = true;
+                if self.open_setup_chat(start, cx) {
+                    self.tour_setup_chat = true;
+                }
             }
             Request::StartChat(start) => {
                 self.start_first_cloud_chat(start, cx);
