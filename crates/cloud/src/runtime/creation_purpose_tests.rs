@@ -26,8 +26,10 @@ fn zapper_is_a_known_purpose_with_no_size_of_its_own() {
     );
 }
 
+/// A create command as the server seals it (its canonical wire form).
 fn zapper_command(action: zuse_protocol::zappers::ZapperAction) -> Value {
-    json!({"commandId": "create-1", "zapperId": "captain", "action": action})
+    let command = json!({"commandId": "create-1", "zapperId": "captain", "action": action});
+    serde_json::to_value(zuse_protocol::zappers::parse_command(command).unwrap()).unwrap()
 }
 
 fn create_action(harness: &str, model: &str) -> zuse_protocol::zappers::ZapperAction {
