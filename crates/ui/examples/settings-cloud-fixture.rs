@@ -17,6 +17,7 @@
 //! `FIXTURE_ACCOUNT=signed-out` starts signed out. `FIXTURE_ARCHIVED=1`
 //! archives the first chat. `FIXTURE_CLICKS="x,y;x,y"` clicks those window
 //! points (via XTest, under Xvfb) before the capture, and
+//! `FIXTURE_SCROLL=<ticks>` scrolls down over the settings content.
 //! `FIXTURE_TYPE=text` then types into the focused field, and
 //! `FIXTURE_KEYS=Down,space` then presses those X keysyms.
 //! `FIXTURE_NEW_INSTALL=1` adds the organization's repositories on the
@@ -770,6 +771,13 @@ fn main() {
                     .unwrap();
                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
             }
+            if let Ok(ticks) = std::env::var("FIXTURE_SCROLL") {
+                let status = std::process::Command::new("python3")
+                    .args(["-c", XTEST, "scroll", &ticks])
+                    .status().expect("scroll");
+                assert!(status.success(), "scroll failed");
+                cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
+            }
             for point in std::env::var("FIXTURE_CLICKS").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
                 let status = std::process::Command::new("python3")
                     .args(["-c", XTEST, "click", point])
@@ -828,6 +836,10 @@ if sys.argv[1]=='click':
     a,b=map(int,sys.argv[2].split(','))
     t.XTestFakeMotionEvent(d,-1,a,b,0);x.XFlush(d);time.sleep(.3)
     t.XTestFakeButtonEvent(d,1,1,0);t.XTestFakeButtonEvent(d,1,0,0);x.XFlush(d)
+elif sys.argv[1]=='scroll':
+    t.XTestFakeMotionEvent(d,-1,1000,700,0);x.XFlush(d);time.sleep(.2)
+    for _ in range(int(sys.argv[2])):
+        t.XTestFakeButtonEvent(d,5,1,0);t.XTestFakeButtonEvent(d,5,0,0);x.XFlush(d);time.sleep(.1)
 elif sys.argv[1]=='key':
     code=x.XKeysymToKeycode(d,x.XStringToKeysym(sys.argv[2].encode()));assert code
     t.XTestFakeKeyEvent(d,code,1,0);t.XTestFakeKeyEvent(d,code,0,0);x.XFlush(d)

@@ -34,9 +34,9 @@ jobs:
         run: |
           mkdir -p screens
           for state in none pending connected unavailable; do
-            FIXTURE_SLACK=$state FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-$state-dark.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
+            FIXTURE_SLACK=$state FIXTURE_SCROLL=12 FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-$state-dark.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
           done
-          FIXTURE_SLACK=connected FIXTURE_THEME=light FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-connected-light.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
+          FIXTURE_SLACK=connected FIXTURE_THEME=light FIXTURE_SCROLL=12 FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-connected-light.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
       - name: Render server OAuth pages
         run: |
           cargo run --locked -p zuse-browser-page --example slack-pages -- screens
