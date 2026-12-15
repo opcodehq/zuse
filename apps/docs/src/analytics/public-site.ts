@@ -56,6 +56,7 @@ export function publicSiteAnalyticsConfig(
 ): Partial<PostHogConfig> {
 	return {
 		api_host: apiHost,
+		ui_host: "https://us.posthog.com",
 		capture_pageview: "history_change",
 		capture_pageleave: true,
 		autocapture: false,

@@ -40,7 +40,7 @@ it("sends only resolution metadata and reuses the browser identity", async () =>
 	await captureDownloadResolution({
 		request: request(),
 		key,
-		host: "https://us.i.posthog.com/",
+		host: "https://j.zuse.sh/",
 		target: "macos",
 		outcome: "installer",
 	});
@@ -61,7 +61,7 @@ it("never sends without a cookie and swallows delivery failure", async () => {
 	await captureDownloadResolution({
 		request: request({ cookie: "" }),
 		key,
-		host: "https://us.i.posthog.com",
+		host: "https://j.zuse.sh",
 		target: "macos",
 		outcome: "installer",
 	});
@@ -70,7 +70,7 @@ it("never sends without a cookie and swallows delivery failure", async () => {
 		captureDownloadResolution({
 			request: request(),
 			key,
-			host: "https://us.i.posthog.com",
+			host: "https://j.zuse.sh",
 			target: "macos",
 			outcome: "installer",
 		}),
@@ -95,7 +95,7 @@ it("adds the blog articles the visitor read to the server download event", async
 	await captureDownloadResolution({
 		request: request({ cookie }),
 		key,
-		host: "https://us.i.posthog.com",
+		host: "https://j.zuse.sh",
 		target: "macos",
 		outcome: "installer",
 	});
