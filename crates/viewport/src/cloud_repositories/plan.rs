@@ -10,18 +10,12 @@ use zuse_protocol::cloud_billing::{
 
 /// The machine every plan starts chats on.
 pub(crate) const DEFAULT_MACHINE: &str = "4 vCPU · 16 GB";
-/// The largest machine, on Cloud Max.
+/// The largest machine on all Cloud plans.
 pub(crate) const LARGE_MACHINE: &str = "8 vCPU · 32 GB";
-/// Machine minutes in one hour of the default machine.
-pub(crate) const MINUTES_PER_HOUR: i64 = plans::DEFAULT_RATE as i64 * 60;
 /// How long a quiet cloud computer stays awake before it sleeps.
 pub(crate) const SLEEP_AFTER_MINUTES: i64 = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tier {
-    Cloud,
-    CloudMax,
-}
+pub(crate) type Tier = PlanId;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlanGlance {
@@ -31,38 +25,23 @@ pub(crate) struct PlanGlance {
     pub used_minutes: i64,
 }
 
-impl Tier {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Tier::Cloud => "Cloud",
-            Tier::CloudMax => "Cloud Max",
-        }
-    }
-}
-
 /// Minutes a plan includes each cycle (the trial: its first week).
 pub(crate) fn plan_minutes(tier: Tier, trial: bool) -> i64 {
-    match (tier, trial) {
-        (_, true) => PlanId::CloudTrial,
-        (Tier::Cloud, false) => PlanId::Cloud,
-        (Tier::CloudMax, false) => PlanId::CloudMax,
-    }
-    .plan()
-    .included_machine_minutes()
+    (if trial { PlanId::CloudTrial } else { tier })
+        .plan()
+        .included_machine_minutes()
 }
 
 /// The plan an entitlement offer grants.
 fn tier_for_offer(offer: &str) -> Option<(Tier, bool)> {
     match offer {
-        plans::CLOUD_MAX_OFFER => Some((Tier::CloudMax, false)),
         plans::CLOUD_TRIAL_OFFER => Some((Tier::Cloud, true)),
-        plans::CLOUD_OFFER => Some((Tier::Cloud, false)),
-        _ => None,
+        _ => PlanId::for_offer(offer, false).map(|id| (id, false)),
     }
 }
 
-/// The active plan in a `CloudBillingEntitlements` answer. Cloud Max wins
-/// over Cloud when both are briefly active during a plan change.
+/// The active plan in a `CloudBillingEntitlements` answer. The highest tier wins
+/// over lower tiers when both are briefly active during a plan change.
 pub(crate) fn tier_from_entitlements(data: &Value, now: i64) -> Option<(Tier, bool)> {
     data["entitlements"]
         .as_array()?
@@ -77,7 +56,7 @@ pub(crate) fn tier_from_entitlements(data: &Value, now: i64) -> Option<(Tier, bo
             let (tier, trial) = tier_for_offer(ent["offerId"].as_str()?)?;
             Some((tier, trial || ent["status"] == "trialing"))
         })
-        .max_by_key(|(tier, _)| *tier == Tier::CloudMax)
+        .max_by_key(|(tier, trial)| (tier.plan().price_micros, !trial))
 }
 
 /// The plan a `CloudBillingSummary` reports, when its period is on
@@ -110,10 +89,9 @@ impl PlanGlance {
         // even when entitlements only name the subscription's offer.
         let (tier, trial) = match summary.and_then(summary_plan) {
             Some(plan) => (
-                if plan.plan_id == PlanId::CloudMax {
-                    Tier::CloudMax
-                } else {
-                    Tier::Cloud
+                match plan.plan_id {
+                    PlanId::CloudTrial => Tier::Cloud,
+                    id => id,
                 },
                 plan.trial,
             ),
@@ -140,15 +118,15 @@ impl PlanGlance {
         }
         self.remaining_minutes() as f32 / self.included_minutes as f32
     }
-    /// "Cloud", "Cloud · trial", "Cloud Max".
+    /// The plan name, with a trial suffix when applicable.
     pub(crate) fn label(&self) -> String {
         if self.trial {
-            format!("{} · first-week trial", self.tier.name())
+            format!("{} · first-week trial", self.tier.plan().name)
         } else {
-            self.tier.name().to_owned()
+            self.tier.plan().name.to_owned()
         }
     }
-    /// "33,600 of 33,600 minutes left".
+    /// "9,600 of 9,600 minutes left".
     pub(crate) fn minutes_line(&self) -> String {
         format!(
             "{} of {} minutes left",
@@ -156,17 +134,36 @@ impl PlanGlance {
             crate::cloud_settings::kit::thousands(self.included_minutes)
         )
     }
-    /// "About 140 hours on your cloud computer this month."
     pub(crate) fn hours_line(&self) -> String {
-        let hours = (self.remaining_minutes() + MINUTES_PER_HOUR / 2) / MINUTES_PER_HOUR;
         format!(
-            "About {hours} hour{} on your {DEFAULT_MACHINE} cloud computer {}. Asleep computers use none.",
-            if hours == 1 { "" } else { "s" },
+            "{} left {}. Asleep computers use none.",
+            crate::cloud_billing_view::plans::vcpu_hours(self.remaining_minutes()),
             if self.trial {
                 "this week"
             } else {
                 "this cycle"
             }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn max_tiers_resolve_overlapping_entitlements() {
+        use super::*;
+        let data = serde_json::json!({"entitlements": [
+            {"offerId": plans::CLOUD_MAX_4X_OFFER, "status": "active", "paidThrough": 100},
+            {"offerId": plans::CLOUD_MAX_2X_OFFER, "status": "active"},
+            {"offerId": plans::CLOUD_MAX_OFFER, "status": "active"}
+        ]});
+        for (time, expected, minutes) in
+            [(99, "Cloud Max 4x", 96_000), (100, "Cloud Max 2x", 48_000)]
+        {
+            let (tier, trial) = tier_from_entitlements(&data, time).unwrap();
+            let glance = PlanGlance::new(tier, trial, None);
+            assert_eq!(glance.label(), expected);
+            assert_eq!(glance.included_minutes, minutes);
+        }
     }
 }

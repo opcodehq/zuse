@@ -50,6 +50,8 @@ impl ProviderCheckout {
             ("PERSISTENT_STANDARD_V1", "persistent-standard-v1"),
             ("CLOUD_STARTER_V1", plans::CLOUD_OFFER),
             ("CLOUD_PRO_V1", plans::CLOUD_MAX_OFFER),
+            ("CLOUD_MAX_2X_V1", plans::CLOUD_MAX_2X_OFFER),
+            ("CLOUD_MAX_4X_V1", plans::CLOUD_MAX_4X_OFFER),
         ] {
             let value = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(value) = value.filter(|v| !v.trim().is_empty()) {

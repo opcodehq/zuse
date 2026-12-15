@@ -142,15 +142,15 @@ export function costPerHour(rate: ModelRate, workload: Workload) {
 
 export const MACHINE = {
 	ratePrice: 20,
-	rateMinutes: 33_600,
+	rateMinutes: 9_600,
 	standardRate: 4,
 	largeRate: 8,
 	trialPrice: 1,
-	trialMinutes: 8_400,
+	trialMinutes: 480,
 	cloudPrice: 20,
-	cloudMinutes: 33_600,
+	cloudMinutes: 9_600,
 	maxPrice: 50,
-	maxMinutes: 84_000,
+	maxMinutes: 24_000,
 	sleepAfterMinutes: 10,
 	defaultCap: 25,
 };
@@ -159,10 +159,10 @@ export const machineMinutes = (awakeHours: number, rate: number) => Math.round(a
 
 export const machinePrice = (minutes: number) => (minutes * MACHINE.ratePrice) / MACHINE.rateMinutes;
 
-export function cloudBill(minutes: number, large: boolean) {
+export function cloudBill(minutes: number) {
 	const cloud = { plan: "Cloud", price: MACHINE.cloudPrice, extra: machinePrice(Math.max(0, minutes - MACHINE.cloudMinutes)) };
 	const max = { plan: "Cloud Max", price: MACHINE.maxPrice, extra: machinePrice(Math.max(0, minutes - MACHINE.maxMinutes)) };
-	const best = large || max.price + max.extra < cloud.price + cloud.extra ? max : cloud;
+	const best = cloud.extra > MACHINE.defaultCap ? max : cloud;
 	return { ...best, total: best.price + best.extra };
 }
 

@@ -15,7 +15,12 @@ export interface PricingPlan {
 	};
 }
 
-/** Live prices from www.zuse.sh/pricing and docs.zuse.sh/how-to/cloud-plans-billing, checked 2 December 2026. */
+export const MAX_TIERS = [1, 2, 4].map((multiple) => ({
+	name: multiple === 1 ? "Cloud Max" : `Cloud Max ${multiple}x`,
+	price: 50 * multiple,
+	hours: 400 * multiple,
+}));
+
 export const PRICING_PLANS: PricingPlan[] = [
 	{
 		name: "Free",
@@ -40,11 +45,11 @@ export const PRICING_PLANS: PricingPlan[] = [
 		name: "Cloud",
 		price: "$20",
 		period: "/ month · USD after a $1 first week",
-		summary: "Isolated cloud computers billed in machine minutes.",
+		summary: "Isolated cloud computers billed in vCPU-hours.",
 		features: [
 			"$1 for the first week, then $20 per month",
-			"8,400 machine minutes in the first week, then 33,600 a month",
-			"Standard computers, 4 vCPU / 16 GB",
+			"8 vCPU-hours in the first week, then 160 per month",
+			"Standard 4 vCPU / 16 GB or Large 8 vCPU / 32 GB",
 			"Pay as you go after the allowance, at the same rate",
 			"$25 default monthly cap you control",
 		],
@@ -52,30 +57,30 @@ export const PRICING_PLANS: PricingPlan[] = [
 		offer: {
 			amount: "20",
 			description:
-				"$1 for the first week (8,400 machine minutes), then $20 per month in USD with 33,600 machine minutes (about 140 hours on a Standard computer). Pay as you go after the allowance at the same rate, with a $25 default monthly cap. Machine minutes never cover model tokens.",
+				"$1 for the first week (8 vCPU-hours), then $20 per month in USD with 160 vCPU-hours (40 hours on Standard or 20 on Large). Both sizes share one allowance, including during the trial. Extra time costs $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap. vCPU-hours never cover model tokens.",
 			availability: "InStock",
 			billedMonthly: true,
 		},
 	},
-	{
-		name: "Cloud Max",
-		price: "$50",
+	...MAX_TIERS.map(({ name, price, hours }): PricingPlan => ({
+		name,
+		price: `$${price}`,
 		period: "/ month · USD",
-		summary: "More minutes and Large computers.",
+		summary: "More vCPU-hours for parallel work.",
 		features: [
-			"$50 per month",
-			"84,000 machine minutes a month (about 350 hours)",
-			"Standard and Large computers, up to 8 vCPU / 32 GB",
+			`$${price} per month`,
+			`${hours.toLocaleString("en")} vCPU-hours a month (${hours / 4} hours on Standard or ${hours / 8} on Large)`,
+			"Standard 4 vCPU / 16 GB or Large 8 vCPU / 32 GB",
 			"Pay as you go after the allowance, at the same rate",
 			"$25 default monthly cap you control",
 		],
 		download: false,
 		offer: {
-			amount: "50",
+			amount: String(price),
 			description:
-				"$50 per month in USD with 84,000 machine minutes (about 350 hours) and Standard or Large computers (up to 8 vCPU / 32 GB). Pay as you go after the allowance at the same rate, with a $25 default monthly cap. Machine minutes never cover model tokens.",
+				`$${price} per month in USD with ${hours.toLocaleString("en")} vCPU-hours (${hours / 4} hours on Standard or ${hours / 8} on Large). Both sizes share one allowance. Extra time costs $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap. vCPU-hours never cover model tokens.`,
 			availability: "InStock",
 			billedMonthly: true,
 		},
-	},
+	})),
 ];

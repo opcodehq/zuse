@@ -174,7 +174,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     let t0 = chrono::Utc::now().timestamp_millis() / 1000 * 1000 - 2 * DAY;
     let trial_end = t0 + 7 * DAY;
 
-    // A $1 trial grants 8,400 machine minutes on Cloud machines, no pay as you go.
+    // A $1 trial grants 480 machine minutes on Cloud machines, no pay as you go.
     project(
         &control,
         &sub(
@@ -190,7 +190,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     .await;
     let p = period(&pool, "user-trial", t0 + HOUR).await;
     assert_eq!(p["plan_id"], "cloud-trial");
-    assert_eq!(p["included_provider_cost_micros"], 5_000_000);
+    assert_eq!(p["included_provider_cost_micros"], 1_000_000);
     assert_eq!(p["overage_cap_micros"], 0);
     assert_eq!(trial_state(&pool, "sub-trial").await, "active");
     let summary = store
@@ -200,10 +200,10 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     let plan = summary.plan.clone().unwrap();
     assert!(plan.trial);
     assert_eq!(plan.trial_ends_at, Some(trial_end));
-    assert_eq!(plan.included_machine_minutes, 8_400);
+    assert_eq!(plan.included_machine_minutes, 480);
     assert!(!plan.pay_as_you_go);
     assert!(capacity(&pool, "user-trial", t0 + HOUR).await.is_ok());
-    assert!(size_allowed(Some(plan.plan_id), "large").is_err());
+    assert!(size_allowed(Some(plan.plan_id), "large").is_ok());
 
     // Once per card: another account with the same card gets no allowance.
     let mut copycat = sub(
@@ -265,13 +265,13 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     assert_eq!(used, 0);
     let cost: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind='provider-cost'").bind(p["period_id"].as_str()).fetch_one(&pool).await.unwrap();
     assert_eq!(cost, 400_000);
-    // 35 awake hours on 4 vCPU / 16 GB use the whole trial: computers pause.
+    // 2 awake hours on 4 vCPU / 16 GB use the whole trial: computers pause.
     settle(
         &pool,
         "user-trial",
-        "awake-35h",
+        "awake-2h",
         t0 + 3 * HOUR,
-        Some(35 * HOUR),
+        Some(2 * HOUR),
         9_000_000,
         16 * GIB,
     )
@@ -291,7 +291,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
         .unwrap()
         .plan
         .unwrap();
-    assert_eq!(trial.used_machine_minutes, 8_400);
+    assert_eq!(trial.used_machine_minutes, 480);
     assert_eq!(trial.remaining_machine_minutes, 0);
     assert_eq!(
         trial.extra_charge_micros, 0,
@@ -300,7 +300,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     let charged: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE kind='overage-charge'").fetch_one(&pool).await.unwrap();
     assert_eq!(charged, 0);
 
-    // Day 7: the subscription renews as Cloud with 33,600 machine minutes.
+    // Day 7: the subscription renews as Cloud with 9,600 machine minutes.
     let mut renewed = sub(
         "user-trial",
         "sub-trial",
@@ -409,9 +409,9 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     settle(
         &pool,
         "user-cloud",
-        "cloud-150h",
+        "cloud-52h",
         t0 + HOUR,
-        Some(152 * HOUR),
+        Some(52 * HOUR),
         30_000_000,
         16 * GIB,
     )
@@ -421,17 +421,18 @@ async fn machine_minute_plans_trials_metering_and_holds() {
         .await
         .unwrap();
     let plan = s.plan.clone().unwrap();
-    assert_eq!(plan.used_machine_minutes, 36_480);
+    assert_eq!(plan.included_machine_minutes, 9_600);
+    assert_eq!(plan.used_machine_minutes, 12_480);
     assert_eq!(plan.extra_machine_minutes, 2_880);
-    assert_eq!(plan.extra_charge_micros, 1_714_286);
+    assert_eq!(plan.extra_charge_micros, 6_000_000);
     assert_eq!(s.markup_basis_points, 0);
     assert_eq!(
-        s.provider_cost_micros, 21_714_286,
+        s.provider_cost_micros, 26_000_000,
         "list value, never provider cost"
     );
     let exported: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::bigint FROM api_cloud_billing_outbox WHERE account_id='user-cloud'").fetch_one(&pool).await.unwrap();
     assert_eq!(
-        exported, 171,
+        exported, 600,
         "pay as you go is exported in cents to the meter"
     );
     // Lower the cap to just above what is charged, then use one more hour.
@@ -439,7 +440,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
         .billing_set_cap(
             "user-cloud",
             BillingCapRequest {
-                overage_cap_micros: 1_800_000,
+                overage_cap_micros: 6_250_000,
                 idempotency_key: "cap-1".into(),
             },
             t0 + 2 * HOUR,
@@ -464,7 +465,7 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     assert!(plan.usage_hold);
     assert_eq!(plan.hold_reason, Some(HoldReason::CapReached));
     assert_eq!(
-        plan.extra_charge_micros, 1_800_000,
+        plan.extra_charge_micros, 6_250_000,
         "never charged past the cap"
     );
     assert_eq!(
@@ -495,13 +496,13 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     let item = usage
         .items
         .iter()
-        .find(|i| i.entry_id == "cloud-150h")
+        .find(|i| i.entry_id == "cloud-52h")
         .unwrap();
     assert_eq!(item.machine_rate, Some(4));
-    assert_eq!(item.machine_minutes, Some(36_480));
+    assert_eq!(item.machine_minutes, Some(12_480));
     // Machine-image builds settle under their own kind; the page still loads
     // and shows them as image builds instead of rejecting every row.
-    sqlx::query("UPDATE api_cloud_billing_usage SET resource_kind='machine-image' WHERE entry_id='cloud-150h'")
+    sqlx::query("UPDATE api_cloud_billing_usage SET resource_kind='machine-image' WHERE entry_id='cloud-52h'")
         .execute(&pool)
         .await
         .unwrap();
@@ -512,11 +513,11 @@ async fn machine_minute_plans_trials_metering_and_holds() {
     let image = with_image
         .items
         .iter()
-        .find(|i| i.entry_id == "cloud-150h")
+        .find(|i| i.entry_id == "cloud-52h")
         .unwrap();
     assert_eq!(image.resource_kind, "build");
     sqlx::query(
-        "UPDATE api_cloud_billing_usage SET resource_kind='workspace' WHERE entry_id='cloud-150h'",
+        "UPDATE api_cloud_billing_usage SET resource_kind='workspace' WHERE entry_id='cloud-52h'",
     )
     .execute(&pool)
     .await
@@ -558,13 +559,34 @@ async fn machine_minute_plans_trials_metering_and_holds() {
         .unwrap()
         .plan
         .unwrap();
-    assert_eq!(max.included_machine_minutes, 84_000);
+    assert_eq!(max.included_machine_minutes, 24_000);
     assert_eq!(max.used_machine_minutes, 480);
     assert!(size_allowed(Some(max.plan_id), "large").is_ok());
     assert_eq!(
         current_plan(&pool, "user-max", t0 + HOUR).await.unwrap(),
         Some(PlanId::CloudMax)
     );
+    // Upgrading in place changes the allowance, not the usage already accrued.
+    for (offer, id, allowance, hour) in [
+        (plans::CLOUD_MAX_2X_OFFER, PlanId::CloudMax2x, 48_000, 2),
+        (plans::CLOUD_MAX_4X_OFFER, PlanId::CloudMax4x, 96_000, 3),
+    ] {
+        project(
+            &control,
+            &sub("user-max", "sub-max", offer, false, t0, t0 + 30 * DAY),
+            t0 + hour * HOUR,
+        )
+        .await;
+        let upgraded = store
+            .billing_summary("user-max", t0 + hour * HOUR)
+            .await
+            .unwrap()
+            .plan
+            .unwrap();
+        assert_eq!(upgraded.plan_id, id);
+        assert_eq!(upgraded.included_machine_minutes, allowance);
+        assert_eq!(upgraded.used_machine_minutes, 480);
+    }
 
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", db.schema))
@@ -685,7 +707,7 @@ async fn unsettled_machine_time_is_estimated_after_settled_time() {
     );
     assert_eq!(
         shown.remaining_machine_minutes,
-        33_600 - shown.used_machine_minutes
+        9_600 - shown.used_machine_minutes
     );
 
     // Once today settles, its time moves from the estimate to settled.
@@ -763,14 +785,14 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
         }
     };
 
-    // A computer left running 40 hours past its archive: the whole trial
+    // A computer billed for 4 hours, including 3 past its archive: the whole trial
     // and more is used, and computers are held.
     settle(
         &pool,
         owner,
-        "fault-40h",
+        "fault-4h",
         t0 + 3 * HOUR,
-        Some(40 * HOUR),
+        Some(4 * HOUR),
         9_000_000,
         16 * GIB,
     )
@@ -779,11 +801,11 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
         period(&pool, owner, t0 + 4 * HOUR).await["usage_hold"],
         true
     );
-    assert_eq!(sum("included-allowance").await, 5_000_000);
-    assert_eq!(sum("overage-provider-cost").await, 714_286);
+    assert_eq!(sum("included-allowance").await, 1_000_000);
+    assert_eq!(sum("overage-provider-cost").await, 1_000_000);
     let credit = [MachineTimeCredit {
-        entry_id: "fault-40h".into(),
-        awake_ms: 30 * HOUR,
+        entry_id: "fault-4h".into(),
+        awake_ms: 3 * HOUR,
     }];
 
     // A dry run reports and writes nothing.
@@ -799,11 +821,11 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
         .await
         .unwrap();
     assert!(!plan.applied);
-    assert_eq!(plan.credit_micros, 5_714_286 - 1_428_571);
-    assert_eq!(plan.credit_machine_minutes, 7_200);
-    assert_eq!(sum("machine-time").await, 5_714_286);
+    assert_eq!(plan.credit_micros, 1_500_000);
+    assert_eq!(plan.credit_machine_minutes, 720);
+    assert_eq!(sum("machine-time").await, 2_000_000);
 
-    // Applied: ten real hours remain, overage is reversed first, the hold lifts.
+    // Applied: one real hour remains, overage is reversed first, the hold lifts.
     control
         .credit_machine_time(
             owner,
@@ -815,9 +837,9 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
         )
         .await
         .unwrap();
-    assert_eq!(sum("machine-time").await, 1_428_571);
+    assert_eq!(sum("machine-time").await, 500_000);
     assert_eq!(sum("overage-provider-cost").await, 0);
-    assert_eq!(sum("included-allowance").await, 1_428_571);
+    assert_eq!(sum("included-allowance").await, 500_000);
     assert_eq!(
         sum("provider-cost").await,
         9_000_000,
@@ -831,7 +853,7 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
         .unwrap()
         .plan
         .unwrap();
-    assert_eq!(usage.used_machine_minutes, 2_400);
+    assert_eq!(usage.used_machine_minutes, 240);
     let page = store
         .billing_usage(owner, None, 10, t0 + 4 * HOUR)
         .await
@@ -839,15 +861,15 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
     let item = page
         .items
         .iter()
-        .find(|i| i.entry_id == "fault-40h")
+        .find(|i| i.entry_id == "fault-4h")
         .unwrap();
     assert_eq!(item.status, "corrected");
     assert_eq!(
         item.awake_ms,
-        Some(10 * HOUR),
+        Some(HOUR),
         "Usage shows only real awake time"
     );
-    assert_eq!(item.machine_minutes, Some(2_400));
+    assert_eq!(item.machine_minutes, Some(240));
     // Once only.
     assert_eq!(
         control
@@ -910,11 +932,7 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(
-        sum("machine-time").await,
-        1_428_571,
-        "no machine time billed"
-    );
+    assert_eq!(sum("machine-time").await, 500_000, "no machine time billed");
     let (status, metadata): (String, Value) = sqlx::query_as("SELECT u.status,l.metadata FROM api_cloud_billing_usage u JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id WHERE u.entry_id='backup-wake'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(status, "corrected");

@@ -14,7 +14,7 @@ export function createPricingStructuredData(
 				"@id": `${url}#product`,
 				name: siteConfig.name,
 				description:
-					"Zuse is an open source workspace for local and cloud coding agents. Local use is free during beta. Cloud is $1 for the first week, then $20 per month, or $50 per month for Cloud Max.",
+					"Zuse is an open source workspace for local and cloud coding agents. Local use is free during beta. Cloud is $1 for the first week, then $20 per month. Cloud Max plans cost $50, $100 or $200 per month.",
 				url,
 				image: new URL(siteConfig.ogImage, siteConfig.url).toString(),
 				brand: {

@@ -19,12 +19,12 @@ Every cloud chat runs on its own cloud computer. It starts from your **machine i
 
 Open the computer picker in the composer and open the size under the **Cloud** row:
 
-| Size | Resources | Machine minutes per awake minute | Plans |
+| Size | Resources | vCPU-hours per awake hour | Plans |
 | --- | --- | --- | --- |
-| Standard | 4 vCPU · 16 GB | 4 | Cloud, Cloud Max |
-| Large | 8 vCPU · 32 GB | 8 | Cloud Max |
+| Standard | 4 vCPU · 16 GB | 4 | Trial and all monthly plans |
+| Large | 8 vCPU · 32 GB | 8 | Trial and all monthly plans |
 
-Zuse remembers the size for that project while your plan allows it, and otherwise uses Standard. A size your plan doesn't include shows **Upgrade**; choosing it opens Billing. The size applies to new computers. An existing chat's computer keeps its size. See [Choose a Cloud plan and manage billing](/how-to/cloud-plans-billing/) for how sizes use machine minutes.
+Zuse remembers the size for that project. You can switch between Standard and Large without changing plans. The size applies to new computers. An existing chat's computer keeps its size. See [Choose a Cloud plan and manage billing](/how-to/cloud-plans-billing/) for how sizes use vCPU-hours.
 
 ## Set up the machine image
 
@@ -42,7 +42,7 @@ Per-repository commands, services, and secrets belong in the repository's enviro
 
 ## Sleep and wake
 
-A cloud computer sleeps after about 10 quiet minutes. A sleeping computer uses no machine minutes and wakes as soon as you reply. The chat shows how it woke, such as **Woke from memory** or **Restarted on wake**, with the time it took.
+A cloud computer sleeps after about 10 quiet minutes. A sleeping computer uses no vCPU-hours and wakes as soon as you reply. The chat shows how it woke, such as **Woke from memory** or **Restarted on wake**, with the time it took.
 
 ## Restart or replace a computer
 

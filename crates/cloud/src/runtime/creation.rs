@@ -595,7 +595,6 @@ impl RuntimeControl {
                 now,
             )
             .await?;
-            // Only Cloud Max sells machines larger than the default.
             let plan = if let Some(facts) = &facts {
                 facts
                     .optional("billingPeriod")

@@ -12,7 +12,8 @@ import { toast } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { accountError, accountLoaded, accountSession, login, owner, ownerKey, signedIn, signIn } from "../account";
-import { CLOUD_TRIAL_OFFER, count, dollars } from "./money";
+import { CLOUD_TRIAL_OFFER, dollars } from "./money";
+import { vcpuHoursLabel } from "./plans";
 import { finishOnboarding, setupLoaded, STEPS, type StepId } from "./onboarding";
 import {
   agentConnected, agentState, cancelAgentLogin, checkout, clearAgentError, cloud, configureAgent, connectGithub, connectRepositories,
@@ -273,18 +274,16 @@ function PlanStep(props: Nav) {
         </Primary>
       </Show>
       <Show when={trialFor(chosen())}>
-        {offer => <p class="ob-note">{count(offer().trialMachineMinutes)} machine minutes for {days(offer().trialDays)}, then Cloud renews at {dollars(chosen()!.priceMicros)}/month. Once per card and account.</p>}
+        {offer => <p class="ob-note">{vcpuHoursLabel(offer().trialMachineMinutes)} on Standard or Large for {days(offer().trialDays)}, then Cloud renews at {dollars(chosen()!.priceMicros)}/month. Once per card and account.</p>}
       </Show>
       <ErrorLine message={cloud.billing.error} />
     </Step>
   );
 }
 
-// What sets plans apart: machine size, then included time when there is any.
 function planDetail(plan: { maxVcpus: number; maxMemoryMib: number; includedMachineMinutes: number; payAsYouGo: boolean }) {
   const size = `Up to ${plan.maxVcpus} vCPU · ${Math.round(plan.maxMemoryMib / 1024)} GB`;
-  const hours = Math.round(plan.includedMachineMinutes / 60);
-  return hours > 0 ? `${size} · ${hours} hours included` : plan.payAsYouGo ? `${size} · usage billed monthly` : size;
+  return plan.includedMachineMinutes > 0 ? `${vcpuHoursLabel(plan.includedMachineMinutes)} included · ${size}` : plan.payAsYouGo ? `${size} · usage billed monthly` : size;
 }
 
 function GithubStep(props: Nav) {

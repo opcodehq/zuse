@@ -45,6 +45,8 @@ fn compute_price(id: &str) -> Option<&'static str> {
     match id {
         plans::CLOUD_OFFER => Some("20"),
         plans::CLOUD_MAX_OFFER => Some("50"),
+        plans::CLOUD_MAX_2X_OFFER => Some("100"),
+        plans::CLOUD_MAX_4X_OFFER => Some("200"),
         _ => None,
     }
 }

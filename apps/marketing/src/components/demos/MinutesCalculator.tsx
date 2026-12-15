@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MAX_TIERS } from "@/lib/pricing";
 
 // How many machine minutes a month a workload uses, and which plan covers it.
 // One machine minute is a minute of a 1 vCPU / 4 GB computer; a Standard
@@ -10,12 +11,21 @@ const SIZES = [
 ] as const;
 
 const PLANS = [
-	{ name: "Cloud", minutes: 33_600, price: 20, large: false },
-	{ name: "Cloud Max", minutes: 84_000, price: 50, large: true },
+	{ name: "Cloud", minutes: 9_600, price: 20 },
+	...MAX_TIERS.map(({ name, hours, price }) => ({ name, minutes: hours * 60, price })),
 ];
 
-/** Overage is billed at the plan's own rate: $20 per 33,600 minutes. */
-const OVERAGE_PER_MINUTE = 20 / 33_600;
+/** Overage is billed at the plan's own rate: $0.50 per Standard hour. */
+const OVERAGE_PER_MINUTE = 20 / 9_600;
+
+export function bestMonthlyPlan(minutes: number) {
+	// Prefer more included time on ties, and avoid exceeding the default overage cap.
+	const options = PLANS.map((p) => {
+		const over = Math.max(0, minutes - p.minutes);
+		return { ...p, over, total: p.price + over * OVERAGE_PER_MINUTE };
+	});
+	return options.reduce((a, b) => (b.total <= a.total || a.over * OVERAGE_PER_MINUTE > 25 ? b : a));
+}
 
 /** Every visible string. `{v}`, `{included}` and `{over}` are filled in. */
 export interface MinutesCalculatorCopy {
@@ -39,13 +49,13 @@ export const MINUTES_CALCULATOR_EN: MinutesCalculatorCopy = {
 	hours: "Awake hours per agent, per workday",
 	hoursValue: "{v} h",
 	size: "Computer size",
-	assumption: "Assumes 22 workdays a month. Asleep computers use no minutes.",
+	assumption: "Assumes 22 workdays a month. Sleeping computers use no vCPU-hours.",
 	estimate: "You'd use about",
-	unit: "machine minutes a month",
+	unit: "vCPU-hours a month",
 	bestFit: "Best fit",
 	perMonth: " / month",
-	overage: "Includes {included} minutes, plus {over} pay-as-you-go at the same rate.",
-	fits: "Fits inside the {included} included minutes.",
+	overage: "Includes {included} vCPU-hours, plus {over} pay-as-you-go at the same rate.",
+	fits: "Fits inside the {included} included vCPU-hours.",
 	numberLocale: "en",
 };
 
@@ -60,11 +70,7 @@ export default function MinutesCalculator({ copy = MINUTES_CALCULATOR_EN }: { co
 	const rate = SIZES.find((s) => s.id === size)!.rate;
 	const minutes = Math.round(agents * hours * 60 * rate * 22);
 
-	const options = PLANS.filter((p) => size === "standard" || p.large).map((p) => {
-		const over = Math.max(0, minutes - p.minutes);
-		return { ...p, over, total: p.price + over * OVERAGE_PER_MINUTE };
-	});
-	const best = options.reduce((a, b) => (b.total < a.total ? b : a));
+	const best = bestMonthlyPlan(minutes);
 
 	return (
 		<div className="bg-surface ring-line grid overflow-hidden rounded-2xl shadow-sm ring-1 md:grid-cols-[1.1fr_1fr]">
@@ -96,7 +102,7 @@ export default function MinutesCalculator({ copy = MINUTES_CALCULATOR_EN }: { co
 				<div>
 					<p className="text-ink-2 text-sm">{copy.estimate}</p>
 					<p className="text-ink mt-1 text-5xl font-medium tracking-tight tabular-nums">
-						{n(minutes)}
+						{n(minutes / 60)}
 					</p>
 					<p className="text-ink-2 text-sm">{copy.unit}</p>
 				</div>
@@ -108,8 +114,8 @@ export default function MinutesCalculator({ copy = MINUTES_CALCULATOR_EN }: { co
 					</p>
 					<p className="text-ink-2 mt-2 text-sm">
 						{best.over
-							? fill(copy.overage, { included: n(best.minutes), over: n(best.over) })
-							: fill(copy.fits, { included: n(best.minutes) })}
+							? fill(copy.overage, { included: n(best.minutes / 60), over: n(best.over / 60) })
+							: fill(copy.fits, { included: n(best.minutes / 60) })}
 					</p>
 				</div>
 			</div>

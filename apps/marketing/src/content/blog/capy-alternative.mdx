@@ -17,7 +17,7 @@ faq:
   - q: "Capy vs Devin: which is better?"
     a: "They target the same job, an autonomous agent that opens pull requests, but price it differently. Capy charges per organization with unlimited members and machine minutes; Devin has Free, Pro $20/month, Max $200/month and a flat $80/month Teams plan for up to 100 members. Capy runs on many models and on your own computers for free; Devin adds Devin Desktop and enterprise VPC deployment."
   - q: "What is the cheapest Capy alternative with cloud machines?"
-    a: "Zuse Cloud costs $1 for the first week, then $20/month for 33,600 machine minutes, about 140 hours on a 4 vCPU / 16 GB computer. Capy Lite is the same price and includes $20 of model usage that Zuse does not, but its 30,000 minutes come to about 125 hours on a machine of the same size."
+    a: "Zuse Cloud costs $1 for the first week (8 vCPU-hours), then $20/month for 160 vCPU-hours, 40 hours on a 4 vCPU / 16 GB computer. Capy Lite is the same price and includes $20 of model usage that Zuse does not, but its 30,000 minutes come to about 125 hours on a machine of the same size."
   - q: "Can I use my Claude or ChatGPT subscription instead of Capy?"
     a: "Capy itself accepts Claude Code (Pro or Max), Codex, GitHub Copilot and SuperGrok subscriptions. Zuse runs the first-party Claude Code, Codex and Grok agents on your accounts in its cloud, and many more agents locally."
 ---
@@ -63,11 +63,11 @@ Annual billing saves 20%. After included minutes, machines cost $0.10 per 60 mac
 
 **Zuse Cloud** runs a chat on a computer Zuse runs and bills ([pricing](/pricing)):
 
-- **Cloud:** $1 for the first week (8,400 machine minutes), then $20/month for 33,600 minutes. That is about 140 hours on a Standard 4 vCPU / 16 GB computer, which uses 4 minutes per awake minute.
-- **Cloud Max:** $50/month for 84,000 minutes, with Large 8 vCPU / 32 GB computers.
+- **Cloud:** $1 for the first week (8 vCPU-hours), then $20/month for 160 vCPU-hours. That is 40 hours on a Standard 4 vCPU / 16 GB computer, or 20 hours on a Large 8 vCPU / 32 GB computer.
+- **Cloud Max:** $50/month for 400 vCPU-hours.
 - **No model charges.** Zuse never bills model tokens. Cloud chats run Codex, Claude or Grok on your own account ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
 
-Compared with Capy Lite at the same price: Capy includes $20 of model usage and 250 review credits, which Zuse does not. Zuse gives you about 140 hours on a 4 vCPU / 16 GB computer against about 125 for Capy's 30,000 minutes on its 4 vCPU / 16 GB Large size. Capy has Captains, built-in review and unlimited members; Zuse is built for one developer running the first-party agents. Zuse Cloud also needs GitHub, and supports fewer agents in the cloud than locally.
+Compared with Capy Lite at the same price: Capy includes $20 of model usage and 250 review credits, which Zuse does not. Zuse gives you 40 hours on a 4 vCPU / 16 GB computer against about 125 for Capy's 30,000 minutes on its 4 vCPU / 16 GB Large size. Capy has Captains, built-in review and unlimited members; Zuse is built for one developer running the first-party agents. Zuse Cloud also needs GitHub, and supports fewer agents in the cloud than locally.
 
 ### Devin: the autonomous engineer, now with a flat Teams plan
 

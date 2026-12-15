@@ -10,5 +10,15 @@
     "currency":"usd", "amount":"50", "interval":"month",
     "stripePriceId":"price_REPLACE_WITH_CLOUD_MAX_PRICE",
     "items":[]
+  },{
+    "id":"cloud-max-2x-v1", "name":"Cloud Max 2x", "kind":"subscription",
+    "currency":"usd", "amount":"100", "interval":"month",
+    "stripePriceId":"price_REPLACE_WITH_CLOUD_MAX_2X_PRICE",
+    "items":[]
+  },{
+    "id":"cloud-max-4x-v1", "name":"Cloud Max 4x", "kind":"subscription",
+    "currency":"usd", "amount":"200", "interval":"month",
+    "stripePriceId":"price_REPLACE_WITH_CLOUD_MAX_4X_PRICE",
+    "items":[]
   }]
 }

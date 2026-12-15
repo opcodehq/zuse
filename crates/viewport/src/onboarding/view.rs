@@ -164,13 +164,11 @@ fn offer_name(offer: Option<&str>) -> Option<&'static str> {
     use zuse_protocol::cloud_billing::plans;
     match offer? {
         plans::CLOUD_TRIAL_OFFER => Some("Cloud · $1 for the first week"),
-        plans::CLOUD_OFFER => Some("Cloud"),
-        plans::CLOUD_MAX_OFFER => Some("Cloud Max"),
-        _ => None,
+        id => plans::PlanId::for_offer(id, false).map(|plan| plan.plan().name),
     }
 }
 
-/// The Plan step's width: three plan cards side by side.
+/// The Plan step's width: up to three plan cards per row.
 const PLAN_WIDTH: f32 = 760.;
 
 pub struct Onboarding {

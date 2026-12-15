@@ -278,7 +278,7 @@ impl Store {
                     .filter(|r| *r > 0),
                 machine_minutes: row["machine_time"]["amount_micros"]
                     .as_i64()
-                    .map(zuse_protocol::cloud_billing::plans::credit_machine_minutes),
+                    .map(|amount| super::plans::period_rate(&p).credit_machine_minutes(amount)),
             });
         }
         let next_cursor = has_next.then(|| items.last().unwrap().entry_id.clone());

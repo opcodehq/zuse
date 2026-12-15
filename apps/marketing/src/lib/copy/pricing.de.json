@@ -1,10 +1,10 @@
 {
 	"metaTitle": "Preise: lokale und Cloud-Coding-Agenten",
-	"metaDescription": "Lokal kostenlos während der Beta. Cloud kostet 1 $ in der ersten Woche, dann 20 $/Monat oder 50 $/Monat für Cloud Max. Eigene Agenten-Abos inklusive.",
+	"metaDescription": "Lokal kostenlos während der Beta. Cloud kostet 1 $ in der ersten Woche, dann 20 $/Monat oder 50, 100 oder 200 $/Monat für Cloud Max. Eigene Agenten-Abos inklusive.",
 	"eyebrow": "Preise / Eigene Agenten mitbringen",
 	"titleLine": "Lokal kostenlos während der Beta.",
-	"titleAccent": "Cloud kostet 1 $, dann 20 $/Monat oder 50 $ für Cloud Max.",
-	"description": "Maschinenminuten gelten nur für Cloud-Computer. Bringen Sie Ihre eigenen Agenten-Abos mit – Zuse berechnet nie Modell-Tokens.",
+	"titleAccent": "Cloud kostet 1 $, dann 20 $/Monat oder 50, 100 oder 200 $ für Cloud Max.",
+	"description": "vCPU-Stunden gelten nur für Cloud-Computer. Bringen Sie Ihre eigenen Agenten-Abos mit – Zuse berechnet nie Modell-Tokens.",
 	"plans": [
 		{
 			"name": "Free",
@@ -28,9 +28,9 @@
 			"price": "$1",
 			"period": "erste Woche, dann 20 $/Monat",
 			"features": [
-				"8.400 Maschinenminuten in der ersten Woche",
-				"Danach 33.600 Maschinenminuten pro Monat (etwa 140 Stunden)",
-				"Standard-Computer, 4 vCPU / 16 GB",
+				"8 vCPU-Stunden in der ersten Woche (Standard 2 Std. oder Large 1 Std.)",
+				"160 vCPU-Stunden pro Monat (Standard 40 Std. oder Large 20 Std.)",
+				"Standard 4 vCPU / 16 GB oder Large 8 vCPU / 32 GB",
 				"Danach nutzungsbasiert zum selben Preis",
 				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
 			],
@@ -41,11 +41,11 @@
 		{
 			"name": "Cloud Max",
 			"audience": "Für intensive, parallele Nutzung",
-			"price": "$50",
+			"price": "${price}",
 			"period": "/ Monat",
 			"features": [
-				"84.000 Maschinenminuten pro Monat (etwa 350 Stunden)",
-				"Standard- und Large-Computer, bis zu 8 vCPU / 32 GB",
+				"{hours} vCPU-Stunden pro Monat (Standard {standard} Std. oder Large {large} Std.)",
+				"Standard 4 vCPU / 16 GB oder Large 8 vCPU / 32 GB",
 				"Danach nutzungsbasiert zum selben Preis",
 				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
 			],
@@ -57,24 +57,24 @@
 	"badge": "1 $ erste Woche",
 	"enterpriseEyebrow": "Für Teams",
 	"enterpriseTitle": "Enterprise",
-	"enterpriseBody": "Mehr Maschinenminuten, größere Computer, Rechnungsstellung und Support für Ihr Team.",
+	"enterpriseBody": "Mehr vCPU-Stunden, größere Computer, Rechnungsstellung und Support für Ihr Team.",
 	"enterpriseCta": "Termin buchen",
 	"costsTitle": "Wofür Sie bezahlen",
 	"costs": [
 		{
 			"title": "0 $ für KI-Tokens",
-			"body": "Nutzen Sie Ihre eigenen Abos für Claude, ChatGPT und andere oder API-Schlüssel. Maschinenminuten decken nie Modell-Tokens ab."
+			"body": "Nutzen Sie Ihre eigenen Abos für Claude, ChatGPT und andere oder API-Schlüssel. vCPU-Stunden decken nie Modell-Tokens ab."
 		},
 		{
 			"title": "0 % Aufschlag",
-			"body": "Minuten über Ihrem Kontingent kosten genauso viel wie die enthaltenen: 20 $ pro 33.600."
+			"body": "0,50 $ pro Standard-Stunde oder 1 $ pro Large-Stunde."
 		},
 		{
 			"title": "Nur aktive Zeit zählt",
-			"body": "Ein Computer schläft nach etwa 10 ruhigen Minuten ein und wacht auf, sobald Sie eine Nachricht senden. Schlafende Computer verbrauchen keine Minuten."
+			"body": "Ein Computer schläft nach etwa 10 ruhigen Minuten ein und wacht auf, sobald Sie eine Nachricht senden. Schlafende Computer verbrauchen keine vCPU-Stunden."
 		}
 	],
-	"minuteNote": "Eine Maschinenminute ist eine Minute auf einem Computer mit 1 vCPU / 4 GB. Ein Standard-Computer mit 4 vCPU / 16 GB verbraucht 4 pro aktiver Minute, ein Large-Computer mit 8 vCPU / 32 GB verbraucht 8. Cloud-Preise in USD, zuzüglich anfallender Steuern.",
+	"minuteNote": "Beide Größen teilen sich ein Kontingent, auch im Testzeitraum. Pro aktiver Stunde werden 4 oder 8 vCPU-Stunden abgerechnet. Preise in USD zzgl. Steuern.",
 	"planLabel": "Plan",
 	"columns": [
 		"Free",
@@ -84,10 +84,10 @@
 	],
 	"comparison": [
 		[
-			"Maschinenminuten pro Monat",
+			"vCPU-Stunden pro Monat",
 			"—",
-			"33.600",
-			"84.000",
+			"160",
+			"400",
 			"Mehr"
 		],
 		[
@@ -100,7 +100,7 @@
 		[
 			"Größter Computer",
 			"Ihr eigener",
-			"4 vCPU / 16 GB",
+			"8 vCPU / 32 GB",
 			"8 vCPU / 32 GB",
 			"Größer"
 		],
@@ -121,20 +121,20 @@
 	],
 	"breadcrumb": "Preise",
 	"plansLabel": "Pläne",
-	"calculatorTitle": "Wie viele Minuten brauchen Sie?",
+	"calculatorTitle": "Wie viele vCPU-Stunden benötigen Sie?",
 	"calculatorBody": "Stellen Sie die Regler so ein, wie Sie arbeiten. Nur aktive Zeit zählt.",
 	"calculator": {
 		"agents": "Gleichzeitig aktive Agenten",
 		"hours": "Aktive Stunden pro Agent und Arbeitstag",
 		"hoursValue": "{v} h",
 		"size": "Computergröße",
-		"assumption": "Annahme: 22 Arbeitstage pro Monat. Schlafende Computer verbrauchen keine Minuten.",
+		"assumption": "Annahme: 22 Arbeitstage pro Monat. Schlafende Computer verbrauchen keine vCPU-Stunden.",
 		"estimate": "Sie bräuchten etwa",
-		"unit": "Maschinenminuten pro Monat",
+		"unit": "vCPU-Stunden pro Monat",
 		"bestFit": "Passt am besten",
 		"perMonth": " / Monat",
-		"overage": "Enthält {included} Minuten, plus {over} nutzungsbasiert zum selben Preis.",
-		"fits": "Passt in die {included} enthaltenen Minuten.",
+		"overage": "Enthält {included} vCPU-Stunden, plus {over} nutzungsbasiert zum selben Preis.",
+		"fits": "Passt in die {included} enthaltenen vCPU-Stunden.",
 		"numberLocale": "de-DE"
 	},
 	"compareTitle": "Pläne vergleichen"

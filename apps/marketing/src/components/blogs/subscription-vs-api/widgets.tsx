@@ -236,9 +236,9 @@ export function MachineClock() {
 	const computers = calc.shared ? Math.min(1, sum.agentCount) : sum.agentCount;
 	const awakeHours = computers * calc.days * (calc.hoursPerDay + MACHINE.sleepAfterMinutes / 60);
 	const minutes = machineMinutes(awakeHours, calc.large ? MACHINE.largeRate : MACHINE.standardRate);
-	const bill = cloudBill(minutes, calc.large);
+	const bill = cloudBill(minutes);
 	const allowance = bill.plan === "Cloud" ? MACHINE.cloudMinutes : MACHINE.maxMinutes;
-	const overCap = bill.plan === "Cloud" && bill.extra > MACHINE.defaultCap;
+	const overCap = bill.extra > MACHINE.defaultCap;
 	return (
 		<Panel label="The time clock">
 			<div className="flex flex-wrap gap-4">
@@ -258,7 +258,7 @@ export function MachineClock() {
 			) : (
 				<>
 					<div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3">
-						<Big value={minutes.toLocaleString("en-US")} caption="machine minutes" strong />
+						<Big value={(minutes / 60).toLocaleString("en-US")} caption="vCPU-hours" strong />
 						<Big value={dollars(bill.total)} caption={bill.plan} strong />
 						<Big value={dollars(sum.plans + bill.total)} caption="with subscriptions" />
 					</div>
@@ -267,9 +267,9 @@ export function MachineClock() {
 							<span className="absolute inset-y-0 left-0 bg-foreground/70" style={{ width: `${Math.min(100, (minutes / Math.max(minutes, allowance)) * 100)}%` }} />
 						</span>
 						<span>
-							{computers} {computers === 1 ? "computer" : "computers"} awake {calc.hoursPerDay} h a day plus a {MACHINE.sleepAfterMinutes}-minute wind-down, {calc.days} days. {bill.plan} includes {allowance.toLocaleString("en-US")} minutes
+							{computers} {computers === 1 ? "computer" : "computers"} awake {calc.hoursPerDay} h a day plus a {MACHINE.sleepAfterMinutes}-minute wind-down, {calc.days} days. {bill.plan} includes {allowance / 60} vCPU-hours
 							{bill.extra > 0 ? `; the rest is ${dollars(bill.extra)} of pay-as-you-go at the same rate` : ""}.
-							{overCap ? ` That is past the default $${MACHINE.defaultCap} cap, so raise it or move to Cloud Max.` : ""}
+							{overCap ? ` That is past the default $${MACHINE.defaultCap} cap, so raise it to cover this usage.` : ""}
 						</span>
 					</div>
 				</>

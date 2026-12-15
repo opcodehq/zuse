@@ -3068,13 +3068,18 @@ fn team_workspaces_scene(theme: &Theme, k: Scale) -> AnyElement {
                         .size(k.px(12.0))
                         .text_color(theme.text_muted),
                 )
-                .child(div().flex_1().text_color(theme.text).child("Shared hours"))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme.text)
+                        .child("Shared vCPU-hours"),
+                )
                 .child(
                     div()
                         .flex_none()
                         .text_size(k.px(10.0))
                         .text_color(theme.text_muted)
-                        .child("92 of 140 h"),
+                        .child("104 of 160"),
                 ),
         )
         .child(meter);

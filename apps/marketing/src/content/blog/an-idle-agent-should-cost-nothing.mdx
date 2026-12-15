@@ -83,9 +83,9 @@ That makes an idle cloud agent cost exactly nothing once its computer has had it
 
 <SleepMonth client:visible />
 
-We count cloud time in machine minutes. A machine minute is one minute of a 1 vCPU, 4 GB computer, so the standard 4 vCPU, 16 GB computer uses 4 machine minutes per awake minute. Cloud is $20 a month and includes 33,600 machine minutes, about 140 hours on a standard computer, and extra minutes cost the same as included ones.
+We count cloud time in machine minutes. A machine minute is one minute of a 1 vCPU, 4 GB computer, so the standard 4 vCPU, 16 GB computer uses 4 machine minutes per awake minute. Cloud is $20 a month and includes 160 vCPU-hours, or 40 hours on Standard or 20 on Large. Extra Standard hours cost $0.50 each.
 
-With the defaults, four hours of agent work a day, stepping away three times, 22 days a month, the computer is awake about 99 hours and uses 23,760 machine minutes. That fits inside the plan. Left on around the clock for the same 22 days, it would use 126,720.
+With the defaults, four hours of agent work a day, stepping away three times, 22 days a month, the computer is awake about 99 hours and uses 23,760 machine minutes. That costs $49.50 on Cloud, including $29.50 in extra time, so you'd need to raise the default $25 overage cap. Left on around the clock for the same 22 days, it would use 126,720.
 
 The ten minutes are a trade we made on purpose. A computer that slept the instant its agent finished would wake every time you paused to read a diff, and you'd wait on every wake. Ten minutes covers a short pause. Past that you're probably away, and you shouldn't pay for a computer to wait for you.
 

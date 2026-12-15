@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Use Standard (4 vCPU) or Large (8 vCPU) computers on any Cloud plan, including the trial. New periods include 160 vCPU-hours on Cloud, 400 on Cloud Max, 800 on Cloud Max 2x ($100/month), 1,600 on Cloud Max 4x ($200/month), or 8 for the first-week trial. Current periods keep their existing allowances and rates until renewal.
 - Zuse uses less battery while idle. Open chats no longer run Git every 15 seconds when nothing in the repository has changed.
 
 ### Fixed
