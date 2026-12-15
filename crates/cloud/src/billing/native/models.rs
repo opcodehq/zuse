@@ -21,6 +21,20 @@ fn amount(micros: i64) -> Result<String, ApiError> {
     }
     Ok(format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000))
 }
+/// Shape checks every hosted-model reservation passes, whichever ledger holds it.
+pub(crate) fn validate_reservation(request: &ModelReservation) -> Result<(), ApiError> {
+    if request.request_id.is_empty()
+        || request.request_id.len() > 1024
+        || request.chat_id.is_empty()
+        || request.chat_id.len() > 1024
+        || request.model.is_empty()
+        || request.model.len() > 256
+        || request.estimate_micros <= 0
+    {
+        return Err(ApiError::bad_request("invalid_model_reservation"));
+    }
+    amount(request.estimate_micros).map(drop)
+}
 fn key(request: &str, action: &str) -> String {
     format!("model:{:x}:{action}", Sha256::digest(request.as_bytes()))
 }
@@ -56,19 +70,9 @@ impl BillingControl {
         request: &ModelReservation,
         now: i64,
     ) -> Result<String, ApiError> {
-        if request.request_id.is_empty()
-            || request.request_id.len() > 1024
-            || request.chat_id.is_empty()
-            || request.chat_id.len() > 1024
-            || request.model.is_empty()
-            || request.model.len() > 256
-            || request.estimate_micros <= 0
-        {
-            return Err(ApiError::bad_request("invalid_model_reservation"));
-        }
+        validate_reservation(request)?;
         self.require_workspace_capability(owner, "hosted-models", now)
             .await?;
-        amount(request.estimate_micros)?;
         self.native_for(owner)
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
@@ -299,12 +303,23 @@ impl BillingControl {
     }
 }
 impl Store {
+    fn billing_control(&self) -> Result<&BillingControl, ApiError> {
+        self.billing
+            .as_deref()
+            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))
+    }
     /// False means a delayed admission has not created a reservation yet.
     pub(crate) async fn try_release_hosted_model(
         &self,
         owner: &str,
         request: &str,
     ) -> Result<bool, ApiError> {
+        if let Some(control) = &self.billing
+            && control.plan_billed_model(owner, request).await?
+        {
+            control.release_model_usage(owner, request, now()).await?;
+            return Ok(true);
+        }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND request_id=$2)").bind(owner).bind(request).fetch_one(&self.pool).await?;
         if !exists {
             return Ok(false);
@@ -321,16 +336,13 @@ impl Store {
         if cursor.is_some_and(|c| c.is_empty() || c.len() > 1024) {
             return Err(ApiError::bad_request("invalid_billing_cursor"));
         }
-        let control = self
-            .billing
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?;
-        control
-            .native_for(owner)
-            .await?
-            .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
+        let control = self.billing_control()?;
         let limit = limit.clamp(1, 100);
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('requestId',m.request_id,'chatId',m.chat_id,'workspaceId',CASE WHEN m.account_id LIKE 'organization:%' THEN substr(m.account_id,14) ELSE NULL END,'creatorUserId',w.request_config#>>'{sharingPolicy,creatorSubject}','creatorMembershipId',w.request_config#>>'{sharingPolicy,creatorMembershipId}','model',m.model,'estimateMicros',m.estimate_micros,'actualMicros',m.actual_micros,'state',m.state,'createdAt',m.created_at,'expiresAt',m.expires_at) FROM zuse_brokeboy_model_requests m LEFT JOIN api_cloud_workspaces w ON w.account_id=m.account_id AND w.workspace_id=m.chat_id WHERE m.account_id=$1 AND ($2::text IS NULL OR m.request_id>$2) ORDER BY m.request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?;
+        let rows: Vec<Value> = if control.native_for(owner).await?.is_some() {
+            sqlx::query_scalar("SELECT jsonb_build_object('requestId',m.request_id,'chatId',m.chat_id,'workspaceId',CASE WHEN m.account_id LIKE 'organization:%' THEN substr(m.account_id,14) ELSE NULL END,'creatorUserId',w.request_config#>>'{sharingPolicy,creatorSubject}','creatorMembershipId',w.request_config#>>'{sharingPolicy,creatorMembershipId}','model',m.model,'estimateMicros',m.estimate_micros,'actualMicros',m.actual_micros,'state',m.state,'createdAt',m.created_at,'expiresAt',m.expires_at) FROM zuse_brokeboy_model_requests m LEFT JOIN api_cloud_workspaces w ON w.account_id=m.account_id AND w.workspace_id=m.chat_id WHERE m.account_id=$1 AND ($2::text IS NULL OR m.request_id>$2) ORDER BY m.request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?
+        } else {
+            control.model_usage_page(owner, cursor, limit + 1).await?
+        };
         let next = if rows.len() > limit {
             rows[limit - 1]["requestId"].clone()
         } else {
@@ -346,10 +358,12 @@ impl Store {
         request: &str,
         total_micros: i64,
     ) -> Result<(), ApiError> {
-        let control = self
-            .billing
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?;
+        let control = self.billing_control()?;
+        if control.plan_billed_model(owner, request).await? {
+            return control
+                .increase_model_usage(owner, request, total_micros, now())
+                .await;
+        }
         let result = control
             .increase_hosted_model(owner, request, total_micros)
             .await;
@@ -358,16 +372,18 @@ impl Store {
         result
     }
     /// Server integration point for Zuse-funded inference, never client-provided usage.
+    /// Accounts enrolled in embedded billing spend their wallet; every other
+    /// paid account spends its plan allowance, then pay as you go up to its cap.
     pub async fn reserve_hosted_model(
         &self,
         owner: &str,
         request: &ModelReservation,
         now: i64,
     ) -> Result<String, ApiError> {
-        let control = self
-            .billing
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?;
+        let control = self.billing_control()?;
+        if control.native_for(owner).await?.is_none() {
+            return control.reserve_model_usage(owner, request, now).await;
+        }
         let result = control.reserve_hosted_model(owner, request, now).await;
         // Reservations expire and wallet debits can start automatic top-ups.
         control.follow_up(owner, false);
@@ -379,10 +395,12 @@ impl Store {
         request: &str,
         actual_micros: i64,
     ) -> Result<(), ApiError> {
-        let control = self
-            .billing
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?;
+        let control = self.billing_control()?;
+        if control.plan_billed_model(owner, request).await? {
+            return control
+                .settle_model_usage(owner, request, actual_micros, now())
+                .await;
+        }
         let result = control
             .settle_hosted_model(owner, request, actual_micros)
             .await;
@@ -391,13 +409,16 @@ impl Store {
         result
     }
     pub async fn release_hosted_model(&self, owner: &str, request: &str) -> Result<(), ApiError> {
-        let control = self
-            .billing
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?;
+        let control = self.billing_control()?;
+        if control.plan_billed_model(owner, request).await? {
+            return control.release_model_usage(owner, request, now()).await;
+        }
         let result = control.release_hosted_model(owner, request).await;
         // Reservations expire and wallet debits can start automatic top-ups.
         control.follow_up(owner, false);
         result
     }
+}
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
