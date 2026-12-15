@@ -1370,11 +1370,12 @@ impl PairingCard {
             let footer = r::dialog_footer()
                 .child(
                     row_button(&theme, widgets::ActionTone::Quiet, "close-remote-dialog")
+                        .aria_label(crate::localization::text("settings-organizations_cancel", cx))
                         .child(crate::localization::text("settings-organizations_cancel", cx))
                         .track_focus(&self.dialog_focus)
                         .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
                 )
-                .child(row_button(&theme, widgets::ActionTone::Solid, "confirm-remote-dialog").child(caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, window, cx| {
+                .child(row_button(&theme, widgets::ActionTone::Solid, "confirm-remote-dialog").aria_label(caption).child(caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, window, cx| {
                     if this.busy {
                         return;
                     }

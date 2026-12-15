@@ -57,6 +57,8 @@ providers-model_picker_model_provider = モデルプロバイダー
 
 providers-model_picker_all_models = 全モデル
 
+providers-model_picker_collapse = 折りたたむ
+
 providers-model_picker_checking_available_agents = 対応可能なエージェントを確認しています…
 
 providers-model_picker_no_models_match = 一致するモデルはありません。

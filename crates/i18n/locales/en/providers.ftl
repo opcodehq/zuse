@@ -85,6 +85,9 @@ providers-model_picker_model_provider = Model provider
 # Source key: providers:model_picker_all_models
 providers-model_picker_all_models = All models
 
+# Source key: providers:model_picker_collapse
+providers-model_picker_collapse = Collapse
+
 # Source key: providers:model_picker_checking_available_agents
 providers-model_picker_checking_available_agents = Checking available agents…
 

@@ -57,6 +57,8 @@ providers-model_picker_model_provider = Modellanbieter
 
 providers-model_picker_all_models = Alle Modelle
 
+providers-model_picker_collapse = Einklappen
+
 providers-model_picker_checking_available_agents = Verfügbare Agenten prüfen…
 
 providers-model_picker_no_models_match = Es stimmen keine Modelle überein.

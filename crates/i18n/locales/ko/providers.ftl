@@ -57,6 +57,8 @@ providers-model_picker_model_provider = 모델 제공자
 
 providers-model_picker_all_models = 모든 모델
 
+providers-model_picker_collapse = 접기
+
 providers-model_picker_checking_available_agents = 사용 가능한 에이전트 확인 중…
 
 providers-model_picker_no_models_match = 일치하는 모델이 없습니다.

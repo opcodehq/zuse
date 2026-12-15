@@ -10,11 +10,18 @@ const HAIRLINE: f32 = 0.45;
 
 /// The list card's width (rail included) and tallest height.
 pub(super) const MENU_WIDTH: f32 = 376.;
-const LIST_INSET: f32 = 8.;
-pub(super) const MENU_HEIGHT: f32 = 405.;
+const LIST_INSET: f32 = 5.;
+/// Tall enough for the search field, one heading and nine rows.
+pub(super) const MENU_HEIGHT: f32 = 50. + HEADER_HEIGHT + 9. * (ROW_HEIGHT + popover::MENU_GAP);
 const DETAIL_GAP: f32 = 8.;
-const ROW_HEIGHT: f32 = compact::COMPACT_ROW_HEIGHT;
-const HEADER_HEIGHT: f32 = 32.;
+/// Rows and group headings sit tighter than the other compact pickers: the
+/// model list is long, and the detail card carries the extra information.
+const ROW_HEIGHT: f32 = 28.;
+const HEADER_HEIGHT: f32 = 26.;
+/// The rail's tab height, and the inset its glyphs keep from the rail's edge
+/// when expanded (so "All", every provider and the toggle share one column).
+const RAIL_TAB: f32 = 32.;
+const RAIL_GLYPH_INSET: f32 = 9.;
 
 /// The engine appends the local login to the searchable label. Show it
 /// separately from the model name, without rewriting third-party labels.
@@ -55,6 +62,8 @@ enum Item {
     /// A provider's group heading. `first` drops the separator above it.
     Header {
         count: usize,
+        /// Whose mark the heading wears (a maker, or the agent itself).
+        group: super::ModelGroup,
         /// The provider whose ways (accounts or CLIProxyAPI) the heading names.
         provider: HarnessId,
         name: SharedString,
@@ -458,6 +467,7 @@ impl Pickers {
                 heading = items.len();
                 items.push(Item::Header {
                     count: 0,
+                    group,
                     provider,
                     // Claude Code and the Zuse agent both list Claude models.
                     name: if row.harness == HarnessId::Zuse
@@ -607,16 +617,24 @@ impl Pickers {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
                 .child(
-                    crate::icons::icon(crate::icons::STAR_BOLD)
+                    div()
                         .size(px(14.))
                         .flex_none()
-                        .text_color(theme.text_muted),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::icons::icon(crate::icons::STAR_BOLD)
+                                .size(px(12.))
+                                .text_color(theme.text_muted),
+                        ),
                 )
                 .child(div().flex_1().child("Favorites"))
                 .child(count.to_string())
                 .into_any_element(),
             Item::Header {
                 count,
+                group,
                 provider,
                 name,
                 first,
@@ -635,6 +653,21 @@ impl Pickers {
                 .text_size(px(11.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
+                .child({
+                    // Centered in the rows' 14px icon column, in the
+                    // heading's quiet gray: the rows carry the brand colors.
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::icons::mono_brand_icon(
+                            group.icon().0,
+                            12.,
+                            theme.text_muted,
+                        ))
+                })
                 .child(div().flex_1().min_w_0().truncate().child(self.way_heading(
                     *provider,
                     name.clone(),
@@ -769,11 +802,12 @@ impl Pickers {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.activate_model_index(index, cx)))
-            .child(crate::icons::brand_icon(
-                super::ModelGroup::of(row.harness, &row.model).icon().0,
-                15.,
-                theme.text_muted,
-            ))
+            .child({
+                // Each row wears its maker's own color (Claude's orange,
+                // Gemini's blue...); monochrome marks stay muted.
+                let (path, tint) = super::ModelGroup::of(row.harness, &row.model).icon();
+                crate::icons::brand_icon(path, 14., tint.unwrap_or(theme.text))
+            })
             .child(
                 div()
                     .flex_1()
@@ -822,7 +856,6 @@ impl Pickers {
                         .text_color(theme.text_muted),
                 )
             })
-            .when_some(runs_on, |el, badge| el.child(badge))
             .when(is_default, |el| {
                 el.child(
                     div()
@@ -832,7 +865,9 @@ impl Pickers {
                         .child("Default"),
                 )
             })
-            .when(selected, |el| el.child(model_check(&theme)));
+            // The check leads the trailing marks; where it runs closes the row.
+            .when(selected, |el| el.child(model_check(&theme)))
+            .when_some(runs_on, |el, badge| el.child(badge));
         div()
             .pb(px(popover::MENU_GAP))
             .child(item)
@@ -1020,7 +1055,7 @@ impl Pickers {
         let expanded = self.model_menu.rail_expanded && glyph.is_some();
         ui::provider_tab(id, label.clone(), active, false, glyph)
             .w_full()
-            .h(px(34.))
+            .h(px(RAIL_TAB))
             .text_color(theme.text)
             .when(active, |el| el.bg(theme.text.opacity(0.11)))
             .when(expanded, |el| {
@@ -1028,24 +1063,28 @@ impl Pickers {
                     Some((provider, account)) => (account, Some(provider)),
                     None => (label.as_ref(), None),
                 };
-                el.justify_start().px(px(9.)).gap(px(11.)).child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .line_height(px(14.))
-                        .child(div().truncate().child(title.to_owned()))
-                        .when_some(provider, |el, provider| {
-                            el.child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(10.))
-                                    .text_color(theme.text_muted)
-                                    .child(provider.to_owned()),
-                            )
-                        }),
-                )
+                el.justify_start()
+                    .pl(px(RAIL_GLYPH_INSET))
+                    .pr(px(6.))
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .line_height(px(14.))
+                            .child(div().truncate().child(title.to_owned()))
+                            .when_some(provider, |el, provider| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(10.))
+                                        .text_color(theme.text_muted)
+                                        .child(provider.to_owned()),
+                                )
+                            }),
+                    )
             })
             .cursor_pointer()
             .tip(label)
@@ -1069,7 +1108,7 @@ impl Pickers {
         let label: SharedString = maker.name().into();
         let active = self.model_scope == Some(HarnessId::Zuse) && self.model_maker == Some(maker);
         let selector = format!("model-tab {label}");
-        let glyph = crate::icons::brand_icon(path, 16., tint.unwrap_or(theme.text_muted));
+        let glyph = crate::icons::brand_icon(path, 16., tint.unwrap_or(theme.text));
         self.account_tab(
             ("maker-tab", index),
             label,
@@ -1236,7 +1275,7 @@ impl Pickers {
                     let name: SharedString = p.name.clone().into();
                     let ways = self.ways(family, cx);
                     if ways.is_empty() {
-                        let (path, tint) = picker_brand(p.id, theme.text_muted);
+                        let (path, tint) = picker_brand(p.id, theme.text);
                         rail = rail.child(self.rail_tab(
                             ("harness-tab", index),
                             name,
@@ -1256,7 +1295,7 @@ impl Pickers {
                         let (path, tint) = if proxy {
                             picker_brand(HarnessId::ClaudeProxy, theme.text_muted)
                         } else {
-                            picker_brand(family, theme.text_muted)
+                            picker_brand(family, theme.text)
                         };
                         let color = if proxy {
                             theme.text_muted
@@ -1293,30 +1332,46 @@ impl Pickers {
                     .aria_label(action)
                     .tab_index(0)
                     .w_full()
-                    .h(px(34.))
+                    .h(px(RAIL_TAB))
                     .flex_none()
                     .rounded(px(7.))
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .when(expanded, |el| {
+                        el.justify_start().pl(px(RAIL_GLYPH_INSET)).gap(px(10.))
+                    })
+                    .when(!expanded, |el| el.justify_center())
                     .cursor_pointer()
                     .tip(action)
                     .hover(|el| el.bg(theme.text.opacity(0.08)))
                     .child(
                         div()
-                            .w(px(15.))
-                            .h(px(13.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(theme.text_muted)
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .child(
                                 div()
-                                    .h_full()
-                                    .w(px(5.))
-                                    .border_r_1()
-                                    .border_color(theme.text_muted),
+                                    .w(px(15.))
+                                    .h(px(13.))
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(theme.text_muted)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px(5.))
+                                            .border_r_1()
+                                            .border_color(theme.text_muted),
+                                    ),
                             ),
                     )
+                    .when(expanded, |el| {
+                        el.child(div().text_size(px(11.)).text_color(theme.text_muted).child(
+                            crate::localization::text("providers-model_picker_collapse", cx),
+                        ))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_account_labels(cx)))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -1324,19 +1379,27 @@ impl Pickers {
                         }
                     }));
                 div()
-                    .w(px(if expanded { 142. } else { 48. }))
+                    .w(px(if expanded { 142. } else { 44. }))
                     .flex_none()
                     .h_full()
                     .p(px(6.))
-                    .gap(px(4.))
+                    .gap(px(2.))
                     .flex()
                     .flex_col()
                     .bg(theme.surface_dialog)
                     .child(self.rail_tab(
                         "model-tab-all",
-                        "All models".into(),
+                        // Localized: expanded, the tab prints this label.
+                        crate::localization::text("providers-model_picker_all_models", cx).into(),
                         self.model_scope.is_none(),
-                        None,
+                        // Expanded, "All" reads as a row like the providers
+                        // below it: a glyph in their column, then its label.
+                        expanded.then(|| {
+                            crate::icons::icon(crate::icons::WIDGET)
+                                .size(px(16.))
+                                .text_color(theme.text_muted)
+                                .into_any_element()
+                        }),
                         None,
                         None,
                         cx,
@@ -1351,19 +1414,23 @@ impl Pickers {
         .size_full();
         let search = div()
             .flex_none()
-            .mx(px(10.))
-            .mt(px(10.))
-            .mb(px(4.))
-            .rounded(px(7.))
-            .bg(theme.bg)
-            .h(px(34.))
-            .px(px(10.))
+            .mx(px(LIST_INSET))
+            .mt(px(7.))
+            .mb(px(3.))
+            .rounded(px(8.))
+            // A raised, ringed field that reads as an input on the dark card.
+            .bg(theme.text.opacity(0.06))
+            .border_1()
+            .border_color(theme.border.opacity(0.7))
+            .h(px(28.))
+            // The magnifier sits in the rows' icon column.
+            .px(px(7.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(7.))
             .child(
                 crate::icons::icon(crate::icons::MAGNIFER)
-                    .size(px(14.))
+                    .size(px(15.))
                     .flex_none()
                     .text_color(theme.text_muted),
             )
@@ -1433,35 +1500,42 @@ impl Pickers {
             if detail.is_none() {
                 self.model_menu.card_bounds = None;
             }
+            // Each card frosts only its own bounds: one blur across the whole
+            // frame smeared the empty corner above the shorter detail card.
+            let blur = popover::menu_blur_radius(self.open.closing_since());
+            let glass =
+                |card: gpui::Div| crate::frost::floating_glass(popover::CARD_RADIUS, blur, card);
             let content = div()
                 .size_full()
                 .flex()
                 .items_end()
                 .gap(px(DETAIL_GAP))
                 .child(
-                    popover::popover_card_flush(&theme)
-                        .bg(theme.surface_card)
-                        .w(px(width))
-                        .h_full()
-                        .flex_none()
-                        .flex()
-                        .gap_0()
-                        .children(rail)
-                        .child(body),
+                    div().h_full().flex_none().child(glass(
+                        popover::popover_card_flush(&theme)
+                            .bg(theme.surface_card)
+                            .w(px(width))
+                            .h_full()
+                            .flex()
+                            .gap_0()
+                            .children(rail)
+                            .child(body),
+                    )),
                 )
                 .when_some(detail, |el, detail| {
                     el.child(
-                        popover::popover_card_flush(&theme)
-                            .bg(theme.surface)
-                            .w(px(model_detail::CARD_WIDTH))
-                            .flex_none()
-                            .child(
-                                div()
-                                    .id("model-inspector-scroll")
-                                    .max_h(px(height))
-                                    .overflow_y_scroll()
-                                    .child(detail),
-                            ),
+                        div().flex_none().child(glass(
+                            popover::popover_card_flush(&theme)
+                                .bg(theme.surface)
+                                .w(px(model_detail::CARD_WIDTH))
+                                .child(
+                                    div()
+                                        .id("model-inspector-scroll")
+                                        .max_h(px(height))
+                                        .overflow_y_scroll()
+                                        .child(detail),
+                                ),
+                        )),
                     )
                 })
                 .into_any_element();
@@ -1522,7 +1596,13 @@ impl Pickers {
             )
             .children(card)
             .into_any_element();
-        self.popover_frame_flush(panel_width.min(available), content, cx)
+        let blur = popover::menu_blur_radius(self.open.closing_since());
+        crate::frost::floating_glass(
+            popover::CARD_RADIUS,
+            blur,
+            self.popover_frame_flush(panel_width.min(available), content, cx),
+        )
+        .into_any_element()
     }
 }
 

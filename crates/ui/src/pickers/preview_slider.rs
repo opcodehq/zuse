@@ -140,6 +140,8 @@ impl RenderOnce for PreviewTrack {
                             .child(zuse_viewport::dither::ramp(accent, RADIUS)),
                     ),
             );
+        // The gauge's handle: a white pill ringed in the fill's accent,
+        // centered on the level the fill ends at.
         let thumb = div()
             .absolute()
             .left(px(INSET))
@@ -151,22 +153,31 @@ impl RenderOnce for PreviewTrack {
                     .absolute()
                     .left(gpui::relative(position))
                     .ml(px(stretch - THUMB_WIDTH / 2.))
-                    .top(px(4. + shake))
+                    .top(px(THUMB_INSET_Y + shake))
                     .w(px(THUMB_WIDTH))
-                    .h(px(SLIDER_HEIGHT - 8.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(self.theme.border)
+                    .h(px(SLIDER_HEIGHT - 2. * THUMB_INSET_Y))
+                    .rounded(px(6.))
+                    .border_2()
+                    .border_color(accent)
                     .bg(gpui::white())
                     .shadow_sm(),
             );
-        div().relative().size_full().child(track).child(thumb)
+        // Inside a frosted card every primitive shares one draw order, and
+        // the fill's dither sprites paint after quads, burying the handle;
+        // its own layer keeps it on top.
+        div()
+            .relative()
+            .size_full()
+            .child(track)
+            .child(crate::frost::layered(thumb))
     }
 }
 
 /// The track's corner radius and the thumb's width.
 const RADIUS: f32 = 8.;
-const THUMB_WIDTH: f32 = 14.;
+const THUMB_WIDTH: f32 = 16.;
+/// The handle's gap from the track's top and bottom edges.
+const THUMB_INSET_Y: f32 = 5.;
 /// Where the first and last levels sit, matching the pointer math.
 const INSET: f32 = super::compact::THUMB_INSET;
 /// The slider's height: a big, easy target.

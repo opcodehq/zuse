@@ -57,6 +57,8 @@ providers-model_picker_model_provider = 模型提供商
 
 providers-model_picker_all_models = 所有模型
 
+providers-model_picker_collapse = 收合
+
 providers-model_picker_checking_available_agents = 正在檢查可用的代理程式…
 
 providers-model_picker_no_models_match = 沒有匹配的模型。
