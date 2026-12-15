@@ -367,14 +367,16 @@ impl ArchivedPage {
                         ) {
                             if row.workspace_id == request && page.cloud.receive(revision, head) {
                                 let head = page.cloud.head.clone().unwrap();
+                                let scope = owner.clone().unwrap();
                                 let view = cx.new(|cx| {
                                     crate::cloud_history::CloudHistory::new(
                                         engine.clone(),
                                         row,
                                         head,
-                                        owner.clone().unwrap(),
+                                        scope.account,
                                         cx,
                                     )
+                                    .with_scope(scope.organization, value.clone(), cx)
                                 });
                                 page.cloud_history_sub = Some(cx.subscribe(
                                     &view,
