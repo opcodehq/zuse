@@ -23,7 +23,7 @@ export interface BillingSummary {
   plan?: PlanUsage | null;
 }
 export type HoldReason = "trial-allowance-used" | "trial-unavailable" | "cap-reached";
-export type PlanId = "cloud" | "cloud-trial" | "cloud-max" | "legacy";
+export type PlanId = "cloud" | "cloud-trial" | "cloud-max" | "cloud-max-2x" | "cloud-max-4x" | "legacy";
 /** A machine minute is one minute of a 1 vCPU / 4 GB machine; the default 4 vCPU / 16 GB machine uses 4 per awake minute. */
 export interface PlanUsage {
   planId: PlanId;

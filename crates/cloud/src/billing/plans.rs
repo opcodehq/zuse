@@ -1,6 +1,6 @@
 //! Machine-minute plans: period terms, the allowance, pay as you go and holds.
 //!
-//! A plan period counts usage as credit at the list rate (`$20 / 33,600`
+//! A plan period counts usage as credit at the list rate (`$20 / 9,600`
 //! machine minutes), not as provider cost: awake time × machine rate. The
 //! allowance, the pay-as-you-go charge and the cap all use that credit, with
 //! no markup, so an extra machine minute always costs the same as an included
@@ -14,7 +14,21 @@ use zuse_protocol::cloud_billing::{
 };
 
 /// `price_catalog_version` of machine-minute periods.
-pub(crate) const CATALOG_VERSION: &str = "machine-minutes-v1";
+pub(crate) const CATALOG_VERSION: &str = "machine-minutes-v2";
+pub(crate) const LEGACY_CATALOG_VERSION: &str = "machine-minutes-v1";
+
+pub(crate) fn catalog_rate(version: &str) -> plans::MachineRate {
+    if version == LEGACY_CATALOG_VERSION {
+        plans::MachineRate::V1
+    } else {
+        plans::MachineRate::V2
+    }
+}
+
+pub(crate) fn period_rate(period: &Value) -> plans::MachineRate {
+    catalog_rate(period["price_catalog_version"].as_str().unwrap_or_default())
+}
+
 /// Ledger kind of machine time valued at the list rate.
 pub(crate) const MACHINE_TIME: &str = "machine-time";
 /// Ledger kind of cloud phone time valued at the phone rate.
@@ -26,7 +40,10 @@ pub(crate) const DEFAULT_CAP_MICROS: i64 = 25_000_000;
 
 /// The plan of a machine-minute period; `None` for periods with original terms.
 pub(crate) fn period_plan(period: &Value) -> Option<PlanId> {
-    if period["price_catalog_version"] != CATALOG_VERSION {
+    if !matches!(
+        period["price_catalog_version"].as_str(),
+        Some(CATALOG_VERSION | LEGACY_CATALOG_VERSION)
+    ) {
         return None;
     }
     PlanId::parse(period["plan_id"].as_str()?)
@@ -146,8 +163,8 @@ pub(crate) fn plan_usage(period: &Value, used: i64, charged: i64) -> Option<Plan
     let included = period["included_provider_cost_micros"].as_i64()?;
     let cap = period["overage_cap_micros"].as_i64()?;
     let end = period["period_end"].as_i64()?;
-    let included_minutes = plans::credit_machine_minutes(included);
-    let used_minutes = plans::credit_machine_minutes(used);
+    let included_minutes = period_rate(period).credit_machine_minutes(included);
+    let used_minutes = period_rate(period).credit_machine_minutes(used);
     let extra = (used - included).max(0);
     let held = period["usage_hold"] == true;
     Some(PlanUsage {
@@ -162,7 +179,7 @@ pub(crate) fn plan_usage(period: &Value, used: i64, charged: i64) -> Option<Plan
         included_machine_minutes: included_minutes,
         used_machine_minutes: used_minutes,
         remaining_machine_minutes: (included_minutes - used_minutes).max(0),
-        extra_machine_minutes: plans::credit_machine_minutes(extra),
+        extra_machine_minutes: period_rate(period).credit_machine_minutes(extra),
         extra_charge_micros: charged.max(0),
         overage_cap_micros: cap,
         pay_as_you_go: plan.pay_as_you_go,
@@ -197,16 +214,18 @@ pub(crate) async fn current_plan<'e, E: sqlx::Executor<'e, Database = Postgres>>
     Ok(period.as_ref().and_then(period_plan))
 }
 
-/// Size limit for new computers: the current plan's, or Cloud's for accounts
-/// on original terms (every paid account gets the default machine).
+/// All subscriptions share the same sizes. Accounts without a recognized
+/// plan retain their original default-only access.
 pub(crate) fn size_allowed(plan: Option<PlanId>, size: &str) -> Result<(), ApiError> {
     let Some((vcpus, memory)) = plans::size_resources(size) else {
         return Ok(());
     };
-    if plan.unwrap_or(PlanId::Cloud).plan().allows(vcpus, memory) {
+    if plan.map_or(size == plans::DEFAULT_SIZE, |id| {
+        id.plan().allows(vcpus, memory)
+    }) {
         Ok(())
     } else {
-        Err(ApiError::forbidden("cloud_size_requires_cloud_max"))
+        Err(ApiError::forbidden("cloud_size_not_available"))
     }
 }
 
@@ -215,6 +234,24 @@ mod pg_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_periods_keep_their_allowance_and_hourly_rate() {
+        for (version, minutes, hour) in [
+            (LEGACY_CATALOG_VERSION, 33_600, 142_857),
+            (CATALOG_VERSION, 9_600, 500_000),
+        ] {
+            let period = serde_json::json!({
+                "price_catalog_version": version, "plan_id": "cloud",
+                "included_provider_cost_micros": 20_000_000,
+                "overage_cap_micros": 25_000_000, "period_end": 1,
+            });
+            assert_eq!(period_rate(&period).machine_time_micros(3_600_000, 4), hour);
+            let usage = plan_usage(&period, 20_000_000 + hour, hour).unwrap();
+            assert_eq!(usage.included_machine_minutes, minutes);
+            assert_eq!(usage.extra_machine_minutes, 240);
+        }
+    }
 
     #[test]
     fn allowance_then_pay_as_you_go_up_to_the_cap() {
@@ -235,13 +272,13 @@ mod tests {
     #[test]
     fn trial_has_no_pay_as_you_go() {
         let trial = PlanId::CloudTrial;
-        assert_eq!(hold(trial, 5_000_000, 25_000_000, 4_999_999, false), None);
+        assert_eq!(hold(trial, 1_000_000, 25_000_000, 999_999, false), None);
         assert_eq!(
-            hold(trial, 5_000_000, 25_000_000, 5_000_000, false),
+            hold(trial, 1_000_000, 25_000_000, 1_000_000, false),
             Some(HoldReason::TrialAllowanceUsed)
         );
         assert_eq!(
-            hold(trial, 5_000_000, 25_000_000, 0, true),
+            hold(trial, 1_000_000, 25_000_000, 0, true),
             Some(HoldReason::TrialUnavailable)
         );
     }
@@ -258,14 +295,12 @@ mod tests {
         );
     }
     #[test]
-    fn large_machines_need_cloud_max() {
-        assert!(size_allowed(Some(PlanId::Cloud), "default").is_ok());
-        assert_eq!(
-            size_allowed(Some(PlanId::Cloud), "large").unwrap_err().code,
-            "cloud_size_requires_cloud_max"
-        );
+    fn all_subscriptions_allow_both_sizes() {
+        for id in PlanId::ALL {
+            assert!(size_allowed(Some(id), "default").is_ok());
+            assert!(size_allowed(Some(id), "large").is_ok());
+        }
+        assert!(size_allowed(None, "default").is_ok());
         assert!(size_allowed(None, "large").is_err());
-        assert!(size_allowed(Some(PlanId::Agreement), "large").is_ok());
-        assert!(size_allowed(Some(PlanId::CloudMax), "large").is_ok());
     }
 }

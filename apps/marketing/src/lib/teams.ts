@@ -76,7 +76,7 @@ export const TEAM_FAQ = [
 		id: "trial",
 		question: "How does the $1 trial work?",
 		answer:
-			"Eligible accounts can start Cloud at $1 for the first seven days with 8,400 machine minutes. It then renews at $20/month with 33,600 machine minutes. Cloud Max is $50/month with 84,000 machine minutes. The trial has no pay as you go; check eligibility and the renewal price at checkout.",
+			"Eligible accounts can start Cloud at $1 for the first seven days with 8 vCPU-hours. It then renews at $20/month with 160 vCPU-hours (40 hours on Standard or 20 on Large). Cloud Max is $50/month with 400 vCPU-hours (100 hours on Standard or 50 on Large). Both sizes share one allowance, including during the trial. Extra time costs $0.50 per Standard hour or $1 per Large hour. The trial has no pay as you go; check eligibility and the renewal price at checkout.",
 		href: "/pricing",
 		linkLabel: "Compare the plans",
 	},

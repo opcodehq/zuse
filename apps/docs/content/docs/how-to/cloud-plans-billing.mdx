@@ -2,7 +2,7 @@
 title: "Choose a Cloud plan and manage billing"
 icon: CreditCard
 navTitle: "Cloud plans and billing"
-description: "Compare the Cloud plans, understand machine minutes, set a pay-as-you-go cap, and manage invoices."
+description: "Compare the Cloud plans, understand vCPU-hours, set a pay-as-you-go cap, and manage invoices."
 section: how-to
 order: 25
 platforms: [desktop, browser]
@@ -21,61 +21,62 @@ Pick the Cloud plan that fits how much your cloud computers run, and keep spendi
 
 Cloud plans pay for cloud computers only. Coding agents in cloud chats run on the Codex, Claude, or Grok account you connect, so their usage stays on that subscription and Zuse never charges for their tokens. Local chats on your own computer don't need a Cloud plan.
 
-## How machine minutes work
+## How vCPU-hours work
 
-Every plan includes **machine minutes** each month. A machine minute is one minute of a 1 vCPU / 4 GB machine. A computer uses one machine minute per awake minute for each 4 GB of memory, rounded up:
+One **vCPU-hour** is one virtual CPU allocated for one hour while a computer is awake, regardless of CPU activity. All your computers share one allowance. For example, half an hour on Standard uses 2 vCPU-hours, and half an hour on Large uses 4.
 
-| Computer | Machine minutes per awake minute |
+| Computer | vCPU-hours per awake hour |
 | --- | --- |
 | Standard · 4 vCPU · 16 GB | 4 |
 | Large · 8 vCPU · 32 GB | 8 |
 
-Only awake time counts. A computer sleeps after about 10 quiet minutes and wakes when you send a message. Asleep computers use no machine minutes, and storage for asleep computers and saved machine images is included.
+Only awake time counts. A computer sleeps after about 10 quiet minutes and wakes when you send a message. Asleep computers use no vCPU-hours, and storage for asleep computers and saved machine images is included.
 
 ## Plans
 
-| | Cloud trial | Cloud | Cloud Max |
-| --- | --- | --- | --- |
-| Price | $1 for the first 7 days | $20 per month | $50 per month |
-| Machine minutes | 8,400 (about 35 hours on a Standard computer) | 33,600 (about 140 hours) | 84,000 (about 350 hours) |
-| Computer sizes | Standard | Standard | Standard and Large |
-| Pay as you go | No | Yes, up to your cap | Yes, up to your cap |
+All plans include Standard and Large. Every monthly plan has the same rate of $0.125 per vCPU-hour and supports pay as you go up to your cap. The trial has no pay as you go.
 
-The trial is the first week of Cloud. When it ends, the subscription continues as Cloud at $20 per month. Each account and each card can use the trial once; if yours already has, the trial is unavailable and you start Cloud directly. If the trial's minutes run out before the week ends, cloud computers pause until you choose **Start Cloud now**.
+| Plan | Price | Included vCPU-hours |
+| --- | --- | ---: |
+| Cloud trial | $1 for the first 7 days | 8 |
+| Cloud | $20 per month | 160 |
+| Cloud Max | $50 per month | 400 |
+| Cloud Max 2x | $100 per month | 800 |
+| Cloud Max 4x | $200 per month | 1,600 |
 
-For more machine minutes, larger computers, invoicing, and support for a team, choose **Contact us** on the **Enterprise** card.
+The trial is the first week of Cloud. When it ends, the subscription continues as Cloud at $20 per month. Each account and each card can use the trial once; if yours already has, the trial is unavailable and you start Cloud directly. If the trial's vCPU-hours run out before the week ends, cloud computers pause until you choose **Start Cloud now**.
+
+For more vCPU-hours, larger computers, invoicing, and support for a team, choose **Contact us** on the **Enterprise** card.
 
 ## Steps
 
 ### Subscribe
 
 1. Open **Settings → Plan & usage → Billing**. You can also subscribe from the **Welcome** step when you first set up Cloud.
-2. Choose **Start for $1** to begin with the trial, or **Get Cloud** or **Get Cloud Max**.
+2. Start the $1 trial if eligible, or choose a monthly plan.
 3. Finish checkout in your browser. Settings shows your plan without restarting Zuse.
 
-To change plans later, choose **Switch plan** or **Upgrade to Cloud Max** on the Billing page.
+To change plans later, select the plan you want under **Change plan** on the Billing page.
 
 ### Set a pay-as-you-go cap
 
-After your plan's machine minutes run out, cloud computers keep running at the same rate, and the extra minutes cost the same as included ones. The **Pay-as-you-go cap** limits that extra spending each month, before tax.
+Once you use your monthly plan’s included vCPU-hours, extra usage costs $0.125 per vCPU-hour. That’s $0.50 per awake hour on Standard and $1 per awake hour on Large. The **Pay-as-you-go cap** limits that extra spending each month, before tax.
 
 1. In **Settings → Plan & usage → Billing**, enter an amount under **Pay-as-you-go cap**.
 2. Choose **Save**.
 
 The cap starts at $25 and can't be set lower than what you've already been charged this month. When pay-as-you-go usage reaches the cap, cloud computers pause until your plan renews. To keep going sooner, choose **Raise cap**, or **Upgrade to Cloud Max** on Cloud. The trial has no pay as you go.
 
-### Buy more minutes
+### Buy credits
 
-Under **Buy more minutes**, pick a pack and choose **Buy minutes**:
+Credit rolls over and applies to future Zuse invoices. It doesn't change your included vCPU-hours or raise your spending cap.
 
-| Pack | Machine minutes |
+| Credit | Equivalent pay-as-you-go usage at $0.125 per vCPU-hour |
 | --- | --- |
-| $10 | 16,800 |
-| $25 | 42,000 |
-| $50 | 84,000 |
-| $100 | 168,000 |
-
-Credit rolls over and applies to future Zuse invoices.
+| $10 | 80 vCPU-hours |
+| $25 | 200 vCPU-hours |
+| $50 | 400 vCPU-hours |
+| $100 | 800 vCPU-hours |
 
 ### Manage invoices and payment
 
@@ -83,18 +84,17 @@ Under **Invoices and payment method**, choose **Open billing portal** to update 
 
 ## Verify
 
-- The Billing page shows your plan, its renewal date, and how many machine minutes are left.
-- **Settings → Plan & usage → Usage** shows machine minutes by day and by chat once a cloud computer has run.
+- The Billing page shows your plan, its renewal date, and how many vCPU-hours are left.
+- **Settings → Plan & usage → Usage** shows vCPU-hours by day and by chat once a cloud computer has run.
 
 ## Troubleshooting and recovery
 
 The Billing page shows a status next to your plan:
 
 - **Trial** or **Active:** cloud computers can start.
-- **Paused:** the trial's minutes are used up, or pay-as-you-go usage reached your cap. Choose **Start Cloud now**, or raise your cap.
+- **Paused:** the trial's vCPU-hours are used up, or pay-as-you-go usage reached your cap. Choose **Start Cloud now**, or raise your cap.
 - **Payment due:** update your payment method in the billing portal.
 - **Ended** or **Not subscribed:** choose a plan to start cloud computers again.
-- **Large · 8 vCPU · 32 GB · Cloud Max** in the computer picker: your plan doesn't include Large computers. Choosing it opens Billing so you can upgrade.
 - **Could not load billing:** choose **Retry**. Existing cloud chats are not affected.
 
-If you subscribed to the original $40 Cloud plan, you keep Cloud's machine-minute allowance until your subscription moves to a current plan.
+If you subscribed to the original $40 Cloud plan, you keep Cloud's vCPU-hour allowance until your subscription moves to a current plan.

@@ -360,7 +360,13 @@
 .pc-trial-text { font-size: var(--text-sm); line-height: 18px; color: var(--text); }
 .pc-plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pc-plan-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 12px; min-width: 0; }
-.pc-plan-card + .pc-plan-card { border-left: 1px solid var(--border); }
+@container (min-width: 641px) {
+  .pc-plans:has(> :nth-child(5)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pc-plans:has(> :nth-child(5)) > :last-child { grid-column: 1 / -1; }
+  .pc-plans:has(> :nth-child(5)) > :nth-child(n+3) { border-top: 1px solid var(--border); }
+  .pc-plans:not(:has(> :nth-child(5))) > :not(:first-child),
+  .pc-plans > :nth-child(even) { border-left: 1px solid var(--border); }
+}
 .pc-plan-card[data-current="true"] { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .pc-plan-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 16px; }
 .pc-plan-kicker { font-size: var(--text-xs); line-height: 16px; font-weight: 500; color: var(--text); }

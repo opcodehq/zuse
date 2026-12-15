@@ -50,12 +50,14 @@ export function hours(minutes: number) {
 // Offer ids from crates/protocol/src/cloud_billing.rs `plans`.
 export const CLOUD_OFFER = "cloud-starter-v1";
 export const CLOUD_MAX_OFFER = "cloud-pro-v1";
+export const CLOUD_MAX_2X_OFFER = "cloud-max-2x-v1";
+export const CLOUD_MAX_4X_OFFER = "cloud-max-4x-v1";
 /** Cloud with the first week for $1; the subscription itself is Cloud. */
 export const CLOUD_TRIAL_OFFER = "cloud-starter-trial-v1";
 /** The original $40 plan; existing subscribers get Cloud's allowance. */
 export const LEGACY_OFFER = "cloud-workspace-standard-v1";
 /** Every offer whose subscription grants cloud computers. */
-export const CLOUD_OFFERS: readonly string[] = [CLOUD_OFFER, CLOUD_MAX_OFFER, LEGACY_OFFER];
+export const CLOUD_OFFERS: readonly string[] = [CLOUD_OFFER, CLOUD_MAX_OFFER, CLOUD_MAX_2X_OFFER, CLOUD_MAX_4X_OFFER, LEGACY_OFFER];
 export const CREDIT_AMOUNTS = [1000, 2500, 5000, 10000] as const;
 
 interface Entitlement {

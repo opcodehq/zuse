@@ -23,11 +23,14 @@ describe("subscription vs API pricing", () => {
 
 	it("matches the machine-minute rate in the billing contract", () => {
 		expect(billing).toContain("RATE_MICROS: i64 = 20_000_000");
-		expect(billing).toContain("RATE_MACHINE_MINUTES: i64 = 33_600");
+		expect(billing).toContain("RATE_MACHINE_MINUTES: i64 = 9_600");
 		expect(billing).toContain("DEFAULT_RATE: u32 = 4");
 		expect(MACHINE.maxMinutes).toBe((MACHINE.maxPrice / MACHINE.ratePrice) * MACHINE.rateMinutes);
-		expect(MACHINE.trialMinutes).toBe(MACHINE.cloudMinutes / 4);
-		expect(machineMinutes(140, MACHINE.standardRate)).toBe(MACHINE.cloudMinutes);
+		expect(machineMinutes(1, MACHINE.largeRate)).toBe(MACHINE.trialMinutes);
+		expect(machineMinutes(50, MACHINE.largeRate)).toBe(MACHINE.maxMinutes);
+		expect(machineMinutes(2, MACHINE.standardRate)).toBe(MACHINE.trialMinutes);
+		expect(machineMinutes(40, MACHINE.standardRate)).toBe(MACHINE.cloudMinutes);
+		expect(machineMinutes(100, MACHINE.standardRate)).toBe(MACHINE.maxMinutes);
 	});
 
 	it("prices a heavy month of three Opus agents near seven thousand dollars", () => {
@@ -38,8 +41,9 @@ describe("subscription vs API pricing", () => {
 	});
 
 	it("bills cloud time at one rate past the allowance", () => {
-		expect(cloudBill(10_000, false).total).toBe(20);
-		expect(cloudBill(67_200, false).total).toBeCloseTo(40, 6);
-		expect(cloudBill(10_000, true)).toMatchObject({ plan: "Cloud Max", total: 50 });
+		expect(cloudBill(9_600).total).toBe(20);
+		expect(cloudBill(9_840).total).toBe(20.5);
+		expect(cloudBill(24_480).total).toBe(51);
+		expect(cloudBill(machineMinutes(20, MACHINE.largeRate))).toMatchObject({ plan: "Cloud", total: 20 });
 	});
 });

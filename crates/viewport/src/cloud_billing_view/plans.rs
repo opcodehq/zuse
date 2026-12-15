@@ -3,13 +3,11 @@
 //! hours a hint; dollars appear only on prices and pay as you go.
 use super::*;
 use crate::tooltip::TooltipExt as _;
-use zuse_model::cloud_billing::{
-    about_hours, dollars, grouped, machine_minutes, machine_size, monthly,
-};
+use zuse_model::cloud_billing::{dollars, grouped, machine_minutes, machine_size, monthly};
 use zuse_protocol::cloud_billing::plans::{self, PlanCatalog, PlanId, PlanOffer};
 use zuse_protocol::cloud_billing::{HoldReason, PlanUsage};
 
-pub const TRIAL_COPY: &str = "Try Cloud for $1 for a week — 8,400 machine minutes (about 35 h on a 4 vCPU / 16 GB computer), then $20/month for 33,600.";
+pub const TRIAL_COPY: &str = "Try Cloud for $1 for a week with 8 vCPU-hours, then $20/month for 160 vCPU-hours. Choose Standard or Large.";
 pub const ENTERPRISE_COPY: &str =
     "More machine minutes, larger computers, invoicing and support for your team.";
 
@@ -27,11 +25,78 @@ pub(super) fn date(ms: i64) -> String {
 pub fn plan_id(summary: Option<&BillingSummary>) -> Option<PlanId> {
     Some(summary?.plan.as_ref()?.plan_id)
 }
-/// The machine a plan's hours are counted on: "4 vCPU / 16 GB".
-pub fn default_machine(p: &PlanUsage) -> String {
-    let rate = p.default_machine_rate.max(1);
-    machine_size(rate, rate * plans::UNIT_MEMORY_MIB)
+/// One machine minute is one vCPU-minute, regardless of computer size.
+pub(crate) fn vcpu_hours(minutes: i64) -> String {
+    let minutes = minutes.max(0);
+    match minutes {
+        60 => "1 vCPU-hour".into(),
+        n if n % 60 == 0 => format!("{} vCPU-hours", grouped(n / 60)),
+        n => format!("≈{:.2} vCPU-hours", n as f64 / 60.),
+    }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PlanControl, PlanId, catalog, plan_control, plans, vcpu_hours};
+
+    #[test]
+    fn max_tiers_route_to_their_own_checkout() {
+        let catalog = catalog(None);
+        for (id, key, price, hours) in [
+            (PlanId::CloudMax2x, "cloud-max-2x-v1", 100, "800 vCPU-hours"),
+            (
+                PlanId::CloudMax4x,
+                "cloud-max-4x-v1",
+                200,
+                "1,600 vCPU-hours",
+            ),
+        ] {
+            let card = catalog.plans.iter().find(|o| o.plan_id == id).unwrap();
+            assert_eq!(card.price_micros, price * 1_000_000);
+            assert_eq!(vcpu_hours(card.included_machine_minutes), hours);
+            assert_eq!(
+                plan_control(card, Some(id), true),
+                PlanControl::Current("Current plan")
+            );
+            for from in [None, Some(PlanId::CloudMax)] {
+                assert!(
+                    matches!(plan_control(card, from, from.is_some()), PlanControl::Checkout { offer, primary: true, .. } if offer == key)
+                );
+            }
+        }
+        let lower = catalog
+            .plans
+            .iter()
+            .find(|o| o.plan_id == PlanId::CloudMax2x)
+            .unwrap();
+        assert!(matches!(
+            plan_control(lower, Some(PlanId::CloudMax4x), true),
+            PlanControl::Checkout {
+                offer: plans::CLOUD_MAX_2X_OFFER,
+                primary: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn allowances_use_vcpu_time_including_legacy_periods() {
+        for (id, hours) in [
+            (PlanId::CloudTrial, 8),
+            (PlanId::Cloud, 160),
+            (PlanId::CloudMax, 400),
+        ] {
+            assert_eq!(
+                vcpu_hours(id.plan().included_machine_minutes()),
+                format!("{hours} vCPU-hours")
+            );
+        }
+        assert_eq!(vcpu_hours(33_600), "560 vCPU-hours");
+        assert_eq!(vcpu_hours(60), "1 vCPU-hour");
+        assert_eq!(vcpu_hours(1), "≈0.02 vCPU-hours");
+    }
+}
+
 /// "Cloud · $20/month".
 pub fn plan_title(p: &PlanUsage) -> String {
     if p.trial {
@@ -43,13 +108,12 @@ pub fn plan_title(p: &PlanUsage) -> String {
         format!("{} · {}", p.plan_name, monthly(p.price_micros))
     }
 }
-/// "33,600 machine minutes · about 140 h on your 4 vCPU / 16 GB machine".
+/// "160 vCPU-hours · 9,600 machine minutes".
 pub fn allowance_line(p: &PlanUsage) -> String {
     format!(
-        "{} · {} on your {} machine",
-        machine_minutes(p.included_machine_minutes),
-        about_hours(p.included_machine_minutes, p.default_machine_rate),
-        default_machine(p)
+        "{} · {}",
+        vcpu_hours(p.included_machine_minutes),
+        machine_minutes(p.included_machine_minutes)
     )
 }
 /// "Renews Dec 1", or when a trial becomes Cloud.
@@ -63,7 +127,7 @@ pub fn renews_line(p: &PlanUsage) -> String {
         format!("Renews {}", date(p.renews_at))
     }
 }
-/// "12,480 of 33,600 machine minutes used · 21,120 left".
+/// "2,400 of 9,600 machine minutes used · 7,200 left".
 pub fn meter_line(p: &PlanUsage) -> String {
     format!(
         "{} of {} used · {} left",
@@ -72,15 +136,10 @@ pub fn meter_line(p: &PlanUsage) -> String {
         grouped(p.remaining_machine_minutes)
     )
 }
-/// "about 88 h left on 4 vCPU / 16 GB".
 pub fn meter_hint(p: &PlanUsage) -> String {
-    format!(
-        "{} left on {}",
-        about_hours(p.remaining_machine_minutes, p.default_machine_rate),
-        default_machine(p)
-    )
+    format!("{} left", vcpu_hours(p.remaining_machine_minutes))
 }
-/// "2,880 extra machine minutes this month ($1.71) · cap $25"; none when zero.
+/// "2,880 extra machine minutes this month ($6.00) · cap $25"; none when zero.
 pub fn extra_line(p: &PlanUsage) -> Option<String> {
     (p.extra_machine_minutes > 0).then(|| {
         format!(
@@ -91,7 +150,7 @@ pub fn extra_line(p: &PlanUsage) -> Option<String> {
         )
     })
 }
-/// "Trial · ends Nov 26 · 3,200 of 8,400 machine minutes left".
+/// "Trial · ends Nov 26 · 240 of 480 machine minutes left".
 pub fn trial_line(p: &PlanUsage) -> String {
     let mut parts = vec!["Trial".to_owned()];
     if let Some(end) = p.trial_ends_at {
@@ -109,6 +168,8 @@ pub enum HoldButton {
     StartCloud,
     RaiseCap,
     UpgradeMax,
+    UpgradeMax2x,
+    UpgradeMax4x,
 }
 impl HoldButton {
     pub fn label(self) -> &'static str {
@@ -116,6 +177,8 @@ impl HoldButton {
             Self::StartCloud => "Start Cloud now",
             Self::RaiseCap => "Raise cap",
             Self::UpgradeMax => "Upgrade to Cloud Max",
+            Self::UpgradeMax2x => "Upgrade to Cloud Max 2x",
+            Self::UpgradeMax4x => "Upgrade to Cloud Max 4x",
         }
     }
     fn action(self) -> Action {
@@ -123,6 +186,8 @@ impl HoldButton {
             Self::StartCloud => Action::Checkout(plans::CLOUD_OFFER),
             Self::RaiseCap => Action::RaiseCap,
             Self::UpgradeMax => Action::Checkout(plans::CLOUD_MAX_OFFER),
+            Self::UpgradeMax2x => Action::Checkout(plans::CLOUD_MAX_2X_OFFER),
+            Self::UpgradeMax4x => Action::Checkout(plans::CLOUD_MAX_4X_OFFER),
         }
     }
 }
@@ -149,8 +214,11 @@ pub fn hold(p: &PlanUsage) -> Option<(String, Vec<HoldButton>)> {
         ),
         HoldReason::CapReached => {
             let mut buttons = vec![HoldButton::RaiseCap];
-            if p.plan_id != PlanId::CloudMax {
-                buttons.push(HoldButton::UpgradeMax);
+            match p.plan_id {
+                PlanId::Cloud => buttons.push(HoldButton::UpgradeMax),
+                PlanId::CloudMax => buttons.push(HoldButton::UpgradeMax2x),
+                PlanId::CloudMax2x => buttons.push(HoldButton::UpgradeMax4x),
+                _ => {}
             }
             (
                 format!(
@@ -326,7 +394,7 @@ pub(super) fn minutes_block(p: &PlanUsage, trailing: Option<AnyElement>) -> Div 
                         .text_color(palette::rgb(MUTED))
                         .child(meter_hint(p))
                         .tip(
-                            "Hours are awake time on your default computer. Larger computers use machine minutes faster; asleep computers use none.",
+                            "One vCPU-hour is 60 machine minutes. Each awake hour uses 4 vCPU-hours on Standard or 8 on Large. Asleep computers use none.",
                         ),
                 ),
         )
@@ -354,63 +422,40 @@ pub(super) fn minutes_block(p: &PlanUsage, trailing: Option<AnyElement>) -> Div 
 pub enum PlanControl {
     Current(&'static str),
     Checkout {
-        label: &'static str,
+        label: String,
         offer: &'static str,
         primary: bool,
     },
 }
 pub fn plan_control(offer: &PlanOffer, current: Option<PlanId>, subscribed: bool) -> PlanControl {
-    let id = if offer.plan_id == PlanId::CloudMax {
-        plans::CLOUD_MAX_OFFER
-    } else {
-        plans::CLOUD_OFFER
+    let Some(id) = plans::CLOUD_OFFERS
+        .into_iter()
+        .find(|id| *id == offer.offer_id && PlanId::for_offer(id, false) == Some(offer.plan_id))
+    else {
+        return PlanControl::Current("Unavailable");
     };
-    let current = current.filter(|_| subscribed);
-    match (current, offer.plan_id) {
-        // Negotiated terms are changed by the operator, not at checkout.
-        (Some(PlanId::Agreement), _) => PlanControl::Current("Workspace agreement"),
-        (Some(PlanId::CloudTrial), PlanId::Cloud) => PlanControl::Checkout {
-            label: "Start Cloud now",
-            offer: id,
-            primary: true,
-        },
-        (Some(PlanId::Cloud), PlanId::Cloud) => PlanControl::Current("Current plan"),
-        (Some(PlanId::CloudMax), PlanId::CloudMax) => PlanControl::Current("Current plan"),
-        (Some(PlanId::CloudMax), _) => PlanControl::Checkout {
-            label: "Switch to Cloud",
-            offer: id,
-            primary: false,
-        },
-        (Some(_), PlanId::CloudMax) => PlanControl::Checkout {
-            label: "Upgrade to Cloud Max",
-            offer: id,
-            primary: true,
-        },
-        // Subscribed before plans were reported: let the portal decide.
-        (None, _) if subscribed => PlanControl::Checkout {
-            label: "Switch plan",
-            offer: id,
-            primary: false,
-        },
-        (_, PlanId::CloudMax) => PlanControl::Checkout {
-            label: "Get Cloud Max",
-            offer: id,
-            primary: true,
-        },
-        _ => PlanControl::Checkout {
-            label: "Get Cloud",
-            offer: id,
-            primary: true,
-        },
+    let (label, primary) = match current.filter(|_| subscribed) {
+        Some(PlanId::Agreement) => return PlanControl::Current("Workspace agreement"),
+        Some(plan) if plan == offer.plan_id => return PlanControl::Current("Current plan"),
+        Some(PlanId::CloudTrial) if offer.plan_id == PlanId::Cloud => {
+            ("Start Cloud now".into(), true)
+        }
+        Some(plan) if plan.plan().price_micros < offer.price_micros => {
+            (format!("Upgrade to {}", offer.name), true)
+        }
+        Some(_) => (format!("Switch to {}", offer.name), false),
+        None if subscribed => ("Switch plan".into(), false),
+        None => (format!("Get {}", offer.name), true),
+    };
+    PlanControl::Checkout {
+        label,
+        offer: id,
+        primary,
     }
 }
 /// What each plan includes, one line each.
 pub fn plan_features(offer: &PlanOffer) -> Vec<String> {
-    let rate = plans::DEFAULT_RATE;
-    let mut lines = vec![format!(
-        "{} on a 4 vCPU / 16 GB computer",
-        about_hours(offer.included_machine_minutes, rate)
-    )];
+    let mut lines = vec![machine_minutes(offer.included_machine_minutes)];
     lines.push(if offer.max_vcpus > plans::DEFAULT_VCPUS {
         format!(
             "Computers up to {}",
@@ -427,7 +472,7 @@ pub fn plan_features(offer: &PlanOffer) -> Vec<String> {
 }
 /// The icon beside a feature line.
 fn feature_glyph(line: &str) -> &'static str {
-    if line.starts_with("about") {
+    if line.ends_with("machine minutes") {
         "clock-circle"
     } else if line.starts_with("Asleep") {
         "moon"
@@ -584,10 +629,10 @@ fn plan_card(
 /// One line under the page header for an account without a plan.
 pub(super) fn plans_intro() -> Div {
     s::description_text(
-        "Choose a plan. Every plan includes machine minutes each month, and asleep computers use none.",
+        "Each awake hour uses 4 vCPU-hours on Standard or 8 on Large. Asleep computers use none.",
     )
 }
-/// Cloud, Cloud Max and Enterprise side by side. While the $1 trial is
+/// Monthly plans and Enterprise in wrapping rows. While the $1 trial is
 /// offered it lives in the Cloud card. Billing and onboarding's Plan step
 /// both show it.
 pub fn plans_group<T: 'static>(
@@ -601,12 +646,10 @@ pub fn plans_group<T: 'static>(
     let trial = catalog.trial_available && data.subscribed == Some(false);
     let busy = data.pending.subscription;
     let mut cards = div().flex().flex_wrap().gap(px(10.));
-    let mut previous: Option<String> = None;
-    for offer in catalog
-        .plans
-        .iter()
-        .filter(|o| matches!(o.plan_id, PlanId::Cloud | PlanId::CloudMax))
-    {
+    for offer in catalog.plans.iter().filter(|o| {
+        plans::CLOUD_OFFERS.contains(&o.offer_id.as_str())
+            && PlanId::for_offer(&o.offer_id, false) == Some(o.plan_id)
+    }) {
         let control = plan_control(offer, current, subscribed);
         let is_current = matches!(control, PlanControl::Current(_));
         let cloud_trial = trial && offer.plan_id == PlanId::Cloud;
@@ -629,7 +672,7 @@ pub fn plans_group<T: 'static>(
                 ..
             } => {
                 let (label, offer_id) = if cloud_trial {
-                    ("Start for $1", plans::CLOUD_TRIAL_OFFER)
+                    ("Start for $1".into(), plans::CLOUD_TRIAL_OFFER)
                 } else {
                     (label, offer_id)
                 };
@@ -664,14 +707,6 @@ pub fn plans_group<T: 'static>(
                 note: "billed monthly".into(),
             }
         };
-        let (intro, features) = match &previous {
-            Some(_) if offer.plan_id == PlanId::CloudMax => (
-                Some("Everything in Cloud, plus"),
-                plan_features(offer).into_iter().take(2).collect::<Vec<_>>(),
-            ),
-            _ => (None, plan_features(offer)),
-        };
-        previous = Some(offer.name.clone());
         let recommended = !subscribed && offer.plan_id == PlanId::Cloud;
         cards = cards.child(plan_card(
             if is_current {
@@ -685,11 +720,16 @@ pub fn plans_group<T: 'static>(
             },
             offer.name.clone(),
             price,
-            format!("{} / mo", machine_minutes(offer.included_machine_minutes)),
+            format!("{} / mo", vcpu_hours(offer.included_machine_minutes)),
             element,
-            cloud_trial.then(|| format!("Today: $1, then {monthly_price}/mo")),
-            intro,
-            features,
+            cloud_trial.then(|| {
+                format!(
+                    "$1 for {} this week, then {monthly_price}/mo",
+                    vcpu_hours(catalog.trial_machine_minutes)
+                )
+            }),
+            None,
+            plan_features(offer),
             is_current || recommended,
         ));
     }

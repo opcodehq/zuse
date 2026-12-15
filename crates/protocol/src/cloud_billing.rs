@@ -315,7 +315,7 @@ pub struct PrepaidCheckoutRequest {
 /// machine. A machine uses one more machine minute per awake minute for each
 /// additional 4 GB of memory, so the default 4 vCPU / 16 GB machine uses 4
 /// and an 8 vCPU / 32 GB machine 8. Asleep machines use none. One credit
-/// balance in dollars backs every plan at `$20 / 33,600` machine minutes.
+/// balance in dollars backs new public plans at `$20 / 9,600` machine minutes.
 pub mod plans {
     use serde::{Deserialize, Serialize};
 
@@ -327,7 +327,7 @@ pub mod plans {
     pub const UNIT_MEMORY_MIB: u32 = 4 * 1024;
     /// The rate: `RATE_MICROS` buys `RATE_MACHINE_MINUTES`.
     pub const RATE_MICROS: i64 = 20_000_000;
-    pub const RATE_MACHINE_MINUTES: i64 = 33_600;
+    pub const RATE_MACHINE_MINUTES: i64 = 9_600;
     /// Machine minutes per awake minute of the default machine.
     pub const DEFAULT_RATE: u32 = 4;
     const MINUTE_MS: i128 = 60_000;
@@ -335,10 +335,17 @@ pub mod plans {
     /// Offer ids sold at checkout.
     pub const CLOUD_OFFER: &str = "cloud-starter-v1";
     pub const CLOUD_MAX_OFFER: &str = "cloud-pro-v1";
+    pub const CLOUD_MAX_2X_OFFER: &str = "cloud-max-2x-v1";
+    pub const CLOUD_MAX_4X_OFFER: &str = "cloud-max-4x-v1";
     /// Cloud with the first week for $1; the subscription itself is Cloud.
     pub const CLOUD_TRIAL_OFFER: &str = "cloud-starter-trial-v1";
     /// Every public offer whose subscription grants cloud computers.
-    pub const CLOUD_OFFERS: [&str; 2] = [CLOUD_OFFER, CLOUD_MAX_OFFER];
+    pub const CLOUD_OFFERS: [&str; 4] = [
+        CLOUD_OFFER,
+        CLOUD_MAX_OFFER,
+        CLOUD_MAX_2X_OFFER,
+        CLOUD_MAX_4X_OFFER,
+    ];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "kebab-case")]
@@ -346,6 +353,10 @@ pub mod plans {
         Cloud,
         CloudTrial,
         CloudMax,
+        #[serde(rename = "cloud-max-2x")]
+        CloudMax2x,
+        #[serde(rename = "cloud-max-4x")]
+        CloudMax4x,
         /// A negotiated workspace agreement. Its price and included machine
         /// minutes come from the agreement, recorded on each period.
         Agreement,
@@ -362,10 +373,12 @@ pub mod plans {
         pub pay_as_you_go: bool,
     }
     impl PlanId {
-        pub const ALL: [Self; 4] = [
+        pub const ALL: [Self; 6] = [
             Self::Cloud,
             Self::CloudTrial,
             Self::CloudMax,
+            Self::CloudMax2x,
+            Self::CloudMax4x,
             Self::Agreement,
         ];
         pub fn as_str(self) -> &'static str {
@@ -373,6 +386,8 @@ pub mod plans {
                 Self::Cloud => "cloud",
                 Self::CloudTrial => "cloud-trial",
                 Self::CloudMax => "cloud-max",
+                Self::CloudMax2x => "cloud-max-2x",
+                Self::CloudMax4x => "cloud-max-4x",
                 Self::Agreement => "agreement",
             }
         }
@@ -385,30 +400,30 @@ pub mod plans {
                 CLOUD_OFFER if trialing => Some(Self::CloudTrial),
                 CLOUD_OFFER => Some(Self::Cloud),
                 CLOUD_MAX_OFFER => Some(Self::CloudMax),
+                CLOUD_MAX_2X_OFFER => Some(Self::CloudMax2x),
+                CLOUD_MAX_4X_OFFER => Some(Self::CloudMax4x),
                 _ => None,
             }
         }
         pub fn plan(self) -> Plan {
-            let (name, price, credit, large, overage) = match self {
-                Self::Cloud => ("Cloud", 20_000_000, 20_000_000, false, true),
-                // $1 for the first week, a quarter of Cloud's allowance, no overage.
-                Self::CloudTrial => ("Cloud trial", 1_000_000, 5_000_000, false, false),
-                Self::CloudMax => ("Cloud Max", 50_000_000, 50_000_000, true, true),
+            let (name, price, credit, overage) = match self {
+                Self::Cloud => ("Cloud", 20_000_000, 20_000_000, true),
+                // $1 for the first week, 8 vCPU-hours, no overage.
+                Self::CloudTrial => ("Cloud trial", 1_000_000, 1_000_000, false),
+                Self::CloudMax => ("Cloud Max", 50_000_000, 50_000_000, true),
+                Self::CloudMax2x => ("Cloud Max 2x", 100_000_000, 100_000_000, true),
+                Self::CloudMax4x => ("Cloud Max 4x", 200_000_000, 200_000_000, true),
                 // Terms live on the period; the agreement allows large machines
                 // and stops at its allowance unless the period has a cap.
-                Self::Agreement => ("Workspace agreement", 0, 0, true, false),
+                Self::Agreement => ("Workspace agreement", 0, 0, false),
             };
             Plan {
                 id: self,
                 name,
                 price_micros: price,
                 included_credit_micros: credit,
-                max_vcpus: if large { LARGE_VCPUS } else { DEFAULT_VCPUS },
-                max_memory_mib: if large {
-                    LARGE_MEMORY_MIB
-                } else {
-                    DEFAULT_MEMORY_MIB
-                },
+                max_vcpus: LARGE_VCPUS,
+                max_memory_mib: LARGE_MEMORY_MIB,
                 pay_as_you_go: overage,
             }
         }
@@ -431,24 +446,49 @@ pub mod plans {
         let value = i128::from(awake_ms.max(0)) * i128::from(rate) / MINUTE_MS;
         i64::try_from(value).unwrap_or(i64::MAX)
     }
-    /// Credit used by awake time at `awake × rate × $20 / 33,600`, rounded to
-    /// the nearest micro. This is what the allowance and overage are counted in.
+    /// Rates are immutable for the lifetime of a billing period.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum MachineRate {
+        V1,
+        #[default]
+        V2,
+    }
+    impl MachineRate {
+        fn minutes_per_twenty(self) -> i128 {
+            match self {
+                Self::V1 => 33_600,
+                Self::V2 => i128::from(RATE_MACHINE_MINUTES),
+            }
+        }
+        /// Credit used by awake time at the period's list rate, rounded to
+        /// the nearest micro. This is what the allowance and overage are counted in.
+        pub fn machine_time_micros(self, awake_ms: i64, rate: u32) -> i64 {
+            let numerator =
+                i128::from(awake_ms.max(0)) * i128::from(rate) * i128::from(RATE_MICROS);
+            let denominator = MINUTE_MS * self.minutes_per_twenty();
+            i64::try_from((numerator + denominator / 2) / denominator).unwrap_or(i64::MAX)
+        }
+        /// Machine minutes a credit amount buys, rounded to the nearest minute.
+        pub fn credit_machine_minutes(self, micros: i64) -> i64 {
+            let value = i128::from(micros.max(0)) * self.minutes_per_twenty();
+            let rate = i128::from(RATE_MICROS);
+            i64::try_from((value + rate / 2) / rate).unwrap_or(i64::MAX)
+        }
+        /// Price of `count` machine minutes in micros, rounded.
+        pub fn machine_minutes_micros(self, count: i64) -> i64 {
+            let value = i128::from(count.max(0)) * i128::from(RATE_MICROS);
+            let rate = self.minutes_per_twenty();
+            i64::try_from((value + rate / 2) / rate).unwrap_or(i64::MAX)
+        }
+    }
     pub fn machine_time_micros(awake_ms: i64, rate: u32) -> i64 {
-        let numerator = i128::from(awake_ms.max(0)) * i128::from(rate) * i128::from(RATE_MICROS);
-        let denominator = MINUTE_MS * i128::from(RATE_MACHINE_MINUTES);
-        i64::try_from((numerator + denominator / 2) / denominator).unwrap_or(i64::MAX)
+        MachineRate::default().machine_time_micros(awake_ms, rate)
     }
-    /// Machine minutes a credit amount buys, rounded to the nearest minute.
     pub fn credit_machine_minutes(micros: i64) -> i64 {
-        let value = i128::from(micros.max(0)) * i128::from(RATE_MACHINE_MINUTES);
-        let rate = i128::from(RATE_MICROS);
-        i64::try_from((value + rate / 2) / rate).unwrap_or(i64::MAX)
+        MachineRate::default().credit_machine_minutes(micros)
     }
-    /// Price of `count` machine minutes in micros, rounded.
     pub fn machine_minutes_micros(count: i64) -> i64 {
-        let value = i128::from(count.max(0)) * i128::from(RATE_MICROS);
-        let rate = i128::from(RATE_MACHINE_MINUTES);
-        i64::try_from((value + rate / 2) / rate).unwrap_or(i64::MAX)
+        MachineRate::default().machine_minutes_micros(count)
     }
     /// Awake hours of a machine with `rate` that `machine_minutes` cover, in tenths.
     pub fn hours_tenths(machine_minutes: i64, rate: u32) -> i64 {
@@ -538,14 +578,13 @@ pub mod plans {
         contact: &str,
     ) -> PlanCatalog {
         PlanCatalog {
-            plans: vec![
-                offer(CLOUD_OFFER, PlanId::Cloud, available(CLOUD_OFFER)),
-                offer(
-                    CLOUD_MAX_OFFER,
-                    PlanId::CloudMax,
-                    available(CLOUD_MAX_OFFER),
-                ),
-            ],
+            plans: CLOUD_OFFERS
+                .into_iter()
+                .map(|id| {
+                    let plan = PlanId::for_offer(id, false).expect("public cloud offer");
+                    offer(id, plan, available(id))
+                })
+                .collect(),
             trial_available: trial_available && available(CLOUD_TRIAL_OFFER),
             trial_days: TRIAL_DAYS,
             trial_price_micros: PlanId::CloudTrial.plan().price_micros,
@@ -578,16 +617,38 @@ pub mod plans {
             assert_eq!(machine_rate(4096), 1);
             assert_eq!(machine_rate(2048), 1);
             assert_eq!(machine_rate(6144), 2);
-            // 140 awake hours of the default machine use exactly $20.
-            assert_eq!(machine_time_micros(140 * 3_600_000, 4), 20_000_000);
-            assert_eq!(machine_minutes(140 * 3_600_000, 4), 33_600);
+            assert_eq!(
+                MachineRate::V1.machine_time_micros(140 * 3_600_000, 4),
+                20_000_000
+            );
+            // 40 awake hours of the default machine use exactly $20.
+            assert_eq!(machine_time_micros(40 * 3_600_000, 4), 20_000_000);
+            assert_eq!(machine_minutes(40 * 3_600_000, 4), 9_600);
             // The large machine uses machine minutes twice as fast.
-            assert_eq!(machine_time_micros(70 * 3_600_000, 8), 20_000_000);
-            assert_eq!(machine_time_micros(60_000, 1), 595);
+            assert_eq!(machine_time_micros(20 * 3_600_000, 8), 20_000_000);
+            assert_eq!(machine_time_micros(60_000, 1), 2_083);
             assert_eq!(machine_time_micros(0, 8), 0);
-            assert_eq!(credit_machine_minutes(20_000_000), 33_600);
-            assert_eq!(machine_minutes_micros(33_600), 20_000_000);
-            assert_eq!(machine_minutes_micros(2_880), 1_714_286);
+            assert_eq!(credit_machine_minutes(20_000_000), 9_600);
+            assert_eq!(machine_minutes_micros(9_600), 20_000_000);
+            assert_eq!(machine_minutes_micros(2_880), 6_000_000);
+        }
+        #[test]
+        fn both_sizes_draw_from_the_same_vcpu_hours() {
+            for (id, hours) in [
+                (PlanId::CloudTrial, 8),
+                (PlanId::Cloud, 160),
+                (PlanId::CloudMax, 400),
+                (PlanId::CloudMax2x, 800),
+                (PlanId::CloudMax4x, 1_600),
+            ] {
+                let plan = id.plan();
+                assert_eq!(plan.included_machine_minutes(), hours * 60);
+                for size in [DEFAULT_SIZE, LARGE_SIZE] {
+                    let (cpus, memory) = size_resources(size).unwrap();
+                    assert!(plan.allows(cpus, memory));
+                    assert_eq!(machine_rate(memory), cpus);
+                }
+            }
         }
         #[test]
         fn offers_map_to_plans() {
@@ -601,8 +662,10 @@ pub mod plans {
                 assert!(!names_infrastructure(id.plan().name));
             }
             let c = catalog(true, &|_| true, ENTERPRISE_CONTACT_FALLBACK);
-            assert_eq!(c.trial_machine_minutes, 8_400);
-            assert_eq!(c.plans[1].included_machine_minutes, 84_000);
+            assert_eq!(c.trial_machine_minutes, 480);
+            assert_eq!(c.plans[1].included_machine_minutes, 24_000);
+            assert_eq!(c.plans[2].included_machine_minutes, 48_000);
+            assert_eq!(c.plans[3].included_machine_minutes, 96_000);
             assert!(!catalog(true, &|o| o != CLOUD_TRIAL_OFFER, "").trial_available);
         }
     }

@@ -1,21 +1,23 @@
-// Cloud plans and machine-minute copy (crates/protocol/src/cloud_billing.rs `plans`). Pure, so the copy is testable without a DOM.
-import { CLOUD_MAX_OFFER, CLOUD_OFFER, count, dollars, hours } from "./money";
+// Cloud plans and vCPU-hour copy (crates/protocol/src/cloud_billing.rs `plans`). Pure, so the copy is testable without a DOM.
+import { CLOUD_MAX_2X_OFFER, CLOUD_MAX_4X_OFFER, CLOUD_MAX_OFFER, CLOUD_OFFER, dollars, hours } from "./money";
 import type { BillingUsageItem, CloudCapabilities, PlanCatalog, PlanId, PlanOffer, PlanUsage } from "./types";
 
 /** Machine minutes the default 4 vCPU / 16 GB machine uses per awake minute. */
 export const DEFAULT_RATE = 4;
 export const ENTERPRISE_CONTACT_FALLBACK = "mailto:swaraj@zuse.sh?subject=Zuse%20Enterprise";
 
-/** Older servers send no catalog; these are the plans they sell. The trial is never offered without the server saying so. */
+/** Published terms when the server sends no catalog. The trial is never offered without the server saying so. */
 export const FALLBACK_CATALOG: PlanCatalog = {
   plans: [
-    { offerId: CLOUD_OFFER, planId: "cloud", name: "Cloud", priceMicros: 20_000_000, includedMachineMinutes: 33_600, maxVcpus: 4, maxMemoryMib: 16384, payAsYouGo: true, available: true },
-    { offerId: CLOUD_MAX_OFFER, planId: "cloud-max", name: "Cloud Max", priceMicros: 50_000_000, includedMachineMinutes: 84_000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
+    { offerId: CLOUD_OFFER, planId: "cloud", name: "Cloud", priceMicros: 20_000_000, includedMachineMinutes: 9_600, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
+    { offerId: CLOUD_MAX_OFFER, planId: "cloud-max", name: "Cloud Max", priceMicros: 50_000_000, includedMachineMinutes: 24_000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
+    { offerId: CLOUD_MAX_2X_OFFER, planId: "cloud-max-2x", name: "Cloud Max 2x", priceMicros: 100_000_000, includedMachineMinutes: 48_000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
+    { offerId: CLOUD_MAX_4X_OFFER, planId: "cloud-max-4x", name: "Cloud Max 4x", priceMicros: 200_000_000, includedMachineMinutes: 96_000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
   ],
   trialAvailable: false,
   trialDays: 7,
   trialPriceMicros: 1_000_000,
-  trialMachineMinutes: 8_400,
+  trialMachineMinutes: 480,
   enterpriseContactUrl: ENTERPRISE_CONTACT_FALLBACK,
 };
 
@@ -43,29 +45,34 @@ export const machine = (vcpus: number, memoryMib: number) => `${vcpus} vCPU / ${
 const rateMachine = (rate: number) => machine(rate, rate * 4096);
 const safeRate = (rate: number | null | undefined) => (typeof rate === "number" && rate > 0 ? rate : DEFAULT_RATE);
 
-/** "about 140 h": awake hours of a machine with `rate` that `machineMinutes` cover. */
+/** "about 40 h": awake hours of a machine with `rate` that `machineMinutes` cover. */
 export const approxHours = (machineMinutes: number, rate = DEFAULT_RATE) => `about ${hours(machineMinutes / safeRate(rate))}`;
-export const machineMinutesLabel = (value: number) => `${count(value)} machine minute${Math.floor(value) === 1 ? "" : "s"}`;
+
+// Keep billing and aggregation in machine minutes. Convert only for display.
+const hourFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+export function vcpuHours(minutes: number) {
+  if (!Number.isFinite(minutes) || minutes <= 0) return "0";
+  return minutes < 0.6 ? "<0.01" : hourFormat.format(minutes / 60);
+}
+export const vcpuHoursLabel = (minutes: number) => `${vcpuHours(minutes)} vCPU-hour${minutes === 60 ? "" : "s"}`;
 
 /** The cloud plan to use when starting or comparing: a trial or legacy subscription compares as Cloud. */
-export const tierOf = (planId: PlanId | null | undefined): "cloud" | "cloud-max" | null =>
-  planId === "cloud-max" ? "cloud-max" : planId === "cloud" || planId === "legacy" || planId === "cloud-trial" ? "cloud" : null;
+export const tierOf = (planId: PlanId | null | undefined) =>
+  planId === "legacy" || planId === "cloud-trial" ? "cloud" : planId ?? null;
 
 export function trialCopy(catalog: PlanCatalog) {
   const cloud = catalog.plans.find((p) => p.planId === "cloud") ?? FALLBACK_CATALOG.plans[0]!;
   const week = catalog.trialDays === 7 ? "a week" : `${catalog.trialDays} days`;
   return (
-    `Try Cloud for ${dollars(catalog.trialPriceMicros)} for ${week} — ${count(catalog.trialMachineMinutes)} machine minutes ` +
-    `(${approxHours(catalog.trialMachineMinutes)} on a 4 vCPU / 16 GB computer), then ${dollars(cloud.priceMicros)}/month for ${count(cloud.includedMachineMinutes)}.`
+    `Try Cloud for ${dollars(catalog.trialPriceMicros)} for ${week} — ${vcpuHoursLabel(catalog.trialMachineMinutes)} ` +
+    `on Standard or Large, then ${dollars(cloud.priceMicros)}/month for ${vcpuHoursLabel(cloud.includedMachineMinutes)}.`
   );
 }
 export const TRIAL_COPY = trialCopy(FALLBACK_CATALOG);
 
 export const priceLine = (priceMicros: number) => `${dollars(priceMicros)}/month`;
 
-/** "33,600 machine minutes · about 140 h on 4 vCPU / 16 GB" for a plan on sale. */
-export const offerAllowance = (offer: Pick<PlanOffer, "includedMachineMinutes">) =>
-  `${machineMinutesLabel(offer.includedMachineMinutes)} · ${approxHours(offer.includedMachineMinutes)} on 4 vCPU / 16 GB`;
+export const offerAllowance = (offer: Pick<PlanOffer, "includedMachineMinutes">) => vcpuHoursLabel(offer.includedMachineMinutes);
 
 /** "Computers up to 8 vCPU / 32 GB". */
 export const offerMachines = (offer: Pick<PlanOffer, "maxVcpus" | "maxMemoryMib">) => `Computers up to ${machine(offer.maxVcpus, offer.maxMemoryMib)}`;
@@ -73,38 +80,34 @@ export const offerMachines = (offer: Pick<PlanOffer, "maxVcpus" | "maxMemoryMib"
 /** "Cloud · $20/month"; a trial reads as its name alone, its price is in the trial line. */
 export const planTitle = (p: Pick<PlanUsage, "planName" | "priceMicros" | "trial">) => (p.trial ? p.planName : `${p.planName} · ${priceLine(p.priceMicros)}`);
 
-/** "33,600 machine minutes · about 140 h on your 4 vCPU / 16 GB machine". */
-export const allowanceLine = (p: Pick<PlanUsage, "includedMachineMinutes" | "defaultMachineRate">) =>
-  `${machineMinutesLabel(p.includedMachineMinutes)} · ${approxHours(p.includedMachineMinutes, p.defaultMachineRate)} on your ${rateMachine(safeRate(p.defaultMachineRate))} machine`;
+export const allowanceLine = (p: Pick<PlanUsage, "includedMachineMinutes">) => `${vcpuHoursLabel(p.includedMachineMinutes)} included`;
 
 export const shortDate = (ms: number, locale?: string) => new Date(ms).toLocaleDateString(locale, { month: "short", day: "numeric" });
 
 export const renewLine = (p: Pick<PlanUsage, "renewsAt">, locale?: string) => `Renews ${shortDate(p.renewsAt, locale)}`;
 
-/** "12,480 of 33,600 machine minutes used · 21,120 left". */
+/** "40 of 160 vCPU-hours used · 120 left". */
 export const meterLine = (p: Pick<PlanUsage, "usedMachineMinutes" | "includedMachineMinutes" | "remainingMachineMinutes">) =>
-  `${count(Math.min(p.usedMachineMinutes, p.includedMachineMinutes))} of ${machineMinutesLabel(p.includedMachineMinutes)} used · ${count(p.remainingMachineMinutes)} left`;
+  `${vcpuHours(Math.min(p.usedMachineMinutes, p.includedMachineMinutes))} of ${vcpuHoursLabel(p.includedMachineMinutes)} used · ${vcpuHours(p.remainingMachineMinutes)} left`;
 
-/** "about 88 h left on 4 vCPU / 16 GB". */
-export const meterHint = (p: Pick<PlanUsage, "remainingMachineMinutes" | "defaultMachineRate">) =>
-  `${approxHours(p.remainingMachineMinutes, p.defaultMachineRate)} left on ${rateMachine(safeRate(p.defaultMachineRate))}`;
+export const METER_HINT = "Standard uses 4 vCPU-hours per awake hour, Large uses 8.";
 
 /** Share of the allowance used, 0 to 1. */
 export const usedFraction = (p: Pick<PlanUsage, "usedMachineMinutes" | "includedMachineMinutes">) =>
   p.includedMachineMinutes > 0 ? Math.max(0, Math.min(1, p.usedMachineMinutes / p.includedMachineMinutes)) : p.usedMachineMinutes > 0 ? 1 : 0;
 
-/** "2,880 extra machine minutes this month ($1.71) · cap $25"; null when there is no extra use. */
+/** "48 vCPU-hours extra this month ($6) · cap $25"; null when there is no extra use. */
 export function extraLine(p: Pick<PlanUsage, "extraMachineMinutes" | "extraChargeMicros" | "payAsYouGo" | "overageCapMicros">) {
   if (p.extraMachineMinutes <= 0) return null;
-  const line = `${count(p.extraMachineMinutes)} extra machine minutes this month (${dollars(p.extraChargeMicros)})`;
+  const line = `${vcpuHoursLabel(p.extraMachineMinutes)} extra this month (${dollars(p.extraChargeMicros)})`;
   return p.payAsYouGo ? `${line} · cap ${dollars(p.overageCapMicros)}` : line;
 }
 
-/** "Trial · ends Nov 26 · 3,200 of 8,400 machine minutes left". */
+/** "Trial · ends Nov 26 · 4 of 8 vCPU-hours left". */
 export function trialLine(p: Pick<PlanUsage, "trialEndsAt" | "remainingMachineMinutes" | "includedMachineMinutes">, locale?: string) {
   const parts = ["Trial"];
   if (p.trialEndsAt) parts.push(`ends ${shortDate(p.trialEndsAt, locale)}`);
-  parts.push(`${count(p.remainingMachineMinutes)} of ${machineMinutesLabel(p.includedMachineMinutes)} left`);
+  parts.push(`${vcpuHours(p.remainingMachineMinutes)} of ${vcpuHoursLabel(p.includedMachineMinutes)} left`);
   return parts.join(" · ");
 }
 
@@ -118,13 +121,13 @@ export function holdNotice(p: Pick<PlanUsage, "usageHold" | "holdReason" | "over
   if (!p.usageHold) return null;
   switch (p.holdReason) {
     case "trial-allowance-used":
-      return { message: "Your trial minutes are used up. Cloud computers are paused.", actions: ["start-cloud"] };
+      return { message: "Your trial vCPU-hours are used up. Cloud computers are paused.", actions: ["start-cloud"] };
     case "trial-unavailable":
       return { message: "This card or account has already used a trial.", actions: ["start-cloud"] };
     case "cap-reached":
       return {
         message: `You reached your ${dollars(p.overageCapMicros)} pay-as-you-go cap. Cloud computers are paused until ${shortDate(p.renewsAt, locale)}.`,
-        actions: p.planId === "cloud-max" ? ["raise-cap"] : ["raise-cap", "upgrade-cloud-max"],
+        actions: tierOf(p.planId) === "cloud" ? ["raise-cap", "upgrade-cloud-max"] : ["raise-cap"],
       };
     default:
       return { message: "Cloud computers are paused.", actions: [] };
@@ -140,15 +143,16 @@ export function usageMinutes(item: Pick<BillingUsageItem, "machineMinutes" | "ma
 
 /** Hover hint for usage: "about 5.2 h on 4 vCPU / 16 GB", with the rate when it is not the default machine. */
 export function usageHint(machineMinutes: number, rate: number | null | undefined = DEFAULT_RATE) {
+  if (rate === null) return vcpuHoursLabel(machineMinutes);
   const r = safeRate(rate);
   const text = `${approxHours(machineMinutes, r)} on ${rateMachine(r)}`;
-  return r === DEFAULT_RATE ? text : `${text} · ${r} per minute`;
+  return r === DEFAULT_RATE ? text : `${text} · ${r} vCPU-hours per awake hour`;
 }
 
 /** Readable text for cloud error codes the server returns as messages. */
 export function cloudErrorText(message: string) {
-  if (message.includes("cloud_size_requires_cloud_max")) return "Large computers (8 vCPU / 32 GB) need Cloud Max. Upgrade in Usage to use them.";
-  if (message.includes("cloud_usage_hold")) return "Cloud computers are paused because this month's machine minutes or pay-as-you-go cap are used up. Open Usage to continue.";
+  if (message.includes("cloud_size_not_available") || message.includes("cloud_size_requires_cloud_max")) return "This computer size is unavailable. Check your Cloud subscription in Billing.";
+  if (message.includes("cloud_usage_hold")) return "Cloud computers are paused because this month's vCPU-hours or pay-as-you-go cap are used up. Open Usage to continue.";
   if (message.includes("cloud_trial_unavailable")) return "This card or account has already used a trial.";
   return message;
 }

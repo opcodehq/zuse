@@ -53,7 +53,7 @@ Zuse 是我们做的，所以请把本文当作厂商写的指南，并自行查
 
 与 Conductor 模式的对应关系：在 Zuse 中，一个**会话**（chat）拥有一个检出。发送第一条消息前，你可以选择 **Worktree**（新的隔离分支）、**Local**（项目文件夹本身）或 **Cloud**。会话中的其他对话标签页共享这个检出，适合让第二个智能体来做审查（[项目、会话与 session](https://docs.zuse.sh/concepts/project-chat-session)）。所以，“一个 Conductor 工作区”大致等于“一个使用 worktree 的 Zuse 会话”。更多内容请看 [Git worktrees for every chat](/blog/git-worktrees-for-every-chat) 和 [parallel agents without collisions](/blog/parallel-agents-without-collisions)（英文）。
 
-**Zuse Cloud** 让会话运行在由 Zuse 运行并计费的计算机上，价格见[定价页面](/zh-Hans/pricing)：首周 $1（8,400 机器分钟），之后每月 $20（33,600 分钟，在 Standard 4 vCPU / 16 GB 计算机上约 140 小时）；Cloud Max 每月 $50（84,000 分钟，Large 8 vCPU / 32 GB）。Zuse 从不收取模型 Token 费用。云端会话使用 Codex、Claude 或 Grok 账号，并需要安装 Zuse GitHub App（[云端设置](https://docs.zuse.sh/how-to/cloud-start-chat)）。
+**Zuse Cloud** 让会话运行在由 Zuse 运行并计费的计算机上，价格见[定价页面](/zh-Hans/pricing)：首周 $1（8 vCPU 小时），之后每月 $20（160 vCPU 小时，在 Standard 4 vCPU / 16 GB 计算机上约 40 小时）；Cloud Max 每月 $50（400 vCPU 小时）。试用和付费套餐均可混用 4 和 8 vCPU 机型，共享额度。Zuse 从不收取模型 Token 费用。云端会话使用 Codex、Claude 或 Grok 账号，并需要安装 Zuse GitHub App（[云端设置](https://docs.zuse.sh/how-to/cloud-start-chat)）。
 
 坦白说，Conductor 领先 Zuse 的地方：实时多人协作工作区、更精致的 Mac 体验、App Store 上的 iOS 应用（根据[移动端文档](https://docs.zuse.sh/mobile)，Zuse 的 iPhone 和 Android 客户端不包含在桌面版本中），以及云端工作区支持 Cursor 和 OpenCode（Zuse Cloud 支持 Codex、Claude 和 Grok）。
 

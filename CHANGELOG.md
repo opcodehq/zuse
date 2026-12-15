@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Use Standard (4 vCPU) or Large (8 vCPU) computers on any Cloud plan, including the trial. New periods include 160 vCPU-hours on Cloud, 400 on Cloud Max, 800 on Cloud Max 2x ($100/month), 1,600 on Cloud Max 4x ($200/month), or 8 for the first-week trial. Current periods keep their existing allowances and rates until renewal.
+
 ### Fixed
 
 - Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.

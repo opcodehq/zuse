@@ -346,7 +346,11 @@ pub(crate) async fn paid_subscription(
     .bind(owner)
     .bind(&CLOUD_OFFERS[..])
     .bind(now)
-    .bind([PlanId::Cloud.as_str(), PlanId::CloudMax.as_str()])
+    .bind(CLOUD_OFFERS.map(|id| {
+        PlanId::for_offer(id, false)
+            .expect("public cloud offer")
+            .as_str()
+    }))
     .fetch_one(connection)
     .await?)
 }

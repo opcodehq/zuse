@@ -14,8 +14,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use zuse_protocol::cloud_billing::{
-    MemberLimit, MemberLimits, MemberLimitsUpdate, MemberMinutes,
-    plans::{credit_machine_minutes, machine_minutes_micros},
+    MemberLimit, MemberLimits, MemberLimitsUpdate, MemberMinutes, plans::MachineRate,
 };
 
 /// Migration 0078 is installed.
@@ -62,8 +61,8 @@ fn limit_for(default: Option<i64>, overrides: &[MemberLimit], membership: &str) 
 
 /// Whether `used` credit micros reach a limit of `limit` machine minutes.
 /// A limit of zero minutes allows no usage at all.
-pub(crate) fn at_limit(limit: Option<i64>, used: i64) -> bool {
-    limit.is_some_and(|minutes| used >= machine_minutes_micros(minutes))
+fn at_limit(pricing: MachineRate, limit: Option<i64>, used: i64) -> bool {
+    limit.is_some_and(|minutes| used >= pricing.machine_minutes_micros(minutes))
 }
 
 /// The account's current billing period id, if any.
@@ -71,12 +70,12 @@ async fn current_period(
     db: &mut sqlx::PgConnection,
     account: &str,
     now: i64,
-) -> Result<Option<String>, ApiError> {
-    Ok(sqlx::query_scalar("SELECT period_id FROM api_cloud_billing_periods WHERE account_id=$1 AND period_start<=$2 AND period_end>$2 ORDER BY period_start DESC LIMIT 1")
+) -> Result<Option<(String, MachineRate)>, ApiError> {
+    Ok(sqlx::query_as::<_, (String, String)>("SELECT period_id,price_catalog_version FROM api_cloud_billing_periods WHERE account_id=$1 AND period_start<=$2 AND period_end>$2 ORDER BY period_start DESC LIMIT 1")
         .bind(account)
         .bind(now)
         .fetch_optional(db)
-        .await?)
+        .await?.map(|(id, version)| (id, super::plans::catalog_rate(&version))))
 }
 
 /// Whether a member has used their limit this period. Computed from the
@@ -95,7 +94,7 @@ pub(crate) async fn reached(
     if limit.is_none() {
         return Ok(false);
     }
-    let Some(period) = current_period(&mut **tx, account, now).await? else {
+    let Some((period, pricing)) = current_period(&mut **tx, account, now).await? else {
         return Ok(false);
     };
     let used: Option<i64> = sqlx::query_scalar(
@@ -105,13 +104,14 @@ pub(crate) async fn reached(
     .bind(membership)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(at_limit(limit, used.unwrap_or(0)))
+    Ok(at_limit(pricing, limit, used.unwrap_or(0)))
 }
 
 /// Apply the change to a member's settled machine time and refresh their hold.
 pub(crate) async fn record(
     tx: &mut Transaction<'_, Postgres>,
     period: &str,
+    pricing: MachineRate,
     account: &str,
     membership: &str,
     micros: i64,
@@ -133,7 +133,7 @@ pub(crate) async fn record(
     sqlx::query("UPDATE api_cloud_member_usage SET held=$3 WHERE period_id=$1 AND membership_id=$2 AND held IS DISTINCT FROM $3")
         .bind(period)
         .bind(membership)
-        .bind(at_limit(limit, used))
+        .bind(at_limit(pricing, limit, used))
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -147,7 +147,7 @@ async fn refresh(
     account: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    let Some(period) = current_period(&mut **tx, account, now).await? else {
+    let Some((period, pricing)) = current_period(&mut **tx, account, now).await? else {
         return Ok(());
     };
     sqlx::query("INSERT INTO api_cloud_member_usage(period_id,membership_id,account_id,used_micros,held,updated_at) SELECT DISTINCT $1,w.request_config#>>'{sharingPolicy,creatorMembershipId}',$2,0::bigint,false,$3 FROM api_cloud_workspaces w WHERE w.account_id=$2 AND w.desired_state='ready' AND w.request_config#>>'{sharingPolicy,creatorMembershipId}' IS NOT NULL ON CONFLICT DO NOTHING")
@@ -164,7 +164,7 @@ async fn refresh(
     .fetch_all(&mut **tx)
     .await?;
     for (membership, used, held) in rows {
-        let next = at_limit(limit_for(default, &overrides, &membership), used);
+        let next = at_limit(pricing, limit_for(default, &overrides, &membership), used);
         if next != held {
             sqlx::query("UPDATE api_cloud_member_usage SET held=$3,updated_at=$4 WHERE period_id=$1 AND membership_id=$2")
                 .bind(&period)
@@ -249,7 +249,9 @@ impl Store {
         }
         let (revision, default, overrides) = policy(&mut tx, owner).await?;
         let mut used: HashMap<String, i64> = HashMap::new();
-        if let Some(period) = current_period(&mut tx, owner, now).await? {
+        let current = current_period(&mut tx, owner, now).await?;
+        let pricing = current.as_ref().map_or_else(MachineRate::default, |p| p.1);
+        if let Some((period, _)) = current {
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT membership_id,used_micros FROM api_cloud_member_usage WHERE period_id=$1",
             )
@@ -267,9 +269,9 @@ impl Store {
             .map(|(membership_id, micros)| {
                 let limit = limit_for(default, &overrides, &membership_id);
                 MemberMinutes {
-                    used_machine_minutes: credit_machine_minutes(micros),
+                    used_machine_minutes: pricing.credit_machine_minutes(micros),
                     limit_machine_minutes: limit,
-                    limited: at_limit(limit, micros),
+                    limited: at_limit(pricing, limit, micros),
                     membership_id,
                 }
             })
@@ -324,11 +326,12 @@ mod tests {
     use super::*;
     #[test]
     fn limits_are_off_until_set_and_zero_allows_nothing() {
+        let at_limit = |limit, used| at_limit(MachineRate::default(), limit, used);
         assert!(!at_limit(None, i64::MAX));
         assert!(at_limit(Some(0), 0));
-        // 33,600 machine minutes are $20 of machine time.
-        assert!(!at_limit(Some(33_600), 19_999_999));
-        assert!(at_limit(Some(33_600), 20_000_000));
+        // 9,600 machine minutes are $20 of machine time.
+        assert!(!at_limit(Some(9_600), 19_999_999));
+        assert!(at_limit(Some(9_600), 20_000_000));
         let overrides = [MemberLimit {
             membership_id: "om_a".into(),
             machine_minutes: None,
@@ -424,7 +427,7 @@ mod pg_tests {
             sqlx::raw_sql(sql).execute(&pool).await.unwrap();
         }
         let now = chrono::Utc::now().timestamp_millis();
-        // One Cloud period for the whole workspace: 33,600 machine minutes.
+        // One Cloud period for the whole workspace: 9,600 machine minutes.
         sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,provider_subscription_id,billing_provider,status,currency,period_start,period_end,base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at,plan_id) VALUES('p-team',$1,'sub-team','stripe','active','USD',$2,$3,20000000,20000000,0,$4,25000000,0,0,'cloud')")
             .bind(OWNER)
             .bind(now - 24 * HOUR)
@@ -541,7 +544,7 @@ mod pg_tests {
                 .code,
             "cloud_member_limit_reached"
         );
-        settle(&pool, "ws-bo", "bo-1", now, 20).await;
+        settle(&pool, "ws-bo", "bo-1", now, 18).await; // Stay within the workspace allowance.
         member_capacity(&pool, "om_bo", now).await.unwrap();
         let limits = store.member_limits(OWNER, now).await.unwrap();
         let ada = limits

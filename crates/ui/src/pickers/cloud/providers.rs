@@ -81,15 +81,14 @@ pub(super) fn sizes(context: &Value) -> Vec<SizeOption> {
     serde_json::from_value(context["computerCapabilities"]["computerSizes"].clone())
         .unwrap_or_default()
 }
-/// "Large · 8 vCPU · 32 GB · Cloud Max" for a size the plan does not include.
+/// Keep plan restrictions reported by older servers visible.
 pub(super) fn size_label(size: &SizeOption) -> String {
     match size.requires_plan.filter(|_| !size.available) {
         Some(plan) => format!("{} · {}", size.label, plan.plan().name),
         None => size.label.clone(),
     }
 }
-pub(super) const SIZE_REQUIRES_CLOUD_MAX: &str =
-    "Large cloud computers need Cloud Max. Upgrade in Settings → Billing, or choose Standard.";
+pub(super) const SIZE_UNAVAILABLE: &str = "This computer size is unavailable. Choose another size.";
 /// The size to send. With plan sizes, a remembered size is used while the
 /// plan allows it; otherwise the provider's own sizes decide, and a literal
 /// `default` is never invented for providers whose ids differ.
@@ -106,7 +105,7 @@ pub(super) fn size(
             return if size.available {
                 Ok(size.id.clone())
             } else {
-                Err(SIZE_REQUIRES_CLOUD_MAX.into())
+                Err(SIZE_UNAVAILABLE.into())
             };
         }
         return offered
@@ -151,25 +150,22 @@ mod tests {
         json!({"computerCapabilities":{"providers":[{"id":"boxd","configured":true,"managedBaseReady":false,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":true,"supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":"Boxd is not enabled for this staging account."},{"id":"e2b","configured":true,"managedBaseReady":true,"commandAdmissionVersion":2,"preservesDisk":true,"preservesMemory":true,"supportsSnapshots":true,"supportsDocker":false,"sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}],"unavailableReason":null}]},"providerAgentCatalogs":{"e2b":{"providers":[{"id":"codex","name":"Codex","defaultModel":"e2b-model","models":[{"id":"e2b-model","label":"E2B model"}]}]}}})
     }
     #[test]
-    fn plan_sizes_decide_and_large_needs_cloud_max() {
+    fn large_is_selectable_unless_server_reports_it_unavailable() {
         let mut c = context();
         c["computerCapabilities"]["computerSizes"] = json!([
             {"id":"default","label":"Standard · 4 vCPU · 16 GB","vcpus":4,"memoryMib":16384,"machineRate":4,"available":true},
-            {"id":"large","label":"Large · 8 vCPU · 32 GB","vcpus":8,"memoryMib":32768,"machineRate":8,"available":false,"requiresPlan":"cloud-max"}
+            {"id":"large","label":"Large · 8 vCPU · 32 GB","vcpus":8,"memoryMib":32768,"machineRate":8,"available":false}
         ]);
         assert_eq!(size(&c, "e2b", None).unwrap(), "default");
         assert_eq!(size(&c, "e2b", Some("small")).unwrap(), "default");
         assert_eq!(
             size(&c, "e2b", Some("large")).unwrap_err(),
-            SIZE_REQUIRES_CLOUD_MAX
+            SIZE_UNAVAILABLE
         );
         let labels: Vec<_> = sizes(&c).iter().map(size_label).collect();
         assert_eq!(
             labels,
-            [
-                "Standard · 4 vCPU · 16 GB",
-                "Large · 8 vCPU · 32 GB · Cloud Max"
-            ]
+            ["Standard · 4 vCPU · 16 GB", "Large · 8 vCPU · 32 GB"]
         );
         c["computerCapabilities"]["computerSizes"][1]["available"] = json!(true);
         assert_eq!(size(&c, "e2b", Some("large")).unwrap(), "large");

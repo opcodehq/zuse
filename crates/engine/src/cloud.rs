@@ -206,7 +206,9 @@ fn forbidden_message(code: &str) -> Option<&'static str> {
         "shared_credit_exhausted" => {
             "Your Cloud credit is used up. Add credit in Settings → Billing."
         }
-        "cloud_size_requires_cloud_max" => "This computer size needs Cloud Max.",
+        "cloud_size_not_available" | "cloud_size_requires_cloud_max" => {
+            "This computer size is unavailable. Choose another size."
+        }
         "agent_connection_owner_mismatch" => {
             "This chat's agent account isn't available to you. Pick another account in the model picker."
         }
