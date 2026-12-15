@@ -430,6 +430,8 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         zuse_protocol::cloud::STARTUP_BIND_CAPABILITY.into(),
         crate::project_cache::CAPABILITY.into(),
         zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY.into(),
+        zuse_protocol::cloud_launch::CREDIT_TURNS_CAPABILITY.into(),
+        zuse_protocol::cloud_launch::NATIVE_TURNS_CAPABILITY.into(),
         zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY.into(),
         "rust-rpc-v1".into(),
         "rust-session-commands-v1".into(),
@@ -533,6 +535,31 @@ fn generate_credential_key() -> Result<RsaPrivateKey> {
     }
     let _ = failure;
     anyhow::bail!("runtime_identity_key_generation_failed")
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use zuse_protocol::{HarnessId, cloud_launch::Billing};
+    /// The server holds a turn until the runtime advertises the capability
+    /// its billing needs; a runtime that forgot one would hold it forever.
+    #[test]
+    fn every_billed_turn_capability_is_advertised() {
+        let advertised = super::bootstrap_capabilities();
+        for billing in [
+            Billing::Credits,
+            Billing::Agent {
+                agent: HarnessId::Codex,
+                native: true,
+            },
+            Billing::Agent {
+                agent: HarnessId::Grok,
+                native: true,
+            },
+        ] {
+            let capability = billing.turn_capability().unwrap();
+            assert!(advertised.iter().any(|c| c == capability), "{capability}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -803,6 +803,19 @@ impl RuntimeControl {
                 );
                 return Err(error("cloud_task_model_option_invalid"));
             }
+            // A turn whose launch path changed in a newer runtime waits for
+            // that runtime instead of failing on the computer's older code
+            // (typically the first message, on a runtime baked into an older
+            // base). Without a release to update to, it runs as before.
+            if let Some(capability) = zuse_protocol::cloud_launch::Billing::of(*harness, &model.id)
+                .and_then(zuse_protocol::cloud_launch::Billing::turn_capability)
+                && !super::super::runtime_capable(row, capability)
+            {
+                let waiting = self.demand_runtime_update(tx, row, capability, now).await;
+                if waiting.code != updates::RUNTIME_UPDATE_UNAVAILABLE {
+                    return Err(waiting);
+                }
+            }
             // An older guest runtime fails on a run carrying computer file
             // paths, leaving the command's outcome unknown and the chat
             // locked; refuse it here, before anything is enqueued, and

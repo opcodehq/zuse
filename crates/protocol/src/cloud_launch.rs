@@ -15,6 +15,15 @@ pub const LAUNCH_CHOICE_CAPABILITY: &str = "rust-launch-choice-v1";
 /// Bootstrap key carrying the sealed choice to such runtimes.
 pub const LAUNCH_CHOICE_KEY: &str = "launchChoice";
 
+/// Advertised by runtimes whose credit-model turns run as hosted credit
+/// models on Zuse's harness (never the native path). Older runtimes attest
+/// `rust-managed-inference-v1` yet fail those turns.
+pub const CREDIT_TURNS_CAPABILITY: &str = "rust-managed-inference-v2";
+/// Advertised by runtimes that run native subscription models (`chatgpt/…`,
+/// `supergrok/…`) from the hosted model list. Older runtimes attest
+/// `rust-native-models-v1` yet answer "model unavailable".
+pub const NATIVE_TURNS_CAPABILITY: &str = "rust-native-models-v2";
+
 /// What runs a turn and who answers for it, read from the harness and model
 /// alone. The one rule the server, the runtime and the apps share; nothing
 /// else inspects model prefixes to decide agent or billing.
@@ -61,6 +70,17 @@ impl Billing {
     }
     pub fn is_credits(self) -> bool {
         self == Self::Credits
+    }
+    /// The runtime capability a turn billed this way needs. When a runtime
+    /// change alters how one of these turns runs, bump its capability (a new
+    /// string, advertised by the runtime) so a computer still on older code
+    /// waits for its update instead of failing the turn.
+    pub fn turn_capability(self) -> Option<&'static str> {
+        match self {
+            Self::Credits => Some(CREDIT_TURNS_CAPABILITY),
+            Self::Agent { native: true, .. } => Some(NATIVE_TURNS_CAPABILITY),
+            Self::Agent { native: false, .. } => None,
+        }
     }
 }
 
