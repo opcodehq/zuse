@@ -982,3 +982,46 @@ async fn organization_credits_require_the_organization_paid_plan() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn upstream_payment_refusal_releases_hold_with_its_own_code() {
+    let (inference, _, task) = fixture(
+        StatusCode::PAYMENT_REQUIRED,
+        "card_required: add a card at provider",
+    )
+    .await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED));
+    assert!(!text.contains("card"));
+    // Released like any other rejection: nothing was generated or charged.
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![None]);
+    task.abort();
+}
+#[test]
+fn only_refusals_that_admitted_nothing_are_rejections() {
+    assert_eq!(
+        super::rejection_code(402),
+        Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED)
+    );
+    assert_eq!(
+        super::rejection_code(429),
+        Some("inference_upstream_rejected")
+    );
+    assert_eq!(super::rejection_code(500), None);
+    assert_eq!(super::rejection_code(503), None);
+}

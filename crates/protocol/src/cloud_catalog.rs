@@ -18,6 +18,13 @@ pub struct CloudAgentModels {
 }
 
 pub const MANAGED_INFERENCE_CAPABILITY: &str = "rust-managed-inference-v1";
+/// Stream error code when the credits provider refused payment for a
+/// request (upstream 402). No generation ran and nothing was charged.
+pub const INFERENCE_PAYMENT_REQUIRED: &str = "inference_upstream_payment_required";
+/// What a chat shows for [`INFERENCE_PAYMENT_REQUIRED`]: never the
+/// provider's billing details.
+pub const CREDITS_UNAVAILABLE_MESSAGE: &str =
+    "Zuse credits are temporarily unavailable. Try again shortly.";
 
 pub fn is_managed_inference(agent: &str, model: &str) -> bool {
     agent == "zuse" && crate::cloud_launch::is_credit_model(model)

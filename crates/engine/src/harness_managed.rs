@@ -233,6 +233,13 @@ impl ManagedModels {
         // A gateway failure can follow an admitted billable request. Surface it
         // without the subscription broker's automatic generation retry.
         result.map_err(|error| match error {
+            // The credits provider refused the request before generating
+            // anything; the chat says so without the provider's details.
+            Error::Model { code, .. }
+                if code == zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED =>
+            {
+                Error::Tool(zuse_protocol::cloud_catalog::CREDITS_UNAVAILABLE_MESSAGE.into())
+            }
             Error::Model { code, .. } => Error::Model {
                 code: format!("managed_inference_{code}"),
                 status: None,
