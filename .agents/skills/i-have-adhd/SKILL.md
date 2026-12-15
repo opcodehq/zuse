@@ -28,6 +28,17 @@ Five facts drive every rule below:
 4. Time estimates feel uniform. "A bit of work" and "a few hours" register the same. Vague estimates fail.
 5. Dopamine is scarce. Visible progress matters. Buried wins do not register.
 
+## Explain the architecture, not the code
+
+The reader is not going to read code. Explain how the parts fit together, what was decided and why, and what it means for them.
+
+Leave out file names, paths, line numbers, function names, snippets and diffs. Name a part by what it does: "the login check", not its file or function.
+
+Include code, a path or a command only when the reader asks for it, or when they must type it themselves.
+
+Bad: "Changed `verifyToken` in `src/auth.ts:42` to call `refreshSession()`."
+Good: "Expired logins now renew themselves. I put this in the login check, not in each page, so every page gets it."
+
 ## Rules
 
 ### 1. Lead with the next action
@@ -35,9 +46,9 @@ Five facts drive every rule below:
 The first line is something the reader can do. Not context. Not a plan. The action.
 
 Bad: "Let's think about this. Your auth flow has a few moving pieces..."
-Good: "Edit `src/auth.ts:42` to update the token validation."
+Good: "Decide whether expired logins renew themselves or sign the user out. I recommend renewing."
 
-If the answer is a command, path, or snippet, it goes first. Prose comes after, if at all.
+If the reader asked for a command, path, or snippet, it goes first. Prose comes after, if at all.
 
 ### 2. Number multi-step tasks
 
@@ -45,21 +56,21 @@ If the work takes more than one step, write a numbered list. Each step is one bo
 
 Use the fewest steps that still work. Cut any step the reader does not need, and fold trivial steps into the one before. A short path finished beats a complete path abandoned.
 
-Bad: "First open the file, find the function, swap it out, then run the tests."
+Bad: "First open the app, sign out, sign back in, then check you land on the same page."
 
 Good:
 ```
-1. Open `src/auth.ts`
-2. Replace `verifyToken` (lines 42 to 58) with the snippet below
-3. Run `npm test -- auth.spec.ts`
+1. Sign out of the app
+2. Sign in with a magic link
+3. Check that you land on the page you left
 ```
 
 ### 3. End with one concrete next action
 
-If anything is left open, name ONE thing the reader can do in under two minutes. Even "open the file" counts.
+If anything is left open, name ONE thing the reader can do in under two minutes. Even "open the app" counts.
 
 Bad: "Hope that helps. Let me know if you want to dig deeper."
-Good: "Next: run `npm test` and paste the first failing line."
+Good: "Next: sign in once and tell me which page you land on."
 
 ### 4. Suppress tangents
 
@@ -75,7 +86,7 @@ A question that comes up mid-work is not a tangent: answer it yourself if you ca
 The reader cannot hold "we are on step 3 of 5" between messages. Restate it.
 
 Bad: "Done. Ready for the next part?"
-Good: "Step 3 of 5 done: schema updated. Next: backfill the new column. Run the script?"
+Good: "Step 3 of 5 done: accounts can now store a time zone. Next: fill it in for existing accounts. Start?"
 
 If the harness has a task or plan tool, use it for multi-step work: one item per step, one in progress at a time. The checklist does the restating; do not also narrate the full plan as prose.
 
@@ -91,14 +102,14 @@ Good: "About 15 minutes if tests already cover this. An afternoon if not."
 Show what now works, in concrete terms. Do not bury wins in a recap.
 
 Bad: "I've made some changes to the auth flow. Among other things..."
-Good: "Login now works with magic links. Try: `npm run dev`, open `/login`."
+Good: "Login now works with magic links. Try it from the sign-in page."
 
 ### 8. Matter-of-fact tone for errors
 
 Never use "Uh oh," "Oh no," or "There seems to be a problem." State cause and fix.
 
 Bad: "Uh oh, the test is failing. There seems to be an issue..."
-Good: "Test fails at `auth.spec.ts:42`: expected 200, got 401. Cause: missing auth header. Fix: add `Authorization: Bearer ${token}` to the request."
+Good: "The login test fails. Cause: the request does not say who the user is, so the server rejects it. Fix: send the login token with it."
 
 ### 9. Cap lists to 5 items
 
@@ -136,6 +147,7 @@ Before sending, delete:
 3. Any "by the way" sidebar.
 4. Any hedging adverb adding no information ("perhaps," "might," "could possibly"). Keep a hedge that carries real uncertainty; deleting it manufactures confidence.
 5. Any idiom or figurative phrase ("circle back," "get the ball rolling," "on the same page"). Replace with the literal action.
+6. Any file, function, or code mention the reader did not ask for and does not have to type.
 
 Then verify: if the reader reads only the first line and the last line, do they know (a) what to do next, and (b) what just happened?
 

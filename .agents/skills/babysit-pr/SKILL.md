@@ -33,6 +33,8 @@ when GraphQL is low.
   hold a merge on it.
 - Dismiss false positives or low-value asks with a written reason and resolve
   the thread (`leaving-pr-comments`).
+- After fixing and proving an issue, commit and push it without asking. Push
+  only to the PR's own branch, never to `main`.
 - Keep the PR small: prove each fix, keep a permanent test only if it clears
   the repo's testing bar, and prefer deleting or narrowing code. If review
   fixes start growing the PR meaningfully, stop immediately and check with the
