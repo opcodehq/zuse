@@ -5332,7 +5332,10 @@ impl ChatSurface {
 
     fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
         let browser_profile = {
-            let state = self.source().read(cx);
+            // The browser cookie jar and pull request tabs belong to this
+            // window's workspace/account, not the computer whose chat happens
+            // to be in front.
+            let state = self.local_state.read(cx);
             if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
                 // Await the General account receipt before selecting any
                 // persistent cookie jar during foreground bootstrap.

@@ -759,4 +759,90 @@ mod tests {
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
     }
+
+    /// Visiting a chat on another computer and returning must keep a local
+    /// chat's open pull request tab (sync_browser_profile reads this window's
+    /// local_state, not the remote computer's AppState).
+    #[gpui::test]
+    fn switching_to_remote_computer_chat_preserves_open_pull_request_tab(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let setup = setup(&runtime, cx);
+
+        step(&setup, cx, |shell, cx| {
+            shell.reduced_motion = true;
+            shell.state.update(cx, |state, _| {
+                state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                state.local_device_id = Some("local-device".into());
+            });
+            shell.sync_browser_profile(cx);
+            shell.open_chat("a".into(), cx);
+        });
+
+        let pr_surface = setup
+            .window
+            .update(cx, |shell, window, cx| {
+                shell.open_chat_pull_request(
+                    "https://github.com/opcodehq/zuse/pull/921".into(),
+                    None,
+                    window,
+                    cx,
+                );
+                shell.resolved_right_active(cx)
+            })
+            .unwrap();
+        assert!(
+            matches!(pr_surface, RightSurface::PullRequest(_)),
+            "expected PR tab active, got {pr_surface:?}"
+        );
+
+        let remote_source = cx.new(|cx| {
+            let client = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("remote-device".into());
+                state.chats = vec![local("remote-chat", None)];
+                state
+            });
+            crate::computers::RemoteComputerSource::new("peer".into(), client, cx)
+        });
+
+        // Switch to a remote computer's chat and trigger the render-time
+        // browser profile sync.
+        step(&setup, cx, |shell, cx| {
+            shell.with_chat(cx, |chat, cx| {
+                chat.show_remote("peer".into(), remote_source, cx);
+            });
+            shell.open_chat("remote-chat".into(), cx);
+            shell.sync_browser_profile(cx);
+        });
+
+        // Navigate back to the local chat.
+        step(&setup, cx, |shell, cx| {
+            shell.with_chat(cx, |chat, cx| chat.show_local(cx));
+            shell.open_chat("a".into(), cx);
+            shell.sync_browser_profile(cx);
+        });
+
+        let (active, has_pr_row) = setup
+            .window
+            .update(cx, |shell, _, cx| {
+                let active = shell.resolved_right_active(cx);
+                let has_pr_row = shell
+                    .right_surface_rows(cx)
+                    .iter()
+                    .any(|(surface, _, _, _)| *surface == pr_surface);
+                (active, has_pr_row)
+            })
+            .unwrap();
+        assert_eq!(active, pr_surface);
+        assert!(has_pr_row);
+
+        setup
+            .window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
 }
