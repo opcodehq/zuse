@@ -193,6 +193,17 @@ async fn model_usage_shares_the_plan_allowance_and_stops_at_the_cap() {
         .unwrap();
     drop(conn);
     assert_eq!(used, 800_000);
+    // The summary splits the one shared balance.
+    let plan = store
+        .billing_summary(CLOUD, now)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(
+        (plan.machine_usage_micros, plan.model_usage_micros),
+        (0, 800_000)
+    );
     assert_eq!(exported_cents(&pool, CLOUD).await, 0);
 
     // Past the allowance the rest is pay as you go, exported in cents.
