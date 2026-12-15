@@ -742,9 +742,7 @@ pub(super) fn row_action(id: SharedString, label: &'static str, strong: bool) ->
     let button = cs::button(id, label, false, false, false).w(px(116.));
     if strong {
         let danger = s::destructive_text();
-        button
-            .bg(danger.opacity(0.12))
-            .text_color(danger)
+        button.bg(danger.opacity(0.12)).text_color(danger)
     } else {
         button
     }

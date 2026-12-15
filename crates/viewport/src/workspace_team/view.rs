@@ -896,7 +896,6 @@ impl TeamCard {
         )
     }
 
-
     /// Leave (everyone with a membership) and delete (owners), each behind a dialog.
     fn leave_and_delete(&self, role: &str, cx: &mut Context<Self>) -> Option<Div> {
         let member = self.data["membershipId"].is_string();
