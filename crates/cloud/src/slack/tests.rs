@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::Principal;
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},

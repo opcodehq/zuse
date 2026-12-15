@@ -838,47 +838,7 @@ impl Slack {
         workspace: &str,
         session: &str,
     ) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
-        let query = crate::transcript::ReadQuery {
-            format: Some(zuse_cloud_projection::FORMAT.into()),
-            ..Default::default()
-        };
-        let read = self
-            .app
-            .store
-            .transcript_read(access, workspace, session, query, false)
-            .await?;
-        let checkpoint = &read["checkpoint"];
-        if checkpoint.is_null() {
-            return Ok(None);
-        }
-        let cursor = serde_json::from_value(checkpoint["metadata"]["cursor"].clone())
-            .map_err(|_| unavailable())?;
-        let key = zuse_cloud_projection::TranscriptKey::parse(
-            checkpoint["transcriptKey"]
-                .as_str()
-                .ok_or_else(unavailable)?,
-        )
-        .map_err(|_| unavailable())?;
-        let head: zuse_cloud_projection::Head = key
-            .open(
-                workspace,
-                session,
-                &cursor,
-                None,
-                checkpoint["ciphertext"].as_str().ok_or_else(unavailable)?,
-            )
-            .map_err(|_| unavailable())?;
-        if head.schema_version != 1
-            || head.payload_format != zuse_cloud_projection::FORMAT
-            || head.chat.id != session
-            || Some(head.runtime_generation) != checkpoint["metadata"]["runtimeGeneration"].as_i64()
-            || head.workspace_id != workspace
-            || head.session_id != session
-            || head.cursor != cursor
-        {
-            return Err(unavailable());
-        }
-        Ok(Some(head))
+        read_head(&self.app.store, access, workspace, session).await
     }
     /// A thread reply delivered as the answer to the agent's question: no
     /// message of its own, the request's turn posts the result.
@@ -973,6 +933,66 @@ pub(super) fn task_failed(status: &Value) -> bool {
         status["deliveryState"].as_str(),
         Some("rejected" | "expired" | "cancelled")
     )
+}
+async fn read_head(
+    store: &crate::store::Store,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
+    let query = crate::transcript::ReadQuery {
+        format: Some(zuse_cloud_projection::FORMAT.into()),
+        ..Default::default()
+    };
+    let read = store
+        .transcript_read(access, workspace, session, query, false)
+        .await?;
+    let checkpoint = &read["checkpoint"];
+    if checkpoint.is_null() {
+        return Ok(None);
+    }
+    let cursor = serde_json::from_value(checkpoint["metadata"]["cursor"].clone())
+        .map_err(|_| unavailable())?;
+    let key = zuse_cloud_projection::TranscriptKey::parse(
+        checkpoint["transcriptKey"]
+            .as_str()
+            .ok_or_else(unavailable)?,
+    )
+    .map_err(|_| unavailable())?;
+    let head: zuse_cloud_projection::Head = key
+        .open(
+            workspace,
+            session,
+            &cursor,
+            None,
+            checkpoint["ciphertext"].as_str().ok_or_else(unavailable)?,
+        )
+        .map_err(|_| unavailable())?;
+    if head.schema_version != 1
+        || head.payload_format != zuse_cloud_projection::FORMAT
+        || head.chat.id != session
+        || Some(head.runtime_generation) != checkpoint["metadata"]["runtimeGeneration"].as_i64()
+        || head.workspace_id != workspace
+        || head.session_id != session
+        || head.cursor != cursor
+    {
+        return Err(unavailable());
+    }
+    Ok(Some(head))
+}
+/// The finished reply to `message`, read from the saved projection without
+/// waking the computer.
+pub(crate) async fn completed_turn(
+    store: &crate::store::Store,
+    access: &Access,
+    workspace: &str,
+    session: &str,
+    message: &str,
+) -> Result<Option<String>, ApiError> {
+    Ok(read_head(store, access, workspace, session)
+        .await?
+        .and_then(|head| turn_result(&head, message))
+        .map(|(text, _)| text))
 }
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());

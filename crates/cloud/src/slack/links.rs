@@ -747,7 +747,7 @@ pub(super) async fn ack(
 /// Side of the rendered avatar; Slack scales icons down from here.
 pub(super) const AVATAR_SIZE: u32 = 512;
 /// Render edge to edge: Slack applies its own rounded-square mask.
-pub(super) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> {
+pub(crate) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> {
     use zuse_protocol::presentation::zapper_mascots::{self, Face};
     let (mascot, color) = zapper_mascots::resolve(avatar);
     let size = AVATAR_SIZE as usize;
@@ -840,7 +840,7 @@ pub(super) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> 
     writer.finish().map_err(|_| unavailable())?;
     Ok(out)
 }
-pub(super) async fn avatar(Path((mascot, file)): Path<(String, String)>) -> Response {
+pub(crate) async fn avatar(Path((mascot, file)): Path<(String, String)>) -> Response {
     let color = file.strip_suffix(".png").unwrap_or("");
     if !avatar_id_ok(&mascot) || !avatar_id_ok(color) {
         return StatusCode::NOT_FOUND.into_response();

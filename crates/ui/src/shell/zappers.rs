@@ -67,8 +67,8 @@ pub(super) struct ZapperUi {
     /// Right-click menu of a sidebar Zapper row: its id and where it opened.
     /// The Zapper row menu: (computer key, Zapper id, window position).
     pub(super) menu: popover::Popup<(String, String, Point<Pixels>)>,
-    /// The menu's Slack submenu (linking the coordinator chat) is open.
-    pub(super) slack_open: bool,
+    /// The menu row (Slack or Discord) whose submenu is open.
+    pub(super) open_submenu: Option<u8>,
     pub(super) submenu: super::slack_link::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
@@ -955,11 +955,12 @@ impl Shell {
                     .on_mouse_down(MouseButton::Right, {
                         let zapper_id = zapper.id.clone();
                         let computer = on.key.clone();
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if this.zapper_ui.menu.is_open() {
                                 this.slack_links.menu_closed();
                             }
-                            this.zapper_ui.slack_open = false;
+                            this.discord_links.menu_opened(window, cx);
+                            this.zapper_ui.open_submenu = None;
                             this.zapper_ui.submenu.reset();
                             this.zapper_ui.menu.open((
                                 computer.clone(),
@@ -1008,6 +1009,7 @@ impl Shell {
         self.zapper_ui.submenu.reset();
         if self.zapper_ui.menu.is_open() {
             self.slack_links.menu_closed();
+            self.discord_links.menu_closed();
         }
         if self.zapper_ui.menu.begin_close() {
             popover::reap_popup(cx, |shell: &mut Self| &mut shell.zapper_ui.menu);
@@ -1145,12 +1147,14 @@ impl Shell {
                                 cx.notify();
                             });
                         }));
-                    use super::slack_link::{SubmenuHost, ZAPPER_MENU_ROW_SLACK};
+                    use super::slack_link::{
+                        SubmenuHost, ZAPPER_MENU_ROW_DISCORD, ZAPPER_MENU_ROW_SLACK,
+                    };
                     self.slack_links.set_computer(&computer);
                     let slack = self.render_slack_trigger(
                         SubmenuHost::Zapper,
                         &zapper.coordinator_chat_id,
-                        self.zapper_ui.slack_open,
+                        self.zapper_ui.open_submenu == Some(ZAPPER_MENU_ROW_SLACK),
                         &theme,
                         cx,
                     );
@@ -1159,13 +1163,25 @@ impl Shell {
                     let settings = self.submenu_hover_row(host, 1, settings, cx);
                     let archive = self.submenu_hover_row(host, 2, archive, cx);
                     let slack = self.submenu_hover_row(host, ZAPPER_MENU_ROW_SLACK, slack, cx);
+                    // A bot answers through the cloud, so only a Zapper on a
+                    // cloud computer can have one.
+                    let discord = self
+                        .state
+                        .read(cx)
+                        .cloud_zapper_workspaces
+                        .contains_key(&zapper.id)
+                        .then(|| {
+                            let open = self.zapper_ui.open_submenu == Some(ZAPPER_MENU_ROW_DISCORD);
+                            let row = self.render_discord_trigger(&zapper.id, open, &theme, cx);
+                            self.submenu_hover_row(host, ZAPPER_MENU_ROW_DISCORD, row, cx)
+                        });
                     let delete = self.submenu_hover_row(host, 4, delete, cx);
                     let menu = popover::popover_card(&theme)
                         .w(px(216.0))
                         .flex()
                         .flex_col()
                         .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            // The Slack submenu floats outside this card.
+                            // The open submenu floats outside this card.
                             if this
                                 .zapper_ui
                                 .submenu
@@ -1183,6 +1199,7 @@ impl Shell {
                                     menu.child(archive)
                                 })
                                 .child(slack)
+                                .children(discord)
                                 .child(popover::menu_separator())
                                 .child(delete)
                         })

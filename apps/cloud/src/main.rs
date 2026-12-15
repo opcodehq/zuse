@@ -2287,9 +2287,23 @@ async fn main() -> Result<()> {
                     "Slack requires at least two shared database connections; raise ZUSE_CLOUD_DB_MAX_CONNECTIONS"
                 );
                 let slack =
-                    zuse_cloud::slack::Slack::connect(state, slack_config, db.pool.clone()).await?;
+                    zuse_cloud::slack::Slack::connect(state.clone(), slack_config, db.pool.clone())
+                        .await?;
                 let worker = slack.start_worker();
                 app = app.merge(slack.router());
+                Some(worker)
+            } else {
+                None
+            };
+            let discord_worker = if zuse_cloud::discord::enabled() {
+                // Its worker holds a connection for its lock, as Slack's does.
+                anyhow::ensure!(
+                    db.budget.shared_connections() >= 2,
+                    "Discord requires at least two shared database connections; raise ZUSE_CLOUD_DB_MAX_CONNECTIONS"
+                );
+                let discord = zuse_cloud::discord::Discord::connect(state, db.pool.clone()).await?;
+                let worker = discord.start();
+                app = app.merge(discord.router());
                 Some(worker)
             } else {
                 None
@@ -2304,7 +2318,7 @@ async fn main() -> Result<()> {
             if let Some(worker) = pull_request_worker {
                 worker.abort();
             }
-            if let Some(worker) = slack_worker {
+            for worker in [slack_worker, discord_worker].into_iter().flatten() {
                 worker.abort();
             }
             served?;

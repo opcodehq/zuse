@@ -70,6 +70,7 @@ pub mod github;
 pub mod images;
 pub mod inference;
 
+pub mod discord;
 #[cfg(feature = "hosted-browser")]
 pub mod hosted_browser;
 pub mod personal_migration;

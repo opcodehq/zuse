@@ -117,6 +117,7 @@ use computer_rows::{RowComputer, offline_dot};
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
+mod discord_link;
 mod side_chats;
 mod sidebar_controls;
 mod sidebar_fit;
@@ -2702,6 +2703,7 @@ pub struct Shell {
     chat_submenu: slack_link::Submenu,
     /// Slack links of chats and Zappers, fetched as their menus open.
     slack_links: slack_link::SlackLinks,
+    discord_links: discord_link::DiscordLinks,
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
@@ -3556,6 +3558,7 @@ impl Shell {
             activity_list_inset: 0.0,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
+            discord_links: Default::default(),
             chat_rename: None,
             delete_confirm: None,
             whats_new: None,

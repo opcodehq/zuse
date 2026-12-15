@@ -294,6 +294,15 @@ impl RuntimeControl {
                     now,
                 )
                 .await?;
+                crate::discord::queue_worker_reply(
+                    &self.pool,
+                    &self.master,
+                    &child,
+                    &command,
+                    &format!("{id}-message"),
+                    now,
+                )
+                .await?;
                 done().await?;
             }
             // The coordinator chat or its access is gone: it can never land.

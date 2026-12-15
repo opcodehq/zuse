@@ -500,6 +500,7 @@ impl Slack {
             let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4")
                 .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).fetch_optional(&self.pool).await?;
             e.text = zuse_protocol::slack::ZapperRequest {
+                service: zuse_protocol::slack::Service::Slack,
                 author: &author,
                 team: &e.team,
                 channel: &e.channel,

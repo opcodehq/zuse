@@ -101,6 +101,12 @@ pub(crate) const ACCESS: &[(&str, &str)] = &[
     // Personal credentials are removed; workspace installations stay.
     ("zuse_rust_slack_zappers", "account_id"),
     ("zuse_rust_slack_installs", "scope_owner"),
+    ("zuse_rust_discord_pairings", "actor_id"),
+    ("zuse_rust_discord_pending", "actor_id"),
+    ("zuse_rust_discord_members", "actor_id"),
+    ("zuse_rust_discord_jobs", "account_id"),
+    ("zuse_rust_discord_servers", "account_id"),
+    ("zuse_rust_discord_bots", "account_id"),
     ("api_slack_sessions", "owner_id"),
     ("api_slack_members", "account_id"),
     ("api_slack_installations", "account_id"),

@@ -150,10 +150,33 @@ impl MessageSource {
     }
 }
 
-/// A Slack request sent to a Zapper. The coordinator reads who asked and the
-/// ids it needs to answer in place; people see a Slack mark and the channel.
+/// Where a person wrote to a Zapper from outside Zuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Slack,
+    Discord,
+}
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Slack => "Slack",
+            Self::Discord => "Discord",
+        }
+    }
+    /// What the service calls the space its channels belong to.
+    fn space(self) -> &'static str {
+        match self {
+            Self::Slack => "team",
+            Self::Discord => "server",
+        }
+    }
+}
+
+/// A Slack or Discord request sent to a Zapper. The coordinator reads who
+/// asked and the ids it needs to answer in place; people see the channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZapperRequest<'a> {
+    pub service: Service,
     pub author: &'a str,
     pub team: &'a str,
     pub channel: &'a str,
@@ -170,7 +193,7 @@ pub struct ZapperRequest<'a> {
 pub const BETWEEN_PEOPLE: &str =
     "Earlier in this thread, between people (not addressed to you, context only):";
 impl<'a> ZapperRequest<'a> {
-    /// Message ids the Slack worker gives its requests.
+    /// Message ids the Slack and Discord workers give their requests.
     pub fn is_message_id(id: &str) -> bool {
         id.starts_with("cloud-slack-")
     }
@@ -185,13 +208,26 @@ impl<'a> ZapperRequest<'a> {
             .map(|lines| format!("\n\n{BETWEEN_PEOPLE}\n{lines}"))
             .unwrap_or_default();
         format!(
-            "{} in Slack (team {}, channel {}{name}, thread {}):\n\n{}{between}",
-            self.author, self.team, self.channel, self.thread, self.text
+            "{} in {} ({} {}, channel {}{name}, thread {}):\n\n{}{between}",
+            self.author,
+            self.service.name(),
+            self.service.space(),
+            self.team,
+            self.channel,
+            self.thread,
+            self.text
         )
     }
     pub fn parse(prompt: &'a str) -> Option<Self> {
         let (header, text) = prompt.split_once("\n\n")?;
-        let (author, rest) = header.strip_suffix("):")?.rsplit_once(" in Slack (team ")?;
+        let header = header.strip_suffix("):")?;
+        let (service, (author, rest)) =
+            [Service::Slack, Service::Discord]
+                .into_iter()
+                .find_map(|service| {
+                    let mark = format!(" in {} ({} ", service.name(), service.space());
+                    Some((service, header.rsplit_once(mark.as_str())?))
+                })?;
         let (team, rest) = rest.split_once(", channel ")?;
         let (channel, thread) = rest.rsplit_once(", thread ")?;
         let (channel, channel_name) = match channel.split_once(", #") {
@@ -203,6 +239,7 @@ impl<'a> ZapperRequest<'a> {
             None => (text, None),
         };
         Some(Self {
+            service,
             author,
             team,
             channel,
@@ -510,9 +547,10 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
 
 #[cfg(test)]
 mod zapper_request_tests {
-    use super::ZapperRequest;
+    use super::{Service, ZapperRequest};
 
     #[test]
+<<<<<<< HEAD
     fn a_slack_request_round_trips_with_and_without_a_channel_name() {
         for channel_name in [Some("web"), None] {
             for between_people in [None, Some("@Sam: @Ada is it up?\n@Ada: @Sam checking")] {
@@ -527,6 +565,25 @@ mod zapper_request_tests {
                 };
                 assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
             }
+=======
+    fn a_request_round_trips_with_and_without_a_channel_name() {
+        for (service, channel_name) in [
+            (Service::Slack, Some("web")),
+            (Service::Slack, None),
+            (Service::Discord, Some("web")),
+            (Service::Discord, None),
+        ] {
+            let request = ZapperRequest {
+                service,
+                author: "Ada Park",
+                team: "T1",
+                channel: "C1",
+                channel_name,
+                thread: "1788900120.114209",
+                text: "is it up?\n\nasking for Sam",
+            };
+            assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
+>>>>>>> 2ced0ee0e (Talk to cloud Zappers from Discord)
         }
         assert_eq!(
             ZapperRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")

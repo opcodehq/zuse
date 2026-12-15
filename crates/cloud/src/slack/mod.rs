@@ -12,7 +12,6 @@ mod worker;
 mod zappers;
 use crate::{
     access::{Access, AccessKind},
-    auth::Principal,
     crypto::MasterKey,
     error::ApiError,
     routes::AppState,
@@ -22,11 +21,13 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
 };
+pub(crate) use links::{avatar, render_avatar};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
+pub(crate) use worker::completed_turn;
 pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
@@ -323,38 +324,14 @@ impl Slack {
         .await
     }
     async fn member_access(&self, member: &Member) -> Result<Access, ApiError> {
-        let (scope, membership) = match &member.organization_id {
-            None if member.account_id == member.actor_id => (crate::access::Scope::Personal, None),
-            Some(id)
-                if self.app.organizations_enabled && self.app.organization_ids.contains(id) =>
-            {
-                let m = self.app.identity.membership(&member.actor_id, id).await?;
-                if m.status != "active"
-                    || m.user_id != member.actor_id
-                    || m.organization_id != *id
-                    || !zuse_protocol::workspace_account::WorkspaceRole::parse(&m.role.slug)
-                        .is_some_and(|role| role.can_run())
-                    || member.account_id != format!("organization:{id}")
-                {
-                    return Err(ApiError::forbidden("slack_workspace_access_denied"));
-                }
-                (
-                    crate::access::Scope::Organization {
-                        organization_id: id.clone(),
-                    },
-                    Some(m),
-                )
-            }
-            _ => return Err(ApiError::forbidden("slack_workspace_access_denied")),
-        };
-        Ok(Access {
-            actor: Principal {
-                account_id: member.actor_id.clone(),
-            },
-            scope,
-            owner_id: member.account_id.clone(),
-            membership,
-        })
+        crate::access::for_member(
+            &self.app,
+            &member.account_id,
+            &member.actor_id,
+            member.organization_id.as_deref(),
+            "slack_workspace_access_denied",
+        )
+        .await
     }
     fn seal<T: Serialize>(&self, context: &str, value: &T) -> Result<String, ApiError> {
         self.master

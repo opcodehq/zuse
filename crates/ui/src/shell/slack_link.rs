@@ -5,14 +5,16 @@
 //! Also holds the hover-submenu machinery both menus share: the chat menu's
 //! Copy and Slack submenus and the Zapper menu's Slack submenu all open beside
 //! their row on hover, with the same grace corridor toward the open submenu.
+//! The Zapper menu's Discord submenu (`discord_link`) hangs off the same one.
 //! Clicking the Slack row pins its submenu open so its channel search can be
 //! typed into without the pointer having to stay inside the submenu.
 use super::*;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::slack::{Channel, ChatLink};
 
-/// Hover-intent key of the Zapper menu's Slack row (its only submenu).
+/// Hover-intent keys of the Zapper menu's rows that own a submenu.
 pub(super) const ZAPPER_MENU_ROW_SLACK: u8 = 3;
+pub(super) const ZAPPER_MENU_ROW_DISCORD: u8 = 5;
 /// A row key that owns no submenu: switching to it closes any open one.
 const NO_SUBMENU: u8 = u8::MAX;
 const COPY_SUBMENU_WIDTH: f32 = 232.0;
@@ -135,21 +137,21 @@ impl SlackLinks {
     }
 }
 
-struct Trigger {
-    host: SubmenuHost,
-    key: u8,
-    id: &'static str,
-    chat_id: String,
-    glyph: &'static str,
-    label: SharedString,
-    status: Option<SharedString>,
-    open: bool,
-    width: f32,
-    pin_on_click: bool,
+pub(super) struct Trigger {
+    pub(super) host: SubmenuHost,
+    pub(super) key: u8,
+    pub(super) id: &'static str,
+    pub(super) chat_id: String,
+    pub(super) glyph: &'static str,
+    pub(super) label: SharedString,
+    pub(super) status: Option<SharedString>,
+    pub(super) open: bool,
+    pub(super) width: f32,
+    pub(super) pin_on_click: bool,
 }
 
 impl Shell {
-    fn submenu(&mut self, host: SubmenuHost) -> &mut Submenu {
+    pub(super) fn submenu(&mut self, host: SubmenuHost) -> &mut Submenu {
         match host {
             SubmenuHost::Chat => &mut self.chat_submenu,
             SubmenuHost::Zapper => &mut self.zapper_ui.submenu,
@@ -182,8 +184,7 @@ impl Shell {
                 .zapper_ui
                 .menu
                 .as_open()
-                .filter(|_| self.zapper_ui.slack_open)
-                .map(|_| ZAPPER_MENU_ROW_SLACK),
+                .and(self.zapper_ui.open_submenu),
         }
     }
 
@@ -205,9 +206,10 @@ impl Shell {
                 }
             }
             SubmenuHost::Zapper => {
-                let open = key == ZAPPER_MENU_ROW_SLACK;
-                if self.zapper_ui.menu.is_open() && self.zapper_ui.slack_open != open {
-                    self.zapper_ui.slack_open = open;
+                let open =
+                    matches!(key, ZAPPER_MENU_ROW_SLACK | ZAPPER_MENU_ROW_DISCORD).then_some(key);
+                if self.zapper_ui.menu.is_open() && self.zapper_ui.open_submenu != open {
+                    self.zapper_ui.open_submenu = open;
                     true
                 } else {
                     false
@@ -317,7 +319,7 @@ impl Shell {
 
     /// A row that opens its submenu beside the menu on hover (or click), on
     /// whichever side has room.
-    fn render_submenu_trigger(
+    pub(super) fn render_submenu_trigger(
         &mut self,
         trigger: Trigger,
         submenu: Option<AnyElement>,
@@ -346,7 +348,11 @@ impl Shell {
                 this.set_submenu(host, key, cx);
                 if pin_on_click {
                     this.submenu(host).pinned = true;
-                    this.focus_slack_search(window, cx);
+                    if (host, key) == (SubmenuHost::Zapper, ZAPPER_MENU_ROW_DISCORD) {
+                        this.focus_discord_token(cx);
+                    } else {
+                        this.focus_slack_search(window, cx);
+                    }
                 }
                 cx.stop_propagation();
             }))
@@ -494,9 +500,9 @@ impl Shell {
         )
     }
 
-    /// Run a Slack RPC on the engine hosting local chats; `apply` gets the
+    /// Run a Slack or Discord RPC on the engine hosting local chats; `apply` gets the
     /// response's `data`.
-    fn spawn_slack_rpc(
+    pub(super) fn spawn_link_rpc(
         &mut self,
         method: &'static str,
         params: serde_json::Value,
@@ -562,7 +568,7 @@ impl Shell {
             *entry = Loadable::Loading;
         }
         let id = chat_id.to_owned();
-        let task = self.spawn_slack_rpc(
+        let task = self.spawn_link_rpc(
             methods::SLACK_CHAT_LINK,
             serde_json::json!({ "chatId": chat_id }),
             cx,
@@ -596,7 +602,7 @@ impl Shell {
         if self.slack_links.channels.ready().is_none() {
             self.slack_links.channels = Loadable::Loading;
         }
-        let task = self.spawn_slack_rpc(
+        let task = self.spawn_link_rpc(
             methods::SLACK_CHANNELS,
             serde_json::json!({}),
             cx,
@@ -629,7 +635,7 @@ impl Shell {
         }
         self.slack_links.busy = Some(chat_id.to_owned());
         let id = chat_id.to_owned();
-        let task = self.spawn_slack_rpc(method, params, cx, move |this, result, cx| {
+        let task = self.spawn_link_rpc(method, params, cx, move |this, result, cx| {
             this.slack_links.busy = None;
             this.slack_links.mutation = None;
             let link = result.and_then(|data| {
