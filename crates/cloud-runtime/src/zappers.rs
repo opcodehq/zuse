@@ -595,6 +595,103 @@ mod tests {
         assert_eq!(core.zappers.list().unwrap().len(), 1);
     }
 
+    /// A launched Zapper seeds its files on a slow Drive while the app polls
+    /// the Zapper store, on a runtime with few workers. Polls must not wait
+    /// behind the Drive calls: if every worker waits, nothing delivers the
+    /// Drive's answers and the computer never gets its Zapper.
+    #[test]
+    fn a_launched_zapper_is_created_while_the_app_polls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static WRITES: AtomicUsize = AtomicUsize::new(0);
+        async fn drive(Json(body): Json<serde_json::Value>) -> Json<serde_json::Value> {
+            if body["op"] == "write" {
+                WRITES.fetch_add(1, Ordering::SeqCst);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Json(
+                json!({"files": [], "folders": [], "otherFileCount": 0, "itemId": "item", "version": 1, "content": ""}),
+            )
+        }
+        // The server answers from its own runtime, as the real one does.
+        let (bound, address) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    bound.send(listener.local_addr().unwrap()).unwrap();
+                    let app = Router::new().fallback(axum::routing::any(drive));
+                    axum::serve(listener, app).await.unwrap()
+                })
+        });
+        let origin = format!("http://{}/", address.recv().unwrap());
+        let (done, created) = std::sync::mpsc::channel();
+        // A starved runtime can't fire its own timeout: wait from outside it.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(zuse_engine::RUNTIME_STACK_SIZE)
+                .enable_all()
+                .build()
+                .unwrap();
+            let result = runtime.block_on(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let core = Arc::new(
+                    EngineCore::assemble_with_profile(
+                        zuse_engine::EngineProfile::local(dir.path()).unwrap(),
+                        Arc::new(zuse_engine::registry::HarnessRegistry::new()),
+                        zuse_protocol::HarnessId::Mock,
+                        None,
+                    )
+                    .unwrap(),
+                );
+                core.doc_host.disable_native_provider_import();
+                core.set_hosted_thread("session");
+                let (_updates, credentials) = watch::channel(boot());
+                let files: Arc<dyn zuse_engine::zappers::RemoteFiles> = Arc::new(DriveFiles::new(
+                    Authority::new(&origin).unwrap(),
+                    credentials,
+                ));
+                let mover = core.clone();
+                tokio::task::spawn_blocking(move || mover.zappers.use_remote_files(files))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let command = json!({
+                    "commandId": "zapper-launch-captain", "zapperId": "captain",
+                    "action": {"type": "create", "config": {
+                        "name": "Captain", "purpose": "Ship it", "homeDeviceId": "",
+                        "workerDeviceId": "", "repositories": [],
+                        "coordinatorModel": {"harness": "mock", "model": "fixture"},
+                        "maxConcurrentWorkers": 4, "maxFollowups": 3}}
+                });
+                let creating = {
+                    let core = core.clone();
+                    tokio::spawn(async move { create_launched(&core, &command).await })
+                };
+                while WRITES.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                for _ in 0..4 {
+                    let core = core.clone();
+                    tokio::spawn(async move { core.zappers.list().map(|all| all.len()) });
+                }
+                let zapper = creating.await.unwrap().map(|zapper| zapper.id);
+                (zapper, core.zappers.list().unwrap().len())
+            });
+            let _ = done.send(result);
+            runtime.shutdown_background();
+        });
+        let (zapper, stored) = created
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the launched Zapper was never created");
+        assert_eq!(zapper.unwrap(), "captain");
+        assert_eq!(stored, 1);
+        assert_eq!(WRITES.load(Ordering::SeqCst), 8);
+    }
+
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"}})).unwrap()
     }

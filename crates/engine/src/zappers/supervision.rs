@@ -308,11 +308,7 @@ fn reconcile_with_pending(
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
 ) -> Result<()> {
-    let _admission = zappers
-        .inner
-        .admission
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+    let _admission = zappers.admission()?;
     let all = zappers.list()?;
     let mut pending_wakes = match read_pending(&all, docs) {
         Ok(pending) => Some(pending),

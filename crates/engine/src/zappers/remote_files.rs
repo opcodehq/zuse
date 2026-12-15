@@ -170,11 +170,7 @@ impl Zappers {
     /// Without a Drive fence, even successful confirmations cannot authorize
     /// discarding the original data in the recovery tables.
     pub fn use_remote_files(&self, remote: Arc<dyn RemoteFiles>) -> Result<usize> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         if self.files_are_remote() {
             return Ok(0);
         }
@@ -254,11 +250,13 @@ impl Zappers {
     /// A file or folder action of a cloud Zapper, applied on the Drive. The
     /// rules match the local store: the Zapper's own files can be edited and
     /// restored, never moved or deleted.
+    /// A file command's change on the Drive. Returns the Zapper's folders
+    /// after it; a purpose write also updates `zapper`'s purpose line.
     pub(super) fn apply_remote(
         remote: &dyn RemoteFiles,
         zapper: &mut Zapper,
         command: &ZapperCommand,
-    ) -> Result<()> {
+    ) -> Result<RemoteListing> {
         let id = zapper.id.clone();
         let change = command.command_id.as_str();
         let guide = |path: &str| {
@@ -337,8 +335,7 @@ impl Zappers {
             }
             _ => bail!("not a file action"),
         }
-        remote.list(&id)?.set_folders(zapper);
-        Ok(())
+        remote.list(&id)
     }
 
     /// The Drive's version of [`Zappers::files`]. History opens the newest
