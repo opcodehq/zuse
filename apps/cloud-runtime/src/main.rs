@@ -1610,6 +1610,22 @@ async fn run() -> Result<()> {
                 zuse_cloud_runtime::zappers::run(core, authority, updates, cancel).await
             }))
         };
+        // A Zapper computer creates the Zapper its launch carries.
+        let launched_zapper = updates
+            .borrow()
+            .extra
+            .get(zuse_protocol::zappers::LAUNCH_KEY)
+            .filter(|command| command.is_object())
+            .cloned();
+        let _launched_zapper = launched_zapper.map(|command| {
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                zuse_cloud_runtime::zappers::keep_creating_launched(
+                    core.clone(),
+                    command,
+                    cancel.clone(),
+                ),
+            ))
+        });
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]

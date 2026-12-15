@@ -13,6 +13,11 @@ pub(super) fn routes() -> Router<AppState> {
             post(publish).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/v1/cloud/workspaces/{id}/zappers", get(read))
+        .route("/v1/cloud/zapper-computers", get(computers))
+        .route(
+            "/v1/cloud/zapper-computers/{zapper}",
+            axum::routing::delete(remove_computer),
+        )
         .route(
             "/v1/cloud/workspaces/{id}/runtime/zappers/{zapper}/files",
             post(files).layer(DefaultBodyLimit::max(FILE_BODY_BYTES)),
@@ -51,6 +56,51 @@ async fn read(
         runtime(&state)?.workspace_zappers(&id, &access).await?,
     ))
 }
+/// The caller's Zapper computers, each keyed by its Zapper. They are not
+/// chats: chat lists leave them out (`GET /v1/cloud/workspaces?chats=true`).
+async fn computers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        json!({"zapperComputers": state.store.zapper_computers(&access).await?}),
+    ))
+}
+/// Deleting a cloud Zapper deletes its computer, where it lives. A Zapper
+/// with no computer left is already deleted, so a repeat succeeds too.
+async fn remove_computer(
+    State(state): State<AppState>,
+    Path(zapper): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if zapper.is_empty() || zapper.len() > 256 || zapper.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("invalid_zapper_id"));
+    }
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let Some(entry) = state.store.zapper_computer(&access, &zapper).await? else {
+        return Ok(
+            Json(json!({"zapperId": zapper, "workspaceId": null, "deleted": true})).into_response(),
+        );
+    };
+    let id = entry["workspace"]["workspaceId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    runtime(&state)?
+        .delete_workspace(
+            &id,
+            &access,
+            Some(&format!("zapper-delete-{zapper}")),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    Ok((
+        [("x-zuse-reconcile-cloud-workspace", id.clone())],
+        Json(json!({"zapperId": zapper, "workspaceId": id, "deleted": true})),
+    )
+        .into_response())
+}
 /// A Zapper's files on Drive; see `runtime::zapper_files`.
 async fn files(
     State(state): State<AppState>,
@@ -77,6 +127,76 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt as _;
+
+    struct Identity;
+    #[async_trait::async_trait]
+    impl crate::auth::Identity for Identity {
+        async fn verify(&self, token: &str) -> Result<crate::auth::Principal, ApiError> {
+            Ok(crate::auth::Principal {
+                account_id: token.into(),
+            })
+        }
+        async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
+            Err(ApiError::forbidden("test_no_teams"))
+        }
+    }
+
+    /// Deleting a cloud Zapper deletes the computer it owns, found by the
+    /// Zapper; once the computer is gone the delete still succeeds.
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn deleting_a_cloud_zapper_deletes_its_computer_once() {
+        let (store, admin, schema) = crate::store::zapper_computer_tests::fixture().await;
+        sqlx::query("INSERT INTO api_cloud_workspaces(workspace_id,account_id,state,idempotency_key,request_config) VALUES('w1','alice','ready','zapper:captain',$1)")
+            .bind(json!({"computerPurpose": "zapper", "zapperLaunch": {"zapperId": "captain"}}))
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let state = AppState {
+            store,
+            identity: Arc::new(Identity),
+            organizations_enabled: false,
+            organization_ids: Arc::new(vec![]),
+            runtime: None,
+            gateway: Arc::new(crate::gateway::Hub::default()),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer alice".parse().unwrap());
+        let Json(listed) = computers(State(state.clone()), headers.clone())
+            .await
+            .unwrap();
+        assert_eq!(listed["zapperComputers"][0]["zapperId"], "captain");
+        // Its computer is found by the Zapper and sent to the delete path
+        // (no runtime here, so that path refuses).
+        let error = remove_computer(
+            State(state.clone()),
+            Path("captain".into()),
+            headers.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "cloud_runtime_disabled");
+        // Someone else's Zapper, or one already gone, has nothing to delete.
+        let mut bob = HeaderMap::new();
+        bob.insert("authorization", "Bearer bob".parse().unwrap());
+        assert!(
+            remove_computer(State(state.clone()), Path("captain".into()), bob)
+                .await
+                .is_ok()
+        );
+        sqlx::query("UPDATE api_cloud_workspaces SET state='deleted',idempotency_key='deleted:w1',request_config='{}'")
+            .execute(&state.store.pool)
+            .await
+            .unwrap();
+        let response = remove_computer(State(state.clone()), Path("captain".into()), headers)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn file_body_accepts_supported_text_with_maximum_json_escaping() {

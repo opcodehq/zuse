@@ -433,6 +433,7 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         zuse_protocol::cloud_launch::CREDIT_TURNS_CAPABILITY.into(),
         zuse_protocol::cloud_launch::NATIVE_TURNS_CAPABILITY.into(),
         zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY.into(),
+        zuse_protocol::zappers::LAUNCH_CAPABILITY.into(),
         "rust-rpc-v1".into(),
         "rust-session-commands-v1".into(),
         zuse_protocol::cloud_task_commands::CAPABILITY.into(),

@@ -107,7 +107,10 @@ fn snapshot_without(method: &str, value: &Value, hidden: &dyn Fn(&str) -> bool) 
     let mut partial = false;
     let mut total_bytes = 32usize;
     for row in rows.as_array().into_iter().flatten() {
-        if method == LIST && row["workspaceId"].as_str().is_some_and(hidden) {
+        if method == LIST
+            && (row["workspaceId"].as_str().is_some_and(hidden)
+                || zuse_protocol::zappers::is_computer_row(row))
+        {
             continue;
         }
         let clean = clean_row(row, fields);
@@ -135,6 +138,8 @@ fn is_hidden_workspace(row: &Value, hidden: &dyn Fn(&str) -> bool) -> bool {
         || matches!(row["desiredState"].as_str(), Some("archived" | "deleted"))
         || matches!(row["state"].as_str(), Some("archived" | "deleted"))
         || row["rpcProtocol"].as_str() != Some("zuse-rpc-v1")
+        // A Zapper's computer is its Zapper's, never a saved chat.
+        || zuse_protocol::zappers::is_computer_row(row)
 }
 fn apply_workspace_upsert(mut saved: Value, row: &Value, hidden: &dyn Fn(&str) -> bool) -> Value {
     let Some(id) = row["workspaceId"].as_str().filter(|id| !id.is_empty()) else {
@@ -244,6 +249,26 @@ pub(super) fn clear_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A Zapper's computer is never saved as a chat: not from a list, not
+    /// from a single read of it.
+    #[test]
+    fn saved_chats_never_hold_a_zapper_computer() {
+        let zapper = json!({"workspaceId":"zapper-computer","state":"ready","desiredState":"ready",
+            "rpcProtocol":"zuse-rpc-v1","computerPurpose":"zapper","zapperId":"captain"});
+        let chat = json!({"workspaceId":"chat","state":"ready","desiredState":"ready","rpcProtocol":"zuse-rpc-v1"});
+        let saved = snapshot_without(LIST, &json!({"workspaces":[zapper.clone(), chat]}), &|_| {
+            false
+        });
+        let ids: Vec<_> = saved["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["workspaceId"].clone())
+            .collect();
+        assert_eq!(ids, [json!("chat")]);
+        let upserted = apply_workspace_upsert(saved, &zapper, &|_| false);
+        assert_eq!(upserted["workspaces"].as_array().unwrap().len(), 1);
+    }
     #[test]
     fn catalog_namespace_isolates_origin_actor_org_and_kind() {
         let base = namespace("https://a", "actor", None, PROJECTS);
