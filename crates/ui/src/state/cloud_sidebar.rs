@@ -409,9 +409,13 @@ impl CloudCatalogs {
                     }
                 }
                 catalog.workspaces_loaded = true;
+                // A Zapper's computer belongs to its Zapper, never to the
+                // chat list, whatever list or saved copy brought it.
                 let mut rows: Vec<Value> = rows
                     .iter()
-                    .filter(|row| !archived_row(row))
+                    .filter(|row| {
+                        !archived_row(row) && !zuse_protocol::zappers::is_computer_row(row)
+                    })
                     .cloned()
                     .collect();
                 catalog.changes.merge(&mut rows, !provisional);
@@ -475,7 +479,8 @@ impl CloudCatalogs {
     }
     fn note_created(&mut self, scope: &CloudSidebarScope, row: Value) {
         let catalog = self.catalog_mut(scope);
-        if !catalog.revoked_through.contains_key(row.key())
+        if !zuse_protocol::zappers::is_computer_row(&row)
+            && !catalog.revoked_through.contains_key(row.key())
             && catalog
                 .denied_through
                 .is_none_or(|denied| catalog.applied[Part::Workspaces.index()] > denied)
@@ -2188,6 +2193,31 @@ mod tests {
         assert_eq!(ids(&catalogs, &owner()), ["a"]);
         // Each part keeps its own order.
         assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "p"), laptop));
+    }
+
+    /// A cloud Zapper's computer (its coordinator's home) is never a chat:
+    /// not in Threads or a project's chats, whether a fresh list, a saved
+    /// one or its own create brought it.
+    #[test]
+    fn a_zapper_computer_never_lists_as_a_chat() {
+        let zapper = json!({"workspaceId":"zapper-computer","state":"ready","initialSessionId":"s",
+            "projectId":"p","title":"Release captain","computerPurpose":"zapper","zapperId":"captain"});
+        let mut rows = active(&["chat"]);
+        rows.as_array_mut().unwrap().push(zapper.clone());
+        let mut catalogs = CloudCatalogs::default();
+        let saved = catalogs.begin_read();
+        catalogs.apply(
+            &owner(),
+            Part::Workspaces,
+            &listed(true, rows.clone()),
+            saved,
+        );
+        assert_eq!(ids(&catalogs, &owner()), ["chat"]);
+        let fresh = catalogs.begin_read();
+        catalogs.apply(&owner(), Part::Workspaces, &listed(false, rows), fresh);
+        assert_eq!(ids(&catalogs, &owner()), ["chat"]);
+        catalogs.note_created(&owner(), zapper);
+        assert_eq!(ids(&catalogs, &owner()), ["chat"]);
     }
 
     /// A created chat listed by a newer read is not dropped by an older one

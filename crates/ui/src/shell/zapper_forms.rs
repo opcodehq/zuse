@@ -1201,12 +1201,18 @@ impl Shell {
                             panel.update(cx, |p, cx| p.committed(cx));
                         }
                         this.zapper_ui.loaded = None;
+                        // Its computer went with it.
+                        if let Some(deleted) = value["cloudZapperDeleted"].as_str() {
+                            this.state.update(cx, |state, cx| {
+                                state.forget_cloud_zapper(deleted);
+                                cx.notify();
+                            });
+                        }
                         if let Some(workspace) = value["cloudWorkspaceId"].as_str() {
                             if let Ok(zapper) = serde_json::from_value::<Zapper>(value.clone()) {
                                 this.state.update(cx, |state, cx| {
-                                    if value["cloudComputer"].is_object() {
-                                        state.note_created_cloud_workspace(&value["cloudComputer"], &serde_json::json!({}), cx);
-                                    }
+                                    // Its computer is the Zapper's own, not a chat: the
+                                    // next Zapper computer list brings its row.
                                     state.cloud_zapper_workspaces.insert(zapper.id.clone(), workspace.to_owned());
                                     state.zappers.retain(|z| z.id != zapper.id);
                                     state.zappers.push(zapper);

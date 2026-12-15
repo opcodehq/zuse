@@ -2288,6 +2288,7 @@ impl Shell {
             .iter()
             .filter(|w| self.zapper_thread_status(&w.chat_id, cx) == Some(S::Working))
             .count();
+        let computer = self.state.read(cx).cloud_zapper_computer_status(&zapper.id);
         let (status_color, status) = match zapper.status {
             ZapperStatus::Active if working > 0 => (
                 theme.success,
@@ -2303,8 +2304,22 @@ impl Shell {
             ZapperStatus::Archived => (theme.text_faint, "Archived".to_owned()),
         };
         // Active is the normal state, so only work in progress and a stopped
-        // Zapper get a status line.
+        // Zapper get a status line. A cloud Zapper's computer always shows
+        // whether it is starting, running, asleep or failed.
         let idle = zapper.status == ZapperStatus::Active && working == 0;
+        let (status_color, status) = match computer {
+            Some(computer) if idle => (
+                if computer == zuse_protocol::zappers::ComputerStatus::Failed {
+                    theme.danger
+                } else {
+                    status_color
+                },
+                computer.label().to_owned(),
+            ),
+            Some(computer) => (status_color, format!("{status} · {}", computer.label())),
+            None => (status_color, status),
+        };
+        let idle = idle && computer.is_none();
         let tracked = zapper
             .issues
             .iter()
@@ -2486,10 +2501,19 @@ impl Shell {
             ));
         }
         let z = zapper.clone();
+        let cloud = self
+            .state
+            .read(cx)
+            .cloud_zapper_workspaces
+            .contains_key(&zapper.id);
         if self.zapper_ui.confirm_delete {
             manage = manage
                 .child(muted(
-                    "Delete this Zapper? Its threads and documents are kept.",
+                    if cloud {
+                        "Delete this Zapper? Its cloud computer is deleted with it."
+                    } else {
+                        "Delete this Zapper? Its threads and documents are kept."
+                    },
                     theme,
                 ))
                 .child(list_row(
@@ -3740,8 +3764,13 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
             return true;
         };
+        // The Zapper's own computer is no chat in the sidebar; a worker's
+        // task computer may be.
         let row = state
-            .cloud_sidebar_workspace(&workspace, cx)
+            .cloud_zapper_computers
+            .values()
+            .find(|row| row["workspaceId"] == workspace.as_str())
+            .or_else(|| state.cloud_sidebar_workspace(&workspace, cx))
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let target = crate::state::CloudTarget {
