@@ -25,6 +25,9 @@ const WITHOUT_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(300);
 const FAILURE_INITIAL_BACKOFF: Duration = Duration::from_secs(20);
 const FAILURE_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 const CONTEXT_POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// How long an inspection may stand while its Git files look untouched. Bounds
+/// what [`GitFiles`] cannot see, such as files pulled in by `include.path`.
+const CONTEXT_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChangeRequestCacheKey {
@@ -70,7 +73,99 @@ struct CacheState {
     hydrated: bool,
 }
 
-type ContextEntry = Arc<AsyncMutex<Option<(Instant, u64, CheckoutSourceContext)>>>;
+type ContextEntry = Arc<AsyncMutex<Option<CachedContext>>>;
+
+struct CachedContext {
+    at: Instant,
+    epoch: u64,
+    /// `None` when the files could not be found, so it never matches.
+    files: Option<GitFiles>,
+    source: CheckoutSourceContext,
+}
+
+/// The Git files a checkout inspection is derived from. Comparing these costs a
+/// few `stat` calls; inspecting again starts about eight `git` processes.
+#[derive(Debug, PartialEq, Eq)]
+struct GitFiles {
+    git_dir: PathBuf,
+    head: String,
+    stamps: Vec<(PathBuf, Option<FileStamp>)>,
+}
+
+/// Git replaces these files by rename, so the length and time are joined by the
+/// inode where there is one.
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            inode,
+        })
+    }
+}
+
+impl GitFiles {
+    fn read(cwd: &Path) -> Option<Self> {
+        let (root, dot_git) = cwd
+            .ancestors()
+            .map(|root| (root, root.join(".git")))
+            .find(|(_, dot_git)| dot_git.exists())?;
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else {
+            let link = std::fs::read_to_string(&dot_git).ok()?;
+            root.join(link.strip_prefix("gitdir:")?.trim())
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(common) => git_dir.join(common.trim()),
+            Err(_) => git_dir.clone(),
+        };
+        let home = crate::repos::home_dir();
+        let user_config =
+            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+        let mut paths = vec![
+            common.join("config"),
+            git_dir.join("config.worktree"),
+            // Holds `HEAD` and remote heads when refs are not plain files.
+            common.join("reftable/tables.list"),
+            home.join(".gitconfig"),
+            user_config.join("git/config"),
+        ];
+        // `<remote>/HEAD` names the default branch.
+        let mut remotes: Vec<_> = std::fs::read_dir(common.join("refs/remotes"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|remote| remote.path().join("HEAD"))
+            .collect();
+        remotes.sort();
+        paths.append(&mut remotes);
+        Some(Self {
+            stamps: paths
+                .into_iter()
+                .map(|path| {
+                    let stamp = FileStamp::read(&path);
+                    (path, stamp)
+                })
+                .collect(),
+            git_dir,
+            head,
+        })
+    }
+}
 
 struct Inner {
     repos: Repos,
@@ -140,13 +235,32 @@ impl CheckoutChangeRequests {
         };
         let mut cached = entry.lock().await;
         let epoch = self.inner.epoch.load(Ordering::Acquire);
-        if let Some((at, observed, source)) = &*cached {
-            if *observed == epoch && at.elapsed() < Duration::from_secs(1) {
-                return Ok(source.clone());
-            }
+        let fresh = cached.as_ref().filter(|cached| cached.epoch == epoch);
+        if let Some(cached) = fresh
+            && cached.at.elapsed() < Duration::from_secs(1)
+        {
+            return Ok(cached.source.clone());
+        }
+        // Read before inspecting: a change made meanwhile then shows next time.
+        let path = cwd.to_owned();
+        let files = tokio::task::spawn_blocking(move || GitFiles::read(&path))
+            .await
+            .ok()
+            .flatten();
+        if let Some(cached) = fresh
+            && cached.at.elapsed() < CONTEXT_MAX_AGE
+            && files.is_some()
+            && cached.files == files
+        {
+            return Ok(cached.source.clone());
         }
         let source = self.inner.lookup.inspect_checkout(cwd).await?;
-        *cached = Some((Instant::now(), epoch, source.clone()));
+        *cached = Some(CachedContext {
+            at: Instant::now(),
+            epoch,
+            files,
+            source: source.clone(),
+        });
         Ok(source)
     }
 
@@ -502,4 +616,158 @@ fn cache_key(checkout_id: &str, source: &CheckoutSourceContext) -> ChangeRequest
 fn failure_backoff(initial: Duration, maximum: Duration, failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(31);
     initial.saturating_mul(1_u32 << exponent).min(maximum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inspects with real `git`, counting how often it was needed.
+    struct Counting(ChangeRequestResolver, AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl CheckoutChangeRequestLookup for Counting {
+        fn share_checkout_inspection(&self) -> bool {
+            true
+        }
+        async fn inspect_checkout(
+            &self,
+            cwd: &Path,
+        ) -> Result<CheckoutSourceContext, ChangeRequestError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.inspect_checkout(cwd).await
+        }
+        async fn resolve_github_source(
+            &self,
+            _: &CheckoutSourceContext,
+        ) -> Result<Option<zuse_protocol::ChangeRequestSummary>, ChangeRequestError> {
+            Ok(None)
+        }
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    #[tokio::test]
+    async fn unchanged_checkouts_are_not_inspected_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("main");
+        let linked = temp.path().join("linked");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "trunk"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &main,
+            &["remote", "add", "origin", "https://github.com/a/one.git"],
+        );
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let nested = linked.join("src");
+        std::fs::create_dir(&nested).unwrap();
+
+        let lookup = Arc::new(Counting(ChangeRequestResolver::new(), AtomicUsize::new(0)));
+        let service = CheckoutChangeRequests::new(
+            Repos::new(&temp.path().join("data"), "device"),
+            "device",
+            lookup.clone(),
+        );
+        // Step past the one-second window that shares an answer unconditionally.
+        let age = |by: Duration| {
+            let service = service.clone();
+            async move {
+                let entries: Vec<_> = service
+                    .inner
+                    .contexts
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .cloned()
+                    .collect();
+                for entry in entries {
+                    if let Some(cached) = entry.lock().await.as_mut() {
+                        cached.at -= by;
+                    }
+                }
+            }
+        };
+        let count = || lookup.1.load(Ordering::SeqCst);
+        let poll = Duration::from_secs(15);
+
+        for cwd in [&main, &linked, &nested] {
+            let before = count();
+            for _ in 0..5 {
+                service.inspect(cwd).await.unwrap();
+                age(poll).await;
+            }
+            assert_eq!(count(), before + 1, "{cwd:?} was inspected again");
+        }
+
+        // Ordinary work leaves the answer alone.
+        git(&linked, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        let before = count();
+        service.inspect(&linked).await.unwrap();
+        assert_eq!(count(), before);
+
+        // Everything the answer is made from is noticed on the next poll.
+        git(&linked, &["switch", "-q", "-c", "renamed"]);
+        let source = service.inspect(&linked).await.unwrap();
+        assert_eq!(source.branch.local_branch, "renamed");
+        age(poll).await;
+        assert_eq!(
+            service.inspect(&nested).await.unwrap().branch,
+            source.branch
+        );
+
+        git(
+            &main,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/a/two.git",
+            ],
+        );
+        for cwd in [&main, &linked] {
+            let source = service.inspect(cwd).await.unwrap();
+            assert_eq!(
+                source.branch.remote_url.as_deref(),
+                Some("https://github.com/a/two.git")
+            );
+        }
+        age(poll).await;
+
+        git(&main, &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        git(
+            &main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/dev",
+            ],
+        );
+        let source = service.inspect(&main).await.unwrap();
+        assert_eq!(source.default_branch.as_deref(), Some("dev"));
+
+        // A quiet checkout is still confirmed now and then.
+        age(CONTEXT_MAX_AGE).await;
+        let before = count();
+        service.inspect(&main).await.unwrap();
+        assert_eq!(count(), before + 1);
+    }
 }

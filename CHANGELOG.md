@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Zuse uses less battery while idle. Open chats no longer run Git every 15 seconds when nothing in the repository has changed.
+
 ## 0.28.0-preview.8 - 2026-12-14
 
 ### Added
