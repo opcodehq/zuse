@@ -2132,23 +2132,16 @@ impl Composer {
     }
 
     fn directory_deleted_showing(&self, chat: &str) -> bool {
-        self.tray
-            .directory_check
-            .as_ref()
-            .is_some_and(|check| {
-                check.chat == chat
-                    && check
-                        .status
-                        .as_ref()
-                        .is_some_and(|status| !status.exists && status.restorable)
-            })
+        self.tray.directory_check.as_ref().is_some_and(|check| {
+            check.chat == chat
+                && check
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| !status.exists && status.restorable)
+        })
     }
 
-    fn directory_deleted_row(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<TrayPill> {
+    fn directory_deleted_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         if self.native_cloud_task() {
             self.tray.directory_check = None;
             return None;
@@ -2311,7 +2304,9 @@ impl Composer {
                             {
                                 let kind = classify_provider_error(&err_msg);
                                 if kind == ProviderErrorKind::MissingWorkingDirectory
-                                    || err_msg.to_ascii_lowercase().contains("harness binary not found")
+                                    || err_msg
+                                        .to_ascii_lowercase()
+                                        .contains("harness binary not found")
                                 {
                                     this.tray.dismissed_errors.insert(chat_id.clone(), err_id);
                                 }
