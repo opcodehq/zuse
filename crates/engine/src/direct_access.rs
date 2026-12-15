@@ -44,6 +44,10 @@ const LAN_CERTIFICATE: &str = "lan-https.json";
 const MAX_CERTIFICATE_BYTES: u64 = 64 * 1024;
 const MAX_CERTIFICATE_ADDRESSES: usize = 32;
 const REFRESH: Duration = Duration::from_secs(15);
+/// How long a running Tailscale is taken at its word between periodic refreshes.
+/// Connecting or disconnecting changes this computer's addresses, which refreshes
+/// at once; this bounds quieter changes, such as a new machine name.
+const TAILSCALE_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
 const CLOUD_METADATA: &str = "169.254.169.254:80";
 const CLOUD_METADATA_TIMEOUT: Duration = Duration::from_millis(300);
@@ -519,11 +523,21 @@ struct State {
     running: Option<Running>,
     saved: Option<Saved>,
     tailscale: Tailscale,
+    /// When `refresh_routes` last asked Tailscale itself.
+    tailscale_read: Option<std::time::Instant>,
     routes: Vec<Route>,
     error: Option<String>,
     serve_problem: Option<String>,
 }
 impl State {
+    /// The last answer, when a periodic refresh need not start Tailscale again.
+    fn settled_tailscale(&self) -> Option<Tailscale> {
+        (self.tailscale.state == TailscaleState::Running
+            && self
+                .tailscale_read
+                .is_some_and(|at| at.elapsed() < TAILSCALE_MAX_AGE))
+        .then(|| self.tailscale.clone())
+    }
     fn status(&self) -> Status {
         let browser = self.browser_origin();
         Status {
@@ -968,14 +982,15 @@ impl DirectAccess {
     }
     async fn advertise(&self) {
         let mut network = zuse_sync::wake::subscribe_network_changed();
+        let mut periodic = false;
         loop {
-            self.refresh_routes().await;
-            tokio::select! {
+            self.refresh_routes_with(periodic).await;
+            periodic = tokio::select! {
                 _ = self.0.closed.cancelled() => return,
-                _ = self.0.refresh.notified() => {},
-                _ = network.recv() => {},
-                _ = tokio::time::sleep(REFRESH) => {},
-            }
+                _ = self.0.refresh.notified() => false,
+                _ = network.recv() => false,
+                _ = tokio::time::sleep(REFRESH) => true,
+            };
         }
     }
     async fn other_routes(&self) -> Vec<Route> {
@@ -1022,11 +1037,20 @@ impl DirectAccess {
         routes
     }
     async fn refresh_routes(&self) {
-        let serving = self.0.state.lock().await.running.is_some();
-        let tailscale = if serving {
-            read_tailscale().await
-        } else {
-            Tailscale::default()
+        self.refresh_routes_with(false).await
+    }
+    /// `periodic`: nothing is known to have changed, so a recent answer will do.
+    async fn refresh_routes_with(&self, periodic: bool) {
+        let (serving, settled) = {
+            let state = self.0.state.lock().await;
+            let settled = periodic.then(|| state.settled_tailscale()).flatten();
+            (state.running.is_some(), settled)
+        };
+        let asked = serving && settled.is_none();
+        let tailscale = match settled {
+            _ if !serving => Tailscale::default(),
+            Some(settled) => settled,
+            None => read_tailscale().await,
         };
         let cloud = serving
             && *self
@@ -1075,8 +1099,9 @@ impl DirectAccess {
         routes.retain(|route| seen.insert(route.origin.clone()));
         {
             let mut state = self.0.state.lock().await;
-            if serving {
+            if asked {
                 state.tailscale = tailscale;
+                state.tailscale_read = Some(std::time::Instant::now());
             }
             state.routes = routes.clone();
         }
@@ -1097,6 +1122,40 @@ mod tests {
         )
         .unwrap();
         assert!(old.lan && old.tailnet);
+    }
+
+    #[test]
+    fn only_a_recent_running_tailscale_is_not_asked_again() {
+        let state = |state, age: Option<Duration>| State {
+            tailscale: Tailscale {
+                state,
+                ..Default::default()
+            },
+            tailscale_read: age.and_then(|age| std::time::Instant::now().checked_sub(age)),
+            ..Default::default()
+        };
+        let recent = Some(REFRESH);
+        assert!(
+            state(TailscaleState::Running, recent)
+                .settled_tailscale()
+                .is_some()
+        );
+        // Someone may be in the middle of starting it or signing in.
+        for waiting in [
+            TailscaleState::Missing,
+            TailscaleState::Stopped,
+            TailscaleState::SignedOut,
+            TailscaleState::NeedsApproval,
+        ] {
+            assert!(state(waiting, recent).settled_tailscale().is_none());
+        }
+        for age in [None, Some(TAILSCALE_MAX_AGE)] {
+            assert!(
+                state(TailscaleState::Running, age)
+                    .settled_tailscale()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

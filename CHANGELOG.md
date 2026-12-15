@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Remote access uses less battery. Zuse no longer starts Tailscale every 15 seconds to confirm it is still connected.
+
 ### Fixed
 
 - Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.
