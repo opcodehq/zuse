@@ -20,7 +20,8 @@ branch:
 
 - Was our PR already merged or closed?
 - Does the problem still exist on the default branch (not fixed, removed, or
-  obsoleted by newer architecture)?
+  obsoleted by newer architecture)? If our PR targets another base, check that
+  branch too: a problem that remains there means **CONTINUE**.
 - Is a core teammate already further along (merged fix or further-along open
   PR)?
 - Is it still significant enough to deserve the user's attention?

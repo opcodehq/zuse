@@ -56,8 +56,9 @@ S1 [blocker|should|nit] <file>:<line> <issue>. Fix: <suggestion>
 
 ## 3. Handle findings
 
-Verify each finding and its severity yourself. Rare edge cases, other paths,
-or bare "add a test" asks are nits no matter how they are labeled.
+Verify each finding and set its severity from the impact you can demonstrate,
+not its label. A change that breaks another caller is a real bug. Bare "add a
+test" asks are nits, and problems this change did not cause are out of scope.
 
 - **Agree:** Make the smallest fix (prefer deleting or narrowing code over
   adding helpers, caches, or options) and prove it works. Keep a permanent test
