@@ -14,9 +14,9 @@ public enum CloudLaunchFiles {
   /// What servers that don't advertise a limit take per message.
   public static let defaultLimit = 8
 
-  /// The type cloud storage takes for a file, or nil for one it doesn't. Source files and other
-  /// text it has no type for go as plain text.
-  public static func mimeType(name: String, data: Data) -> String? {
+  /// The type cloud storage takes for a file. Source files and other text it has no type for go as
+  /// plain text, and anything else as plain bytes.
+  public static func mimeType(name: String, data: Data) -> String {
     switch (name as NSString).pathExtension.lowercased() {
     case "png": return "image/png"
     case "jpg", "jpeg": return "image/jpeg"
@@ -28,7 +28,8 @@ public enum CloudLaunchFiles {
     case "json": return "application/json"
     case "zip": return "application/zip"
     default:
-      return !data.contains(0) && String(data: data, encoding: .utf8) != nil ? "text/plain" : nil
+      return !data.contains(0) && String(data: data, encoding: .utf8) != nil
+        ? "text/plain" : "application/octet-stream"
     }
   }
   /// Unpadded base64url, as the server reads chunks and digests.
@@ -48,9 +49,7 @@ extension CloudClient {
     guard data.count <= CloudLaunchFiles.maximumBytes else {
       throw ClientError("\(name) is too large. Cloud chats take files up to 20 MB.")
     }
-    guard let mimeType = CloudLaunchFiles.mimeType(name: name, data: data) else {
-      throw ClientError("Cloud chats take images, PDFs, text and zip files. Remove \(name).")
-    }
+    let mimeType = CloudLaunchFiles.mimeType(name: name, data: data)
     let identity: [String: JSONValue] = [
       "idempotencyKey": .string(idempotencyKey), "uploadId": .string(uploadID),
     ]

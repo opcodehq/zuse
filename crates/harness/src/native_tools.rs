@@ -441,7 +441,7 @@ impl NativeTools {
                     if pdf::is_pdf(&data) {
                         return Err(error("This is a PDF; use read_pdf"));
                     }
-                    let content = std::str::from_utf8(&data).map_err(|_|error("Expected UTF-8 text"))?;
+                    let content = std::str::from_utf8(&data).map_err(|_|error("This file is not UTF-8 text; inspect it with exec_command"))?;
                     let total = content.split('\n').count();
                     let start = if tail { total.saturating_sub(limit) } else { offset.min(total as u64) as usize };
                     Ok(json!({"path":path,"hash":files::digest(&data),"total_lines":total,

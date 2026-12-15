@@ -172,21 +172,20 @@ fn megabytes(bytes: u64) -> String {
 }
 
 /// The create request's `pendingAttachments`: what each file's commit will
-/// record. `None` when a file's type can't be stored, so the launch takes
-/// the older path, which explains why.
-pub(super) fn pending_attachments(files: &[StagedAttachment]) -> Option<Vec<Value>> {
+/// record.
+pub(super) fn pending_attachments(files: &[StagedAttachment]) -> Vec<Value> {
     files
         .iter()
         .map(|file| {
             let name = committed_name(&file.name);
-            let mime = mime_for_name(name)?;
-            Some(json!({
+            let mime = mime_for_name(name);
+            json!({
                 "uploadId": file.id,
                 "mimeType": mime,
                 "originalName": name,
                 "sizeBytes": file.bytes().len(),
                 "sha256": digest(file.bytes()),
-            }))
+            })
         })
         .collect()
 }

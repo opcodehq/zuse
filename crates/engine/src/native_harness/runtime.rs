@@ -100,8 +100,8 @@ impl Attachments {
 }
 async fn attachments(paths: &[String]) -> Result<Attachments, HarnessError> {
     const MIB: usize = 1024 * 1024;
-    // Composers accept 24 MiB per file. Files are never sent inline.
-    const MAX_FILE: usize = 24 * MIB;
+    // The largest file any composer accepts. Files are never sent inline.
+    const MAX_FILE: usize = 32 * MIB;
     if paths.len() > 20 {
         return Err(failure("Too many attachments"));
     }

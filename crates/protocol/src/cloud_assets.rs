@@ -77,25 +77,29 @@ pub struct PendingAsset {
 pub fn committed_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or("").trim()
 }
-/// The MIME type cloud storage records for a file name's extension.
-pub fn mime_for_name(name: &str) -> Option<&'static str> {
+/// The type recorded for a file storage has no closer type for.
+pub const UNKNOWN_MIME: &str = "application/octet-stream";
+/// The MIME type cloud storage records for a file name's extension. Any file
+/// can be attached, so unknown extensions are plain bytes.
+pub fn mime_for_name(name: &str) -> &'static str {
     match std::path::Path::new(name)
-        .extension()?
-        .to_str()?
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
         .to_ascii_lowercase()
         .as_str()
     {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "avif" => Some("image/avif"),
-        "pdf" => Some("application/pdf"),
-        "txt" => Some("text/plain"),
-        "md" | "markdown" => Some("text/markdown"),
-        "json" => Some("application/json"),
-        "zip" => Some("application/zip"),
-        _ => None,
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => UNKNOWN_MIME,
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -307,5 +311,29 @@ pub fn supported_mime(value: &str) -> bool {
             | "text/markdown"
             | "application/json"
             | "application/zip"
+            | UNKNOWN_MIME
     )
+}
+
+#[cfg(test)]
+mod mime_tests {
+    use super::*;
+    #[test]
+    fn every_file_name_has_a_type_storage_accepts() {
+        for (name, mime) in [
+            ("Photo.JPG", "image/jpeg"),
+            ("report.pdf", "application/pdf"),
+            ("budget.xlsx", UNKNOWN_MIME),
+            ("data.csv", UNKNOWN_MIME),
+            ("main.rs", UNKNOWN_MIME),
+            ("Makefile", UNKNOWN_MIME),
+            (".env", UNKNOWN_MIME),
+        ] {
+            assert_eq!(mime_for_name(name), mime, "{name}");
+            assert!(supported_mime(mime), "{name}");
+        }
+        // Types a browser would run are never recorded.
+        assert!(!supported_mime("text/html"));
+        assert!(!supported_mime("image/svg+xml"));
+    }
 }

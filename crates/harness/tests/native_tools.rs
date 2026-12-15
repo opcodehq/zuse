@@ -244,6 +244,13 @@ async fn pdfs_and_attached_files_are_readable_without_widening_file_access() {
         fixture.read(&notes.to_string_lossy()).await["content"],
         "one\ntwo"
     );
+    // Any other file type points the model at the shell.
+    attach(&notes, b"PK\x03\x04\xff\x00");
+    let refused = fixture
+        .call("read_file", json!({"path":notes}))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("exec_command"), "{refused}");
     attach(&notes, b"%PDF-1.4 damaged");
     assert!(
         fixture

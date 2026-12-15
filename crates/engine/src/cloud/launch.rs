@@ -134,11 +134,7 @@ impl CloudApi {
                 tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String)> {
                     let mut offset = 0;
                     let mut bytes = Vec::new();
-                    let mime = launch_mime(&name)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("This attachment type is unavailable for cloud launch.")
-                        })?
-                        .to_owned();
+                    let mime = wire::mime_for_name(&name).to_owned();
                     loop {
                         let chunk = store.read_chunk(&source, offset, &[])?;
                         let part = STANDARD.decode(&chunk.data)?;
@@ -205,25 +201,5 @@ impl CloudApi {
             )
             .await?;
         Ok(json!({"accountId":account,"organizationId":organization,"workspace":value}))
-    }
-}
-fn launch_mime(name: &str) -> Option<&'static str> {
-    match std::path::Path::new(name)
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "avif" => Some("image/avif"),
-        "pdf" => Some("application/pdf"),
-        "txt" => Some("text/plain"),
-        "md" | "markdown" => Some("text/markdown"),
-        "json" => Some("application/json"),
-        "zip" => Some("application/zip"),
-        _ => None,
     }
 }
