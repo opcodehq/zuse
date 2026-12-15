@@ -174,7 +174,7 @@ export function installPublicSiteTracking(
 	sdk: Pick<
 		import("posthog-js").PostHog,
 		"capture" | "register" | "register_once" | "get_property"
-	>,
+	> & { persistence?: { load(): void } },
 	surface: PublicSiteSurface,
 ): () => void {
 	let path = location.pathname;

@@ -13,7 +13,11 @@ class FakeElement {
 	}
 }
 
-/** Installs tracking on a stub page and returns a way to click a link. */
+/**
+ * Installs tracking on a stub page and returns a way to click a link. Like a
+ * browser tab, each page copies the shared `stored` cookie when it opens and
+ * writes its whole copy back on save.
+ */
 function openPage(pathname: string, stored: Record<string, unknown> | Error) {
 	vi.useFakeTimers();
 	const listeners: Record<string, (event: unknown) => void> = {};
@@ -33,25 +37,36 @@ function openPage(pathname: string, stored: Record<string, unknown> | Error) {
 		cookie: `ph_other_posthog=${encodeURIComponent('{"last_blog_article":"wrong"}')}`,
 	});
 	vi.stubGlobal("window", { ...target, setInterval, clearInterval });
-	const read = () => {
+	let props: Record<string, unknown> = {};
+	const load = () => {
 		if (stored instanceof Error) throw stored;
-		return stored;
+		props = { ...stored };
 	};
+	const save = (next: Record<string, unknown>) => {
+		if (stored instanceof Error) throw stored;
+		props = next;
+		for (const key of Object.keys(stored)) delete stored[key];
+		Object.assign(stored, props);
+	};
+	if (!(stored instanceof Error)) load();
 	const capture = vi.fn();
 	const stop = installPublicSiteTracking(
 		{
 			capture,
-			register: (props) => void Object.assign(read(), props),
-			register_once: (props) =>
-				void Object.assign(read(), { ...props, ...read() }),
-			get_property: (key) => read()[key] as string | undefined,
+			register: (next) => save({ ...props, ...next }),
+			register_once: (next) => save({ ...next, ...props }),
+			get_property: (key) => props[key] as string | undefined,
+			persistence: { load },
 		},
 		"website",
 	);
 	return {
 		capture,
 		stop,
-		click: (href: string) => listeners.click({ target: new FakeElement(href) }),
+		click: (href: string) => {
+			vi.stubGlobal("location", { pathname, origin: "https://zuse.sh" });
+			listeners.click({ target: new FakeElement(href) });
+		},
 	};
 }
 
@@ -94,5 +109,18 @@ it("still counts the click when PostHog storage is unavailable", () => {
 	expect(page.capture.mock.calls[0][1]).toMatchObject({
 		source_article: "a-post",
 		download_from_article: true,
+	});
+});
+
+it("credits an article read in another tab while this page was open", () => {
+	const stored = {};
+	const home = openPage("/", stored);
+	openPage("/blog/a-post", stored).stop();
+	home.click("https://zuse.sh/download");
+	home.stop();
+	expect(home.capture.mock.calls[0][1]).toMatchObject({
+		source_article: "a-post",
+		first_blog_article: "a-post",
+		download_from_article: false,
 	});
 });

@@ -83,13 +83,24 @@ type RegistrationSdk = {
 	register(properties: Record<string, unknown>): void;
 	register_once(properties: Record<string, unknown>): void;
 	get_property(key: string): unknown;
+	persistence?: { load(): void };
 };
+
+/**
+ * Each tab keeps its own copy of the cookie, and PostHog writes that whole copy
+ * back on its next save. Reloading first picks up articles read in other tabs
+ * and stops this tab's older copy from erasing them.
+ */
+function refreshStoredProperties(sdk: Pick<RegistrationSdk, "persistence">) {
+	sdk.persistence?.load();
+}
 
 /** Attribution properties held by the loaded PostHog SDK. */
 export function storedArticleAttribution(
-	sdk: Pick<RegistrationSdk, "get_property">,
+	sdk: Pick<RegistrationSdk, "get_property" | "persistence">,
 ): ArticleAttribution {
 	try {
+		refreshStoredProperties(sdk);
 		return articleAttribution(
 			Object.fromEntries(
 				[FIRST_ARTICLE_KEY, LAST_ARTICLE_KEY, ARTICLES_SEEN_KEY].map((key) => [
@@ -114,6 +125,7 @@ export function rememberBlogArticle(
 	const slug = blogArticleSlug(pathname);
 	if (!slug) return null;
 	try {
+		refreshStoredProperties(sdk);
 		sdk.register_once({ [FIRST_ARTICLE_KEY]: slug });
 		const seen = seenList(sdk.get_property(ARTICLES_SEEN_KEY)).filter(
 			(item) => item !== slug,
