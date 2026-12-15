@@ -847,7 +847,7 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
-        let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
+        let code_reviews = crate::code_reviews::CodeReviews::shared(repos.data_dir());
         Self {
             website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,

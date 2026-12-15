@@ -269,6 +269,8 @@ pub struct EngineCore {
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
     visuals: visuals::Visuals,
+    /// Keeps the device's review service open between requests.
+    _code_reviews: code_reviews::CodeReviews,
     simulators: zuse_simulator::Simulators,
     /// Set on cloud computers: phones use the runtime credential, never a sign-in.
     runtime_phones: std::sync::atomic::AtomicBool,
@@ -874,6 +876,7 @@ impl EngineCore {
             spaces_sync,
             uploads,
             visuals: visuals::Visuals::default(),
+            _code_reviews: code_reviews::CodeReviews::shared(data_dir),
             runtime_phones: std::sync::atomic::AtomicBool::new(false),
             simulators: zuse_simulator::Simulators::managed(
                 profile.store_root().join("simulator-tools"),
