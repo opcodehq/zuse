@@ -11,7 +11,9 @@ import {
   extraLine,
   FALLBACK_CATALOG,
   holdNotice,
+  planRoute,
   vcpuHours,
+  vcpuHourUnit,
   vcpuHoursLabel,
   METER_HINT,
   meterLine,
@@ -63,28 +65,28 @@ function raiseCap() {
   input?.select();
 }
 
-/** A checkout action. During a trial Cloud starts at once; a plan change opens the billing portal. */
-function Checkout(props: { offer: string; primary?: boolean; disabled?: boolean; children: JSX.Element }) {
+function PlanAction(props: { offer: string; primary?: boolean; disabled?: boolean; children: JSX.Element }) {
+  const portal = () => planRoute(cloud.billing.subscribed === true, !!plan()?.trial, props.offer) === "portal";
   return (
     <Action
       primary={props.primary}
       busy={cloud.billing.checkoutBusy === props.offer}
-      disabled={props.disabled || !!cloud.billing.checkoutBusy}
-      onClick={() => void checkout(props.offer)}
+      disabled={props.disabled || !!cloud.billing.checkoutBusy || cloud.billing.portalBusy}
+      onClick={() => void (portal() ? openBilling() : checkout(props.offer))}
     >
       {props.children}
     </Action>
   );
 }
 const StartCloud = (props: { primary?: boolean }) => (
-  <Checkout offer={CLOUD_OFFER} primary={props.primary ?? true}>
+  <PlanAction offer={CLOUD_OFFER} primary={props.primary ?? true}>
     Start Cloud now
-  </Checkout>
+  </PlanAction>
 );
 const UpgradeMax = (props: { primary?: boolean }) => (
-  <Checkout offer={CLOUD_MAX_OFFER} primary={props.primary}>
+  <PlanAction offer={CLOUD_MAX_OFFER} primary={props.primary}>
     Upgrade to Cloud Max
-  </Checkout>
+  </PlanAction>
 );
 
 export function Hosting() {
@@ -160,9 +162,9 @@ function Plans() {
     if (trialing() && offer.planId === "cloud") return <StartCloud />;
     const verb = !subscribed() ? "Choose" : offer.priceMicros > (plan()?.priceMicros ?? 0) ? "Upgrade to" : "Switch to";
     return (
-      <Checkout offer={offer.offerId} primary={!subscribed() && !showTrial() && offer.planId === "cloud"} disabled={!offer.available}>
+      <PlanAction offer={offer.offerId} primary={!subscribed() && !showTrial() && offer.planId === "cloud"} disabled={!offer.available}>
         {verb} {offer.name}
-      </Checkout>
+      </PlanAction>
     );
   };
   return (
@@ -174,9 +176,9 @@ function Plans() {
             <span class="pc-trial-text">{trialCopy(catalog())}</span>
             <span class="pc-row-description">Once per card and account. No pay as you go during the trial.</span>
           </div>
-          <Checkout offer={CLOUD_TRIAL_OFFER} primary>
+          <PlanAction offer={CLOUD_TRIAL_OFFER} primary>
             Start trial · {dollars(catalog().trialPriceMicros)}
-          </Checkout>
+          </PlanAction>
         </div>
       </Show>
       <div class="pc-plans">
@@ -273,6 +275,7 @@ export function Usage() {
 /** The current plan: allowance, a large meter of vCPU-hours, renewal or trial, holds and the pay-as-you-go cap. */
 function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
   const p = () => props.plan;
+  const remaining = () => vcpuHours(p().remainingMachineMinutes);
   const hold = () => holdNotice(p());
   const paused = () => p().usageHold || props.summary.status === "billing-hold";
   const fraction = () => usedFraction(p());
@@ -326,8 +329,8 @@ function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
         </Show>
         <div class="pc-plan-meter">
           <div class="pc-plan-meter-figures" title={METER_HINT}>
-            <strong>{vcpuHours(p().remainingMachineMinutes)}</strong>
-            <span>vCPU-hour{p().remainingMachineMinutes === 60 ? "" : "s"} left</span>
+            <strong>{remaining()}</strong>
+            <span>{vcpuHourUnit(remaining())} left</span>
           </div>
           <DitherMeter
             class="pc-plan-meter-bar"

@@ -54,7 +54,16 @@ export function vcpuHours(minutes: number) {
   if (!Number.isFinite(minutes) || minutes <= 0) return "0";
   return minutes < 0.6 ? "<0.01" : hourFormat.format(minutes / 60);
 }
-export const vcpuHoursLabel = (minutes: number) => `${vcpuHours(minutes)} vCPU-hour${minutes === 60 ? "" : "s"}`;
+export const vcpuHourUnit = (displayed: string) => displayed === "1" ? "vCPU-hour" : "vCPU-hours";
+export function vcpuHoursLabel(minutes: number) {
+  const displayed = vcpuHours(minutes);
+  return `${displayed} ${vcpuHourUnit(displayed)}`;
+}
+
+/** Native checkout cannot replace an existing subscription. Only trial conversion uses checkout again. */
+export function planRoute(subscribed: boolean, trialing: boolean, offerId: string) {
+  return !subscribed || (trialing && offerId === CLOUD_OFFER) ? "checkout" : "portal";
+}
 
 /** The cloud plan to use when starting or comparing: a trial or legacy subscription compares as Cloud. */
 export const tierOf = (planId: PlanId | null | undefined) =>

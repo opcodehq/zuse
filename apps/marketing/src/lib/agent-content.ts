@@ -67,7 +67,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 - Local / Free: $0 during beta, on your own computer.
 - Cloud: $1 for the first week (8 vCPU-hours), then $20/month with 160 vCPU-hours (40 hours on Standard or 20 on Large).
 - Cloud Max: $50/month with 400 vCPU-hours (100 hours on Standard or 50 on Large).
-- Both sizes share one allowance, including during the trial. Extra time costs $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap you control. Only awake time counts; a computer sleeps after about 10 quiet minutes. vCPU-hours never cover model tokens.
+- Both sizes share one allowance, including during the trial. If you exhaust the trial allowance, computers pause until Cloud starts. Only monthly plans support pay as you go. Extra time costs $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap you control. Only awake time counts; a computer sleeps after about 10 quiet minutes. vCPU-hours never cover model tokens.
 - Details: [Pricing](${siteConfig.url}/pricing) and [Cloud plans and billing](https://docs.zuse.sh/how-to/cloud-plans-billing)
 
 ### How agents should interact

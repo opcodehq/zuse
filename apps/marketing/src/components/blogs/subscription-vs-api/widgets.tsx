@@ -238,7 +238,7 @@ export function MachineClock() {
 	const minutes = machineMinutes(awakeHours, calc.large ? MACHINE.largeRate : MACHINE.standardRate);
 	const bill = cloudBill(minutes);
 	const allowance = bill.plan === "Cloud" ? MACHINE.cloudMinutes : MACHINE.maxMinutes;
-	const overCap = bill.plan === "Cloud" && bill.extra > MACHINE.defaultCap;
+	const overCap = bill.extra > MACHINE.defaultCap;
 	return (
 		<Panel label="The time clock">
 			<div className="flex flex-wrap gap-4">

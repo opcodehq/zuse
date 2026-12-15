@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cloudSubscribed } from "./money";
-import { holdNotice, tierOf, allowanceLine, cloudErrorText, extraLine, meterLine, offerAllowance, offerMachines, readCatalog, trialCopy, trialLine, vcpuHoursLabel } from "./plans";
+import { CLOUD_OFFER, CLOUD_TRIAL_OFFER, cloudSubscribed } from "./money";
+import { holdNotice, tierOf, allowanceLine, cloudErrorText, extraLine, meterLine, offerAllowance, offerMachines, planRoute, readCatalog, trialCopy, trialLine, vcpuHoursLabel } from "./plans";
 
 test("all plans support Large and show vCPU-hour allowances", () => {
   const catalog = readCatalog(null);
@@ -29,6 +29,15 @@ test("higher Max subscriptions are distinct and never offered a lower Max tier a
   }
 });
 
+test("paid tier changes use the portal, but first purchases and immediate Cloud trial conversion use checkout", () => {
+  for (const { offerId } of readCatalog(null).plans) {
+    assert.equal(planRoute(true, false, offerId), "portal");
+    assert.equal(planRoute(false, false, offerId), "checkout");
+    assert.equal(planRoute(true, true, offerId), offerId === CLOUD_OFFER ? "checkout" : "portal");
+  }
+  assert.equal(planRoute(false, false, CLOUD_TRIAL_OFFER), "checkout");
+});
+
 test("existing period still displays the allowance returned by billing", () => {
   assert.equal(allowanceLine({ includedMachineMinutes: 33_600 }), "560 vCPU-hours included");
 });
@@ -37,7 +46,8 @@ test("usage and overage amounts convert from machine minutes only for display", 
   assert.equal(meterLine({ usedMachineMinutes: 30, includedMachineMinutes: 9600, remainingMachineMinutes: 9570 }), "0.5 of 160 vCPU-hours used · 159.5 left");
   assert.equal(trialLine({ remainingMachineMinutes: 240, includedMachineMinutes: 480, trialEndsAt: null }), "Trial · 4 of 8 vCPU-hours left");
   assert.equal(extraLine({ extraMachineMinutes: 2880, extraChargeMicros: 6_000_000, payAsYouGo: true, overageCapMicros: 25_000_000 }), "48 vCPU-hours extra this month ($6) · cap $25");
-  assert.equal(vcpuHoursLabel(60), "1 vCPU-hour");
+  for (const minutes of [59.9, 60, 60.1]) assert.equal(vcpuHoursLabel(minutes), "1 vCPU-hour");
+  assert.equal(vcpuHoursLabel(60.6), "1.01 vCPU-hours");
   assert.equal(vcpuHoursLabel(1), "0.02 vCPU-hours");
   assert.equal(vcpuHoursLabel(0.1), "<0.01 vCPU-hours");
 });
