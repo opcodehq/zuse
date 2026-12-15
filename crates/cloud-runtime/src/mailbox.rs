@@ -480,8 +480,24 @@ impl Mailbox {
                     Err(error) => match error.downcast_ref::<AdmissionRejected>() {
                         // Refused before any side effect: nothing ran, so the
                         // server may fail the command and admit the next one.
-                        Some(AdmissionRejected(code)) => ack.category = Some((*code).into()),
+                        Some(AdmissionRejected(code)) => {
+                            tracing::warn!(
+                                command = %lease.command.command_id,
+                                kind = %lease.command.kind,
+                                code,
+                                "Message refused by this computer"
+                            );
+                            ack.category = Some((*code).into())
+                        }
+                        // The server can only report "outcome unknown"; this
+                        // line is the one place the cause is kept.
                         None => {
+                            tracing::warn!(
+                                command = %lease.command.command_id,
+                                kind = %lease.command.kind,
+                                error = %format!("{error:#}"),
+                                "Message admission failed; outcome unknown"
+                            );
                             ack.state = AcknowledgmentState::OutcomeUnknown;
                             ack.category = Some("runtime-admission-not-proven".into());
                         }

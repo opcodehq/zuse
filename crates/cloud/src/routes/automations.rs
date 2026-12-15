@@ -64,7 +64,18 @@ pub(super) fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Sessions {
+    /// Each conversation with when it started on the computer.
+    #[serde(default)]
+    sessions: Option<Vec<SessionStart>>,
+    /// Older computers send only IDs.
+    #[serde(default)]
     session_ids: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionStart {
+    session_id: String,
+    created_at: i64,
 }
 /// Conversations the computer started itself; see `runtime_register_sessions`.
 async fn sessions(
@@ -73,13 +84,22 @@ async fn sessions(
     headers: HeaderMap,
     body: Result<Json<Sessions>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let body = body.map_err(|_| ApiError::bad_request("cloud_task_session_invalid"))?;
+    let body = body
+        .map_err(|_| ApiError::bad_request("cloud_task_session_invalid"))?
+        .0;
+    let sessions: Vec<(String, Option<i64>)> = match body.sessions {
+        Some(sessions) => sessions
+            .into_iter()
+            .map(|s| (s.session_id, Some(s.created_at)))
+            .collect(),
+        None => body.session_ids.into_iter().map(|s| (s, None)).collect(),
+    };
     Ok(Json(
         runtime(&state)?
             .runtime_register_sessions(
                 &id,
                 runtime_bearer(&headers)?,
-                &body.0.session_ids,
+                &sessions,
                 chrono::Utc::now().timestamp_millis(),
             )
             .await?,
