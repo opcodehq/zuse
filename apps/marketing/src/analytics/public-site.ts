@@ -1,5 +1,11 @@
 import type { CaptureResult, PostHogConfig } from "posthog-js";
 import { ActiveTimeTracker } from "./active-time.ts";
+import {
+	articleAttribution,
+	blogArticleSlug,
+	readPostHogCookie,
+	rememberBlogArticle,
+} from "./article-attribution.ts";
 
 export type PublicSiteSurface = "website" | "docs";
 
@@ -105,8 +111,8 @@ export function classifyPublicLink(
 		url.origin === origin || ["zuse.sh", "www.zuse.sh"].includes(url.hostname);
 	const installer =
 		url.hostname === "github.com" &&
-		/^\/swarajbachu\/zuse\/releases\/download\//.test(url.pathname) &&
-		/\.(dmg|appimage|deb)$/i.test(url.pathname);
+		/^\/(?:swarajbachu|opcodehq)\/zuse\/releases\/download\//.test(url.pathname) &&
+		/\.(dmg|appimage|deb|exe)$/i.test(url.pathname);
 	if ((ownSite && url.pathname === "/download") || installer) {
 		const platform = url.searchParams.get("platform");
 		return {
@@ -116,6 +122,8 @@ export function classifyPublicLink(
 				download_target: installer
 					? /\.dmg$/i.test(url.pathname)
 						? "macos"
+						: /\.exe$/i.test(url.pathname)
+							? "windows"
 						: /\.deb$/i.test(url.pathname)
 							? "linux-deb"
 							: "linux-appimage"
@@ -129,6 +137,15 @@ export function classifyPublicLink(
 									: "linux-deb"
 								: "auto",
 			},
+		};
+	}
+	const appStore =
+		url.hostname === "apps.apple.com" &&
+		/\/id6810182019(?:\/|$)/.test(url.pathname);
+	if (appStore) {
+		return {
+			event: "website_download_clicked",
+			properties: { destination: "app_store", download_target: "ios" },
 		};
 	}
 	if (
@@ -155,7 +172,10 @@ export function classifyPublicLink(
 }
 
 export function installPublicSiteTracking(
-	sdk: Pick<import("posthog-js").PostHog, "capture">,
+	sdk: Pick<
+		import("posthog-js").PostHog,
+		"capture" | "register" | "register_once" | "get_property"
+	>,
 	surface: PublicSiteSurface,
 ): () => void {
 	let path = location.pathname;
@@ -163,6 +183,17 @@ export function installPublicSiteTracking(
 	let maxScroll = 0;
 	let engaged = false;
 	let foreground = false;
+	const rememberArticle = () => {
+		if (surface === "website") rememberBlogArticle(sdk, location.pathname);
+	};
+	rememberArticle();
+	const storedAttribution = () => {
+		try {
+			return articleAttribution(readPostHogCookie(document.cookie));
+		} catch {
+			return {};
+		}
+	};
 	const emitEngaged = () => {
 		if (engaged || activeSeconds < 30 || (surface === "docs" && maxScroll < 50))
 			return;
@@ -185,6 +216,7 @@ export function installPublicSiteTracking(
 	});
 	const resetPage = () => {
 		if (path === location.pathname) return;
+		rememberArticle();
 		tracker.tick();
 		tracker.flush();
 		if (foreground) tracker.foreground();
@@ -226,9 +258,28 @@ export function installPublicSiteTracking(
 			: link.closest("footer")
 				? "footer"
 				: "content";
+		const article =
+			surface === "website" ? blogArticleSlug(location.pathname) : null;
+		const attribution =
+			classified.event === "website_download_clicked" && surface === "website"
+				? {
+						...storedAttribution(),
+						...(article
+							? {
+									source_article: article,
+									download_from_article: true,
+								}
+							: { download_from_article: false }),
+					}
+				: {};
 		sdk.capture(
 			classified.event,
-			{ ...classified.properties, page_path: location.pathname, placement },
+			{
+				...classified.properties,
+				...attribution,
+				page_path: location.pathname,
+				placement,
+			},
 			{ transport: "sendBeacon" },
 		);
 	};

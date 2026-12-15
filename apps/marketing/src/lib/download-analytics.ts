@@ -1,3 +1,7 @@
+import {
+	articleAttribution,
+	readPostHogCookie,
+} from "../analytics/article-attribution.ts";
 export function downloadAnalyticsIdentity(
 	request: Request,
 	key: string,
@@ -45,6 +49,11 @@ export async function captureDownloadResolution({
 }): Promise<void> {
 	const distinctId = downloadAnalyticsIdentity(request, key);
 	if (!distinctId) return;
+	// Which blog articles this browser read, stored in the same cookie by the
+	// site's analytics. Only validated slugs are forwarded.
+	const attribution = articleAttribution(
+		readPostHogCookie(request.headers.get("cookie") ?? "", key),
+	);
 	try {
 		await fetch(`${host.replace(/\/$/, "")}/capture/`, {
 			method: "POST",
@@ -61,6 +70,7 @@ export async function captureDownloadResolution({
 					analytics_schema_version: 2,
 					download_target: target,
 					download_outcome: outcome,
+					...attribution,
 				},
 			}),
 			signal: AbortSignal.timeout(2_000),
