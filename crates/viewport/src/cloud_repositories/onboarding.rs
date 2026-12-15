@@ -19,6 +19,49 @@ pub enum GithubStep {
     Connected,
 }
 
+/// Where this person's own GitHub link stands, for onboarding's Link your
+/// GitHub step. The workspace's installation is someone else's; this is
+/// the identity cloud chats push and open pull requests as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GithubLinkStep {
+    /// The first GitHub read hasn't answered yet.
+    Loading,
+    /// This server has no GitHub App.
+    Unavailable,
+    /// Not linked yet.
+    Link,
+    /// A GitHub sign-in is under way.
+    Waiting,
+    Linked,
+}
+
+/// This person's GitHub link and what it reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubIdentityLink {
+    pub step: GithubLinkStep,
+    /// The linked GitHub login.
+    pub login: Option<String>,
+    /// GitHub accounts the workspace's repositories belong to.
+    pub organizations: Vec<String>,
+    /// The workspace's repositories.
+    pub repositories: usize,
+    /// How many of them this person's GitHub can reach (or, before the
+    /// workspace has any, how many repositories the link reaches at all).
+    pub reachable: usize,
+}
+
+impl GithubIdentityLink {
+    /// "acme", "acme and globex", "acme and 2 others".
+    pub fn organizations_label(&self) -> Option<String> {
+        match self.organizations.as_slice() {
+            [] => None,
+            [one] => Some(one.clone()),
+            [one, two] => Some(format!("{one} and {two}")),
+            [one, rest @ ..] => Some(format!("{one} and {} others", rest.len())),
+        }
+    }
+}
+
 /// What this workspace's cloud setup already has, from loaded account state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CloudSetup {
@@ -92,6 +135,117 @@ impl RepositoryPanel {
             Some(github) if !github.configured || !self.can_manage() => GithubStep::Unavailable,
             Some(_) => GithubStep::Connect,
         }
+    }
+    /// This person's own GitHub link, read from the catalog's `user`, and
+    /// which of the workspace's repositories it reaches.
+    pub fn github_identity(&self) -> GithubIdentityLink {
+        let github = self.github.as_ref();
+        let login = github
+            .and_then(|g| g.user.as_ref())
+            .map(|u| u.login.clone());
+        let step = if login.is_some() {
+            GithubLinkStep::Linked
+        } else if self.github_operation.is_some()
+            || self.pending.values().any(|p| p.kind == "github-install")
+        {
+            GithubLinkStep::Waiting
+        } else {
+            match github {
+                None => GithubLinkStep::Loading,
+                Some(github) if !github.configured => GithubLinkStep::Unavailable,
+                Some(_) => GithubLinkStep::Link,
+            }
+        };
+        let identity = |p: &CloudProject| {
+            p.repository_identity
+                .trim_start_matches("github.com/")
+                .to_lowercase()
+        };
+        // Until this person links, the catalog lists no installations: the
+        // workspace's repositories still name their owners.
+        let mut organizations: Vec<String> = Vec::new();
+        let owners = github
+            .into_iter()
+            .flat_map(|g| g.installations.iter().map(|i| i.account_login.clone()))
+            .chain(self.projects.iter().filter_map(|p| {
+                let name = p.repository_identity.trim_start_matches("github.com/");
+                name.split_once('/').map(|(owner, _)| owner.to_owned())
+            }));
+        for owner in owners {
+            if !owner.is_empty()
+                && !organizations
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&owner))
+            {
+                organizations.push(owner);
+            }
+        }
+        let reachable: Vec<String> = github
+            .map(|g| {
+                g.repositories
+                    .iter()
+                    .map(|r| r.name_with_owner.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let repositories = self.projects.len();
+        let reachable = if repositories == 0 {
+            reachable.len()
+        } else {
+            self.projects
+                .iter()
+                .filter(|p| reachable.contains(&identity(p)))
+                .count()
+        };
+        GithubIdentityLink {
+            step,
+            login,
+            organizations,
+            repositories,
+            reachable,
+        }
+    }
+    /// Starts linking this person's own GitHub: the same GitHub sign-in the
+    /// Connect GitHub button starts. Members may link their identity to the
+    /// workspace's existing installation; only owners and admins add one.
+    pub fn link_github(&mut self, cx: &mut Context<Self>) {
+        let busy = self.github_operation.is_some()
+            || self.pending.values().any(|p| {
+                matches!(
+                    p.kind,
+                    "github-install" | "github-select" | "github-confirm" | "github-cancel"
+                )
+            });
+        let linked = self.github.as_ref().is_some_and(|g| g.user.is_some());
+        if busy || linked || self.owner.is_none() {
+            return;
+        }
+        self.error = None;
+        self.call(
+            "github-install",
+            methods::CLOUD_GITHUB_INSTALL,
+            json!({}),
+            cx,
+        );
+        cx.notify();
+    }
+    /// Shows onboarding's Link your GitHub step in place of this panel.
+    pub fn set_onboarding_link(&mut self, link: bool, cx: &mut Context<Self>) {
+        if self.onboarding_link != link {
+            self.onboarding_link = link;
+            cx.notify();
+        }
+    }
+    /// A GitHub sign-in waiting in the browser, as Connect GitHub leaves it.
+    /// For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_github_waiting(&mut self, cx: &mut Context<Self>) {
+        self.github_operation = Some(json!({
+            "operationId": "00000000-0000-4000-8000-000000000000",
+            "state": "authorizing",
+            "expiresAt": 4_102_444_800_000_i64,
+        }));
+        cx.notify();
     }
     /// Starts connecting GitHub (installing the app) from onboarding.
     pub fn connect_github(&mut self, cx: &mut Context<Self>) {
@@ -343,6 +497,156 @@ impl RepositoryPanel {
                 ),
         )
         .when_some(self.error.clone(), |v, error| v.child(look::error(error)))
+    }
+
+    /// Onboarding's Link your GitHub section: the GitHub sign-in while it
+    /// runs, then who is linked and which of the workspace's repositories
+    /// that reaches. The step's primary button starts the link.
+    pub(super) fn onboarding_github_link(&mut self, cx: &mut Context<Self>) -> Div {
+        let link = self.github_identity();
+        let mut body = column().w_full().gap(px(12.));
+        if let Some(rows) = self.github_operation_rows(cx) {
+            body = body.child(look::card(vec![rows.into_any_element()]));
+        }
+        if link.step == GithubLinkStep::Unavailable {
+            return body.child(look::note(
+                "GitHub isn't set up on this server yet. You can skip this for now.",
+            ));
+        }
+        let linked = link.step == GithubLinkStep::Linked;
+        if let Some(login) = link.login.as_ref().filter(|_| linked) {
+            body = body.child(look::connected(format!("Linked as @{login}")));
+        }
+        let reachable: Vec<String> = self
+            .github
+            .as_ref()
+            .map(|g| {
+                g.repositories
+                    .iter()
+                    .map(|r| r.name_with_owner.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut projects: Vec<&CloudProject> = self.projects.iter().collect();
+        projects.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        const SHOWN: usize = 5;
+        let mut rows = Vec::new();
+        for (index, project) in projects.iter().take(SHOWN).enumerate() {
+            let name = project
+                .repository_identity
+                .trim_start_matches("github.com/")
+                .to_owned();
+            let reaches = reachable.contains(&name.to_lowercase());
+            rows.push(
+                div()
+                    .w_full()
+                    .h(px(44.))
+                    .flex_none()
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(index > 0, |v| v.border_t_1().border_color(look::hairline()))
+                    .child(icon("site-github").size(px(14.)).text_color(look::muted()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(look::text())
+                            .child(name),
+                    )
+                    .when(linked, |v| {
+                        v.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(look::muted())
+                                .child(if reaches { "Can push" } else { "No access" }),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        if projects.len() > SHOWN {
+            rows.push(
+                div()
+                    .w_full()
+                    .h(px(40.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(look::hairline())
+                    .child(look::note(format!("{} more", projects.len() - SHOWN)))
+                    .into_any_element(),
+            );
+        }
+        if !rows.is_empty() {
+            body = body.child(look::card(rows));
+        }
+        if linked {
+            let summary = if link.reachable == 0 {
+                let who = link
+                    .login
+                    .as_ref()
+                    .map(|login| format!("@{login}"))
+                    .unwrap_or_else(|| "your account".into());
+                match link.organizations_label() {
+                    Some(org) => format!(
+                        "You can't reach any of the workspace's repositories yet. Ask an admin of {org} on GitHub to give {who} access, then check again."
+                    ),
+                    None => format!(
+                        "You can't reach any of the workspace's repositories yet. Ask an organization admin on GitHub to give {who} access, then check again."
+                    ),
+                }
+            } else if link.repositories == 0 {
+                match link.reachable {
+                    1 => "You can reach 1 repository through the workspace's GitHub.".into(),
+                    n => format!("You can reach {n} repositories through the workspace's GitHub."),
+                }
+            } else if link.repositories == 1 {
+                "You can reach the workspace's repository.".into()
+            } else {
+                format!(
+                    "You can reach {} of the workspace's {} repositories.",
+                    link.reachable, link.repositories
+                )
+            };
+            let loading = self.pending.values().any(|p| p.kind == "github");
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(div().flex_1().min_w_0().child(look::note(summary)))
+                    .when(link.reachable == 0, |v| {
+                        v.child(
+                            div().flex_none().mr(px(-8.)).mt(px(-5.)).child(
+                                footer_action(
+                                    "onboarding-link-refresh-github",
+                                    "refresh",
+                                    if loading {
+                                        "Checking…"
+                                    } else {
+                                        "Check again"
+                                    },
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                            ),
+                        )
+                    }),
+            );
+        }
+        if self.github_operation.is_none()
+            && let Some(error) = &self.error
+        {
+            body = body.child(look::error(error.clone()));
+        }
+        body
     }
 
     pub fn first_task_image(&self) -> ImageReadiness {

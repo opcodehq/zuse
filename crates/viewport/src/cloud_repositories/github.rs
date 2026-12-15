@@ -442,7 +442,18 @@ impl RepositoryPanel {
                     this.github_action("github-cancel", "cancel", None, cx);
                 })),
             );
-        Some(body.child(cs::setting_row_content(false, "", "", None, controls)))
+        // The controls sit on their own row: a titleless setting row would
+        // leave an empty line above them.
+        Some(
+            body.child(
+                div()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(palette::rgb(BORDER))
+                    .child(controls),
+            ),
+        )
     }
 }
 #[cfg(test)]

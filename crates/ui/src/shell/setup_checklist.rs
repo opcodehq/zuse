@@ -5,6 +5,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SetupTask {
+    LinkGithub,
     BaseComputer,
     Project,
     Chat,
@@ -16,6 +17,7 @@ enum SetupTask {
 impl SetupTask {
     fn label(self) -> &'static str {
         match self {
+            Self::LinkGithub => "Link your GitHub",
             Self::BaseComputer => "Set up base computer",
             Self::Project => "Add a project",
             Self::Chat => "Start your first chat",
@@ -27,6 +29,9 @@ impl SetupTask {
 
     fn detail(self) -> &'static str {
         match self {
+            Self::LinkGithub => {
+                "Your cloud chats push and open pull requests as you. Link your GitHub so they can."
+            }
             Self::BaseComputer => {
                 "The agent reads your repositories and installs what they need (toolchains, package managers, dependencies), so every cloud chat starts ready."
             }
@@ -44,6 +49,9 @@ impl SetupTask {
 #[derive(Clone, Copy, Debug, Default)]
 struct Signals {
     has_project: bool,
+    /// Whether this person's own GitHub is linked, in a workspace whose
+    /// repositories are on GitHub.
+    github: Option<bool>,
     has_chat: bool,
     base_computer: Option<bool>,
     zapper: Option<bool>,
@@ -53,6 +61,7 @@ struct Signals {
 
 fn tasks(signals: Signals) -> Vec<(SetupTask, bool)> {
     [
+        (SetupTask::LinkGithub, signals.github),
         (SetupTask::BaseComputer, signals.base_computer),
         (SetupTask::Project, Some(signals.has_project)),
         (SetupTask::Chat, Some(signals.has_chat)),
@@ -83,7 +92,29 @@ pub(super) struct CloudState {
     /// `None` until the machine settings load, or when this person can't
     /// change them.
     base_computer: Option<bool>,
+    /// `None` until read, or when this server has no GitHub.
+    github: Option<bool>,
     _watch: Task<()>,
+}
+
+/// Whether this person's own GitHub is linked, from a `CLOUD_GITHUB`
+/// reply: the catalog names a `user` once linked. `None` for a reply about
+/// another account; `Some(None)` when this server has no GitHub.
+fn github_linked(
+    value: &serde_json::Value,
+    account: &str,
+    organization: Option<&str>,
+) -> Option<Option<bool>> {
+    if value["accountId"].as_str() != Some(account)
+        || value["organizationId"].as_str() != organization
+    {
+        return None;
+    }
+    let data = &value["data"];
+    if data["configured"] != true {
+        return Some(None);
+    }
+    Some(Some(data["user"]["login"].is_string()))
 }
 
 /// Whether the base computer has been set up: a setup script was saved
@@ -246,11 +277,23 @@ impl Shell {
         }
         let watch_key = key.clone();
         let watch = cx.spawn(async move |this, cx| {
+            let mut linked = false;
             loop {
                 let params = serde_json::json!({
                     "expectedAccountId": account,
                     "expectedOrganizationId": organization,
                 });
+                // Until linked; the catalog answers without asking GitHub then.
+                let github = if linked {
+                    None
+                } else {
+                    engine
+                        .client()
+                        .call_scoped(methods::CLOUD_GITHUB, params.clone())
+                        .await
+                        .ok()
+                        .and_then(|value| github_linked(&value, &account, organization.as_deref()))
+                };
                 let machine = engine
                     .client()
                     .call_scoped(methods::CLOUD_MACHINE, params)
@@ -281,8 +324,18 @@ impl Shell {
                             cloud.base_computer = configured;
                             cx.notify();
                         }
-                        // Set up and built, or not this person's to change: done.
-                        building || !matches!(configured, Some(Some(true) | None))
+                        if let Some(github) = github
+                            && cloud.github != github
+                        {
+                            cloud.github = github;
+                            cx.notify();
+                        }
+                        linked = cloud.github == Some(true);
+                        // Set up and built, or not this person's to change,
+                        // and GitHub linked or not offered: done.
+                        building
+                            || !matches!(configured, Some(Some(true) | None))
+                            || cloud.github == Some(false)
                     })
                     .unwrap_or(false);
                 if !keep_watching {
@@ -296,12 +349,14 @@ impl Shell {
         self.setup_cloud = Some(CloudState {
             key,
             base_computer: None,
+            github: None,
             _watch: watch,
         });
     }
 
-    fn run_setup_task(&mut self, task: SetupTask, cx: &mut Context<Self>) {
+    fn run_setup_task(&mut self, task: SetupTask, window: &mut Window, cx: &mut Context<Self>) {
         match task {
+            SetupTask::LinkGithub => self.link_github(window, cx),
             SetupTask::BaseComputer => {
                 let projects = self.state.read(cx).cloud_sidebar_projects(cx);
                 match base_setup_chat(&projects) {
@@ -327,6 +382,14 @@ impl Shell {
             }
             SetupTask::Plugin => self.open_plugins_page(cx),
         }
+    }
+
+    /// Shows "Link your GitHub" in the checklist, as for a member who
+    /// hasn't linked theirs. For review fixtures.
+    #[doc(hidden)]
+    pub fn fixture_github_unlinked(&mut self, cx: &mut Context<Self>) {
+        self.fixture_github_linked = Some(false);
+        cx.notify();
     }
 
     fn dismiss_setup_checklist(&mut self, profile: &str, cx: &mut Context<Self>) {
@@ -359,8 +422,14 @@ impl Shell {
             let card = card.read(cx);
             (card.can_invite() == Some(true)).then(|| card.has_invited_anyone())
         });
+        // Only where the workspace's repositories are on GitHub.
+        let github = (cloud && state.has_cloud_sidebar_projects(cx))
+            .then(|| self.setup_cloud.as_ref()?.github)
+            .flatten()
+            .or(self.fixture_github_linked);
         Signals {
             has_project,
+            github,
             has_chat: !state.chats.is_empty() || state.has_cloud_sidebar_workspaces(cx),
             base_computer: cloud
                 .then(|| self.setup_cloud.as_ref()?.base_computer)
@@ -495,7 +564,9 @@ impl Shell {
                             theme.text_muted
                         })
                         .tip(task.detail())
-                        .on_click(cx.listener(move |this, _, _, cx| this.run_setup_task(task, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_setup_task(task, window, cx)
+                        }))
                         .child(
                             div()
                                 .flex_none()
@@ -552,6 +623,7 @@ mod tests {
             [SetupTask::Project, SetupTask::Chat]
         );
         let everything = Signals {
+            github: Some(false),
             base_computer: Some(false),
             zapper: Some(false),
             invite: Some(true),
@@ -561,6 +633,7 @@ mod tests {
         assert_eq!(
             order(everything),
             [
+                SetupTask::LinkGithub,
                 SetupTask::BaseComputer,
                 SetupTask::Project,
                 SetupTask::Chat,
@@ -705,5 +778,48 @@ mod tests {
                 .unwrap()
                 .starts_with("Set up my base computer for acme/web and acme/api.")
         );
+    }
+
+    #[test]
+    fn a_member_links_their_own_github() {
+        use serde_json::json;
+        let reply = |data: serde_json::Value| json!({"accountId": "alice", "organizationId": "team", "data": data});
+        let check = |value: serde_json::Value| github_linked(&value, "alice", Some("team"));
+        assert_eq!(
+            check(reply(
+                json!({"configured": true, "user": null, "installations": [], "repositories": []})
+            )),
+            Some(Some(false))
+        );
+        assert_eq!(
+            check(reply(json!({"configured": true,
+                "user": {"login": "alice", "name": "Alice", "email": "a@example.com"},
+                "installations": [], "repositories": []}))),
+            Some(Some(true))
+        );
+        // No GitHub on this server: nothing to link.
+        assert_eq!(
+            check(reply(
+                json!({"configured": false, "installations": [], "repositories": []})
+            )),
+            Some(None)
+        );
+        assert_eq!(
+            github_linked(&reply(json!({"configured": true})), "bob", Some("team")),
+            None
+        );
+        // Linking comes first; once linked it is ticked off.
+        let open = tasks(Signals {
+            github: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(open.first(), Some(&(SetupTask::LinkGithub, false)));
+        let linked = tasks(Signals {
+            github: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(linked.first(), Some(&(SetupTask::LinkGithub, true)));
+        // A workspace without GitHub repositories never asks.
+        assert!(!order(Signals::default()).contains(&SetupTask::LinkGithub));
     }
 }

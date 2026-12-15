@@ -203,19 +203,27 @@ impl WorkspaceView {
                     } else {
                         icon("cloud").size(px(14.)).into_any_element()
                     })
-                    .child(column().flex_1().min_w_0().child(label(title.to_owned())).when_some(
-                        issue.map(|issue| issue.detail.to_owned()).or_else(|| {
-                            self.cloud.guest_status["message"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .or_else(|| preparation.busy.then(|| preparation.next.to_owned()))
-                        }),
-                        |view, detail| view.child(label(detail).text_size(px(11.))),
-                    ))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(title.to_owned()))
+                            .when_some(
+                                issue.map(|issue| issue.detail.to_owned()).or_else(|| {
+                                    self.cloud.guest_status["message"]
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .or_else(|| {
+                                            preparation.busy.then(|| preparation.next.to_owned())
+                                        })
+                                }),
+                                |view, detail| view.child(label(detail).text_size(px(11.))),
+                            ),
+                    )
                     .child(
                         control(
                             "cloud-preparation-details",
-                                        if self.cloud.preparation_open {
+                            if self.cloud.preparation_open {
                                 "Hide activity"
                             } else {
                                 "Activity"
@@ -236,8 +244,17 @@ impl WorkspaceView {
                         |view, action| {
                             view.child(control("cloud-preparation-recovery", action).on_click(
                                 cx.listener(move |this, _, _, _| {
-                                    let agent = issue.is_some_and(|issue| issue.recovery == crate::cloud::preparation::Recovery::Agent);
-                                    let _ = this.requests.unbounded_send(json!({"ui":if agent {"cloudAgentSetup"} else {"cloudSetup"}}));
+                                    let ui = match issue.map(|issue| issue.recovery) {
+                                        Some(crate::cloud::preparation::Recovery::Agent) => {
+                                            "cloudAgentSetup"
+                                        }
+                                        // Settings → GitHub & repositories, where Connect GitHub links it.
+                                        Some(crate::cloud::preparation::Recovery::GithubLink) => {
+                                            "cloudGithubLink"
+                                        }
+                                        _ => "cloudSetup",
+                                    };
+                                    let _ = this.requests.unbounded_send(json!({"ui":ui}));
                                 }),
                             ))
                         },

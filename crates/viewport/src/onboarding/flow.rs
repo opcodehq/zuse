@@ -17,6 +17,9 @@ pub enum Step {
     Repositories,
     /// AI subscriptions cloud computers use, connected for this workspace.
     CloudAgents,
+    /// A teammate links their own GitHub, so cloud chats push and open pull
+    /// requests as them. Only on the way into someone else's workspace.
+    LinkGithub,
     /// Slack, Linear and the phone app.
     Anywhere,
     /// Choose a Cloud plan and pay, or keep using Zuse on this computer.
@@ -30,13 +33,14 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 10] = [
+    pub const ALL: [Step; 11] = [
         Step::SignIn,
         Step::Workspace,
         Step::Invite,
         Step::LocalAgents,
         Step::Repositories,
         Step::CloudAgents,
+        Step::LinkGithub,
         Step::Anywhere,
         Step::Plan,
         Step::BaseComputer,
@@ -57,6 +61,7 @@ impl Step {
             Step::LocalAgents => "local-agents",
             Step::Repositories => "repositories",
             Step::CloudAgents => "agents",
+            Step::LinkGithub => "link-github",
             Step::Anywhere => "anywhere",
             Step::Plan => "plan",
             Step::BaseComputer => "base-computer",
@@ -91,6 +96,20 @@ pub struct Facts {
     pub subscribed: Option<bool>,
     /// Repositories connected to the workspace's cloud.
     pub repositories: usize,
+    /// Whether this person's own GitHub is linked.
+    pub github: GithubIdentity,
+}
+
+/// This person's own GitHub link, apart from the workspace's installation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GithubIdentity {
+    /// Not read yet.
+    #[default]
+    Unknown,
+    /// No GitHub on this server, or no Cloud here at all.
+    Unavailable,
+    Unlinked,
+    Linked,
 }
 
 /// Which way through the steps this person is going.
@@ -123,6 +142,9 @@ pub struct Flow {
     checkout: bool,
     /// "Keep using Zuse on this computer for now" on the Plan step.
     kept_local: bool,
+    /// GitHub linking was started from its step: once linked, the step stays
+    /// to show what the link reaches instead of walking past.
+    linking_github: bool,
 }
 
 impl Flow {
@@ -153,6 +175,11 @@ impl Flow {
         match step {
             Step::SignIn => true,
             Step::Workspace | Step::CloudAgents => self.path != Path::Local,
+            // Whoever set the workspace up linked theirs; a teammate who
+            // joined links their own.
+            Step::LinkGithub => {
+                self.path == Path::Joined && facts.github != GithubIdentity::Unavailable
+            }
             Step::Invite => self.path == Path::Account && self.created,
             Step::LocalAgents => facts.desktop && !self.resumed,
             // Without an account only a folder on this computer can be added.
@@ -195,6 +222,8 @@ impl Flow {
             // The plan turned out to be active already (or this person may
             // not choose one): nothing to pay for.
             Step::Plan => !self.includes(Step::Plan, facts),
+            // Already linked before reaching the step: nothing to do.
+            Step::LinkGithub => facts.github == GithubIdentity::Linked && !self.linking_github,
             _ => false,
         }
     }
@@ -268,6 +297,10 @@ impl Flow {
         if self.step == Step::Plan {
             self.skip(facts);
         }
+    }
+    /// "Connect GitHub" was pressed on the Link your GitHub step.
+    pub fn linking_github(&mut self) {
+        self.linking_github = true;
     }
     /// A checkout was opened from the Plan step.
     pub fn checking_out(&mut self) {

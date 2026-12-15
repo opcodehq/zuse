@@ -3,13 +3,13 @@
 //! dark primary button, then Back and Skip) and a decorative panel on the
 //! right that hides on narrow windows. No stepper. The first task opens as
 //! a dialog over the app instead.
-use super::flow::{Facts, Flow, Path, Step};
+use super::flow::{Facts, Flow, GithubIdentity, Path, Step};
 use super::{art, look};
 use crate::{
     assets::icon,
     cloud_repositories::{
-        BaseBuild, CloudPage, FirstChatRepository, GithubStep, PlanCheckout, RepositoryPanel,
-        StartChat, StartSetupChat,
+        BaseBuild, CloudPage, FirstChatRepository, GithubLinkStep, GithubStep, PlanCheckout,
+        RepositoryPanel, StartChat, StartSetupChat,
     },
     input::TextInput,
     palette, settings_style as s,
@@ -263,6 +263,16 @@ impl Onboarding {
                 (p.plan_status(), p.cloud_setup().repositories)
             })
             .unwrap_or_default();
+        let github = match self
+            .repositories
+            .as_ref()
+            .map(|p| p.read(cx).github_identity().step)
+        {
+            None | Some(GithubLinkStep::Unavailable) => GithubIdentity::Unavailable,
+            Some(GithubLinkStep::Loading) => GithubIdentity::Unknown,
+            Some(GithubLinkStep::Link | GithubLinkStep::Waiting) => GithubIdentity::Unlinked,
+            Some(GithubLinkStep::Linked) => GithubIdentity::Linked,
+        };
         Facts {
             desktop: self.desktop,
             signed_in: self.account.signed_in,
@@ -271,6 +281,7 @@ impl Onboarding {
             can_pay,
             subscribed,
             repositories,
+            github,
         }
     }
     pub fn step(&self) -> Step {
@@ -318,7 +329,10 @@ impl Onboarding {
             return;
         }
         if let Some(previous) = self.repositories.take() {
-            previous.update(cx, |p, cx| p.set_onboarding_section(None, cx));
+            previous.update(cx, |p, cx| {
+                p.set_onboarding_section(None, cx);
+                p.set_onboarding_link(false, cx);
+            });
         }
         if let Some(panel) = &panel {
             self._subscriptions
@@ -379,8 +393,12 @@ impl Onboarding {
             (false, Step::CloudAgents) => Some(CloudPage::Agents),
             _ => None,
         };
+        let link = !self.flow.finished() && self.flow.current() == Step::LinkGithub;
         if let Some(panel) = &self.repositories {
-            panel.update(cx, |p, cx| p.set_onboarding_section(section, cx));
+            panel.update(cx, |p, cx| {
+                p.set_onboarding_section(section, cx);
+                p.set_onboarding_link(link, cx);
+            });
             if !self.flow.finished() && self.flow.current() == Step::BaseComputer {
                 panel.update(cx, |p, cx| p.build_base_computer(cx));
             }
@@ -503,6 +521,14 @@ impl Onboarding {
             panel.update(cx, |p, cx| p.fixture_plan_checkout(state, cx));
         }
         self.sync(cx);
+    }
+    /// Opens Link your GitHub as a teammate who just joined, with linking
+    /// already started there. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_link_github(&mut self, cx: &mut Context<Self>) {
+        self.flow.joining();
+        self.flow.linking_github();
+        self.open_at(Some(Step::LinkGithub.slug()), cx);
     }
     /// Joins `invitation` as the Join button does. For fixtures.
     #[doc(hidden)]
@@ -652,6 +678,14 @@ impl Onboarding {
                     ("Connect one to continue".into(), false, None)
                 }
             }
+            Step::LinkGithub => match panel.map(|p| p.github_identity().step) {
+                Some(GithubLinkStep::Link) => ("Connect GitHub".into(), true, Some("site-github")),
+                Some(GithubLinkStep::Waiting) => {
+                    ("Waiting for GitHub…".into(), false, Some("site-github"))
+                }
+                Some(GithubLinkStep::Loading) => ("Checking GitHub…".into(), false, None),
+                _ => ("Continue".into(), true, None),
+            },
             Step::Plan => match self.plan_checkout(cx) {
                 PlanCheckout::Active => {
                     let facts = self.facts(cx);
@@ -718,6 +752,19 @@ impl Onboarding {
                         self.finish_adding(&panel, cx);
                     }
                     _ => self.advance(cx),
+                }
+            }
+            Step::LinkGithub => {
+                let panel = self
+                    .repositories
+                    .clone()
+                    .filter(|p| p.read(cx).github_identity().step == GithubLinkStep::Link);
+                match panel {
+                    Some(panel) => {
+                        self.flow.linking_github();
+                        panel.update(cx, |p, cx| p.link_github(cx));
+                    }
+                    None => self.advance(cx),
                 }
             }
             Step::Invite => {
@@ -1024,7 +1071,8 @@ impl Onboarding {
         body
     }
 
-    fn cloud_agents_body(&self) -> Div {
+    /// The Cloud panel, drawing this step's section in onboarding's look.
+    fn panel_body(&self) -> Div {
         let mut body = column().w_full();
         if let Some(panel) = &self.repositories {
             body = body.child(panel.clone());
@@ -1459,7 +1507,48 @@ impl Onboarding {
             })
     }
 
-    fn heading(&self, cx: &App) -> (String, &'static str) {
+    fn heading(&self, cx: &App) -> (String, SharedString) {
+        if self.flow.current() == Step::LinkGithub {
+            return self.link_github_heading(cx);
+        }
+        let (title, summary) = self.step_heading(cx);
+        (title, summary.into())
+    }
+    /// "Link your GitHub", naming the workspace and whose repositories it
+    /// works on when those are known.
+    fn link_github_heading(&self, cx: &App) -> (String, SharedString) {
+        let link = self
+            .repositories
+            .as_ref()
+            .map(|p| p.read(cx).github_identity());
+        if link
+            .as_ref()
+            .is_some_and(|l| l.step == GithubLinkStep::Linked)
+        {
+            return (
+                "Your GitHub is linked".into(),
+                "Your cloud chats push and open pull requests as you.".into(),
+            );
+        }
+        let workspace = self
+            .team
+            .as_ref()
+            .and_then(|t| t.read(cx).selected_workspace_name())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "This workspace".into());
+        let works_on = match link.and_then(|l| l.organizations_label()) {
+            Some(org) => format!("{workspace} works on {org}'s repositories."),
+            None => format!("{workspace} works on repositories on GitHub."),
+        };
+        (
+            "Link your GitHub".into(),
+            format!(
+                "{works_on} Link your GitHub so your cloud chats can push and open pull requests as you."
+            )
+            .into(),
+        )
+    }
+    fn step_heading(&self, cx: &App) -> (String, &'static str) {
         let github = self
             .repositories
             .as_ref()
@@ -1518,6 +1607,8 @@ impl Onboarding {
                 "Choose repositories".into(),
                 "Agents can work on these. Add more any time in Settings.",
             ),
+            // Drawn by `link_github_heading`.
+            Step::LinkGithub => ("Link your GitHub".into(), ""),
             Step::CloudAgents => (
                 "Bring your AI subscriptions".into(),
                 "Run cloud agents on the plans you already pay for. Logins on this computer aren't touched.",
@@ -1643,7 +1734,7 @@ impl Onboarding {
             Step::Invite => self.invite_body(cx),
             Step::LocalAgents => self.local_agents_body(cx),
             Step::Repositories => self.repositories_body(cx),
-            Step::CloudAgents => self.cloud_agents_body(),
+            Step::CloudAgents | Step::LinkGithub => self.panel_body(),
             Step::Anywhere => self.anywhere_body(cx),
             Step::Plan => self.plan_body(cx),
             Step::BaseComputer => self.base_computer_body(cx),

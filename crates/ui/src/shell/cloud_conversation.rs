@@ -713,9 +713,16 @@ impl CloudConversation {
         // A computer stage that failed (the server's failed or
         // needs-attention status) offers Retry and Delete on that line.
         let failed = computer.as_ref().is_some_and(|stage| !stage.busy);
+        let link_github = failed && computer::needs_github_link(&self.computer.metadata);
+        let status = if link_github {
+            Some((zuse_viewport::CLOUD_GITHUB_LINK_TITLE.to_owned(), false))
+        } else {
+            status
+        };
         self.composer.update(cx, |composer, cx| {
             composer.set_cloud_status(status, cx);
             composer.set_cloud_status_actions(failed, cx);
+            composer.set_cloud_status_link_github(link_github, cx);
         });
         self.observe_saved_follow(cx);
     }

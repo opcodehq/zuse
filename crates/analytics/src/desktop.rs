@@ -183,6 +183,7 @@ catalog!(OnboardingStep {
     Workspace,
     Repositories,
     CloudAgents,
+    LinkGithub,
     Anywhere,
     Plan,
     BaseComputer,
