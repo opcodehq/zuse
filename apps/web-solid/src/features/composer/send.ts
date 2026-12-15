@@ -4,7 +4,7 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
-import { navigate, openChat, setView, view } from "@/core/view";
+import { navigate, openChat, setRevealChatId, setView, view } from "@/core/view";
 import { openPanel } from "@/features/workspace/store";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
@@ -226,6 +226,7 @@ async function run(key: string, draft: Draft) {
       created = true;
       setCatalog(draft => { Object.assign(draft["draft"]!, { harness: undefined, model: undefined, reasoning: undefined, plan: false }); });
       openChat(chatId);
+      setRevealChatId(chatId);
     }
     const prompt = withAttachments(canonicalText(draft), paths);
     await rpc.call(M.QUEUE_COMMAND, {
