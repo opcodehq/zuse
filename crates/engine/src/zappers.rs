@@ -530,11 +530,21 @@ impl Zappers {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
+    /// Commands, one at a time. A command can hold this across Drive
+    /// calls, so waiting for it hands an async worker's tasks to another
+    /// thread first: otherwise enough waiters stop the runtime that has to
+    /// deliver the Drive's answer.
     pub(crate) fn admission(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
-        self.inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
+        let wait = || self.inner.admission.lock();
+        let lock = match tokio::runtime::Handle::try_current() {
+            Ok(runtime)
+                if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+            {
+                tokio::task::block_in_place(wait)
+            }
+            _ => wait(),
+        };
+        lock.map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
     }
 
     fn hydrate(&self, db: &Connection, state: &str) -> Result<Zapper> {
@@ -832,6 +842,133 @@ impl Zappers {
         self.command_received(&input, command, actor, coordinator, |_, _| Ok(None))
     }
 
+    /// The Zapper a command addresses: a new one for `Create`, otherwise
+    /// the stored one.
+    fn addressed(&self, command: &ZapperCommand, stored: Option<String>) -> Result<Zapper> {
+        Ok(match (&command.action, stored) {
+            (ZapperAction::Create { config }, None) => {
+                let config = &on_this_device(config, &self.inner.device);
+                validate_config(config, &self.inner.device)?;
+                Zapper {
+                    id: command.zapper_id.clone(),
+                    revision: 0,
+                    activity_revision: 0,
+                    config: config.clone(),
+                    status: ZapperStatus::Active,
+                    coordinator_chat_id: format!(
+                        "{COORDINATOR_CHAT_PREFIX}{}-0",
+                        command.zapper_id
+                    ),
+                    previous_coordinator_chats: vec![],
+                    workers: vec![],
+                    decisions: vec![],
+                    issues: vec![],
+                    folders: vec![],
+                    folder_ids: None,
+                }
+            }
+            (ZapperAction::Create { .. }, Some(_)) => bail!("Zapper already exists"),
+            (_, Some(state)) => serde_json::from_str(&state)?,
+            (_, None) => bail!("Zapper not found"),
+        })
+    }
+
+    /// A command's Drive changes, made with the store unlocked: a cloud
+    /// computer's store readers run on its async workers, and a lock held
+    /// across these network calls can take every worker, so the answer
+    /// never arrives. The command's transaction then records the outcome.
+    /// Each change carries the command ID, so a retry repeats it safely.
+    fn drive_effects(
+        &self,
+        remote: &dyn RemoteFiles,
+        command: &ZapperCommand,
+        coordinator: bool,
+    ) -> Result<DriveEffects> {
+        let mut effects = DriveEffects::default();
+        let zapper = {
+            let mut db = self
+                .inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+            let tx = db.transaction()?;
+            let answered = tx
+                .query_row(
+                    "SELECT 1 FROM zapper_receipts WHERE id=?1",
+                    [&command.command_id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM zappers WHERE id=?1",
+                    [&command.zapper_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            // A repeat is answered from its receipt; a refused command is
+            // refused again by the transaction.
+            let Some(zapper) = (!answered)
+                .then(|| self.addressed(command, stored).ok())
+                .flatten()
+            else {
+                return Ok(effects);
+            };
+            check_revision(&tx, &zapper, command)?;
+            tx.commit()?;
+            zapper
+        };
+        let id = &zapper.id;
+        match &command.action {
+            ZapperAction::Create { .. } => {
+                Self::seed_remote(remote, &zapper, &command.command_id)?;
+                effects.listing = Some(remote.list(id)?);
+            }
+            ZapperAction::Configure { config } => {
+                let config = &on_this_device(config, &self.inner.device);
+                validate_config(config, &self.inner.device)?;
+                ensure!(
+                    zapper.workers.iter().all(|w| config
+                        .repositories
+                        .iter()
+                        .any(|r| r.device_id == w.device_id && r.space_id == w.space_id)),
+                    "release affected workers before removing repositories"
+                );
+                let current = remote.read(id, PURPOSE_FILE, None)?;
+                if let Some(doc) =
+                    reseed_purpose(&current.content, &zapper.config.purpose, &config.purpose)
+                {
+                    remote.write(
+                        id,
+                        &format!("{}:purpose", command.command_id),
+                        PURPOSE_FILE,
+                        &doc,
+                        current.version,
+                    )?;
+                }
+            }
+            ZapperAction::WriteFile { .. }
+            | ZapperAction::RestoreFile { .. }
+            | ZapperAction::DeleteFile { .. }
+            | ZapperAction::MoveFile { .. }
+            | ZapperAction::CreateFolder { .. }
+            | ZapperAction::MoveFolder { .. }
+            | ZapperAction::DeleteFolder { .. } => {
+                if settles_purpose(command, coordinator) {
+                    effects.purpose_doc = Some(remote.read(id, PURPOSE_FILE, None)?.content);
+                }
+                check_file_authority(command, coordinator, effects.purpose_doc.as_deref())?;
+                let mut changed = zapper.clone();
+                effects.listing = Some(Self::apply_remote(remote, &mut changed, command)?);
+                effects.purpose = (changed.config.purpose != zapper.config.purpose)
+                    .then_some(changed.config.purpose);
+            }
+            _ => {}
+        }
+        Ok(effects)
+    }
+
     pub(crate) fn command_received(
         &self,
         input: &str,
@@ -846,6 +983,13 @@ impl Zappers {
         let _admission = self.admission()?;
         valid_id(&command.zapper_id)?;
         valid_id(&command.command_id)?;
+        // Drive changes happen before the transaction: the store is never
+        // locked across a network call. Admission keeps commands in order.
+        let remote = self.remote_files().cloned();
+        let mut drive = match &remote {
+            Some(remote) => self.drive_effects(remote.as_ref(), &command, coordinator)?,
+            None => DriveEffects::default(),
+        };
         let mut db = self
             .inner
             .db
@@ -873,56 +1017,17 @@ impl Zappers {
                 |row| row.get(0),
             )
             .optional()?;
-        let mut zapper = match (&command.action, stored) {
-            (ZapperAction::Create { config }, None) => {
-                let config = &on_this_device(config, &self.inner.device);
-                validate_config(config, &self.inner.device)?;
-                Zapper {
-                    id: command.zapper_id.clone(),
-                    revision: 0,
-                    activity_revision: 0,
-                    config: config.clone(),
-                    status: ZapperStatus::Active,
-                    coordinator_chat_id: format!(
-                        "{COORDINATOR_CHAT_PREFIX}{}-0",
-                        command.zapper_id
-                    ),
-                    previous_coordinator_chats: vec![],
-                    workers: vec![],
-                    decisions: vec![],
-                    issues: vec![],
-                    folders: vec![],
-                    folder_ids: None,
-                }
-            }
-            (ZapperAction::Create { .. }, Some(_)) => bail!("Zapper already exists"),
-            (_, Some(state)) => serde_json::from_str(&state)?,
-            (_, None) => bail!("Zapper not found"),
-        };
+        let mut zapper = self.addressed(&command, stored)?;
         let before = zapper.clone();
-        if let ZapperAction::WriteFile { path, .. } | ZapperAction::RestoreFile { path, .. } =
-            &command.action
-        {
-            // A Zapper created without a purpose records the one its owner
-            // settles on. From then on only the owner changes it.
-            let settling = coordinator
-                && path == PURPOSE_FILE
-                && matches!(command.action, ZapperAction::WriteFile { .. })
-                && match self.remote_files() {
-                    Some(remote) => remote.read(&zapper.id, PURPOSE_FILE, None)?.content,
-                    None => latest_file(&tx, &zapper.id, PURPOSE_FILE)?.1,
-                }
-                .trim()
-                .is_empty();
-            ensure!(
-                !coordinator
-                    || settling
-                    || !matches!(
-                        path.as_str(),
-                        files::RULES_FILE | PURPOSE_FILE | "SOUL.md" | files::WORKERS_FILE
-                    ),
-                "{path} holds the user's rules for you, so only the user edits it. Suggest the change to them instead"
-            );
+        if settles_purpose(&command, coordinator) {
+            let purpose = match &drive.purpose_doc {
+                Some(doc) => doc.clone(),
+                None if remote.is_some() => bail!("Zapper purpose was not read"),
+                None => latest_file(&tx, &zapper.id, PURPOSE_FILE)?.1,
+            };
+            check_file_authority(&command, coordinator, Some(&purpose))?;
+        } else {
+            check_file_authority(&command, coordinator, None)?;
         }
         check_revision(&tx, &zapper, &command)?;
         let chat_config = match &mut command.action {
@@ -954,11 +1059,11 @@ impl Zappers {
             | ZapperAction::UnlinkIssuePullRequest { .. }
             | ZapperAction::AskUser { .. }
             | ZapperAction::CloseIssue { .. } => {}
-            ZapperAction::Create { .. } if self.remote_files().is_some() => {
-                let remote = self.remote_files().expect("checked");
-                Self::seed_remote(remote.as_ref(), &zapper, &command.command_id)?;
-                remote.list(&zapper.id)?.set_folders(&mut zapper);
-            }
+            ZapperAction::Create { .. } if remote.is_some() => drive
+                .listing
+                .take()
+                .context("Zapper files were not seeded")?
+                .set_folders(&mut zapper),
             ZapperAction::Create { .. } => {
                 for (path, content) in [
                     (PURPOSE_FILE, zapper.config.purpose.as_str()),
@@ -989,20 +1094,8 @@ impl Zappers {
                         .any(|r| r.device_id == w.device_id && r.space_id == w.space_id)),
                     "release affected workers before removing repositories"
                 );
-                if let Some(remote) = self.remote_files() {
-                    let current = remote.read(&zapper.id, PURPOSE_FILE, None)?;
-                    if let Some(doc) =
-                        reseed_purpose(&current.content, &zapper.config.purpose, &config.purpose)
-                    {
-                        remote.write(
-                            &zapper.id,
-                            &format!("{}:purpose", command.command_id),
-                            PURPOSE_FILE,
-                            &doc,
-                            current.version,
-                        )?;
-                    }
-                } else {
+                // On the Drive, the purpose was reseeded before the transaction.
+                if remote.is_none() {
                     let (version, doc) = latest_file(&tx, &zapper.id, PURPOSE_FILE)?;
                     if let Some(doc) = reseed_purpose(&doc, &zapper.config.purpose, &config.purpose)
                     {
@@ -1212,10 +1305,16 @@ impl Zappers {
             | ZapperAction::CreateFolder { .. }
             | ZapperAction::MoveFolder { .. }
             | ZapperAction::DeleteFolder { .. }
-                if self.remote_files().is_some() =>
+                if remote.is_some() =>
             {
-                let remote = self.remote_files().expect("checked");
-                Self::apply_remote(remote.as_ref(), &mut zapper, &command)?;
+                if let Some(purpose) = drive.purpose.take() {
+                    zapper.config.purpose = purpose;
+                }
+                drive
+                    .listing
+                    .take()
+                    .context("Zapper files were not changed")?
+                    .set_folders(&mut zapper);
             }
             ZapperAction::WriteFile {
                 path,
@@ -1366,7 +1465,7 @@ impl Zappers {
                 .checked_add(1)
                 .context("Zapper revision exhausted")?;
             record_changes(&tx, &before, &zapper)?;
-            if self.remote_files().is_none() {
+            if remote.is_none() {
                 zapper.folders = files::folders(&tx, &zapper.id)?;
                 zapper.folder_ids = None;
             }
@@ -1855,6 +1954,50 @@ impl HoldSource {
 /// `expectedRevision` guards what a command depends on, not the whole Zapper:
 /// thread reports and changes to other issues land between a caller's read
 /// and its write all the time. Actions whose order matters stay strict.
+/// What a command changed on the Drive before its transaction.
+#[derive(Default)]
+struct DriveEffects {
+    /// The purpose document a coordinator's purpose write replaces.
+    purpose_doc: Option<String>,
+    /// The purpose line a file command set.
+    purpose: Option<String>,
+    /// The Zapper's folders after the change.
+    listing: Option<RemoteListing>,
+}
+
+/// A coordinator writing the purpose: allowed only while it is empty.
+fn settles_purpose(command: &ZapperCommand, coordinator: bool) -> bool {
+    coordinator
+        && matches!(&command.action, ZapperAction::WriteFile { path, .. } if path == PURPOSE_FILE)
+}
+
+/// The user's own files are the user's to edit. A Zapper created without a
+/// purpose records the one its owner settles on (`purpose`, the current
+/// document, when [`settles_purpose`]); from then on only the owner changes it.
+fn check_file_authority(
+    command: &ZapperCommand,
+    coordinator: bool,
+    purpose: Option<&str>,
+) -> Result<()> {
+    let (ZapperAction::WriteFile { path, .. } | ZapperAction::RestoreFile { path, .. }) =
+        &command.action
+    else {
+        return Ok(());
+    };
+    let settling =
+        settles_purpose(command, coordinator) && purpose.is_some_and(|doc| doc.trim().is_empty());
+    ensure!(
+        !coordinator
+            || settling
+            || !matches!(
+                path.as_str(),
+                files::RULES_FILE | PURPOSE_FILE | "SOUL.md" | files::WORKERS_FILE
+            ),
+        "{path} holds the user's rules for you, so only the user edits it. Suggest the change to them instead"
+    );
+    Ok(())
+}
+
 fn check_revision(
     tx: &rusqlite::Transaction<'_>,
     zapper: &Zapper,

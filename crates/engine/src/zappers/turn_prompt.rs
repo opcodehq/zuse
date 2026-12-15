@@ -515,11 +515,7 @@ impl Zappers {
             !entry_id.is_empty() && entry_id.len() <= 512,
             "Invalid reaction target"
         );
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         let zapper = self
             .coordinator(&chat_id)?
             .context("Unknown coordinator chat")?;
@@ -555,11 +551,7 @@ impl Zappers {
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
     ) -> Result<()> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         // The caller may have loaded the Zapper before a concurrent command.
         let zapper = self.get(&zapper.id)?;
         ensure!(
