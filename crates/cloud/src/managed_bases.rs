@@ -372,36 +372,11 @@ impl crate::store::Store {
                 }
             }
         }
+        // Native subscription models (`chatgpt/…`, `supergrok/…`) are only
+        // offered through [`offers`]: apps that read the legacy per-harness
+        // catalogs pick a connection by the harness they list a model under,
+        // so those keep each model under its own agent's CLI.
         let native = crate::model_catalog::native_models_available(&self.pool).await?;
-        if native {
-            for catalog in catalogs.values_mut() {
-                let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
-                catalog.providers.retain(|provider| {
-                    let agent = match provider.id {
-                        zuse_protocol::HarnessId::Codex => "codex",
-                        zuse_protocol::HarnessId::Grok => "grok",
-                        _ => return true,
-                    };
-                    let added =
-                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), agent);
-                    if let Some(native) = &mut native {
-                        native.models.extend(added.models);
-                    } else {
-                        native = Some(added);
-                    }
-                    false
-                });
-                if let Some(native) = native {
-                    if let Some(existing) = catalog.providers.iter_mut().find(|p| p.id == native.id)
-                    {
-                        existing.default_model = native.default_model;
-                        existing.merge_live(native.models);
-                    } else {
-                        catalog.providers.push(native);
-                    }
-                }
-            }
-        }
         Ok(LaunchCatalogs {
             offers: offers::build(sources, connections, &live, native),
             catalogs,

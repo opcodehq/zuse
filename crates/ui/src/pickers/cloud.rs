@@ -936,7 +936,10 @@ impl Pickers {
         }
     }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
-        let agent = self.cloud_credential_harness(agent);
+        self.cloud_connection_of(self.cloud_credential_harness(agent))
+    }
+    /// The connection `agent` (the agent whose credential pays) runs on.
+    pub(crate) fn cloud_connection_of(&self, agent: HarnessId) -> Option<String> {
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
             self.cloud.owner.as_deref()?,
@@ -998,15 +1001,9 @@ impl Pickers {
         connection: Option<&str>,
         model: &str,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
-        let harness = if harness == HarnessId::Zuse {
-            match zuse_protocol::cloud_catalog::native_provider(model) {
-                Some("grok") => HarnessId::Grok,
-                Some("codex") => HarnessId::Codex,
-                _ => harness,
-            }
-        } else {
-            harness
-        };
+        let harness = zuse_protocol::cloud_launch::Billing::of(harness, model)
+            .and_then(zuse_protocol::cloud_launch::Billing::agent)
+            .unwrap_or(harness);
         let connection_id = self.cloud_connection_in_use(harness, connection)?;
         let harness = self.cloud_credential_harness(harness);
         let agent = if harness == HarnessId::ClaudeCode {
