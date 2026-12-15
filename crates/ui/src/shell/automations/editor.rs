@@ -364,6 +364,7 @@ impl Shell {
             },
             notifications: vec![],
             cloud_machine: None,
+            only_when_new: false,
         }
     }
 

@@ -159,6 +159,15 @@ fn issue_reply(reply: Value, list: Option<bool>) -> Value {
     }
 }
 
+/// `pause` is the only switch a Zapper has; the engine's call sets either way.
+fn automation_request(mut args: Value) -> Value {
+    if args["action"] == "pause" {
+        args["action"] = json!("setEnabled");
+        args["enabled"] = json!(false);
+    }
+    args
+}
+
 fn coordinator_tool(name: &str) -> bool {
     zapper_tool(name)
         || matches!(
@@ -1450,6 +1459,47 @@ impl Tools {
                 }
             }),
         });
+        all.push(ToolDef {
+            name: "zapper_automation",
+            description: "Your own automations: prompts that wake you on a schedule or an event. list returns them with revisions and the last run. save creates one, or replaces one with id and expectedRevision; whatever you write stays off until the owner turns it on, on your page. pause turns one off, delete removes it, run starts an enabled one now, runs lists recent runs.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["zapperId","action"],
+                "properties":{
+                    "zapperId":{"type":"string"},
+                    "action":{"type":"string","enum":["list","save","pause","delete","run","runs"]},
+                    "id":{"type":"string"},
+                    "expectedRevision":{"type":"integer","minimum":1,"description":"The revision you read. Required to save over or pause an existing one."},
+                    "requestId":{"type":"string","maxLength":200,"description":"For run: reuse it when retrying the same request."},
+                    "automation":{
+                        "type":"object","additionalProperties":false,
+                        "required":["name","prompt","triggers"],
+                        "properties":{
+                            "name":{"type":"string","maxLength":200},
+                            "description":{"type":"string"},
+                            "prompt":{"type":"string","description":"What you will be asked to do each time."},
+                            "triggers":{"type":"array","minItems":1,"items":{"type":"object"},"description":"{\"_tag\":\"schedule\",\"cron\":\"0 9 * * MON-FRI\",\"timezone\":\"Europe/London\"}. On a cloud computer also {\"_tag\":\"slack\",\"events\":[\"message\"],\"channelIds\":[\"C…\"],\"keywords\":[],\"includeBotMessages\":false}, {\"_tag\":\"github\",\"events\":[\"pull_request\"],\"repositories\":[\"owner/repo\"],\"actions\":[\"opened\"]} and {\"_tag\":\"webhook\"}."},
+                            "onlyWhenNew":{"type":"boolean","description":"Schedules only: skip the run, at no cost, unless your Slack channel has new messages or an open issue changed."}
+                        }
+                    }
+                }
+            }),
+        });
+        all.push(ToolDef {
+            name: "zapper_slack",
+            description: "The Slack channel you are linked to. read lists recent messages (since, in ms, leaves out older conversations), thread reads one conversation by its first message's ts, and post sends a message as you: a new conversation, or a reply when thread is given. Answers to a Slack request are posted for you. In a turn no person started you can post once, and after 3 such posts without an answer posting pauses until someone replies or mentions you.",
+            input_schema: json!({
+                "type":"object", "additionalProperties":false,
+                "required":["zapperId","action"],
+                "properties":{
+                    "zapperId":{"type":"string"},
+                    "action":{"type":"string","enum":["read","thread","post"]},
+                    "since":{"type":"integer"},
+                    "thread":{"type":"string","description":"A message's ts."},
+                    "text":{"type":"string","maxLength":12000}
+                }
+            }),
+        });
         for (name, description) in [
             ("zapper_command", zapper_command_description()),
             (
@@ -1590,6 +1640,19 @@ impl Tools {
             "zapper_acknowledge" => {
                 self.zuse
                     .control(zuse_protocol::control::ACK_ZAPPER_EVENTS, args)
+                    .await
+            }
+            "zapper_automation" => {
+                self.zuse
+                    .control(
+                        zuse_protocol::control::ZAPPER_AUTOMATIONS,
+                        automation_request(args),
+                    )
+                    .await
+            }
+            "zapper_slack" => {
+                self.zuse
+                    .control(zuse_protocol::control::ZAPPER_SLACK, args)
                     .await
             }
             PLUGINS_CONNECT => self.plugins_connect(parse(args)?).await,
@@ -1826,7 +1889,7 @@ impl Tools {
                 });
             return Ok(
                 json!({"projectId":space.id,"automations":rows,"capabilities":capabilities,"templates":templates,
-                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,zapper_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None}}),
+                "configExample":a::AutomationConfig {project_id:space.id,name:"Daily review".into(),description:String::new(),enabled:false,triggers:vec![a::AutomationTrigger::Schedule {cron:"0 9 * * MON-FRI".into(),timezone:"UTC".into(),once_at:None}],action:a::AutomationAction::CodeScan,session_id:None,zapper_id:None,worktree:false,reuse_session:false,prompt:"Review recent commits for bugs. Report findings without changing files.".into(),agent,queue:Default::default(),rate_limit:Default::default(),notifications:vec![],cloud_machine:None,only_when_new:false}}),
             );
         }
         let id = args["id"].as_str();
@@ -2959,6 +3022,50 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_zapper_manages_its_own_automations_but_not_the_projects() {
+        let zuse = crate::Zuse::new(
+            "ws://127.0.0.1:1".into(),
+            crate::Origin {
+                chat_id: Some("coordinator".into()),
+                device_id: Some("local".into()),
+            },
+        )
+        .with_control_context(None, true);
+        let tools = super::Tools::new(std::sync::Arc::new(zuse)).list();
+        let has = |name: &str| tools.iter().any(|t| t.name == name);
+        assert!(has("zapper_automation") && has("zapper_slack"));
+        assert!(!has("automation_save"));
+
+        // The shapes the tool describes are the ones the engine reads.
+        use zuse_protocol::{automation::ZapperAutomationAction, slack::ZapperSlackAction};
+        let read = |args| {
+            serde_json::from_value::<ZapperAutomationAction>(super::automation_request(args))
+                .unwrap()
+        };
+        assert!(matches!(
+            read(
+                serde_json::json!({"zapperId":"z","action":"pause","id":"a","expectedRevision":2})
+            ),
+            ZapperAutomationAction::SetEnabled { enabled: false, .. }
+        ));
+        read(serde_json::json!({"zapperId":"z","action":"run","id":"a","requestId":"r"}));
+        read(
+            serde_json::json!({"zapperId":"z","action":"save","automation":{"name":"n","prompt":"p","onlyWhenNew":true,"triggers":[
+            {"_tag":"schedule","cron":"0 9 * * MON-FRI","timezone":"Europe/London"},
+            {"_tag":"slack","events":["message"],"channelIds":["C1"],"keywords":[],"includeBotMessages":false},
+            {"_tag":"github","events":["pull_request"],"repositories":["owner/repo"],"actions":["opened"]},
+            {"_tag":"webhook"}]}}),
+        );
+        for args in [
+            serde_json::json!({"zapperId":"z","action":"read","since":1}),
+            serde_json::json!({"zapperId":"z","action":"thread","thread":"1.2"}),
+            serde_json::json!({"zapperId":"z","action":"post","text":"hi"}),
+        ] {
+            serde_json::from_value::<ZapperSlackAction>(args).unwrap();
+        }
+    }
+
     #[test]
     fn workers_get_issue_reporting_without_coordinator_management_tools() {
         let zuse = crate::Zuse::new(

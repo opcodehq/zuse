@@ -80,6 +80,16 @@ impl Shell {
     /// The host owning `project` (a space id); this computer when unknown.
     pub(in crate::shell) fn automation_host(&self, project: &str, cx: &App) -> AutomationHost {
         let hosts = self.automation_hosts(cx);
+        // A Zapper's own automation has no project: it lives where the Zapper does.
+        if let Some(zapper) = a::scoped_zapper(project)
+            && let Some(home) = self.zapper_home(zapper, cx)
+            && let Some(host) = hosts.iter().find(|h| h.device == home)
+        {
+            return AutomationHost {
+                project: project.to_owned(),
+                ..host.clone()
+            };
+        }
         hosts
             .iter()
             .find(|h| h.project == project)
@@ -97,6 +107,22 @@ impl Shell {
                     .unwrap_or_default(),
                 online: true,
             })
+    }
+
+    /// The device a Zapper on any connected computer lives on.
+    fn zapper_home(&self, id: &str, cx: &App) -> Option<String> {
+        let home = |state: &crate::state::AppState| {
+            state
+                .zappers
+                .iter()
+                .find(|z| z.id == id)
+                .map(|z| z.config.home_device_id.clone())
+        };
+        home(self.state.read(cx)).or_else(|| {
+            self.computer_sources(cx)
+                .iter()
+                .find_map(|source| home(source.data.read(cx)))
+        })
     }
 
     /// The engine that answers for `host`.

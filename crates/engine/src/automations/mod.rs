@@ -9,6 +9,7 @@ mod tests;
 mod zapper;
 
 use crate::{DocHost, SessionsEngine, WorkspaceHost};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use store::{State, Store, StoredRun};
@@ -34,6 +35,8 @@ struct Inner {
     cloud_identity: Mutex<Option<crate::cloud::identity::CloudIdentity>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     notification_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Check-ins reading Slack, by run ID.
+    looks: Mutex<HashMap<String, zapper::Look>>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -86,6 +89,7 @@ impl Automations {
                 cloud_identity: Mutex::new(None),
                 task: Mutex::new(None),
                 notification_task: Mutex::new(None),
+                looks: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -169,7 +173,7 @@ impl Automations {
         Ok(space)
     }
     fn validate(&self, config: &AutomationConfig) -> Result<()> {
-        self.project(&config.project_id)?;
+        self.validate_scope(&config.project_id)?;
         if config.enabled
             && self.inner.remote_schedules.load(Ordering::Acquire)
             && !self.inner.remote_registered.load(Ordering::Acquire)
@@ -269,6 +273,9 @@ impl Automations {
             .ok_or("Automation not found".into())
     }
     pub async fn save(&self, input: AutomationSave) -> Result<Automation> {
+        self.save_as(input, false).await
+    }
+    async fn save_as(&self, input: AutomationSave, needs_approval: bool) -> Result<Automation> {
         let _gate = self.inner.gate.lock().await;
         self.validate(&input.config)?;
         let now = crate::now_ms();
@@ -310,6 +317,8 @@ impl Automations {
                 created_at: old.map_or(now, |a| a.created_at),
                 updated_at: now,
                 next_run_at: cursors.iter().flatten().copied().min(),
+                needs_approval,
+                paused_reason: None,
             };
             state.cursors.insert(id.clone(), cursors);
             // Turning "continue in one chat" off forgets the chat, so turning
@@ -326,8 +335,10 @@ impl Automations {
     pub async fn delete(&self, id: &str) -> Result<()> {
         let _gate = self.inner.gate.lock().await;
         self.inner.store.update(|state| {
+            // A run handed to a Zapper has nothing here left to stop.
             if state.runs.iter().any(|r| {
                 r.view.automation_id == id
+                    && r.config.action != AutomationAction::Zapper
                     && matches!(
                         r.view.status,
                         AutomationRunStatus::Running | AutomationRunStatus::Cancelling
@@ -338,14 +349,10 @@ impl Automations {
             }) {
                 return Err("Cancel active runs before deleting this automation".into());
             }
-            state.definitions.remove(id).ok_or("Automation not found")?;
-            state.cursors.remove(id);
-            state.reused_sessions.remove(id);
-            for r in &mut state.runs {
-                if r.view.automation_id == id && !r.view.status.terminal() {
-                    finish(r, AutomationRunStatus::Cancelled, None);
-                }
+            if !state.definitions.contains_key(id) {
+                return Err("Automation not found".into());
             }
+            state.remove(id);
             Ok(())
         })?;
         self.inner.notify.notify_one();
@@ -435,8 +442,12 @@ impl Automations {
         if self.inner.stop.is_cancelled() {
             return Ok(());
         }
+        if let Err(error) = self.drop_orphans() {
+            tracing::warn!(%error, "deleted Zappers' automations stay for now");
+        }
         let now = crate::now_ms();
         let state = self.inner.store.read();
+        self.drop_stale_looks(&state);
         if !self.inner.remote_schedules.load(Ordering::Acquire)
             && state
                 .definitions
@@ -509,6 +520,9 @@ impl Automations {
                     }
                     continue;
                 }
+                if r.config.action == AutomationAction::Zapper {
+                    self.withdraw(&r);
+                }
                 if let Some(command) = &r.command {
                     self.inner
                         .docs
@@ -538,7 +552,14 @@ impl Automations {
                 continue;
             }
             if r.view.status == AutomationRunStatus::Running {
-                self.reconcile(&r)?;
+                if r.config.action == AutomationAction::Zapper {
+                    // One Zapper's trouble must not hold up the others.
+                    if let Err(error) = self.reconcile_zapper(&r) {
+                        tracing::warn!(run = %id, %error, "Zapper automation outcome will retry");
+                    }
+                } else {
+                    self.reconcile(&r)?;
+                }
                 continue;
             }
             let current = self.inner.store.read();
@@ -556,11 +577,12 @@ impl Automations {
                     continue;
                 }
                 let running = current.runs.iter().filter(|other| {
-                    matches!(
-                        other.view.status,
-                        AutomationRunStatus::Running | AutomationRunStatus::Cancelling
-                    ) || (other.command.is_some() || other.cloud_launch_pending)
-                        && !other.view.status.terminal()
+                    other.holds_slot()
+                        && (matches!(
+                            other.view.status,
+                            AutomationRunStatus::Running | AutomationRunStatus::Cancelling
+                        ) || other.command.is_some()
+                            || other.cloud_launch_pending)
                 });
                 let running: Vec<_> = running.collect();
                 if running.len() >= 100
@@ -626,11 +648,15 @@ impl Automations {
                 .ok_or("Run not found")?;
             finish(r, status, error);
             Ok(())
-        })
+        })?;
+        if status == AutomationRunStatus::Failed {
+            self.pause_failing(id)?;
+        }
+        Ok(())
     }
     async fn launch(&self, mut r: StoredRun) -> Result<()> {
         if r.config.action == AutomationAction::Zapper {
-            return self.send_to_zapper(&r);
+            return self.send_to_zapper(&r).await;
         }
         if r.config.cloud_machine.is_some() {
             return self.launch_cloud(r).await;
@@ -826,68 +852,76 @@ impl Automations {
                     .or_else(|| Some(format!("Command {:?}", c.status))),
             );
         }
-        let entries = handle.doc().read_entries().map_err(|e| e.to_string())?;
-        if !entries
-            .iter()
-            .any(|e| e.id == format!("automation-message:{}", r.view.id))
-        {
-            return Ok(());
-        }
-        if self.inner.sessions.turn_in_flight(&r.view.chat_id) {
-            return Ok(());
-        }
-        if let Some((status, error, result)) = self
-            .inner
-            .sessions
-            .completion_after(
-                &r.view.chat_id,
-                r.journal_seq,
-                &format!("automation-message:{}", r.view.id),
-            )
-            .map_err(|e| e.to_string())?
-        {
-            let output = result
-                .or_else(|| {
-                    let entries = handle.doc().read_entries().ok()?;
-                    let index = entries
-                        .iter()
-                        .position(|e| e.id == format!("automation-message:{}", r.view.id))?;
-                    Some(
-                        entries[index + 1..]
-                            .iter()
-                            .take_while(|e| e.role != zuse_doc::MessageRole::User)
-                            .filter(|e| e.role == zuse_doc::MessageRole::Assistant)
-                            .flat_map(|e| e.parts.iter())
-                            .filter_map(|p| match p {
-                                zuse_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    )
-                })
-                .map(|s| zuse_automations::bounded_text(&s, 30_000));
-            self.inner.store.update(|state| {
-                state
-                    .runs
-                    .iter_mut()
-                    .find(|v| v.view.id == r.view.id)
-                    .ok_or("Run not found")?
-                    .view
-                    .output = output;
-                Ok(())
-            })?;
-            return self.finish(
-                &r.view.id,
-                match status {
-                    DoneStatus::Completed => AutomationRunStatus::Completed,
-                    DoneStatus::Interrupted => AutomationRunStatus::Cancelled,
-                    DoneStatus::Errored => AutomationRunStatus::Failed,
-                },
-                error,
-            );
+        if let Some((status, error, output)) = self.turn_end(
+            &r.view.chat_id,
+            r.journal_seq,
+            &format!("automation-message:{}", r.view.id),
+        )? {
+            return self.finish_with(&r.view.id, status, error, output);
         }
         Ok(())
+    }
+    /// How the turn that answers `message` ended and what it said; `None`
+    /// while it hasn't.
+    fn turn_end(
+        &self,
+        chat: &str,
+        after: u64,
+        message: &str,
+    ) -> Result<Option<(AutomationRunStatus, Option<String>, Option<String>)>> {
+        let handle = self
+            .inner
+            .docs
+            .open_local(chat)
+            .map_err(|e| e.to_string())?;
+        let entries = handle.doc().read_entries().map_err(|e| e.to_string())?;
+        let Some(index) = entries.iter().position(|e| e.id == message) else {
+            return Ok(None);
+        };
+        if self.inner.sessions.turn_in_flight(chat) {
+            return Ok(None);
+        }
+        let Some((status, error, result)) = self
+            .inner
+            .sessions
+            .completion_after(chat, after, message)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let output = result.unwrap_or_else(|| {
+            entries[index + 1..]
+                .iter()
+                .take_while(|e| e.role != zuse_doc::MessageRole::User)
+                .filter(|e| e.role == zuse_doc::MessageRole::Assistant)
+                .flat_map(|e| e.parts.iter())
+                .filter_map(|p| match p {
+                    zuse_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let status = match status {
+            DoneStatus::Completed => AutomationRunStatus::Completed,
+            DoneStatus::Interrupted => AutomationRunStatus::Cancelled,
+            DoneStatus::Errored => AutomationRunStatus::Failed,
+        };
+        Ok(Some((status, error, Some(output))))
+    }
+    fn finish_with(
+        &self,
+        id: &str,
+        status: AutomationRunStatus,
+        error: Option<String>,
+        output: Option<String>,
+    ) -> Result<()> {
+        self.inner.store.update(|state| {
+            state.run(id)?.view.output =
+                output.map(|text| zuse_automations::bounded_text(&text, 30_000));
+            Ok(())
+        })?;
+        self.finish(id, status, error)
     }
 }
 fn finish(r: &mut StoredRun, status: AutomationRunStatus, error: Option<String>) {
@@ -931,7 +965,7 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
     let busy = state
         .runs
         .iter()
-        .filter(|r| r.view.automation_id == a.id && !r.view.status.terminal())
+        .filter(|r| r.view.automation_id == a.id && r.holds_slot())
         .count();
     let skip = if rate >= a.config.rate_limit.count {
         Some("Rate limit reached")

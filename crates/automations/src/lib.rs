@@ -338,6 +338,22 @@ pub fn validate_config(config: &AutomationConfig) -> Result<(), String> {
     } else if config.zapper_id.is_some() {
         return Err("Only Send to Zapper accepts a Zapper ID".into());
     }
+    if scoped_zapper(&config.project_id)
+        .is_some_and(|zapper| config.zapper_id.as_deref() != Some(zapper))
+    {
+        return Err("This automation belongs to its Zapper".into());
+    }
+    if config.only_when_new
+        && (config.action != AutomationAction::Zapper
+            || !config.triggers.iter().all(|t| {
+                matches!(
+                    t,
+                    AutomationTrigger::Schedule { .. } | AutomationTrigger::Manual {}
+                )
+            }))
+    {
+        return Err("Only a Zapper's schedules can wait for something new".into());
+    }
     if config.reuse_session && config.action != AutomationAction::NewSession {
         return Err("Only new-session automations can continue in one chat".into());
     }

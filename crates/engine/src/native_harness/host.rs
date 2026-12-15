@@ -286,6 +286,8 @@ fn application_verdict(
     if runtime == RuntimeMode::Auto && mode != PermissionMode::Plan {
         let routine = match name {
             "zapper_acknowledge" | pr_review::TOOL => true,
+            // The owner turns automations on; the cloud bounds Slack posts.
+            "zapper_automation" | "zapper_slack" => true,
             "zapper_command" => {
                 serde_json::from_value::<ZapperCommand>(input.clone()).is_ok_and(|command| {
                     match command.action {

@@ -324,6 +324,92 @@ pub struct InboxMessage {
     pub channel: Option<String>,
 }
 
+/// What a Zapper does in the Slack channel it is linked to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ZapperSlackAction {
+    /// Recent channel messages, newest last. `since` (ms) leaves out
+    /// conversations without a message after it.
+    Read {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<i64>,
+    },
+    /// One conversation, from its first message.
+    Thread { thread: String },
+    Post {
+        text: String,
+        /// Reply in this conversation instead of starting one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+    },
+}
+/// Runtime or engine to cloud: one Slack action for a linked Zapper.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSlackRequest {
+    /// The Zapper, on the cloud computer the credential belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zapper_id: Option<String>,
+    /// A Zapper on the caller's own computer: its coordinator chat's link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_key: Option<String>,
+    pub request: ZapperSlackAction,
+    /// Makes a post idempotent. Posts nobody asked for use their turn's id,
+    /// so such a turn posts at most once.
+    #[serde(default)]
+    pub message_id: String,
+    /// No person asked for this post; see [`UNPROMPTED_POSTS`].
+    #[serde(default)]
+    pub unprompted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<Persona>,
+}
+/// Posts a Zapper may make without being asked while nobody in the channel
+/// answers it. Any reply to one, or a mention, starts the count again.
+pub const UNPROMPTED_POSTS: i64 = 3;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSlackMessages {
+    /// Not linked to a channel: there is nothing to read or post to.
+    pub linked: bool,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub messages: Vec<ZapperSlackMessage>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSlackMessage {
+    /// Slack's message id; also the conversation id of a top-level message.
+    pub ts: String,
+    pub author: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_app: bool,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub replies: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_reply: Option<String>,
+}
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
+/// A Slack message id as milliseconds.
+pub fn ts_millis(ts: &str) -> Option<i64> {
+    let (seconds, fraction) = ts.split_once('.').unwrap_or((ts, "0"));
+    let millis: i64 = fraction.get(..3).unwrap_or("0").parse().ok()?;
+    seconds
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(millis)
+}
+
 /// Slack's per-message text limit is 40k; keep mirrored replies readable.
 pub fn mirror_text(text: &str) -> String {
     let limit = 12_000;

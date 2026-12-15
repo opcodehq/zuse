@@ -20,8 +20,17 @@ pub(super) struct Binding {
     channel_id: Option<String>,
     remove: Option<bool>,
 }
+/// Who a Zapper's messages are posted as.
+pub(super) fn persona(zapper: &Zapper) -> Persona {
+    Persona {
+        name: zapper.config.name.chars().take(80).collect(),
+        avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
+            zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+        })),
+    }
+}
 impl Slack {
-    async fn cloud_zapper(
+    pub(super) async fn cloud_zapper(
         &self,
         access: &Access,
         workspace: &str,
@@ -109,12 +118,7 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
-        e.persona = Some(Persona {
-            name: zapper.config.name.chars().take(80).collect(),
-            avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
-            })),
-        });
+        e.persona = Some(persona(&zapper));
         if phase == "finish" {
             let result = e
                 .result

@@ -103,7 +103,7 @@ impl SlackLinks {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Self {
+        let links = Self {
             inner: Arc::new(Inner {
                 path,
                 state: Mutex::new(state),
@@ -118,7 +118,12 @@ impl SlackLinks {
                 task: Mutex::new(None),
                 auto_link_failed: Mutex::new(HashSet::new()),
             }),
-        }
+        };
+        links
+            .inner
+            .zappers
+            .set_slack(Arc::new(LinkedChannel(Arc::downgrade(&links.inner))));
+        links
     }
 
     /// Give the mirror the account it acts for and start it once.
@@ -389,7 +394,8 @@ impl SlackLinks {
             .and_then(|s| s.last_completed_turn.clone())
     }
 
-    /// Everything the assistant wrote after the last person's message.
+    /// Everything the assistant wrote after the last person's message. A
+    /// Zapper's scheduled check-in has none: it posts on purpose or not at all.
     fn last_reply(&self, chat: &str) -> Option<String> {
         let entries = self
             .inner
@@ -403,6 +409,9 @@ impl SlackLinks {
             .iter()
             .rposition(|e| e.role == MessageRole::User)
             .map_or(0, |i| i + 1);
+        if start > 0 && self.inner.zappers.check_in_turn(&entries[start - 1].id) {
+            return None;
+        }
         let text = entries[start..]
             .iter()
             .filter(|e| e.role == MessageRole::Assistant)
@@ -579,6 +588,43 @@ impl SlackLinks {
             .await?;
         }
         Ok(())
+    }
+}
+
+/// A Zapper on this computer reaches the channel its conversation is linked to.
+struct LinkedChannel(Weak<Inner>);
+impl crate::zappers::RemoteSlack for LinkedChannel {
+    fn call(
+        &self,
+        zapper: &zuse_protocol::zappers::Zapper,
+        mut request: zuse_protocol::slack::ZapperSlackRequest,
+    ) -> futures::future::BoxFuture<'static, Result<Value>> {
+        let chat = zapper.coordinator_chat_id.clone();
+        let inner = self.0.upgrade();
+        Box::pin(async move {
+            let links = SlackLinks {
+                inner: inner.context("The engine is stopping.")?,
+            };
+            let linked = lock(&links.inner.state)
+                .chats
+                .get(&chat)
+                .is_some_and(|local| local.sync);
+            if !linked {
+                return Ok(json!({"linked":false}));
+            }
+            let identity = lock(&links.inner.identity).clone();
+            let identity = identity.context("Sign in to Zuse to use Slack.")?;
+            request.chat_key = Some(chat_key(&chat));
+            request.persona = links.persona(&chat);
+            crate::cloud::slack_link_request(
+                &identity,
+                reqwest::Method::POST,
+                &["v1", "cloud", "slack", "channel"],
+                Some(serde_json::to_value(request)?),
+                &[],
+            )
+            .await
+        })
     }
 }
 

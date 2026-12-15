@@ -99,7 +99,9 @@ struct Editor {
     kind: EditorKind,
     fields: Vec<Entity<TextInput>>,
     create_id: String,
-    _submit: Option<Subscription>,
+    /// What the new issue's owner and priority chips are set to.
+    draft: ZapperIssueDetails,
+    _submit: Vec<Subscription>,
 }
 /// One issue property edited in place.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -309,10 +311,6 @@ impl IssuePanel {
         };
         let issue = issue_id.and_then(|id| self.zapper.issues.iter().find(|i| i.id == *id));
         let fields: Vec<(&str, String, bool)> = match &kind {
-            EditorKind::Create if self.desktop => vec![
-                ("Task title", String::new(), false),
-                ("Details (optional)", String::new(), true),
-            ],
             EditorKind::Create => vec![
                 (
                     if self.desktop {
@@ -323,8 +321,7 @@ impl IssuePanel {
                     String::new(),
                     false,
                 ),
-                ("Description", String::new(), true),
-                ("What must be true for this to be done", String::new(), true),
+                ("Add details…", String::new(), true),
             ],
             EditorKind::Field(_, field) => {
                 let Some(i) = issue else {
@@ -378,9 +375,15 @@ impl IssuePanel {
             .into_iter()
             .map(|(label, value, multi)| {
                 let title = matches!(kind, EditorKind::Field(_, Field::Title));
+                let create = matches!(kind, EditorKind::Create);
                 let input = cx.new(|cx| {
-                    if multi {
+                    if multi && create {
+                        // Details are prose: Enter starts a new line.
+                        TextInput::script(label, window, cx).proportional()
+                    } else if multi {
                         TextInput::multiline(label, window, cx)
+                    } else if create {
+                        TextInput::new(label, window, cx).with_single_line_metrics(16., 22.)
                     } else if title {
                         // The title edits at the size it reads at.
                         TextInput::new(label, window, cx).with_single_line_metrics(20., 25.)
@@ -395,16 +398,34 @@ impl IssuePanel {
         if let Some(first) = inputs.first() {
             first.update(cx, |i, cx| i.focus(cx));
         }
-        // Inline fields save on Enter (Shift+Enter keeps a newline).
-        let submit = inputs.first().filter(|_| kind.inline()).map(|input| {
-            cx.subscribe(input, |this, _, _: &crate::input::Submitted, cx| {
-                this.submit(cx)
+        // Inline fields save on Enter (Shift+Enter keeps a newline). A new
+        // issue is created from its title, or from its details with the
+        // platform modifier.
+        let create = matches!(kind, EditorKind::Create);
+        let mut submit: Vec<_> = inputs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| create || (kind.inline() && *index == 0))
+            .map(|(index, input)| {
+                cx.subscribe(
+                    input,
+                    move |this, _, event: &crate::input::Submitted, cx| {
+                        if !create || index == 0 || event.secondary {
+                            this.submit(cx)
+                        }
+                    },
+                )
             })
-        });
+            .collect();
+        // Create follows whether there is a title yet.
+        if let Some(title) = inputs.first().filter(|_| create) {
+            submit.push(cx.observe(title, |_, _, cx| cx.notify()));
+        }
         self.editor = Some(Editor {
             kind,
             fields: inputs,
             create_id: uuid::Uuid::new_v4().to_string(),
+            draft: Default::default(),
             _submit: submit,
         });
         self.menu = None;
@@ -419,9 +440,7 @@ impl IssuePanel {
         let kind = editor.kind.clone();
         let action = match kind {
             EditorKind::Create => {
-                if values[0].trim().is_empty() {
-                    self.error = Some("Give the issue a title".into());
-                    cx.notify();
+                if values[0].trim().is_empty() || self.pending {
                     return;
                 }
                 let id = editor.create_id.clone();
@@ -430,12 +449,8 @@ impl IssuePanel {
                     issue_id: id,
                     details: ZapperIssueDetails {
                         title: values[0].trim().into(),
-                        description: values[1].clone(),
-                        done_criteria: values
-                            .get(2)
-                            .map(|s| s.trim().to_owned())
-                            .unwrap_or_default(),
-                        ..Default::default()
+                        description: values[1].trim_end().into(),
+                        ..editor.draft.clone()
                     },
                 }
             }
@@ -2775,13 +2790,7 @@ impl IssuePanel {
     fn editor_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.editor.as_ref().unwrap();
         let title = match editor.kind {
-            EditorKind::Create => {
-                if self.desktop {
-                    "New task"
-                } else {
-                    "New issue"
-                }
-            }
+            EditorKind::Create => return self.create_view(editor, cx),
             EditorKind::Field(..) | EditorKind::Comment(_) | EditorKind::Reply(..) => "",
             EditorKind::PullRequest(_) => "Link pull request",
             EditorKind::Delegate(_) => "Start issue thread",
@@ -2790,15 +2799,15 @@ impl IssuePanel {
             .gap(px(14.))
             .child(div().text_size(px(20.)).child(title));
         let labels: &[&str] = match editor.kind {
-            EditorKind::Create if self.desktop => &["Title", "Details"],
-            EditorKind::Create => &["Title", "Description", "Done when"],
-            EditorKind::Field(..) | EditorKind::Comment(_) | EditorKind::Reply(..) => &[],
+            EditorKind::Create
+            | EditorKind::Field(..)
+            | EditorKind::Comment(_)
+            | EditorKind::Reply(..) => &[],
             EditorKind::PullRequest(_) => &["Pull request URL", "Title"],
             EditorKind::Delegate(_) => &["Assignment", "Base branch"],
         };
         for (index, input) in editor.fields.iter().enumerate() {
-            let multiline = matches!(editor.kind, EditorKind::Create) && index >= 1
-                || matches!(editor.kind, EditorKind::Delegate(_)) && index == 0;
+            let multiline = matches!(editor.kind, EditorKind::Delegate(_)) && index == 0;
             body = body.child(
                 column()
                     .gap(px(6.))
@@ -2855,6 +2864,193 @@ impl IssuePanel {
                 ),
         );
         body.into_any_element()
+    }
+    /// Whether a new issue is being written.
+    pub fn creating(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| matches!(e.kind, EditorKind::Create))
+    }
+    /// A new issue: title, details, two chips and Create in one frame.
+    fn create_view(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let empty = editor.fields[0].read(cx).value(cx).trim().is_empty();
+        let blocked = empty || self.pending;
+        let owner = editor.draft.owner.clone();
+        let priority = editor.draft.priority;
+        let owners = [
+            None,
+            Some(ZapperIssueOwner::Zapper),
+            Some(ZapperIssueOwner::User),
+        ];
+        let owner_options = owners
+            .into_iter()
+            .map(|choice| {
+                let mut draft = editor.draft.clone();
+                draft.owner = choice.clone();
+                // Handing it to the Zapper is asking for it, not filing it.
+                draft.status = if matches!(choice, Some(ZapperIssueOwner::Zapper)) {
+                    ZapperIssueStatus::Todo
+                } else {
+                    ZapperIssueStatus::default()
+                };
+                draft.normalize(false);
+                (
+                    self.owner_avatar(choice.as_ref(), 18.).into_any_element(),
+                    self.owner_name(choice.as_ref()),
+                    choice == owner,
+                    draft,
+                )
+            })
+            .collect();
+        let priority_options = ZapperIssuePriority::ALL
+            .into_iter()
+            .map(|choice| {
+                let draft = ZapperIssueDetails {
+                    priority: choice,
+                    ..editor.draft.clone()
+                };
+                (
+                    priority_icon(choice).into_any_element(),
+                    choice.label().to_owned(),
+                    choice == priority,
+                    draft,
+                )
+            })
+            .collect();
+        let fill = crate::palette::action_fill();
+        column()
+            .debug_selector(|| "issue-create".into())
+            .w_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .px(px(14.))
+            .pt(px(14.))
+            .pb(px(10.))
+            .gap(px(8.))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                let written = this.editor.as_ref().is_some_and(|e| {
+                    e.fields
+                        .iter()
+                        .any(|f| !f.read(cx).value(cx).trim().is_empty())
+                });
+                // Escape closes a menu, then an empty draft; never words.
+                if this.menu.take().is_none() && !written {
+                    this.editor = None;
+                    this.error = None;
+                }
+                cx.notify();
+            }))
+            .child(editor.fields[0].clone())
+            .child(div().min_h(px(64.)).child(editor.fields[1].clone()))
+            .child(
+                row()
+                    .gap(px(2.))
+                    .ml(px(-6.))
+                    .text_size(px(12.))
+                    .child(self.draft_chip(
+                        "create-owner",
+                        "Owner",
+                        self.owner_avatar(owner.as_ref(), 16.).into_any_element(),
+                        self.owner_name(owner.as_ref()),
+                        owner_options,
+                        cx,
+                    ))
+                    .child(self.draft_chip(
+                        "create-priority",
+                        "Priority",
+                        priority_icon(priority).into_any_element(),
+                        priority.label().to_owned(),
+                        priority_options,
+                        cx,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        button("issue-editor-cancel", "Cancel")
+                            .text_color(rgb(MUTED))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.editor = None;
+                                this.menu = None;
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        plain_button(
+                            "issue-editor-save",
+                            if self.pending {
+                                "Creating…"
+                            } else {
+                                "Create"
+                            },
+                        )
+                        .ml(px(4.))
+                        .px(px(12.))
+                        .py(px(5.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .bg(fill)
+                        .text_color(gpui::rgb(0x111111))
+                        .when(blocked, |d| d.opacity(0.4).cursor_default())
+                        .when(!blocked, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+    /// A quiet property of the new issue that opens its choices.
+    fn draft_chip(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        lead: AnyElement,
+        value: String,
+        options: Vec<(AnyElement, String, bool, ZapperIssueDetails)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.menu == Some(id);
+        let chip = button(id, "")
+            .debug_selector(move || id.into())
+            .aria_label(SharedString::from(format!("{name}: {value}")))
+            .px(px(6.))
+            // The button's empty label already takes one gap on the left.
+            .pl(px(0.))
+            .py(px(4.))
+            .gap(px(6.))
+            .text_color(rgb(MUTED))
+            .when(open, |d| d.bg(rgb(0x232323)))
+            .child(lead)
+            .child(div().max_w(px(84.)).truncate().child(value))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = (this.menu != Some(id)).then_some(id);
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let mut card = menu_card(format!("{id}-menu"), 170.)
+                .left(px(0.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }));
+            for (index, (lead, label, current, draft)) in options.into_iter().enumerate() {
+                card = card.child(
+                    menu_option(format!("{id}-{index}"), lead, label, current).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            if let Some(editor) = &mut this.editor {
+                                editor.draft = draft.clone();
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            deferred(card).priority(3)
+        });
+        div().relative().child(chip).children(menu)
     }
     /// Visual fixtures: open every folded event group (`events`), or show a
     /// failed write (`error`).
