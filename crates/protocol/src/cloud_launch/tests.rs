@@ -221,3 +221,34 @@ fn billing_is_read_from_harness_and_model() {
         Zuse
     );
 }
+
+/// Pins which runtime capability each kind of turn needs. Changing how one of
+/// these turns runs in the runtime means a new capability string here (and in
+/// the runtime's advertised list), never an edit to an old one.
+#[test]
+fn each_billed_turn_names_its_runtime_capability() {
+    use HarnessId::*;
+    let table = [
+        (
+            Billing::of(Zuse, "managed/kimi-k2.6"),
+            Some("rust-managed-inference-v2"),
+        ),
+        (
+            Billing::of(Zuse, "chatgpt/gpt-6.1-sol"),
+            Some("rust-native-models-v2"),
+        ),
+        (
+            Billing::of(Zuse, "supergrok/grok-5"),
+            Some("rust-native-models-v2"),
+        ),
+        (Billing::of(Codex, "gpt-6.1-sol"), None),
+        (Billing::of(ClaudeCode, "claude-opus-5-5"), None),
+    ];
+    for (billing, capability) in table {
+        assert_eq!(
+            billing.unwrap().turn_capability(),
+            capability,
+            "{billing:?}"
+        );
+    }
+}
