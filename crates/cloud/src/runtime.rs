@@ -475,7 +475,8 @@ impl RuntimeControl {
     /// Whose computers a chat's runtime reaches: in a personal chat the
     /// owner's; in a workspace chat those of the member who sent the message
     /// the agent is answering, while they can still edit the chat. Never the
-    /// chat's creator by default.
+    /// chat's creator by default, except on a team Zapper, which acts as its
+    /// owner.
     pub(crate) async fn computer_task_owner(
         &self,
         id: &str,
@@ -2269,8 +2270,9 @@ pub(crate) struct BridgeSender {
 
 /// Who sent the latest user message (a run or a steer, never a stop, an
 /// answer or another control) of chat `session` on `workspace`: the one the
-/// agent is answering. A queued message counts once it is sent, as its
-/// author's. `None` before any message.
+/// agent is answering, or a team Zapper's owner, as whom it always acts. A
+/// queued message counts once it is sent, as its author's. `None` before any
+/// message.
 pub(crate) async fn bridge_sender(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
@@ -2291,9 +2293,37 @@ async fn chat_sender(
         .flatten())
 }
 
-/// Load the most recent active message receipt per session. Callers without
-/// a session identity may act only if the active sessions agree on a sender.
+/// The person each active turn acts as: the sender of the session's most
+/// recent active message, except on a team Zapper, whose turns all act as its
+/// owner (`WorkspaceChat::acting_person`). Callers without a session identity
+/// may act only if the active sessions agree on one person.
 async fn active_chat_senders(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: Option<&str>,
+) -> Result<Vec<Option<String>>, ApiError> {
+    let senders = active_message_senders(&mut *conn, workspace, session).await?;
+    let row: Option<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
+            .bind(workspace)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(row) = row else {
+        return Ok(senders);
+    };
+    let chat = crate::access::WorkspaceChat::from_row(&row)?;
+    let mut acting = Vec::with_capacity(senders.len());
+    for sender in senders {
+        let person = chat.acting_person(sender)?;
+        if !acting.contains(&person) {
+            acting.push(person);
+        }
+    }
+    Ok(acting)
+}
+
+/// The sender of each session's most recent active message.
+async fn active_message_senders(
     conn: &mut sqlx::PgConnection,
     workspace: &str,
     session: Option<&str>,

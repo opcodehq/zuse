@@ -83,6 +83,10 @@ async fn remove_computer(
             Json(json!({"zapperId": zapper, "workspaceId": null, "deleted": true})).into_response(),
         );
     };
+    // Teammates may talk to a team Zapper; only its owner deletes it.
+    if entry["owned"] != true {
+        return Err(ApiError::forbidden("zapper_owner_required"));
+    }
     let id = entry["workspace"]["workspaceId"]
         .as_str()
         .unwrap_or_default()

@@ -534,8 +534,9 @@ impl Store {
         Ok(visible)
     }
 
-    /// The caller's Zapper computers: one per Zapper, keyed by it, each with
-    /// the launch that creates its Zapper. Only the Zapper's creator sees it.
+    /// The Zapper computers the caller may talk to: one per Zapper, keyed by
+    /// it, each with the launch that creates its Zapper. A team's Zappers
+    /// are listed for every member; a personal Zapper only for its owner.
     pub async fn zapper_computers(&self, access: &Access) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND state<>'deleted' AND (request_config->>'computerPurpose'='zapper' OR idempotency_key LIKE 'zapper:%') ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).fetch_all(&self.pool).await?;
@@ -623,21 +624,19 @@ impl Store {
     }
 }
 
-/// A listed Zapper computer, or `None` when the caller did not create it.
+/// A listed Zapper computer, or `None` when the caller may not talk to it.
+/// `owned` says whether the caller is its owner, who alone may delete it.
 pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value> {
     if row["account_id"].as_str() != Some(access.owner_id.as_str()) {
         return None;
     }
     let zapper = Workspace::zapper_id(&row)?.to_owned();
-    if !access
-        .workspace_creator(&access.owner_id, &row["request_config"])
-        .ok()?
-    {
-        return None;
-    }
+    let chat = crate::access::WorkspaceChat::from_row(&row).ok()?;
+    chat.permission(access).ok()?;
+    let owned = chat.creator(access).ok()?;
     let launch = row["request_config"][zuse_protocol::zappers::LAUNCH_KEY].clone();
     let workspace = Workspace { row }.public();
-    Some(json!({"zapperId": zapper, "workspace": workspace, "launch": launch}))
+    Some(json!({"zapperId": zapper, "workspace": workspace, "launch": launch, "owned": owned}))
 }
 
 impl Workspace {

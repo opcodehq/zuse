@@ -110,10 +110,12 @@ impl Slack {
         if !bound {
             return self.save(e, "done", 0).await;
         }
+        // The sender is a mapped member here: a refusal is never fixed by
+        // connecting Slack again, so it never asks for that.
         let zapper = match self.cloud_zapper(access, &workspace, &zapper_id).await {
             Ok(z) => z,
             Err(error) if error.status.is_client_error() => {
-                self.progress(e,token,"Connect your Slack account from Zuse → Settings → Cloud → Slack, then send this request again.").await?;
+                self.progress(e, token, refusal(&error)).await?;
                 return self.save(e, "done", 0).await;
             }
             Err(error) => return Err(error),
@@ -245,6 +247,17 @@ impl Slack {
             &message,
         )
         .await
+    }
+}
+/// Asked of a Slack user we cannot map to a Zuse account.
+pub(super) const CONNECT: &str = "Connect your Slack account from Zuse → Settings → Cloud → Slack so this Zapper knows you're on its team, then send this request again.";
+/// Told to a mapped member a Zapper refuses. Every member of a team may talk
+/// to its Zappers, so this is someone outside it or a Zapper that is gone.
+pub(super) fn refusal(error: &ApiError) -> &'static str {
+    if error.status == axum::http::StatusCode::NOT_FOUND {
+        "This Zapper is no longer available. Link this channel to a Zapper again from Zuse."
+    } else {
+        "Only members of the Zuse workspace that owns this Zapper can message it."
     }
 }
 pub(super) async fn get(

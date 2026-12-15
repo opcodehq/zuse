@@ -1,4 +1,5 @@
-//! Split workspace machine time by the sender of the active turn.
+//! Split workspace machine time by the sender of the active turn (a team
+//! Zapper's owner on its computer).
 use crate::error::ApiError;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -30,6 +31,7 @@ pub(crate) async fn start(
     sqlx::query(
         "UPDATE zuse_rust_task_command_execution e
          SET usage_started_at=$3, usage_membership_id=COALESCE(
+             CASE WHEN $5 THEN $4 END,
              (SELECT q.actor->>'membershipId' FROM zuse_rust_task_command_queue q
               WHERE q.workspace_id=e.workspace_id AND q.session_id=e.session_id
                 AND q.claimed_command_id=e.command_id),
@@ -43,6 +45,8 @@ pub(crate) async fn start(
     .bind(command)
     .bind(now)
     .bind(row["request_config"]["sharingPolicy"]["creatorMembershipId"].as_str())
+    // A team Zapper's turns run as, and spend for, its owner.
+    .bind(crate::access::WorkspaceChat::from_row(row).is_ok_and(|chat| chat.team_zapper()))
     .execute(&mut **tx)
     .await?;
     Ok(())
