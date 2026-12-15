@@ -3328,6 +3328,31 @@ pub fn sender_header_labeled(
     }
 }
 
+/// The quiet line at the top of a bubble in a Zapper's chat: who is speaking,
+/// and where from when it wasn't typed here.
+pub fn speaker_label(lead: Option<AnyElement>, name: Option<SharedString>, text: Hsla) -> Div {
+    row()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .children(lead)
+        .children(name.map(|name| {
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text)
+                .child(name)
+        }))
+}
+
+/// A teammate's photo or initials, for [`speaker_label`].
+pub fn speaker_photo(
+    sender: &zuse_protocol::presentation::zapper_message::ZapperSender,
+) -> Option<AnyElement> {
+    sender.person.as_ref().map(|person| {
+        member_avatar(&sender.name, person.image_url.as_deref(), 16.).into_any_element()
+    })
+}
+
 /// Round profile photo for a workspace member, or their initials.
 fn member_avatar(name: &str, image_url: Option<&str>, size: f32) -> Div {
     match image_url {

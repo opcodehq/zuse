@@ -1179,6 +1179,8 @@ pub enum RowKind {
     User {
         agent_reaction: Option<&'static str>,
         sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
+        /// Sent to a Zapper from Slack: "#channel in Slack".
+        slack: Option<SharedString>,
         /// Visible prompt (attachment-ref trailer already stripped). When the
         /// prompt carries file mentions this is the *projected* display text —
         /// chip labels in place of the raw Markdown links.
@@ -1660,6 +1662,21 @@ pub fn rows_for_entry(
             .as_ref()
             .and_then(|s| s.text().map(str::to_owned))
             .unwrap_or(raw);
+        // A Zapper reads the Slack ids with the request; people see the
+        // channel above the bubble instead.
+        let (raw, slack) = match zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
+            .then(|| zuse_protocol::slack::ZapperRequest::parse(&raw))
+            .flatten()
+        {
+            Some(request) => {
+                let place = match request.channel_name {
+                    Some(channel) => format!("#{channel} in Slack"),
+                    None => "Slack".into(),
+                };
+                (request.text.to_owned(), Some(SharedString::from(place)))
+            }
+            None => (raw, None),
+        };
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -1750,6 +1767,7 @@ pub fn rows_for_entry(
             kind: RowKind::User {
                 agent_reaction: None,
                 sender,
+                slack,
                 text: text.into(),
                 mentions: Arc::new(mentions),
                 attachments: Arc::new(attachments),
@@ -10204,13 +10222,13 @@ impl Transcript {
         let is_user_row = matches!(row.kind, RowKind::User { .. });
         // Zapper-attributed messages and activity notices draw their own
         // copy + time footer; a second hover strip would duplicate it.
-        let own_footer = matches!(
-            row.kind,
-            RowKind::User {
-                sender: Some(_),
-                ..
+        let own_footer = match &row.kind {
+            RowKind::User { sender, .. } => {
+                zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx)
+                    .is_some_and(|sender| !(beside && sender.person.is_some()))
             }
-        );
+            _ => false,
+        };
         let hovered = self
             .hovered_entry
             .as_ref()
@@ -10456,8 +10474,36 @@ impl Transcript {
             .then(|| self.render_history_loader(&row.id, &theme, cx));
 
         let own_bubble = coordinator
-            && matches!(&row.kind, RowKind::User { sender: None, text, .. } if !text.is_empty());
-        let beside = zapper_reply || own_bubble;
+            && matches!(&row.kind, RowKind::User { sender, text, .. } if !text.is_empty()
+                && zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx).is_none());
+        let teammate_bubble = coordinator
+            && matches!(&row.kind, RowKind::User { sender, text, .. } if !text.is_empty()
+                && zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx)
+                    .is_some_and(|sender| sender.person.is_some()));
+        // Only the first words of a reply name the Zapper. Rows of one entry
+        // arrive together, so the label never moves as history loads above.
+        let reply_label = (zapper_reply
+            && !self.row_model.rows()[..ix]
+                .iter()
+                .rev()
+                .take_while(|earlier| earlier.entry_id == row.entry_id)
+                .any(Row::is_reply_text))
+        .then(|| {
+            let id = self.chat_id.as_deref()?;
+            let zapper = self.state.read(cx).coordinator_for_chat(id)?;
+            let face = zuse_viewport::zapper_avatar::zapper_face(&ZapperFace::of(zapper), 16.);
+            Some(
+                zuse_viewport::zapper_issues::speaker_label(
+                    Some(face.into_any_element()),
+                    Some(zapper.config.name.clone().into()),
+                    theme.text,
+                )
+                .debug_selector(move || format!("zapper-name-{ix}"))
+                .pb(px(5.)),
+            )
+        })
+        .flatten();
+        let beside = zapper_reply || own_bubble || teammate_bubble;
         let mut strip = self.message_controls(&row, coordinator, beside, &theme, cx);
         // Reserve the same width on every paragraph of a joined reply,
         // even though only its final paragraph owns the buttons.
@@ -10571,6 +10617,7 @@ impl Transcript {
             }
             RowKind::User {
                 sender,
+                slack,
                 text,
                 mentions,
                 attachments,
@@ -10581,6 +10628,7 @@ impl Transcript {
                 zapper,
                 ..
             } => {
+                let slack = slack.clone();
                 let full_prompt = full_prompt.clone();
                 let zapper = *zapper;
                 let attachments = attachments.clone();
@@ -10604,6 +10652,33 @@ impl Transcript {
                     .into_any_element()
                 } else {
                     let mut column = div().w_full().flex().flex_col();
+                    // In a Zapper's chat a bubble opens with who is speaking,
+                    // like the Zapper's own replies.
+                    let teammate = sender
+                        .as_ref()
+                        .filter(|sender| coordinator && sender.person.is_some());
+                    let mut speaker = (teammate.is_some() || slack.is_some()).then(|| {
+                        zuse_viewport::zapper_issues::speaker_label(
+                            teammate.and_then(zuse_viewport::zapper_issues::speaker_photo),
+                            teammate.map(|sender| sender.name.clone().into()),
+                            theme.text,
+                        )
+                        .pb(px(4.))
+                        .children(slack.clone().map(|place| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_color(theme.text_muted)
+                                .child(gpui::img(crate::icons::SLACK_MARK).size(px(12.)))
+                                .child(place)
+                        }))
+                    });
+                    // Attachments alone draw no bubble: name the sender over them.
+                    if text.is_empty() {
+                        column = column.children(speaker.take());
+                    }
+                    let teammate = teammate.is_some();
                     if !badges.is_empty() {
                         let pills: Vec<AnyElement> = badges
                             .iter()
@@ -10657,11 +10732,15 @@ impl Transcript {
                                     div()
                                         .min_w_0()
                                         .max_w(px(self.content_width
-                                            * if sender.is_some() { 1.0 } else { 0.8 }))
-                                        .bg(theme.user_bubble_fill())
+                                            * if sender.is_some() && !teammate { 1.0 } else { 0.8 }))
+                                        .bg(if own_bubble {
+                                            theme.own_bubble_fill()
+                                        } else {
+                                            theme.user_bubble_fill()
+                                        })
                                         // A speech-bubble corner toward the sender.
                                         .rounded(px(if coordinator { ZAPPER_BUBBLE_RADIUS } else { 12.0 }))
-                                        .when(sender.is_some(), |d| d.w_full())
+                                        .when(sender.is_some() && !teammate, |d| d.w_full())
                                         .when(sender.is_none() && self.coordinator_face(cx).is_none(), |d| d.rounded_tr(px(4.0)))
                                         .px(px(14.0))
                                         .py(px(8.0))
@@ -10676,7 +10755,7 @@ impl Transcript {
                                         })
                                         .text_color(theme.text)
                                         .when(pending, |el| el.opacity(0.65))
-                                        .when_some(sender.as_ref(), |d, sender| {
+                                        .when_some(sender.as_ref().filter(|_| !teammate), |d, sender| {
                                             d.child(if zapper {
                                                 zuse_viewport::zapper_issues::sender_header_labeled(
                                                     sender,
@@ -10689,6 +10768,7 @@ impl Transcript {
                                                 )
                                             })
                                         })
+                                        .children(speaker)
                                         .child(self.render_user_body(
                                             &row.id,
                                             ix,
@@ -10703,10 +10783,13 @@ impl Transcript {
                                                 &row.id, ix, full, &theme, cx,
                                             ))
                                         }),
-                                ),
+                                )
+                                .when(teammate_bubble, |d| {
+                                    d.items_end().children(side_actions.take())
+                                }),
                         );
                     }
-                    if sender.is_some() {
+                    if sender.is_some() && !teammate_bubble {
                         column = column.child(zuse_viewport::zapper_issues::sender_footer(
                             text.to_string(),
                             row.timestamp.unwrap_or_default(),
@@ -10953,6 +11036,7 @@ impl Transcript {
                                 .when(below.is_some(), |d| d.rounded_bl(px(4.)))
                                 .pb(px(8.))
                         })
+                        .children(reply_label)
                         .child(inner),
                 )
                 .children(side_actions.map(|actions| actions.self_end()))
@@ -14933,6 +15017,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_slack_request_to_a_zapper_shows_its_channel_not_its_ids() {
+        let rows = |id: &str, channel_name| {
+            let request = zuse_protocol::slack::ZapperRequest {
+                author: "Ada Park",
+                team: "T1",
+                channel: "C1",
+                channel_name,
+                thread: "1.2",
+                text: "is it up?",
+            };
+            let entry: SessionMessageEntry = serde_json::from_value(serde_json::json!({
+                "id": id, "role": "user", "createdAt": 1, "deviceId": "d",
+                "parts": [{"id": "t0", "kind": "text", "text": request.prompt()}]
+            }))
+            .unwrap();
+            let rows = rows_for_entry(&entry, false, false, &mut |_, text| {
+                Arc::new(parse_full(text))
+            });
+            let RowKind::User { text, slack, .. } = &rows[0].kind else {
+                panic!("a user row")
+            };
+            (text.to_string(), slack.as_ref().map(ToString::to_string))
+        };
+        let id = "cloud-slack-1-message";
+        assert_eq!(
+            rows(id, Some("web")),
+            ("is it up?".into(), Some("#web in Slack".into()))
+        );
+        assert_eq!(rows(id, None), ("is it up?".into(), Some("Slack".into())));
+        // Someone pasting such a line keeps every word of it.
+        let (typed, slack) = rows("typed", None);
+        assert!(typed.contains("thread 1.2") && slack.is_none());
+    }
+
     #[gpui::test]
     fn a_long_zapper_reply_is_one_unbroken_bubble(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -14982,6 +15101,9 @@ mod tests {
             assert!(gap.abs() < 0.5, "{gap}px between rows {ix} and {}", ix + 1);
             assert_eq!(pair[0].size.width, pair[1].size.width);
         }
+        // The Zapper is named once, over its first words.
+        assert!(cx.debug_bounds("zapper-name-0").is_some());
+        assert!(cx.debug_bounds("zapper-name-1").is_none());
 
         // What it said before working is a message of its own, tucked close.
         state.update(cx, |state, cx| {

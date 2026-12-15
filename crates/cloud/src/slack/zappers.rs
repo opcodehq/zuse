@@ -157,10 +157,18 @@ impl Slack {
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| e.user.clone());
-            e.text = format!(
-                "{} in Slack (team {}, channel {}, thread {}):\n\n{}",
-                author, e.team, e.channel, e.thread, e.text
-            );
+            let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2")
+                .bind(&e.team).bind(&e.channel).fetch_optional(&self.pool).await?;
+            e.text = zuse_protocol::slack::ZapperRequest {
+                author: &author,
+                team: &e.team,
+                channel: &e.channel,
+                // Linking stores the id when Slack gives no name.
+                channel_name: channel_name.as_deref().filter(|name| *name != e.channel),
+                thread: &e.thread,
+                text: &e.text,
+            }
+            .prompt();
             e.session = Some(zapper.coordinator_chat_id);
             let conflicting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND (workspace_id IS DISTINCT FROM $4 OR zapper_id IS DISTINCT FROM $5))")
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&workspace).bind(&zapper_id).fetch_one(&self.pool).await?;

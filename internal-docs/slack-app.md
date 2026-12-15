@@ -228,7 +228,9 @@ workspace records, independent of the member who made them.
 Mentions in a bound channel and replies in its registered Zapper threads enter
 the existing durable Slack worker. Each sender's linked account and current
 workspace access are checked again before delivery. Requests include the
-Slack display name and team/channel/thread reference. The worker queues the
+Slack display name and team/channel/thread reference
+(`slack::ZapperRequest`); apps parse that line and show the channel beside the
+sender instead of the ids. The worker queues the
 coordinator message with `ExplicitResume`; no desktop inbox is involved.
 Unbound channels retain Slack task behavior. Existing task threads cannot be
 converted into Zapper conversations: start a new thread after linking.

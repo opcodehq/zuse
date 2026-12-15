@@ -1087,7 +1087,9 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
         .unwrap();
     assert_eq!(e.workspace.as_deref(), Some("ws-bob"));
     assert_eq!(e.session.as_deref(), Some("coordinator"));
-    assert!(e.text.contains(&e.thread));
+    let request = zuse_protocol::slack::ZapperRequest::parse(&e.text).unwrap();
+    assert_eq!(request.thread, e.thread);
+    assert_eq!(request.channel, "C_TASKS");
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
             .fetch_one(&pool)
