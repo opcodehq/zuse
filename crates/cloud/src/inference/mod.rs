@@ -348,29 +348,41 @@ impl Inference {
     }
 }
 
-/// The native billing projection distinguishes a paid service period from a
-/// trial even when they refer to the same checkout offer and subscription.
+/// Whether `owner` pays for a plan whose allowance can carry credit models:
+/// a paid entitlement and its current machine-minute period, billed through a
+/// payment provider (Stripe, Polar) or comped by hand, whatever the offer
+/// that bought it. Trials are not paid plans. Periods on other terms (no
+/// known plan, or an allowance in other units) do not qualify, so credit
+/// models are offered exactly where plan-allowance billing can charge them.
 pub(crate) async fn paid_subscription(
     connection: &mut sqlx::PgConnection,
     owner: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::{CLOUD_OFFERS, PlanId};
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    let plans: Vec<&str> = PlanId::ALL
+        .into_iter()
+        .filter(|plan| *plan != PlanId::CloudTrial)
+        .map(PlanId::as_str)
+        .collect();
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(
            SELECT 1 FROM api_entitlements e
            JOIN api_cloud_billing_periods p
              ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
             AND p.billing_provider=e.provider
-           WHERE e.account_id=$1 AND e.kind='cloud-workspace' AND e.offer_id=ANY($2)
-             AND e.status IN ('active','ended') AND e.period_start<=$3 AND e.paid_through>$3
-             AND p.plan_id=ANY($4) AND p.period_start<=$3 AND p.period_end>$3
+           WHERE e.account_id=$1 AND e.kind='cloud-workspace'
+             AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
+             AND p.period_start<=$2 AND p.period_end>$2
+             AND p.price_catalog_version=$3 AND p.plan_id=ANY($4)
+             AND ((p.billing_provider IN ('stripe','polar') AND p.status IN ('active','pending'))
+               OR (p.billing_provider='manual' AND p.status='manual'))
         )",
     )
     .bind(owner)
-    .bind(&CLOUD_OFFERS[..])
     .bind(now)
-    .bind([PlanId::Cloud.as_str(), PlanId::CloudMax.as_str()])
+    .bind(crate::billing::plans::CATALOG_VERSION)
+    .bind(&plans)
     .fetch_one(connection)
     .await?)
 }
