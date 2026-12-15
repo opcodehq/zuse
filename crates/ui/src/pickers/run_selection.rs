@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
+use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels};
 use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
@@ -282,16 +283,24 @@ pub(super) struct Selection<'a> {
 pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selection<'a> {
     let resolved = resolve_harness(&sources, &catalog);
     let harness = resolved.map(|(harness, _)| harness);
-    let model_id = resolve_model_id(&sources, &catalog, harness);
+    let mut model_id = resolve_model_id(&sources, &catalog, harness);
     let model = harness
-        .and_then(|harness| catalog.models_of(harness))
-        .and_then(|models| match (&sources.mode, model_id) {
+        .and_then(|harness| Some((harness, catalog.models_of(harness)?)))
+        .and_then(|(harness, models)| match (&sources.mode, model_id) {
             // An unset title model means "cheapest", not the catalog default.
             (Mode::Titles(_), None) => None,
-            (_, Some(id)) => models.iter().find(|model| model.id == id),
+            (_, Some(id)) => resolve_model(harness, models, id),
             // Credits are spent only on a model the user picked.
             (_, None) => default_model(models),
         });
+    // An alias ("opus") is the row it names. The previous device's rows
+    // can't say which that is.
+    if model_id.is_some()
+        && let Some(model) = model
+        && !harness.is_some_and(|harness| catalog.stale(harness))
+    {
+        model_id = Some(&model.id);
+    }
     Selection {
         sources,
         catalog,
@@ -522,7 +531,11 @@ impl<'a> Selection<'a> {
                     .resolve_model(id)
                     .map(|model| model.id.as_str())
             } else {
-                Some(id)
+                self.catalog
+                    .models_of(harness)
+                    .filter(|_| !self.catalog.stale(harness))
+                    .and_then(|models| resolve_model(harness, models, id))
+                    .map_or(Some(id), |model| Some(model.id.as_str()))
             }
         });
         draft.is_some() && draft == self.model_id
@@ -789,7 +802,7 @@ impl<'a> Selection<'a> {
                 (Some(harness), Some(id)) => SavedLabel::Named(
                     self.catalog
                         .models_of(harness)
-                        .and_then(|models| models.iter().find(|m| m.id == id))
+                        .and_then(|models| resolve_model(harness, models, id))
                         .map(|m| m.label.clone())
                         .or_else(|| {
                             s.saved_default
@@ -1533,6 +1546,36 @@ mod tests {
             .resolved();
         assert_eq!(saved.model.as_deref(), Some("gpt-a"));
         assert_eq!((saved.sandbox, saved.plan), (SandboxLevel::Auto, true));
+    }
+
+    /// Older chats saved a bare family alias: it is the row it names, with
+    /// that model's efforts, not an extra model the catalog doesn't list.
+    #[test]
+    fn a_family_alias_is_the_row_it_names() {
+        let mut world = World::local(&[HarnessId::ClaudeCode]).models(
+            HarnessId::ClaudeCode,
+            vec![
+                laddered("claude-fable-5-1", "Fable 5.1"),
+                laddered("claude-opus-5-5", "Opus 5.5"),
+                laddered("claude-opus-4-8", "Opus 4.8"),
+            ],
+        );
+        let mut config = chat_config(HarnessId::ClaudeCode, "opus", json!({}));
+        config.reasoning = Some(ReasoningLevel::High);
+        let selection = world.select(Mode::Composer(Chat::Listed(Some(&config))));
+        assert_eq!(selection.model_id, Some("claude-opus-5-5"));
+        assert_eq!(selection.ladder().len(), 3);
+        assert_eq!(selection.reasoning(), Some(ReasoningLevel::High));
+        // A picked alias keeps the effort picked with it.
+        world.draft.harness = Some(HarnessId::ClaudeCode);
+        world.draft.model = Some("opus".into());
+        world.draft.reasoning = Some(ReasoningLevel::Low);
+        assert_eq!(world.new_chat().reasoning(), Some(ReasoningLevel::Low));
+        // A model the catalog dropped keeps its own identity.
+        config.model = Some("claude-opus-3".into());
+        let selection = world.select(Mode::Composer(Chat::Listed(Some(&config))));
+        assert_eq!(selection.model_id, Some("claude-opus-3"));
+        assert!(selection.model.is_none());
     }
 
     /// #530: a saved chat's own agent, model and effort outrank picks left

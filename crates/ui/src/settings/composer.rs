@@ -264,6 +264,43 @@ impl ComposerDefaults {
         self.model_labels.get(id).map(String::as_str)
     }
 
+    /// Move what is remembered under other names for a model to its
+    /// catalog id. `resolve` names the row an id stands for, if any.
+    pub fn adopt_model_ids(
+        &mut self,
+        harness: HarnessId,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) {
+        fn rekey<T>(
+            memory: Option<&mut HashMap<String, T>>,
+            resolve: impl Fn(&str) -> Option<String>,
+        ) {
+            let Some(memory) = memory else { return };
+            let renamed: Vec<_> = memory
+                .keys()
+                .filter_map(|id| Some((id.clone(), resolve(id).filter(|to| to != id)?)))
+                .collect();
+            for (from, to) in renamed {
+                if let Some(value) = memory.remove(&from) {
+                    // What was picked under the catalog id is newer.
+                    memory.entry(to).or_insert(value);
+                }
+            }
+        }
+        rekey(self.reasoning_by_model.get_mut(&harness), &resolve);
+        rekey(self.model_options_by_model.get_mut(&harness), &resolve);
+        for favorite in &mut self.favorites {
+            if favorite.harness == harness
+                && let Some(id) = resolve(&favorite.model)
+            {
+                favorite.model = id;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.favorites
+            .retain(|f| seen.insert((f.harness, f.model.clone())));
+    }
+
     /// Whether a model is starred.
     pub fn is_favorite(&self, harness: HarnessId, model: &str) -> bool {
         self.favorites
