@@ -299,13 +299,14 @@
 	width: 16px;
 	height: 16px;
 	border-radius: 4px;
-	background: rgb(132 204 22 / 0.2);
-	color: #4d7c0f;
+	background: rgb(230 244 81 / 0.28);
+	color: #535707;
 	font-size: 9.5px;
 	font-weight: 700;
 }
 .ss-stage[data-theme="dark"] .zs-project-mark {
-	color: #bef264;
+	background: rgb(230 244 81 / 0.18);
+	color: #e6f451;
 }
 .ss-stage .zs-thread {
 	display: grid;
@@ -648,9 +649,9 @@
 	white-space: nowrap;
 }
 .zr .zr-btn-primary {
-	background: var(--ss-text-strong);
+	background: #e6f451;
 	box-shadow: none;
-	color: var(--ss-surface);
+	color: #10110c;
 }
 .zr .zr-btn-row {
 	display: inline-flex;
@@ -794,11 +795,12 @@
 	background: var(--ss-ink-1);
 }
 .za .za-status-row[data-cloud] .za-env-icon {
-	background: rgb(132 204 22 / 0.16);
-	color: #4d7c0f;
+	background: rgb(230 244 81 / 0.26);
+	color: #535707;
 }
 .ss-stage[data-theme="dark"] .za-status-row[data-cloud] .za-env-icon {
-	color: #bef264;
+	background: rgb(230 244 81 / 0.16);
+	color: #e6f451;
 }
 .za .za-env-text {
 	display: grid;

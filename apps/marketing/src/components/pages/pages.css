@@ -447,7 +447,7 @@
 	height: 34px;
 	margin: -17px 0 0 -17px;
 	border-radius: 999px;
-	background: rgb(132 204 22 / 0.55);
+	background: rgb(230 244 81 / 0.55);
 	animation: fa-tap 2.4s ease-out infinite;
 }
 @keyframes fa-tap {

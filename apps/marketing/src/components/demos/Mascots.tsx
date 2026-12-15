@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-// The Zapper mascots as soft, lit 3D toys: a teal cube, a blue drop and a lime
+// The Zapper mascots as soft, lit 3D toys: a teal cube, a blue drop and a citron
 // bolt in the shape of the Zuse mark. Each is an extruded body, a key light, a
 // shadow on the floor and a pair of blinking eyes.
 
@@ -12,7 +12,7 @@ const ZUSE_PATH =
 const LOOK: Record<MascotKind, { light: string; mid: string; dark: string; side: string }> = {
 	cube: { light: "#8cf0de", mid: "#4fcbb8", dark: "#2a9585", side: "#237b6e" },
 	drop: { light: "#8ad8fa", mid: "#4cb0e6", dark: "#2c7fbf", side: "#236aa3" },
-	bolt: { light: "#d9f77a", mid: "#a6d93a", dark: "#6f9f1c", side: "#5b8516" },
+	bolt: { light: "#f3fa98", mid: "#e6f451", dark: "#aeb827", side: "#8a921b" },
 };
 
 function Body({ kind, fill }: { kind: MascotKind; fill: string }) {

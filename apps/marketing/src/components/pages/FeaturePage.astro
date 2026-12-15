@@ -7,7 +7,7 @@ import { localizedHref, localizedPath } from "@/lib/localized-pages";
 import { PAGE_GUIDES } from "@/lib/page-guides";
 import { type Page, pagePath, type Section } from "@/lib/pages";
 import { getSEO } from "@/lib/seo";
-import { DOCS_START_URL, PRICING_PATH } from "@/lib/site";
+import { APP_STORE_URL, DOCS_START_URL, PRICING_PATH } from "@/lib/site";
 import { createFeaturePageStructuredData } from "@/lib/structured-data/feature-page-structured-data";
 import { openGraphLocale } from "@/lib/website-localization";
 import Icon from "./Icon.astro";
@@ -26,7 +26,6 @@ const { section, locale = "en" } = Astro.props;
 const page = localizedPage(section, Astro.props.page.slug, locale) ?? Astro.props.page;
 const ui = marketingCopy(locale).ui;
 const isEnglishMobilePage = locale === "en" && section === "product" && page.slug === "mobile";
-const appStoreUrl = "https://apps.apple.com/app/id6810182019";
 const englishPath = pagePath(section, page.slug);
 const path = localizedPath(englishPath, locale);
 const seo = getSEO({
@@ -61,7 +60,7 @@ const related = page.related.flatMap((ref) => {
 				{
 					isEnglishMobilePage ? (
 						<>
-							<a href={appStoreUrl} class="btn btn-primary">Download on the App Store</a>
+							<a href={APP_STORE_URL} class="btn btn-primary">Download on the App Store</a>
 							<a href="https://docs.zuse.sh/mobile/connect" class="btn btn-secondary">Connect your computer</a>
 						</>
 					) : (

@@ -5,10 +5,11 @@
 	--label: #000;
 	--secondary: rgb(60 60 67 / 0.6);
 	--tertiary: rgb(60 60 67 / 0.3);
-	--bubble: #def4b4;
-	--bubble-text: #1a2905;
-	--send: #528304;
-	--added: #3a7a00;
+	--bubble: #f0f5c4;
+	--bubble-text: #222405;
+	--send: #707609;
+	--on-send: #fff;
+	--added: #15803d;
 	--removed: #c4362c;
 	--code: rgb(0 0 0 / 0.045);
 	--fill: rgb(0 0 0 / 0.045);
@@ -26,10 +27,11 @@
 	--label: #fff;
 	--secondary: rgb(235 235 245 / 0.6);
 	--tertiary: rgb(235 235 245 / 0.3);
-	--bubble: rgb(140 201 33 / 0.2);
-	--bubble-text: #eaf7d3;
-	--send: #487408;
-	--added: #8dc93c;
+	--bubble: rgb(230 244 81 / 0.18);
+	--bubble-text: #f4f8c6;
+	--send: #e6f451;
+	--on-send: #10110c;
+	--added: #34d399;
 	--removed: #ff786c;
 	--code: rgb(255 255 255 / 0.08);
 	--fill: rgb(255 255 255 / 0.06);
@@ -274,13 +276,13 @@
 	height: 32px;
 	border-radius: 999px;
 	background: var(--send);
-	color: #fff;
+	color: var(--on-send);
 }
 .zip .zip-send i {
 	width: 10px;
 	height: 10px;
 	border-radius: 2px;
-	background: #fff;
+	background: var(--on-send);
 }
 .zip-phone {
 	position: absolute;

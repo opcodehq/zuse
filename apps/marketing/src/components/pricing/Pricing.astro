@@ -62,7 +62,7 @@ const seo = getSEO({
 						<ul class="mt-8 grid gap-3">
 							{plan.features.map((feature) => (
 								<li class="text-ink-2 flex gap-3 text-[15px]">
-									<svg viewBox="0 0 16 16" width="16" height="16" class="mt-1 flex-none text-[#65a30d]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<svg viewBox="0 0 16 16" width="16" height="16" class="mt-1 flex-none text-accent-text" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 										<path d="m3.5 8.5 3 3 6-7" />
 									</svg>
 									{feature}
@@ -89,11 +89,11 @@ const seo = getSEO({
 		<section class="container-page mt-5">
 			<div class="night flex flex-col gap-6 px-7 py-8 md:flex-row md:items-center md:justify-between md:px-10">
 				<div class="relative z-10">
-					<p class="text-sm text-[#a7ab9f]">{copy.enterpriseEyebrow}</p>
+					<p class="text-sm text-[#b9b9b9]">{copy.enterpriseEyebrow}</p>
 					<h2 class="mt-1 text-3xl">{copy.enterpriseTitle}</h2>
-					<p class="mt-2 max-w-[52ch] text-[#a7ab9f]">{copy.enterpriseBody}</p>
+					<p class="mt-2 max-w-[52ch] text-[#b9b9b9]">{copy.enterpriseBody}</p>
 				</div>
-				<a href="https://cal.com/swaraj/15min" target="_blank" rel="noopener noreferrer" class="btn relative z-10 w-fit bg-white text-[#0d0d0e] hover:bg-white/90">
+				<a href="https://cal.com/swaraj/15min" target="_blank" rel="noopener noreferrer" class="btn btn-primary relative z-10 w-fit">
 					{copy.enterpriseCta}
 				</a>
 			</div>
