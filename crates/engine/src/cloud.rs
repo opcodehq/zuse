@@ -22,6 +22,8 @@ mod runtime_update;
 mod sidebar_cache;
 #[cfg(unix)]
 pub mod sync;
+mod zapper_relay;
+pub(crate) use zapper_relay::call as zapper_call;
 pub mod task_commands;
 mod unknown_outcome;
 #[cfg(test)]

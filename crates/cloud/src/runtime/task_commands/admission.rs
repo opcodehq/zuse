@@ -1041,12 +1041,6 @@ impl RuntimeControl {
                 },
             }),
         };
-        let key = self
-            .master
-            .open_transcript_key(owner, id, required(row, "wrapped_transcript_key")?)
-            .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
-        let key = CommandKey::parse(&key)
-            .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
         let bytes = zeroize::Zeroizing::new(
             serde_json::to_vec(&native)
                 .map_err(|_| ApiError::bad_request("cloud_task_command_invalid"))?,
@@ -1054,30 +1048,21 @@ impl RuntimeControl {
         if bytes.len() > 131_072 {
             return Err(ApiError::bad_request("cloud_task_command_too_large"));
         }
-        let mut envelope = CommandEnvelope {
-            protocol_version: zuse_protocol::cloud_commands::PROTOCOL_VERSION,
-            workspace_id: id.into(),
-            session_id: session.into(),
-            command_id: command.into(),
-            kind: zuse_protocol::cloud_commands::session_command_kind(payload.kind()).into(),
-            fingerprint: key.fingerprint(&bytes),
-            schema_version: 1,
-            key_version: 1,
-            destruction_fence: super::super::mailbox::destruction_fence(row),
-            created_at: now,
-            iv: String::new(),
-            ciphertext: String::new(),
-            dependencies: vec![],
-            actor: authorized_actor(access),
-            author: None,
-        };
-        let (iv, ciphertext) = key
-            .encrypt(&envelope, &bytes)
-            .map_err(|_| ApiError::unavailable("cloud_command_encryption_failed"))?;
-        envelope.iv = iv;
-        envelope.ciphertext = ciphertext;
+        let envelope = self.seal_command(
+            row,
+            access,
+            session,
+            command,
+            zuse_protocol::cloud_commands::session_command_kind(payload.kind()),
+            &bytes,
+            now,
+        )?;
+        let lane = format!(
+            "task-{}:{session}",
+            if run { "execution" } else { "control" }
+        );
         let mut acceptance = self
-            .insert_task_envelope_tx(tx, row, &envelope, run, now)
+            .insert_task_envelope_tx(tx, row, &envelope, &lane, now)
             .await?;
         if matches!(payload, SessionCommandPayload::Interrupt {}) {
             acceptance["interruptCommandId"] =
@@ -1157,12 +1142,59 @@ impl RuntimeControl {
         .await?;
         Ok(acceptance)
     }
-    async fn insert_task_envelope_tx(
+    /// Seal `bytes` for the computer as one mailbox command, attributed to
+    /// the member `access` authorized.
+    pub(in crate::runtime) fn seal_command(
+        &self,
+        row: &Value,
+        access: &Access,
+        session: &str,
+        command: &str,
+        kind: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<CommandEnvelope, ApiError> {
+        let id = required(row, "workspace_id")?;
+        let key = self
+            .master
+            .open_transcript_key(
+                &access.owner_id,
+                id,
+                required(row, "wrapped_transcript_key")?,
+            )
+            .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
+        let key = CommandKey::parse(&key)
+            .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
+        let mut envelope = CommandEnvelope {
+            protocol_version: zuse_protocol::cloud_commands::PROTOCOL_VERSION,
+            workspace_id: id.into(),
+            session_id: session.into(),
+            command_id: command.into(),
+            kind: kind.into(),
+            fingerprint: key.fingerprint(bytes),
+            schema_version: 1,
+            key_version: 1,
+            destruction_fence: super::super::mailbox::destruction_fence(row),
+            created_at: now,
+            iv: String::new(),
+            ciphertext: String::new(),
+            dependencies: vec![],
+            actor: authorized_actor(access),
+            author: None,
+        };
+        let (iv, ciphertext) = key
+            .encrypt(&envelope, bytes)
+            .map_err(|_| ApiError::unavailable("cloud_command_encryption_failed"))?;
+        envelope.iv = iv;
+        envelope.ciphertext = ciphertext;
+        Ok(envelope)
+    }
+    pub(in crate::runtime) async fn insert_task_envelope_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         envelope: &CommandEnvelope,
-        run: bool,
+        lane: &str,
         now: i64,
     ) -> Result<Value, ApiError> {
         let id = required(row, "workspace_id")?;
@@ -1195,7 +1227,7 @@ impl RuntimeControl {
         } else {
             "accepted"
         };
-        sqlx::query("INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)").bind(id).bind(&envelope.command_id).bind(sequence).bind(revision).bind(format!("task-{}:{}",if run{"execution"}else{"control"},envelope.session_id)).bind(&envelope.fingerprint).bind(value).bind(size).bind(state).bind(now).execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)").bind(id).bind(&envelope.command_id).bind(sequence).bind(revision).bind(lane).bind(&envelope.fingerprint).bind(value).bind(size).bind(state).bind(now).execute(&mut **tx).await?;
         Ok(
             json!({"commandId":envelope.command_id,"workspaceSequence":sequence,"revision":revision,"acceptedAt":now,"state":state,"deliveryState":state,"executionState":"queued"}),
         )

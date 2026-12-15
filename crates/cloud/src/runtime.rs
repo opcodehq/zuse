@@ -70,6 +70,7 @@ mod update_attempts;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
+pub mod zapper_calls;
 pub mod zapper_files;
 pub mod zapper_snapshots;
 pub mod zapper_threads;

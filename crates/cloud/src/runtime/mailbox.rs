@@ -44,7 +44,11 @@ impl RuntimeControl {
         ) {
             self.require_workspace_plan(&access.owner_id, now).await?;
         }
-        if command.workspace_id != id || !command.eligible() {
+        // Zapper calls are sealed by the server only, after its access check.
+        if command.workspace_id != id
+            || !command.eligible()
+            || command.kind == zuse_protocol::zapper_relay::KIND
+        {
             return Err(ApiError::bad_request("cloud_command_not_eligible"));
         }
         self.scope_access(id, Some(&access.actor.account_id), true)
@@ -454,7 +458,10 @@ impl RuntimeControl {
                 let command_id: String = candidate.get("command_id");
                 let token = uuid::Uuid::new_v4().to_string();
                 let deadline = now + wire::LEASE_TTL_MS;
-                if canonical {
+                // A Zapper call is not a turn: it has no execution to bind.
+                let zapper_call = candidate.get::<Value, _>("envelope")["kind"]
+                    == zuse_protocol::zapper_relay::KIND;
+                if canonical && !zapper_call {
                     if !self
                         .task_cli_ready_tx(&mut tx, &row, candidate.get("envelope"), now)
                         .await?

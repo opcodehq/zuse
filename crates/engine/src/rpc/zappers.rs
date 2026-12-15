@@ -2,8 +2,9 @@ use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
 impl EngineRpc {
-    /// Provision through the account authority, then use the computer's engine.
-    /// Stable create and command identities let retries repair a partial launch.
+    /// Provision through the account authority, then call the computer's
+    /// engine through the server's relay. Stable create and command
+    /// identities let retries repair a partial launch.
     pub(super) async fn cloud_zapper(
         &self,
         method: &str,
@@ -78,7 +79,9 @@ impl EngineRpc {
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or_else(|| RpcError::BadParams("Select a cloud computer".into()))?;
-        let mut value = crate::cloud::environment::call_when_ready(
+        // Relayed by the server, which decides who may make the call; this
+        // engine never connects to the computer for it.
+        let mut value = crate::cloud::zapper_call(
             crate::cloud::CloudApi::shared().map_err(failed)?,
             &auth,
             workspace,
