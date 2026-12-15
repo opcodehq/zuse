@@ -58,7 +58,7 @@ impl RuntimeControl {
             .get()
             .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
             .authorize(owner)?;
-        crate::inference::require_paid_subscription(tx, owner, now).await
+        crate::inference::require_credit_eligible(tx, owner, now).await
     }
 
     pub(super) async fn issue_inference_token(
@@ -144,7 +144,7 @@ impl InferenceGrant {
         {
             return Err(rejected_grant());
         }
-        crate::inference::require_paid_subscription(tx, &self.owner, now).await?;
+        crate::inference::require_credit_eligible(tx, &self.owner, now).await?;
         crate::billing::require_creator_capacity(tx, &row, now).await
     }
 }

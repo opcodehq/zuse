@@ -138,7 +138,7 @@ impl Inference {
         apply_policy: bool,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
         if self.authorize(owner).is_err()
-            || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
+            || !credit_eligible(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
             return Ok(None);
         }
@@ -350,14 +350,11 @@ impl Inference {
     }
 }
 
-/// Whether `owner` pays for a plan whose allowance can carry credit models:
-/// a paid entitlement and its current period on a known plan, billed through
-/// a payment provider or comped by hand, whatever the offer that bought it.
-/// Trials are not paid plans. Periods without a known plan (original
-/// provider-cost terms, or `legacy` terms whose allowance is in other units)
-/// do not qualify, so credit models are offered exactly where plan-allowance
-/// billing can charge them. An entitlement bought under a negotiated
-/// agreement stops counting when that agreement ends.
+/// Whether `owner` pays for a plan: a paid entitlement and its current
+/// period on a known plan other than a trial, billed through a payment
+/// provider or comped by hand, whatever the offer that bought it. Team
+/// workspace admission uses this. Credit models use [`credit_eligible`],
+/// which also admits trials.
 pub(crate) async fn paid_subscription(
     connection: &mut sqlx::PgConnection,
     owner: &str,
@@ -369,6 +366,34 @@ pub(crate) async fn paid_subscription(
         .filter(|plan| *plan != PlanId::CloudTrial)
         .map(PlanId::as_str)
         .collect();
+    plan_period(connection, owner, now, &plans).await
+}
+
+/// Whether `owner` may use credit models: any current plan period with an
+/// allowance, trials included. Usage then stops where the plan stops (a
+/// trial at its allowance, a paid plan at its overage cap). Periods without
+/// a known plan (original provider-cost terms, or `legacy` terms whose
+/// allowance is in other units) do not qualify, so credit models are offered
+/// exactly where plan-allowance billing can charge them.
+pub(crate) async fn credit_eligible(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
+    plan_period(connection, owner, now, &plans).await
+}
+
+/// A current entitlement joined to its current period on one of `plans`.
+/// An entitlement bought under a negotiated agreement stops counting when
+/// that agreement ends.
+async fn plan_period(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+    plans: &[&str],
+) -> Result<bool, ApiError> {
     let agreements: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
             .fetch_one(&mut *connection)
@@ -393,17 +418,17 @@ pub(crate) async fn paid_subscription(
     ))
     .bind(owner)
     .bind(now)
-    .bind(&plans)
+    .bind(plans)
     .fetch_one(connection)
     .await?)
 }
 
-pub(crate) async fn require_paid_subscription(
+pub(crate) async fn require_credit_eligible(
     connection: &mut sqlx::PgConnection,
     owner: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    if paid_subscription(connection, owner, now).await? {
+    if credit_eligible(connection, owner, now).await? {
         Ok(())
     } else {
         Err(ApiError::forbidden(

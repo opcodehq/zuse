@@ -945,21 +945,26 @@ async fn organization_credits_require_the_organization_paid_plan() {
     let now = 1_000_000;
     fixture_subscription(&pool, "member", "cloud", now).await;
     let mut db = pool.acquire().await.unwrap();
-    require_paid_subscription(&mut db, "member", now)
+    require_credit_eligible(&mut db, "member", now)
         .await
         .unwrap();
     assert_eq!(
-        require_paid_subscription(&mut db, "organization:team", now)
+        require_credit_eligible(&mut db, "organization:team", now)
             .await
             .unwrap_err()
             .code,
         "managed_inference_subscription_required"
     );
     fixture_subscription(&pool, "organization:team", "cloud-trial", now).await;
+    // A trial may use credit models within its allowance, but it does not
+    // admit a team workspace: that still needs a paid plan.
+    require_credit_eligible(&mut db, "organization:team", now)
+        .await
+        .unwrap();
     assert!(
-        require_paid_subscription(&mut db, "organization:team", now)
+        !paid_subscription(&mut db, "organization:team", now)
             .await
-            .is_err()
+            .unwrap()
     );
     sqlx::query(
         "UPDATE api_cloud_billing_periods SET plan_id='cloud' WHERE account_id='organization:team'",
@@ -967,11 +972,11 @@ async fn organization_credits_require_the_organization_paid_plan() {
     .execute(&pool)
     .await
     .unwrap();
-    require_paid_subscription(&mut db, "organization:team", now)
+    require_credit_eligible(&mut db, "organization:team", now)
         .await
         .unwrap();
     assert!(
-        require_paid_subscription(&mut db, "organization:team", now + 3_600_000)
+        require_credit_eligible(&mut db, "organization:team", now + 3_600_000)
             .await
             .is_err()
     );
@@ -1028,7 +1033,7 @@ fn only_refusals_that_admitted_nothing_are_rejections() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn every_paid_plan_period_gets_credits_whatever_its_offer() {
+async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
     assert!(matches!(
         reqwest::Url::parse(&url).unwrap().host_str(),
@@ -1130,11 +1135,17 @@ async fn every_paid_plan_period_gets_credits_whatever_its_offer() {
             .unwrap();
     }
     let mut db = pool.acquire().await.unwrap();
-    for (owner, .., paid) in cases {
+    for (owner, .., plan, _, paid) in cases {
         assert_eq!(
             paid_subscription(&mut db, owner, now).await.unwrap(),
             paid,
             "{owner}"
+        );
+        // Credit models also admit trials, and nothing else beyond paid plans.
+        assert_eq!(
+            credit_eligible(&mut db, owner, now).await.unwrap(),
+            paid || plan == "cloud-trial",
+            "{owner} credits"
         );
     }
     drop(db);
