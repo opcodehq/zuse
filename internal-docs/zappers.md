@@ -63,8 +63,49 @@ and are applied by the worker host on subsequent turns.
 Pause prevents new automatic dispatch. Stop cancels pending delivery and records
 worker interruption intents. Archive also archives worker conversations. Fresh
 coordinator conversations preserve worker membership, files and decisions and
-retain links to previous coordinator history. Home transfer, schedules and
-external-event wake-ups are outside this version.
+retain links to previous coordinator history. Home transfer is outside this
+version.
+
+## Automations
+
+A Zapper owns automations: project automations (`automations.md`) whose
+`projectId` is `zapper:<id>` instead of a project, stored and scheduled by its
+home engine. They need no repository and are removed with the Zapper.
+`ZapperAutomations` (`automation::ZapperAutomationAction`) lists, saves,
+switches, runs and deletes them. Clients call it for the owner. The
+`zapper_automation` tool calls it through the control gate, which marks the
+caller as the Zapper itself:
+
+- What a Zapper saves is off with `needsApproval` until the owner turns it on.
+  Changing the prompt, triggers or `onlyWhenNew` of a running one turns it off
+  again. A Zapper can pause its own, never turn one on.
+- It can't change project automations that send to it. It can list them.
+
+A run handed to a Zapper stays Running until the coordinator turn that carries
+its event ends, and records that turn's reply or error. Acknowledging the event
+also finishes it. A run unfinished after 24 hours fails, unless the Zapper was
+paused meanwhile: then the run is done as delivered and the event waits for the
+Zapper. A handed-over run doesn't hold back the automation's next one, so a burst
+of events can share a turn. Only a Zapper's own schedule is skipped while its last
+run is unfinished.
+
+After three failed scheduled runs in a row the automation is turned off with
+`pausedReason`, shown on its row, and a Zapper gets one event saying so. This
+applies to every scheduled automation, not only a Zapper's.
+
+### Check-ins
+
+`onlyWhenNew` on a schedule makes it a check-in. Before waking the Zapper the
+engine reads its linked Slack channel and its open issues for changes since the
+last look (24 hours for the first). What Zuse posted and what the Zapper changed
+itself don't count. With nothing new the run is Skipped without
+a model call. Otherwise the event carries the changes as untrusted evidence. If
+Slack can't be read the run fails instead of passing for quiet. A check-in's
+reply is not mirrored into a linked Slack thread, so check-ins never share a turn
+with other updates. Reading Slack happens beside the automation loop and doesn't
+hold up other automations.
+
+See `slack-app.md` for what a Zapper can do in its channel.
 
 ## Public control surface
 

@@ -97,6 +97,62 @@ impl EngineRpc {
         RpcReply::value(&value)
     }
 
+    /// A Zapper's automations, for the owner or (with `_zapperActor`, which
+    /// only the control gate sets) the Zapper itself.
+    pub(super) async fn zapper_automations(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let service = self
+            .automations
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Automations are unavailable on this engine".into()))?;
+        let zapper = params["zapperId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?
+            .to_owned();
+        let by_zapper = params.get("_zapperActor").is_some();
+        let action =
+            serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
+        RpcReply::value(
+            &service
+                .for_zapper(&zapper, by_zapper, action)
+                .await
+                .map_err(RpcError::Failed)?,
+        )
+    }
+
+    pub(super) async fn zapper_slack(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let zappers = self
+            .zappers
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+        let zapper = params["zapperId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?;
+        let zapper = zappers.get(zapper).map_err(failed)?;
+        let chat = zapper.coordinator_chat_id.clone();
+        // The message being answered says whether a person asked for this.
+        let turn = self
+            .doc_host
+            .open_local(&chat)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .and_then(|entries| zappers.post_turn(&chat, &entries));
+        let action =
+            serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
+        RpcReply::value(
+            &zappers
+                .slack_call(&zapper, action, turn)
+                .await
+                .map_err(failed)?,
+        )
+    }
+
     pub fn set_website_connector(
         &mut self,
         connector: std::sync::Arc<dyn crate::website::Connector>,
@@ -1098,6 +1154,125 @@ mod tests {
         )
         .await;
         assert_eq!(via_call, files);
+        core.shutdown().await;
+    }
+
+    /// What a Zapper reaches with its own turn's credential, through the gate
+    /// its tools use.
+    #[tokio::test]
+    async fn a_zapper_acts_as_itself_on_its_automations_and_channel() {
+        use zuse_protocol::{
+            automation,
+            control::{CALL, ZAPPER_AUTOMATIONS, ZAPPER_SLACK},
+            slack::ZapperSlackRequest,
+        };
+        #[derive(Default, Clone)]
+        struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<ZapperSlackRequest>>>);
+        impl crate::zappers::RemoteSlack for Recorder {
+            fn call(
+                &self,
+                _: &Zapper,
+                request: ZapperSlackRequest,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<serde_json::Value>>
+            {
+                self.0.lock().unwrap().push(request);
+                Box::pin(async { Ok(serde_json::json!({"linked":true})) })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (sent, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(crate::rpc::mcp_access::tests::HeldRun(
+            sent,
+            HarnessId::Mock,
+            false,
+        )));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        for id in ["release", "other"] {
+            value(&service, "ZapperCommand", serde_json::json!({"commandId":format!("create-{id}"),"zapperId":id,"expectedRevision":null,"action":{"type":"create","config":{"name":id,"purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
+        }
+        // Not linked to a channel on this computer: an answer, not an error.
+        let zapper = core.zappers.get("release").unwrap();
+        let unlinked = core
+            .zappers
+            .slack_call(
+                &zapper,
+                zuse_protocol::slack::ZapperSlackAction::Read { since: None },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlinked["linked"], false);
+        let slack = Recorder::default();
+        core.zappers.set_slack(std::sync::Arc::new(slack.clone()));
+
+        let token = core.zappers.grant(&zapper.coordinator_chat_id);
+        let ask = |method: &str, params: serde_json::Value| {
+            let call = serde_json::json!({"token":token,"method":method,"params":params});
+            let service = &service;
+            async move {
+                match service.handle(CALL, call).await? {
+                    RpcReply::Value(value) => Ok::<_, RpcError>(value),
+                    _ => panic!("expected a unary reply"),
+                }
+            }
+        };
+        let list = serde_json::json!({"zapperId":"release","action":"list"});
+        // The credential is only good during its turn.
+        assert!(ask(ZAPPER_AUTOMATIONS, list.clone()).await.is_err());
+        core.zappers
+            .deliver_automation("release", "zapper:release", "automation-one", "Look")
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), running.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            ask(ZAPPER_AUTOMATIONS, list).await.unwrap(),
+            serde_json::json!([])
+        );
+        let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"save","automation":{"name":"Morning","prompt":"Look","enabled":true,"triggers":[{"_tag":"schedule","cron":"0 9 * * *","timezone":"UTC"}]}})).await.unwrap();
+        assert_eq!(made["config"]["enabled"], false);
+        assert_eq!(made["needsApproval"], true);
+        let on = serde_json::json!({"zapperId":"release","action":"setEnabled","id":made["id"],"expectedRevision":made["revision"],"enabled":true});
+        assert!(ask(ZAPPER_AUTOMATIONS, on.clone()).await.is_err());
+        // Nor by going round its own method, or for another Zapper.
+        let mut config = made["config"].clone();
+        config["enabled"] = true.into();
+        assert!(ask(automation::SAVE, serde_json::json!({"zapperId":"release","id":made["id"],"expectedRevision":made["revision"],"config":config})).await.is_err());
+        assert!(
+            ask(
+                ZAPPER_AUTOMATIONS,
+                serde_json::json!({"zapperId":"other","action":"list"})
+            )
+            .await
+            .is_err()
+        );
+        // The owner can.
+        assert_eq!(
+            value(&service, ZAPPER_AUTOMATIONS, on).await["config"]["enabled"],
+            true
+        );
+
+        // An automation woke it, so what it posts is nobody's request.
+        ask(
+            ZAPPER_SLACK,
+            serde_json::json!({"zapperId":"release","action":"post","text":"hi","unprompted":false}),
+        )
+        .await
+        .unwrap();
+        let posts = slack.0.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].unprompted && !posts[0].message_id.is_empty());
+        let _ = core.sessions.interrupt(&zapper.coordinator_chat_id).await;
         core.shutdown().await;
     }
 

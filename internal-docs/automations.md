@@ -11,7 +11,7 @@ Cloudflare Durable Objects.
 The UI mirrors PR #980. **Automations** is a sidebar page (also reachable from a
 project's context menu). The header's **+ New** menu offers Blank automation, From a
 template, Describe to an agent and Suggest automations. **Your automations** lists
-each rule with its trigger summary and agent, status (Off / Next … / On), an enable
+each rule with its trigger summary and agent, status (Off / Review / Paused / Next … / On), an enable
 switch and a ⋯ menu (Run now, Runs, Edit, Duplicate, Delete); a search field appears
 past six rules. **Templates** lists the catalog in two columns with a category filter.
 
@@ -32,6 +32,12 @@ are starting points: select the actual Slack channel and bot IDs, GitHub reposit
 agent and schedule before enabling. Alerts-only Slack rules require an explicit
 channel, allowed bot IDs and bot-message opt-in. They accept actionable production
 errors and exclude resolved/recovered/status/deployment notices.
+
+**Send to Zapper** wakes a Zapper instead of starting a session. Zappers also own
+automations of their own, shown on their page: see `zappers.md`.
+
+A schedule whose last three runs failed is turned off, and its row says why. Turning it on
+again starts the count over.
 
 Local engines run manual actions and schedules while the host is running. Enabled
 Slack, GitHub and public webhook triggers require a hosted cloud runtime; local

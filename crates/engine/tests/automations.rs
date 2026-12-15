@@ -54,6 +54,7 @@ fn config(project: &str) -> AutomationConfig {
         rate_limit: Default::default(),
         notifications: vec![],
         cloud_machine: None,
+        only_when_new: false,
     }
 }
 fn event(id: &str, request: &str) -> AutomationDispatch {

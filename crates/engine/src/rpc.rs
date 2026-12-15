@@ -3162,8 +3162,17 @@ impl EngineRpc {
                             | zuse_protocol::control::ZAPPER_EVENTS
                             | zuse_protocol::control::ZAPPER_ISSUE
                             | zuse_protocol::control::ACK_ZAPPER_EVENTS
+                            | zuse_protocol::control::ZAPPER_AUTOMATIONS
+                            | zuse_protocol::control::ZAPPER_SLACK
                     ) {
                         return Err(denied());
+                    } else if matches!(
+                        operation,
+                        zuse_protocol::control::ZAPPER_AUTOMATIONS
+                            | zuse_protocol::control::ZAPPER_SLACK
+                    ) {
+                        operation_params["_zapperActor"] =
+                            serde_json::json!(zapper.coordinator_chat_id);
                     }
                 } else {
                     let (zapper, home) = zappers
@@ -3202,6 +3211,7 @@ impl EngineRpc {
                 | zuse_protocol::control::ZAPPER_FILES
                 | zuse_protocol::control::ZAPPER_EVENTS
                 | zuse_protocol::control::ZAPPER_ISSUE
+                | zuse_protocol::control::ZAPPER_AUTOMATIONS
         ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
         {
             return self.cloud_zapper(method, params).await;
@@ -3655,6 +3665,8 @@ impl EngineRpc {
                 RpcReply::value(&true)
             }
             zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
+            zuse_protocol::control::ZAPPER_AUTOMATIONS => self.zapper_automations(params).await,
+            zuse_protocol::control::ZAPPER_SLACK => self.zapper_slack(params).await,
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS
             | zuse_protocol::control::ZAPPER_ISSUE

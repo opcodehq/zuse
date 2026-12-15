@@ -313,6 +313,7 @@ mod tests {
             "zapper_introductions",
             "zapper_memory_capture",
             "zapper_reactions",
+            "zapper_event_turns",
         ];
         assert_eq!(
             tables

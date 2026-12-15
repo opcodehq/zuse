@@ -587,6 +587,13 @@ fn reconcile_with_pending(
                     }
                 }
             }
+            // A check-in's reply stays out of a linked Slack thread and other
+            // updates' replies go there, so the two never share a turn. The
+            // check-in waits for the next one.
+            let check_in = |event: &ZapperEvent| event.id.starts_with(super::CHECK_IN_EVENT);
+            if pending.iter().any(|(_, event)| !check_in(event)) {
+                pending.retain(|(_, event)| !check_in(event));
+            }
             if !pending.is_empty() {
                 // Shown as "Sent by <thread>", the way chat-to-chat replies are.
                 let source_of = |event: &ZapperEvent| {
@@ -642,6 +649,7 @@ fn reconcile_with_pending(
                     pending.insert(id.clone());
                     zappers.prune_turn_summaries(pending.clone())?;
                 }
+                let turn = id.clone();
                 chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
                 let mut db = zappers
                     .inner
@@ -649,11 +657,17 @@ fn reconcile_with_pending(
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
                 let tx = db.transaction()?;
-                for (id, _) in &pending {
+                for (id, event) in &pending {
                     tx.execute(
                         "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
                         [id],
                     )?;
+                    if event.kind == "automation" {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO zapper_event_turns VALUES(?1,?2,?3)",
+                            params![event.id, zapper.coordinator_chat_id, turn],
+                        )?;
+                    }
                 }
                 tx.commit()?;
             }
@@ -848,6 +862,64 @@ fn reconcile_with_pending(
 mod hosted_tests {
     use super::*;
     use crate::zappers::tests::{command, config};
+
+    /// A check-in's reply stays out of Slack and an alert's goes there.
+    #[tokio::test]
+    async fn a_check_in_never_shares_a_turn_with_other_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&dir.path().join("engine")).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let mut zapper = config();
+        zapper.home_device_id = core.device_id.clone();
+        zapper.worker_device_id = core.device_id.clone();
+        zapper.repositories = vec![];
+        core.zappers
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create { config: zapper },
+            ))
+            .unwrap();
+        for event in ["automation-checkin-one", "automation-two"] {
+            core.zappers
+                .deliver_automation("release", "zapper:release", event, "Look")
+                .unwrap();
+        }
+        let wake = || {
+            reconcile_with_pending(
+                &core.zappers,
+                &core.sessions,
+                &core.workspace,
+                &core.doc_host,
+                &core.chat_runtime,
+                &Default::default(),
+                |_, _| Ok(Default::default()),
+            )
+            .unwrap()
+        };
+        let turn = |event: &str| {
+            core.zappers
+                .event_progress("release", event)
+                .unwrap()
+                .unwrap()
+                .turn
+                .map(|(_, message)| message)
+        };
+        wake();
+        let alert = turn("automation-two").unwrap();
+        assert_eq!(turn("automation-checkin-one"), None);
+        assert!(!core.zappers.check_in_turn(&alert));
+        wake();
+        let check_in = turn("automation-checkin-one").unwrap();
+        assert_ne!(check_in, alert);
+        assert!(core.zappers.check_in_turn(&check_in));
+        core.shutdown().await;
+    }
 
     /// On a cloud computer, a Zapper's chats join the computer's thread, so
     /// the computer archives, reopens and publishes them with it.

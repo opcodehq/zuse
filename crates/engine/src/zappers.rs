@@ -19,12 +19,15 @@ mod migrate;
 mod remote_files;
 mod remote_threads;
 mod requests;
+mod slack;
 mod supervision;
 mod turn_prompt;
 mod turns;
 
 pub use remote_files::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 pub use remote_threads::{RemoteThread, RemoteThreads};
+pub use slack::RemoteSlack;
+pub(crate) use slack::{CHECK_IN_EVENT, EventProgress};
 pub use supervision::ZapperSupervisor;
 
 #[derive(Clone)]
@@ -66,6 +69,8 @@ struct Inner {
     hosted_thread: std::sync::OnceLock<String>,
     /// On a cloud computer, where this store keeps Zapper files instead of SQLite.
     remote_files: std::sync::OnceLock<Arc<dyn remote_files::RemoteFiles>>,
+    /// Reaches the Slack channels Zappers are linked to.
+    slack: Mutex<Option<Arc<dyn RemoteSlack>>>,
     /// On a cloud computer, starts each worker thread on its own computer.
     remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
     /// A cloud computer said where its worker threads run.
@@ -367,6 +372,7 @@ impl Zappers {
                 action TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'pending', error TEXT);
             CREATE TABLE IF NOT EXISTS zapper_delivery(id TEXT PRIMARY KEY, baseline TEXT, sent_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_notifications(id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS zapper_event_turns(event TEXT PRIMARY KEY, chat TEXT NOT NULL, message TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_turn_summaries(id TEXT PRIMARY KEY, summary TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_worker_context(chat TEXT PRIMARY KEY, home TEXT NOT NULL, zapper TEXT NOT NULL, revision INTEGER NOT NULL, instructions TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_binding_versions(chat TEXT NOT NULL, home TEXT NOT NULL, zapper TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(chat,home,zapper));
@@ -441,6 +447,7 @@ impl Zappers {
                 projects: std::sync::OnceLock::new(),
                 hosted_thread: std::sync::OnceLock::new(),
                 remote_files: std::sync::OnceLock::new(),
+                slack: Mutex::new(None),
                 remote_threads: std::sync::OnceLock::new(),
                 threads_placed: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -1504,7 +1511,8 @@ impl Zappers {
             .context("The automation’s Zapper is no longer available")?;
         let zapper: Zapper = serde_json::from_str(&state)?;
         ensure!(
-            zapper.hosts_project(&self.inner.device, project),
+            zuse_protocol::automation::scoped_zapper(project) == Some(id)
+                || zapper.hosts_project(&self.inner.device, project),
             "The Zapper no longer manages this project on this computer"
         );
         let chat = zapper.coordinator_chat_id;
@@ -1527,6 +1535,29 @@ impl Zappers {
         tx.commit()?;
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(Some(chat))
+    }
+
+    /// Where an automation's event stands: handled, and the coordinator turn
+    /// that carries it once one does. `None` when the event is gone.
+    pub(crate) fn event_progress(&self, id: &str, event: &str) -> Result<Option<EventProgress>> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .query_row(
+                "SELECT e.acknowledged,t.chat,t.message FROM zapper_events e LEFT JOIN zapper_event_turns t ON t.event=e.id WHERE e.zapper=?1 AND e.id=?2",
+                params![id, event],
+                |row| {
+                    Ok(EventProgress {
+                        acknowledged: row.get(0)?,
+                        turn: row
+                            .get::<_, Option<String>>(1)?
+                            .zip(row.get::<_, Option<String>>(2)?),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn record_event(&self, event: &ZapperEvent) -> Result<()> {

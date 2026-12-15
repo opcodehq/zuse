@@ -73,6 +73,7 @@ pub(super) struct ZapperUi {
     pub(super) submenu: super::slack_link::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
+    pub(super) automations: super::automations::zapper::ZapperAutomations,
     pub(super) loaded: Option<(String, u32, u32)>,
     events: Vec<ZapperEvent>,
     loading: bool,
@@ -2051,7 +2052,18 @@ impl Shell {
             ZapperPage::Section(ZapperTab::Overview) => {
                 let header = self.zapper_overview(&zapper, &theme, cx);
                 let work = self.zapper_issue_surface(&zapper, true, cx);
-                let repositories = self.zapper_repositories(&zapper, &theme, cx);
+                // A task being written has the page to itself.
+                let creating = self
+                    .zapper_ui
+                    .issues
+                    .as_ref()
+                    .is_some_and(|panel| panel.read(cx).creating());
+                let repositories = (!creating)
+                    .then(|| self.zapper_repositories(&zapper, &theme, cx))
+                    .flatten();
+                let snapshot = self.zapper_ui.snapshot;
+                let automations = (!creating)
+                    .then(|| self.zapper_automations_section(&zapper, snapshot, &theme, cx));
                 div()
                     .flex()
                     .flex_col()
@@ -2059,6 +2071,7 @@ impl Shell {
                     .child(header)
                     .children(repositories)
                     .child(work)
+                    .children(automations)
                     .into_any_element()
             }
             ZapperPage::Section(ZapperTab::Issues) | ZapperPage::Issue(_) => {

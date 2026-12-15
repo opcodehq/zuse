@@ -297,6 +297,43 @@ impl DriveFiles {
     }
 }
 
+/// The Slack channels this computer's Zappers are linked to
+/// (`runtime/slack`). The server decides which channel, and as whom.
+pub struct ChannelSlack {
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+}
+impl ChannelSlack {
+    pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
+        Self {
+            authority,
+            credentials,
+        }
+    }
+}
+impl zuse_engine::zappers::RemoteSlack for ChannelSlack {
+    fn call(
+        &self,
+        zapper: &zuse_protocol::zappers::Zapper,
+        mut request: zuse_protocol::slack::ZapperSlackRequest,
+    ) -> futures::future::BoxFuture<'static, Result<serde_json::Value>> {
+        request.zapper_id = Some(zapper.id.clone());
+        let authority = self.authority.clone();
+        let boot = self.credentials.borrow().clone();
+        Box::pin(async move {
+            authority
+                .post(
+                    &boot.workspace_id,
+                    &["runtime", "slack"],
+                    &boot.runtime_credential,
+                    &serde_json::to_value(request)?,
+                )
+                .await
+                .context("Slack isn't reachable from this computer right now")
+        })
+    }
+}
+
 fn version(value: &serde_json::Value) -> Result<u32> {
     value
         .as_u64()

@@ -1560,6 +1560,10 @@ async fn run() -> Result<()> {
             } else {
                 None
             };
+        core.zappers.set_slack(Arc::new(zuse_cloud_runtime::zappers::ChannelSlack::new(
+            authority.clone(),
+            updates.clone(),
+        )));
         // Zapper files live on the scope Drive when the server offers it;
         // files from before move there once.
         if updates.borrow().extra.get("zapperFilesOnDrive") == Some(&serde_json::json!(true)) {

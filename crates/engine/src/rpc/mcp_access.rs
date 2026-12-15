@@ -1042,7 +1042,7 @@ impl EngineRpc {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::rpc) mod tests {
     use super::*;
     use crate::{EngineCore, EngineProfile};
 
@@ -1298,10 +1298,10 @@ mod tests {
         core.shutdown().await;
     }
 
-    struct HeldRun(
-        tokio::sync::mpsc::UnboundedSender<zuse_protocol::RunRequest>,
-        HarnessId,
-        bool,
+    pub(in crate::rpc) struct HeldRun(
+        pub(in crate::rpc) tokio::sync::mpsc::UnboundedSender<zuse_protocol::RunRequest>,
+        pub(in crate::rpc) HarnessId,
+        pub(in crate::rpc) bool,
     );
     #[async_trait]
     impl zuse_providers::Harness for HeldRun {

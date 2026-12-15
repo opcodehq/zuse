@@ -10,6 +10,7 @@ use zuse_protocol::automation as a;
 mod controls;
 mod editor;
 mod format;
+pub(in crate::shell) mod zapper;
 use crate::settings::plugins::catalog_ui;
 mod hosts;
 use controls::{NoticeTone, Variant};
@@ -154,6 +155,15 @@ impl Shell {
     }
 
     fn project_name(&self, id: &str, cx: &App) -> String {
+        if let Some(zapper) = a::scoped_zapper(id) {
+            return self
+                .state
+                .read(cx)
+                .zappers
+                .iter()
+                .find(|z| z.id == zapper)
+                .map_or_else(|| "Zapper".into(), |z| z.config.name.clone());
+        }
         self.state
             .read(cx)
             .space_row(id)
@@ -1220,13 +1230,11 @@ impl Shell {
         let pending = self.automations.pending.get(&record.id).copied();
         let status: SharedString = if pending == Some(Pending::Run) {
             "Starting…".into()
-        } else if !config.enabled {
-            "Off".into()
-        } else if let Some(next) = record.next_run_at {
-            format!("Next {}", format::format_time(next)).into()
         } else {
-            "On".into()
+            format::status(&record).into()
         };
+        let note = format::attention(&record);
+        let paused = note.is_some();
         let mut detail = format!(
             "{} · {}",
             format::describe_triggers(&config.triggers),
@@ -1335,12 +1343,25 @@ impl Shell {
             )
             .child(
                 div()
+                    .id(SharedString::from(format!(
+                        "automation-status-{}",
+                        record.id
+                    )))
+                    .when_some(note, |el, note| {
+                        el.tooltip(crate::settings::widgets::text_tooltip(note))
+                    })
                     .flex_none()
                     .w(px(128.0))
                     .truncate()
                     .text_right()
                     .text_size(controls::xxs())
-                    .text_color(theme.text_muted)
+                    .text_color(if record.needs_approval {
+                        theme.text
+                    } else if paused {
+                        theme.danger
+                    } else {
+                        theme.text_muted
+                    })
                     .child(status),
             )
             .child(
@@ -2018,6 +2039,8 @@ impl Shell {
             created_at: 0,
             updated_at: 0,
             next_run_at: next,
+            needs_approval: false,
+            paused_reason: None,
         };
         let triage = rule(
             "triage",
@@ -2065,6 +2088,13 @@ impl Shell {
         self.set_route(Route::Automations, cx);
         match variant {
             "empty" => self.automations.rows = Some(vec![]),
+            "attention" => {
+                let rows = self.automations.rows.as_mut().unwrap();
+                rows[2].config.enabled = false;
+                rows[2].needs_approval = true;
+                rows[3].paused_reason =
+                    Some("Turned off after 3 failed runs. The project folder is missing".into());
+            }
             "menu" => self.automations.new_menu.open(()),
             "row-menu" => self.automations.row_menu.open("triage".into()),
             "delete" => self.automations.delete = Some(triage.clone()),
