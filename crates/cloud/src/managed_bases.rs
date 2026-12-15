@@ -1047,7 +1047,10 @@ mod inference_tests {
             .provider_launch_catalogs_for("trial", &[])
             .await
             .unwrap();
-        assert_eq!(trial["boxd"].providers[0].id, zuse_protocol::HarnessId::Zuse);
+        assert_eq!(
+            trial["boxd"].providers[0].id,
+            zuse_protocol::HarnessId::Zuse
+        );
         for owner in ["other", "organization:team"] {
             let catalogs = store
                 .provider_launch_catalogs_for(owner, &[])
