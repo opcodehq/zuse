@@ -491,6 +491,89 @@ mod tests {
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    fn credit_task() -> Value {
+        json!({"account_id":"organization:team","request_config":{
+            "agent":"zuse", "rustManagedInferenceVersion":1,
+            "managedInferenceCatalog":{"id":"zuse","name":"Credits","defaultModel":"managed/fixture",
+                "models":[{"id":"managed/fixture","label":"Fixture"}]},
+            "rustActorId":"member", "rustOrganizationExecutionVersion":1,
+            "providerAuthMode":"broker-v1", "managedReleaseId":"release",
+            "sharingPolicy":{"creatorSubject":"member","creatorMembershipId":"membership"}
+        }})
+    }
+
+    #[test]
+    fn organization_credits_require_the_exact_managed_contract() {
+        let row = credit_task();
+        assert!(native_organization_task(&row));
+        for key in [
+            "rustActorId",
+            "rustOrganizationExecutionVersion",
+            "providerAuthMode",
+            "managedReleaseId",
+            "rustManagedInferenceVersion",
+            "managedInferenceCatalog",
+        ] {
+            let mut invalid = row.clone();
+            invalid["request_config"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(!native_organization_task(&invalid), "missing {key}");
+        }
+        for (key, value) in [
+            ("agent", json!("other")),
+            ("agentConnectionId", json!("connection")),
+            ("agentConnectionOwnerId", json!("member")),
+            ("rustManagedInferenceVersion", json!(2)),
+            ("rustActorId", json!("organization:team")),
+            (
+                "sharingPolicy",
+                json!({"creatorSubject":"other","creatorMembershipId":"membership"}),
+            ),
+            (
+                "sharingPolicy",
+                json!({"creatorSubject":"member","creatorMembershipId":""}),
+            ),
+        ] {
+            let mut invalid = row.clone();
+            invalid["request_config"][key] = value;
+            assert!(!native_organization_task(&invalid), "invalid {key}");
+        }
+        for catalog in [
+            json!({"id":"zuse","name":"Credits","defaultModel":"native/fixture","models":[{"id":"native/fixture","label":"Fixture"}]}),
+            json!({"id":"zuse","name":"Credits","defaultModel":"managed/absent","models":[{"id":"managed/fixture","label":"Fixture"}]}),
+            json!({"id":"zuse","name":"Credits","defaultModel":"","models":[]}),
+        ] {
+            let mut invalid = row.clone();
+            invalid["request_config"]["managedInferenceCatalog"] = catalog;
+            assert!(!native_organization_task(&invalid));
+        }
+    }
+
+    #[test]
+    fn organization_account_chats_still_require_a_scoped_connection() {
+        let mut row = credit_task();
+        row["request_config"]["agent"] = json!("account-agent");
+        assert!(!native_organization_task(&row));
+        row["request_config"]["agentConnectionId"] = json!("connection");
+        for owner in ["member", "organization:team"] {
+            row["request_config"]["agentConnectionOwnerId"] = json!(owner);
+            assert!(native_organization_task(&row));
+        }
+        row["request_config"]["agentConnectionOwnerId"] = json!("other");
+        assert!(!native_organization_task(&row));
+    }
+
+    #[test]
+    fn personal_tasks_keep_their_existing_contract() {
+        for config in [json!({}), credit_task()["request_config"].clone()] {
+            assert!(native_organization_task(
+                &json!({"account_id":"personal","request_config":config})
+            ));
+        }
+    }
+
     struct IdentityFixture {
         removed: AtomicBool,
         calls: AtomicUsize,
