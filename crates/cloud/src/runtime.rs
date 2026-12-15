@@ -926,27 +926,8 @@ impl RuntimeControl {
         if let Some(intent) = intent {
             response["launchIntent"] = intent;
         }
-        // The sealed Launch choice survives intent expiry and restarts; only
-        // runtimes that start from it receive it.
-        if config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY].is_object()
-            && receipt.capabilities.as_ref().is_some_and(|caps| {
-                caps.iter()
-                    .any(|cap| cap == zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY)
-            })
-        {
-            response[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY] =
-                config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY].clone();
-        }
-        // A Zapper computer's sealed Zapper, for runtimes that create it
-        // themselves. Older runtimes keep waiting for the app's request.
-        if config[zuse_protocol::zappers::LAUNCH_KEY].is_object()
-            && receipt.capabilities.as_ref().is_some_and(|caps| {
-                caps.iter()
-                    .any(|cap| cap == zuse_protocol::zappers::LAUNCH_CAPABILITY)
-            })
-        {
-            response[zuse_protocol::zappers::LAUNCH_KEY] =
-                config[zuse_protocol::zappers::LAUNCH_KEY].clone();
+        for (key, value) in sealed_launch_fields(&config) {
+            response[key] = value;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
             response["rustTaskHistoryPrefixDedup"] = json!(true);
@@ -2333,4 +2314,48 @@ async fn active_chat_senders(
     .bind(session)
     .fetch_all(conn)
     .await?)
+}
+
+/// The sealed launch a computer starts from: its Launch choice and, on a
+/// Zapper computer, the Zapper it creates. Sent to every runtime, not only to
+/// one that advertises reading them: a new computer boots the runtime baked
+/// into its base, updates in place, and the updated runtime keeps the
+/// bootstrap its first runtime fetched (the boot token is spent once that
+/// bootstrap is acknowledged). A runtime without the capability never reads
+/// these keys; the one it updates to finds them.
+fn sealed_launch_fields(config: &Value) -> Vec<(&'static str, Value)> {
+    [
+        zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
+        zuse_protocol::zappers::LAUNCH_KEY,
+    ]
+    .into_iter()
+    .filter(|key| config[*key].is_object())
+    .map(|key| (key, config[key].clone()))
+    .collect()
+}
+
+#[cfg(test)]
+mod sealed_launch_tests {
+    use super::*;
+
+    #[test]
+    fn the_sealed_launch_reaches_every_runtime_so_an_update_keeps_it() {
+        let config = json!({
+            "launchChoice": {"harness": "codex", "model": "gpt-6.1-sol"},
+            "zapperLaunch": {"zapperId": "captain", "action": {"type": "create"}},
+            "title": "not part of the launch",
+        });
+        let fields = sealed_launch_fields(&config);
+        let keys: Vec<_> = fields.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            keys,
+            [
+                zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
+                zuse_protocol::zappers::LAUNCH_KEY
+            ]
+        );
+        assert_eq!(fields[1].1["zapperId"], "captain");
+        // A plain chat carries neither.
+        assert!(sealed_launch_fields(&json!({"title": "chat"})).is_empty());
+    }
 }
