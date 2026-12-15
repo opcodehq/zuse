@@ -1,0 +1,133 @@
+---
+/** Three agent branches leaving main; two of them land on the same file. */
+const branches = [
+	{ name: "Claude", file: "parse.js", shared: true },
+	{ name: "Codex", file: "parse.js", shared: true },
+	{ name: "Cursor", file: "README.md", shared: false },
+] as const;
+---
+
+<figure>
+	<div class="graph">
+		<svg viewBox="0 0 96 216" width="96" height="216" preserveAspectRatio="none" aria-hidden="true">
+			<path d="M14 108C56 108 44 36 96 36M14 108H96M14 108C56 108 44 180 96 180"></path>
+			<path class="dot" d="M14 108h.01"></path>
+		</svg>
+		<ul>
+			{
+				branches.map((branch) => (
+					<li>
+						<span class="agent">{branch.name}</span>
+						<span class="file" data-lit={branch.shared ? "" : undefined}>
+							{branch.file}
+						</span>
+					</li>
+				))
+			}
+		</ul>
+		<p class="same"><span>Same file</span></p>
+	</div>
+	<figcaption>Three agents start from <code>main</code>. Claude and Codex both changed <code>parse.js</code>, so look there first.</figcaption>
+</figure>
+
+<style>
+	.graph {
+		display: flex;
+		align-items: stretch;
+		line-height: 1.3;
+	}
+	svg {
+		flex: none;
+		overflow: visible;
+	}
+	path {
+		fill: none;
+		stroke: var(--faint);
+		stroke-width: 3;
+		vector-effect: non-scaling-stroke;
+	}
+	.dot {
+		stroke: var(--ink);
+		stroke-width: 18;
+		stroke-linecap: round;
+	}
+	ul {
+		flex: none;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	li {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		height: 72px;
+		margin: 0;
+		padding-left: 14px;
+	}
+	.agent {
+		width: 64px;
+		color: var(--ink);
+		font-size: 17px;
+		font-weight: 500;
+	}
+	.file {
+		padding: 9px 14px;
+		border-radius: 10px;
+		background: var(--tile);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 14px;
+	}
+	.file[data-lit] {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
+	/* A bracket around the two rows that share a file */
+	.same {
+		width: 14px;
+		display: flex;
+		align-items: center;
+		align-self: flex-start;
+		height: 72px;
+		margin: 36px 0 0 12px;
+		border: 2px solid var(--ink);
+		border-left: 0;
+		border-radius: 0 10px 10px 0;
+		color: var(--ink);
+		font-size: 15px;
+		font-weight: 500;
+	}
+	.same span {
+		margin-left: 26px;
+		white-space: nowrap;
+	}
+	figcaption {
+		margin-top: 12px;
+		color: var(--muted);
+		font-size: 14px;
+		line-height: 1.5;
+	}
+	@media (max-width: 480px) {
+		svg {
+			width: 48px;
+		}
+		li {
+			gap: 6px;
+			padding-left: 8px;
+		}
+		.agent {
+			width: 56px;
+			font-size: 15px;
+		}
+		.file {
+			padding: 8px 9px;
+			font-size: 13px;
+		}
+		.same span {
+			width: 40px;
+			margin-left: 20px;
+			white-space: normal;
+		}
+	}
+</style>

@@ -1,0 +1,115 @@
+---
+import Icon from "@/components/pages/Icon.astro";
+import type { IconName } from "@/lib/pages";
+
+/** A process as icons on a line: across on desktop, down on a phone. 3 to 5 steps, a few words each. */
+interface Props {
+	label: string;
+	steps: { icon: IconName; title: string; text?: string; lit?: boolean }[];
+}
+const { label, steps } = Astro.props;
+---
+
+<ol class="flow" aria-label={label} style={`--steps: ${steps.length}`}>
+	{
+		steps.map((step) => (
+			<li>
+				<span class="mark" data-lit={step.lit ? "" : undefined}>
+					<Icon name={step.icon} size={32} />
+				</span>
+				<span class="words">
+					<span class="title">{step.title}</span>
+					{step.text && <span class="text">{step.text}</span>}
+				</span>
+			</li>
+		))
+	}
+</ol>
+
+<style>
+	.flow {
+		display: grid;
+		grid-template-columns: repeat(var(--steps), minmax(0, 1fr));
+		margin-block: 2.4em;
+		padding: 0;
+		list-style: none;
+		line-height: 1.4;
+	}
+	li {
+		position: relative;
+		margin: 0;
+		padding: 0 6px;
+		text-align: center;
+	}
+	li + li::before {
+		position: absolute;
+		top: 35px;
+		right: calc(50% + 44px);
+		width: calc(100% - 88px);
+		height: 2px;
+		background: var(--line-strong);
+		content: "";
+	}
+	.mark {
+		display: grid;
+		place-items: center;
+		width: 72px;
+		height: 72px;
+		margin-inline: auto;
+		border-radius: 20px;
+		background: var(--tile);
+		color: var(--ink);
+	}
+	.mark[data-lit] {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
+	.words {
+		display: block;
+		margin-top: 12px;
+	}
+	.title,
+	.text {
+		display: block;
+	}
+	.title {
+		color: var(--ink);
+		font-size: 16px;
+		font-weight: 500;
+	}
+	.text {
+		margin-top: 2px;
+		color: var(--muted);
+		font-size: 14px;
+	}
+	@media (max-width: 600px) {
+		.flow {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 20px;
+		}
+		li {
+			display: flex;
+			align-items: center;
+			gap: 16px;
+			padding: 0;
+			text-align: left;
+		}
+		li + li::before {
+			top: -16px;
+			right: auto;
+			left: 27px;
+			width: 2px;
+			height: 12px;
+		}
+		.mark {
+			flex: none;
+			width: 56px;
+			height: 56px;
+			margin: 0;
+			border-radius: 16px;
+		}
+		.words {
+			margin: 0;
+		}
+	}
+</style>

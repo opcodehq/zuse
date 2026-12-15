@@ -1,0 +1,32 @@
+---
+/** One thing the reader should not miss. Use at most two or three in a post. */
+interface Props {
+	title: string;
+}
+const { title } = Astro.props;
+---
+
+<aside class="callout">
+	<p class="title">{title}</p>
+	<div class="body"><slot /></div>
+</aside>
+
+<style>
+	.callout {
+		padding: 18px 22px;
+		border-radius: 16px;
+		background: linear-gradient(var(--tile-lit), var(--tile-lit)), var(--tile);
+		font-size: 16px;
+		line-height: 1.55;
+	}
+	.title {
+		color: var(--ink);
+		font-weight: 500;
+	}
+	.body {
+		margin-top: 4px;
+	}
+	.body :global(p + p) {
+		margin-top: 0.7em;
+	}
+</style>
