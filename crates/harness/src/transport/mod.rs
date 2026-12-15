@@ -586,6 +586,7 @@ fn refusal_code(body: &Value, status: u16) -> String {
     match body["error"]["code"].as_str().or(body["error"].as_str()) {
         Some(
             code @ ("cloud_usage_cap_reached"
+            | "cloud_member_limit_reached"
             | "subscription_sharing_usage_limit_exceeded"
             | "subscription_sharing_unavailable"),
         ) => code.into(),

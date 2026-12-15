@@ -436,6 +436,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     chat_id: "expiry-chat".into(),
                     model: "fixture".into(),
                     estimate_micros: 500_000,
+                    member: None,
                 },
                 now,
             )
@@ -535,6 +536,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         chat_id: "chat-one".into(),
         model: "hosted-model".into(),
         estimate_micros: 2_000_000,
+        member: None,
     };
     let reservation = control
         .reserve_hosted_model("user-native", &request, now)
@@ -599,6 +601,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     chat_id: "chat".into(),
                     model: "model".into(),
                     estimate_micros: 2_500_000,
+                    member: None,
                 },
                 now,
             )
@@ -713,7 +716,8 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     request_id: "late-blocked".into(),
                     chat_id: "chat".into(),
                     model: "model".into(),
-                    estimate_micros: 1
+                    estimate_micros: 1,
+                    member: None
                 },
                 now
             )

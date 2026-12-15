@@ -120,6 +120,7 @@ impl Ledger for Database {
             chat_id: chat.into(),
             model: model.id.clone(),
             estimate_micros: estimate,
+            member: workload.and_then(|grant| grant.member()).map(str::to_owned),
         };
         if let Err(error) = self
             .0

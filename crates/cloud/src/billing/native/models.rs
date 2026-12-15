@@ -11,6 +11,10 @@ pub struct ModelReservation {
     pub chat_id: String,
     pub model: String,
     pub estimate_micros: i64,
+    /// Workspace member the spend counts against (the computer's creator),
+    /// for per-member limits. `None` outside organizations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 /// Unverified model usage expires without a customer debit.
 pub const MODEL_HOLD_MS: i64 = 3_600_000;
