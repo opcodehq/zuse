@@ -103,6 +103,7 @@ struct ComputersView: View {
   @State private var method: ConnectionMethod?
   private var hasComputers: Bool {
     !workspace.savedConnections.isEmpty || !workspace.environments.isEmpty
+      || !workspace.primaryConnectedComputers.isEmpty
   }
   var body: some View {
     List {
@@ -149,6 +150,22 @@ struct ComputersView: View {
                     state, route: state == .connected ? "Zuse account" : nil),
                   state: state, symbol: "desktopcomputer")
               }
+            }
+          }
+        }
+        if !workspace.primaryConnectedComputers.isEmpty {
+          Section("From your computers") {
+            ForEach(workspace.primaryConnectedComputers) { item in
+              Button {
+                workspace.openPrimaryEnvironment(item)
+              } label: {
+                ComputerRow(
+                  name: item.name,
+                  status: "Connected on \(item.hostName) · Tap to connect",
+                  state: .idle,
+                  symbol: "desktopcomputer")
+              }
+              .buttonStyle(.plain)
             }
           }
         }

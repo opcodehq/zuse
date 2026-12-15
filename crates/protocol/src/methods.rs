@@ -304,6 +304,8 @@ pub const FORGET_ACCOUNT_ROUTE: &str = "ForgetAccountRoute";
 pub const REMOVE_ACCOUNT_COMPUTER: &str = "RemoveAccountComputer";
 pub const BOOTSTRAP_ACCOUNT_CONNECTION: &str = "BootstrapAccountConnection";
 pub const LIST_ACCOUNT_ENVIRONMENTS: &str = "ListAccountEnvironments";
+/// Other computers/environments this device is connected to (saved routes).
+pub const LIST_CONNECTED_COMPUTERS: &str = "ListConnectedComputers";
 pub const MANAGED_HOST_STATUS: &str = "ManagedHostStatus";
 pub const WATCH_MANAGED_HOST: &str = "WatchManagedHost";
 pub const LINK_MANAGED_HOST: &str = "LinkManagedHost";

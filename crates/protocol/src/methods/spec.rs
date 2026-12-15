@@ -720,6 +720,7 @@ pub const METHODS: &[Method] = &[
     m(REMOVE_ACCOUNT_COMPUTER),
     m(BOOTSTRAP_ACCOUNT_CONNECTION),
     m(LIST_ACCOUNT_ENVIRONMENTS).read(),
+    m(LIST_CONNECTED_COMPUTERS).read(),
     m(MANAGED_HOST_STATUS).read(),
     m(WATCH_MANAGED_HOST).stream().read(),
     m(LINK_MANAGED_HOST),

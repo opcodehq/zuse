@@ -96,6 +96,8 @@ struct NewChatView: View {
   @State private var failure: String?
   @State private var sourceFailure: String?
   @State private var creating = false
+  @State private var loadingCatalog = false
+  @State private var catalogReload = 0
   @State private var loadingSources = false
   @State private var scope: String?
   @State private var intent: ChatCreation?
@@ -138,9 +140,18 @@ struct NewChatView: View {
   }
   var body: some View {
     NewChatPage(progress: creationProgress) {
-      if let failure = failure ?? draft.problem { NewChatNotice(text: failure, failed: true) }
-      if workspace.connectionIssue {
-        NewChatNotice(text: workspace.connectionProblem ?? "Reconnecting to your computer…")
+      if let failure = failure ?? draft.problem {
+        NewChatNotice(
+          text: failure, failed: true,
+          action: catalog.isEmpty && connected ? ("Retry", { catalogReload += 1 }) : nil)
+      }
+      if workspace.connectionIssue || workspace.connectionNoticeVisible {
+        NewChatNotice(text: workspace.connectionProblem ?? workspace.connectionState)
+      }
+      if catalog.isEmpty, !loadingCatalog, connected, failure == nil {
+        NewChatNotice(
+          text: "No models available on this computer.",
+          action: ("Retry", { catalogReload += 1 }))
       }
       if let sourceFailure {
         NewChatNotice(text: sourceFailure, action: ("Retry", { Task { await loadSources() } }))
@@ -193,8 +204,12 @@ struct NewChatView: View {
     }
     .onChange(of: creating) { _, value in busyChanged(value) }
     .onChange(of: workspace.projects) { pickProject() }
-    .task(id: workspace.connectionState == "Connected") {
-      if workspace.rpc != nil, catalog.isEmpty { await load() }
+    .onChange(of: workspace.modelCatalog) { _, updated in
+      if catalog.isEmpty, !updated.isEmpty { applyCatalog(updated) }
+    }
+    .task(id: "\(workspace.connectionState == "Connected"):\(workspace.rpc != nil):\(catalogReload)")
+    {
+      if workspace.rpc != nil, catalog.isEmpty { await load(force: catalogReload > 0) }
     }
     .task(id: project) { await loadSources() }
   }
@@ -208,8 +223,13 @@ struct NewChatView: View {
     }
   }
   private var modelButton: some View {
-    models.button { draft.sheet = .model }
-      .disabled(intent != nil || creating || catalog.isEmpty)
+    HStack(spacing: 4) {
+      if loadingCatalog && catalog.isEmpty {
+        ProgressView().controlSize(.small)
+      }
+      models.button { draft.sheet = .model }
+        .disabled(intent != nil || creating || catalog.isEmpty)
+    }
   }
 
   // MARK: Where the chat works
@@ -313,21 +333,26 @@ struct NewChatView: View {
         || ((mode != "branch" || (!branch.isEmpty && !uncertainBranch))
           && (mode != "existing" || !worktree.isEmpty)))
   }
-  private func load() async {
+  private func applyCatalog(_ loaded: [ModelProvider]) {
+    catalog = loaded
+    if intent == nil, let agent = memory.choices.agent(in: loaded) {
+      provider = agent.id
+      model = memory.choices.model(in: agent)
+      modelOptions = memory.choices.options(in: agent, model: model)
+    }
+  }
+  private func load(force: Bool = false) async {
     failure = nil
     scope = workspace.operationScope
     pickProject()
     let requestedScope = scope
+    loadingCatalog = true
+    defer { loadingCatalog = false }
     do {
-      guard let rpc = workspace.rpc else { throw ClientError("Connect to a computer first.") }
-      let loaded = try await ModelProvider.load(rpc)
+      guard workspace.rpc != nil else { throw ClientError("Connect to a computer first.") }
+      let loaded = try await workspace.loadModelCatalog(force: force)
       guard workspace.operationScope == requestedScope, !Task.isCancelled else { return }
-      catalog = loaded
-      if let agent = memory.choices.agent(in: loaded) {
-        provider = agent.id
-        model = memory.choices.model(in: agent)
-        modelOptions = memory.choices.options(in: agent, model: model)
-      }
+      applyCatalog(loaded)
       if let intentKey, let data = try Vault.read(intentKey) {
         intent = try JSONDecoder().decode(ChatCreation.self, from: data)
         if let intent {
@@ -516,7 +541,9 @@ struct NewChatSetupView: View {
       } label: {
         Label("Cloud", systemImage: cloud ? "checkmark" : "cloud")
       }
-      if !workspace.savedConnections.isEmpty || !workspace.environments.isEmpty {
+      if !workspace.savedConnections.isEmpty || !workspace.environments.isEmpty
+        || !workspace.primaryConnectedComputers.isEmpty
+      {
         Section("Computers") {
           ForEach(workspace.savedConnections) { connection in
             let active = !cloud && workspace.activeConnectionID == connection.id
@@ -538,6 +565,18 @@ struct NewChatSetupView: View {
               Label(
                 environment.label ?? "Computer",
                 systemImage: active ? "checkmark" : "desktopcomputer")
+            }
+          }
+          ForEach(workspace.primaryConnectedComputers) { item in
+            let active =
+              !cloud && item.computer.accountEnvironmentID != nil
+              && workspace.activeEnvironmentID == item.computer.accountEnvironmentID
+            Button {
+              chooseComputer(active: active) {
+                workspace.openPrimaryEnvironment(item)
+              }
+            } label: {
+              Label(item.name, systemImage: active ? "checkmark" : "desktopcomputer")
             }
           }
         }
