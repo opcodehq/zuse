@@ -141,6 +141,38 @@ pub struct Preference {
     pub model_options: Map<String, Value>,
 }
 
+impl Preference {
+    /// What a model picker's selection asks for. Zuse's own harness runs
+    /// credit and native subscription models, so their agent comes from the
+    /// model (the native provider) or is left to the offers (credits).
+    pub fn from_pick(
+        harness: HarnessId,
+        model: Option<&str>,
+        reasoning: Option<ReasoningLevel>,
+        model_options: Map<String, Value>,
+        payer: Option<Payer>,
+    ) -> Self {
+        let agent = match (harness, model) {
+            (HarnessId::Zuse, Some(model)) => match crate::cloud_catalog::native_provider(model) {
+                Some("codex") => Some(HarnessId::Codex),
+                Some("grok") => Some(HarnessId::Grok),
+                _ => None,
+            },
+            (HarnessId::Zuse, None) => None,
+            (harness, _) => Some(harness),
+        };
+        // A connection only means something for a named agent.
+        let payer = payer.filter(|payer| *payer == Payer::Credits || agent.is_some());
+        Self {
+            agent,
+            model: model.map(str::to_owned),
+            payer,
+            reasoning,
+            model_options,
+        }
+    }
+}
+
 impl From<&LaunchChoice> for Preference {
     fn from(choice: &LaunchChoice) -> Self {
         Self {
