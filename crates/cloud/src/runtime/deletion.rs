@@ -10,6 +10,18 @@ use serde::{Deserialize, Serialize};
 pub const MIGRATION: &str = include_str!("../../migrations/0008_delete.sql");
 pub const JOB_KIND: &str = "workspace-delete";
 pub const TOMBSTONE_MS: i64 = 30 * 86400000;
+
+/// What a deleted chat keeps until its tombstone expires: fences, and who
+/// could see it, so exactly those members read it as deleted and a repeated
+/// Delete is a no-op. Content and runtime settings are gone.
+pub(crate) fn tombstone_config(row: &Value, generation: i64, operation: &Value) -> Value {
+    let fence = mailbox::destruction_fence(row);
+    let mut config = json!({"runtimeGeneration":generation,"gatewayEpoch":row["request_config"]["gatewayEpoch"],"runtimeRpcProtocol":"zuse-rpc-v1","destructionFence":fence,"cloudMailboxLifecycleDelivered":{"action":"delete","destructionFence":fence},"rustDeleteOperation":{"id":operation,"phase":"deleted"}});
+    if let Some(policy) = row["request_config"].get("sharingPolicy") {
+        config["sharingPolicy"] = policy.clone();
+    }
+    config
+}
 mod provider_stage;
 fn failed() -> ApiError {
     ApiError::unavailable("cloud_workspace_delete_failed")
@@ -370,7 +382,7 @@ impl RuntimeControl {
             Some("metadata") => {
                 effects.purge()?;
                 purge_metadata(&mut tx, &job.resource_id).await?;
-                let config = json!({"runtimeGeneration":job.generation,"gatewayEpoch":row["request_config"]["gatewayEpoch"],"runtimeRpcProtocol":"zuse-rpc-v1","destructionFence":mailbox::destruction_fence(&row),"cloudMailboxLifecycleDelivered":{"action":"delete","destructionFence":mailbox::destruction_fence(&row)},"rustDeleteOperation":{"id":deletion["operation_id"],"phase":"deleted"}});
+                let config = tombstone_config(&row, job.generation, &deletion["operation_id"]);
                 sqlx::query("UPDATE api_cloud_workspaces SET state='deleted',desired_state='deleted',status_code='deleted',runtime_state='offline',provider_sandbox_id=NULL,runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,wrapped_transcript_key=NULL,request_config=$2,branch='',base_ref='',archive_requested_at=NULL,archive_delete_at=NULL,deleted_at=$3,deletion_tombstone_expires_at=$4,revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=9007199254740991 WHERE workspace_id=$1").bind(&job.resource_id).bind(config).bind(now).bind(now+TOMBSTONE_MS).execute(&mut *tx).await?;
                 if row.get("idempotency_key").is_some() {
                     sqlx::query(
@@ -532,4 +544,60 @@ pub(super) async fn purge_metadata(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tombstone_tests {
+    use super::*;
+    use crate::access::{Access, Permission, Scope};
+    use crate::auth::{Membership, MembershipRole, Principal};
+
+    fn member(user: &str, membership: &str) -> Access {
+        Access {
+            actor: Principal {
+                account_id: user.into(),
+            },
+            scope: Scope::Organization {
+                organization_id: "team".into(),
+            },
+            owner_id: "organization:team".into(),
+            membership: Some(Membership {
+                id: membership.into(),
+                user_id: user.into(),
+                organization_id: "team".into(),
+                status: "active".into(),
+                role: MembershipRole {
+                    slug: "member".into(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn a_deleted_team_chat_keeps_who_could_see_it() {
+        let row = json!({"request_config":{
+            "title":"secret plan","model":"managed/kimi","gatewayEpoch":"e",
+            "sharingPolicy":{"creatorSubject":"alice","creatorMembershipId":"alice-member","audience":"organization","permission":"view","grants":[],"revision":2}
+        }});
+        let config = tombstone_config(&row, 7, &json!("op"));
+        assert!(config.get("title").is_none() && config.get("model").is_none());
+        let owner = "organization:team";
+        // The creator may repeat Delete; a member who could see it reads it.
+        member("alice", "alice-member")
+            .require_workspace_creator(owner, &config)
+            .unwrap();
+        assert_eq!(
+            member("bob", "bob-member")
+                .workspace_permission(owner, &config)
+                .unwrap(),
+            Permission::View
+        );
+        assert_eq!(
+            member("bob", "bob-member")
+                .require_workspace_creator(owner, &config)
+                .unwrap_err()
+                .code,
+            "workspace_access_denied"
+        );
+    }
 }
