@@ -705,13 +705,9 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(exe))
-            } else {
-                HarnessError::Io(e)
-            }
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| crate::executable::spawn_error(e, exe, cwd.map(std::path::Path::new)))?;
         let stderr_tail = crate::StderrTail::default();
         let address_in_use = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut stderr_task = child.stderr.take().map(|stderr| {

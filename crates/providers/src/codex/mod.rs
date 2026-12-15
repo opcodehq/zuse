@@ -387,13 +387,9 @@ impl CodexHarness {
         } else {
             None
         };
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
-            } else {
-                HarnessError::Io(e)
-            }
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| crate::executable::spawn_error(e, &exe, cwd.map(std::path::Path::new)))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             shutdown_child(&mut child, self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
@@ -1010,11 +1006,11 @@ impl CodexHarness {
             None
         };
         let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
-            } else {
-                HarnessError::Io(e)
-            }
+            crate::executable::spawn_error(
+                e,
+                &exe,
+                (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd)),
+            )
         })?;
         controls.turn.adopt_agent(child.id()).await;
 

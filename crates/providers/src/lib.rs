@@ -29,6 +29,8 @@ use zuse_protocol::{
 pub enum HarnessError {
     #[error("harness binary not found: {0}")]
     NotInstalled(String),
+    #[error("working directory not found: {0}")]
+    MissingWorkingDirectory(String),
     #[error("harness protocol error: {0}")]
     Protocol(String),
     /// A managed adapter install (npm) failed; carries npm's own output so

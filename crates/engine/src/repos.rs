@@ -1630,6 +1630,125 @@ impl Repos {
             .await
     }
 
+    /// Restore a previously deleted worktree at its original `worktree_path`,
+    /// re-attaching `branch` when that branch still exists in `repo_path`.
+    pub async fn restore_worktree(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        branch: Option<&str>,
+    ) -> Result<Worktree, EngineError> {
+        let dir_name = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "restored".to_string());
+        let path_str = worktree_path.to_string_lossy().to_string();
+        if worktree_path.is_dir() {
+            let checkout = self.checkout_identity(worktree_path).await.ok();
+            let current_branch = self
+                .git(&["rev-parse", "--abbrev-ref", "HEAD"], Some(worktree_path))
+                .await
+                .unwrap_or_else(|_| branch.unwrap_or("HEAD").to_string());
+            return Ok(Worktree {
+                repo_path: repo_path.to_string_lossy().to_string(),
+                path: path_str,
+                branch: current_branch,
+                name: dir_name,
+                checkout_id: checkout.map(|c| c.id),
+            });
+        }
+        // Clear any stale git administrative record for the deleted worktree so
+        // `git worktree add` can re-use the exact same path.
+        let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
+        if let Some(parent) = worktree_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let requested_branch = branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && *b != "HEAD" && !b.starts_with('-'));
+
+        let attached_branch = if let Some(b) = requested_branch {
+            let local_ref = format!("refs/heads/{b}");
+            if self.commit_of(repo_path, &local_ref).await.is_some() {
+                match self
+                    .git(&["worktree", "add", &path_str, b], Some(repo_path))
+                    .await
+                {
+                    Ok(_) => b.to_string(),
+                    Err(_) => {
+                        self.git(
+                            &["worktree", "add", "--detach", &path_str, &local_ref],
+                            Some(repo_path),
+                        )
+                        .await?;
+                        b.to_string()
+                    }
+                }
+            } else if self
+                .commit_of(repo_path, &format!("refs/remotes/origin/{b}"))
+                .await
+                .is_some()
+            {
+                let remote_ref = format!("refs/remotes/origin/{b}");
+                self.git(
+                    &["worktree", "add", "-b", b, &path_str, &remote_ref],
+                    Some(repo_path),
+                )
+                .await?;
+                b.to_string()
+            } else {
+                self.git(
+                    &["worktree", "add", "-b", b, &path_str, "HEAD"],
+                    Some(repo_path),
+                )
+                .await?;
+                b.to_string()
+            }
+        } else {
+            let fallback_branch = format!("zuse/{dir_name}");
+            let local_ref = format!("refs/heads/{fallback_branch}");
+            if self.commit_of(repo_path, &local_ref).await.is_some() {
+                match self
+                    .git(
+                        &["worktree", "add", &path_str, &fallback_branch],
+                        Some(repo_path),
+                    )
+                    .await
+                {
+                    Ok(_) => fallback_branch,
+                    Err(_) => {
+                        self.git(
+                            &["worktree", "add", "--detach", &path_str, &local_ref],
+                            Some(repo_path),
+                        )
+                        .await?;
+                        fallback_branch
+                    }
+                }
+            } else {
+                self.git(
+                    &["worktree", "add", "-b", &fallback_branch, &path_str, "HEAD"],
+                    Some(repo_path),
+                )
+                .await?;
+                fallback_branch
+            }
+        };
+
+        let checkout = self.checkout_identity(worktree_path).await.ok();
+        let _ = crate::archives::Archives::new(self.data_dir())
+            .register_managed(repo_path, worktree_path)
+            .await;
+        Ok(Worktree {
+            repo_path: repo_path.to_string_lossy().to_string(),
+            path: path_str,
+            branch: attached_branch,
+            name: dir_name,
+            checkout_id: checkout.map(|c| c.id),
+        })
+    }
+
     /// [`Self::create_worktree`], first bringing `branch` up to date with its
     /// remote (see [`Self::fresh_worktree_base`]) and reporting each phase.
     pub async fn create_worktree_with_progress(

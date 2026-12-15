@@ -112,6 +112,24 @@ pub(crate) fn binary_hint(path: &Path) -> String {
     )
 }
 
+/// Distinguish a missing working directory from a missing executable when
+/// `Command::spawn` fails with `NotFound` (`ENOENT`).
+pub(crate) fn spawn_error(
+    error: std::io::Error,
+    exe: &Path,
+    cwd: Option<&Path>,
+) -> crate::HarnessError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        if let Some(dir) = cwd.filter(|dir| !dir.as_os_str().is_empty())
+            && !dir.is_dir()
+        {
+            return crate::HarnessError::MissingWorkingDirectory(dir.display().to_string());
+        }
+        return crate::HarnessError::NotInstalled(binary_hint(exe));
+    }
+    crate::HarnessError::Io(error)
+}
+
 fn runnable(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -537,4 +555,37 @@ pub(crate) fn find_on_paths_matching_with(
     candidates
         .into_iter()
         .find(|path| is_runnable_candidate(path, platform) && predicate(path))
+}
+
+#[cfg(test)]
+mod spawn_error_tests {
+    use super::*;
+
+    #[test]
+    fn not_found_with_missing_cwd_reports_missing_working_directory() {
+        let missing = Path::new("/nonexistent/zuse-test-worktree-does-not-exist");
+        let err = spawn_error(
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+            Path::new("/usr/bin/env"),
+            Some(missing),
+        );
+        assert!(
+            matches!(err, crate::HarnessError::MissingWorkingDirectory(ref p) if p == &missing.display().to_string()),
+            "expected MissingWorkingDirectory, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn not_found_with_existing_cwd_reports_not_installed() {
+        let existing = std::env::temp_dir();
+        let err = spawn_error(
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+            Path::new("/nonexistent/bin/fake-harness"),
+            Some(&existing),
+        );
+        assert!(
+            matches!(err, crate::HarnessError::NotInstalled(_)),
+            "expected NotInstalled, got {err:?}"
+        );
+    }
 }
