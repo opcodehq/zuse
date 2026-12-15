@@ -169,7 +169,7 @@ With wallet-only enrollment:
   - a balance alert
   - #957 so users see "temporarily unavailable"
 - **At-cost pricing:** provider-side rounding or unmetered tokens make us lose money per turn. Estimates are holds and actual cost comes from provider usage, but there's no margin. Decide on a small margin (decision 3).
-- **Live checkout signer:** this is a new secret. It belongs in 1Password, the same rule as the signing key ([[hetzner-security-hardening]]).
+- **Live checkout signer:** this is a new secret. It belongs in 1Password, like the other signing keys.
 - **Host capacity:** the embedded engine opens its own pools (four connections plus two from the API) on a 2 GB host. Watch memory; the out-of-memory killer already hit release fetches today.
 - **Refunds and disputes:** a dispute on a wallet purchase must debit the wallet or flag the account. Qualify this in step 5 or accept manual handling.
 - **Legacy invoice credit confusion:** a subscriber with old Stripe customer balance sees two numbers. The UI labels them; support note.
