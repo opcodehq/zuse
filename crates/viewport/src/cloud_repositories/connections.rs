@@ -33,6 +33,10 @@ pub(super) struct ConnectionsView {
     model_menu: bool,
     model_search: Entity<TextInput>,
     catalog: Vec<ModelGroup>,
+    /// `CLOUD_MODEL_POLICY`'s `creditCatalog`: every Zuse-credit model, sent
+    /// to policy editors because `CLOUD_CONTEXT` lists only the ones the saved
+    /// policy allows. Merged into `catalog`; older servers leave it null.
+    credit_catalog: Value,
     /// The catalog request failed; the picker says so and offers a retry.
     catalog_error: Option<String>,
     /// Agent connections changed since the catalog loaded: opening the
@@ -64,6 +68,7 @@ impl ConnectionsView {
             model_menu: false,
             model_search,
             catalog: Vec::new(),
+            credit_catalog: Value::Null,
             catalog_error: None,
             catalog_stale: false,
             queue: VecDeque::new(),
@@ -80,6 +85,7 @@ impl ConnectionsView {
         self.allowed.clear();
         self.model_menu = false;
         self.catalog.clear();
+        self.credit_catalog = Value::Null;
         self.catalog_error = None;
         self.catalog_stale = false;
         self.queue.clear();
@@ -120,10 +126,16 @@ pub(super) fn model_groups(context: &Value) -> Vec<ModelGroup> {
             .flat_map(|catalogs| catalogs.values()),
     );
     let mut groups: Vec<ModelGroup> = Vec::new();
-    for provider in catalogs
-        .filter_map(|catalog| catalog["providers"].as_array())
-        .flatten()
-    {
+    for catalog in catalogs {
+        add_catalog(&mut groups, catalog);
+    }
+    groups
+}
+
+/// Adds one `{providers: [...]}` catalog's models to the picker's groups,
+/// skipping ids already listed.
+fn add_catalog(groups: &mut Vec<ModelGroup>, catalog: &Value) {
+    for provider in catalog["providers"].as_array().into_iter().flatten() {
         let Some(id) = provider["id"].as_str() else {
             continue;
         };
@@ -154,7 +166,6 @@ pub(super) fn model_groups(context: &Value) -> Vec<ModelGroup> {
         }
     }
     groups.retain(|g| !g.models.is_empty());
-    groups
 }
 
 /// A model's name in the picker, else its id.
@@ -384,6 +395,10 @@ impl RepositoryPanel {
             "model-policy" | "model-policy-update" => {
                 self.connections.allow_personal = data["allowPersonalKeys"] != false;
                 self.connections.allowed = owned(&data["allowedModels"]);
+                if !data["creditCatalog"].is_null() {
+                    self.connections.credit_catalog = data["creditCatalog"].clone();
+                    add_catalog(&mut self.connections.catalog, &data["creditCatalog"]);
+                }
                 self.connections.policy = Some(data);
                 if kind == "model-policy-update" {
                     self.call(
@@ -399,6 +414,10 @@ impl RepositoryPanel {
             }
             "model-catalog" => {
                 self.connections.catalog = model_groups(&data);
+                add_catalog(
+                    &mut self.connections.catalog,
+                    &self.connections.credit_catalog,
+                );
                 self.connections.catalog_error = None;
             }
             "model-update" => {
@@ -881,6 +900,48 @@ mod tests {
             ),
             "Opus 5, GPT-5.5 +1"
         );
+    }
+    #[gpui::test]
+    fn the_picker_offers_credit_models_the_policy_excludes(cx: &mut TestAppContext) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(RepositoryPanel::new);
+        let credits = |models: Value| json!({"providers": [{"id": "zuse", "name": "Zuse", "models": models}]});
+        // `CLOUD_CONTEXT` lists only what the saved policy allows.
+        let context = json!({"agentCatalog": credits(json!([{"id": "managed/a", "label": "A"}]))});
+        let ids = |panel: &RepositoryPanel| -> Vec<String> {
+            panel
+                .connections
+                .catalog
+                .iter()
+                .flat_map(|g| g.models.iter().map(|(id, _)| id.clone()))
+                .collect()
+        };
+        window
+            .update(cx, |panel, _, cx| {
+                panel.bind_owner(Some(("alice".into(), Some("team".into()))), cx);
+                panel.receive_connections("model-catalog", Ok(context.clone()), cx);
+                // An older server sends no credit catalog: nothing changes.
+                panel.receive_connections(
+                    "model-policy",
+                    Ok(json!({"revision": 1, "allowPersonalKeys": true, "allowedModels": ["managed/a"]})),
+                    cx,
+                );
+                assert_eq!(ids(panel), ["managed/a"]);
+                panel.receive_connections(
+                    "model-policy",
+                    Ok(json!({"revision": 1, "allowPersonalKeys": true,
+                        "allowedModels": ["managed/a"],
+                        "creditCatalog": credits(json!([
+                            {"id": "managed/a", "label": "A"}, {"id": "managed/b", "label": "B"}]))})),
+                    cx,
+                );
+                assert_eq!(ids(panel), ["managed/a", "managed/b"]);
+                assert_eq!(model_label(&panel.connections.catalog, "managed/b"), "B");
+                // Reloading the run-time catalog keeps the excluded model.
+                panel.receive_connections("model-catalog", Ok(context.clone()), cx);
+                assert_eq!(ids(panel), ["managed/a", "managed/b"]);
+            })
+            .unwrap();
     }
     #[gpui::test]
     fn picked_models_save_as_the_policy_list(cx: &mut TestAppContext) {
