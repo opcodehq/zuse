@@ -2467,7 +2467,7 @@ impl AppState {
         mut snapshots: HashMap<String, Vec<zuse_protocol::zappers::ZapperSnapshot>>,
     ) {
         use zuse_protocol::zappers::{ComputerStatus, launch_placeholder};
-        let computers: Vec<(String, &serde_json::Value, &serde_json::Value)> =
+        let computers: Vec<(String, &serde_json::Value, &serde_json::Value, bool)> =
             listed["zapperComputers"]
                 .as_array()
                 .into_iter()
@@ -2476,7 +2476,12 @@ impl AppState {
                 .filter_map(|computer| {
                     let id = computer["zapperId"].as_str().filter(|id| !id.is_empty())?;
                     computer["workspace"]["workspaceId"].as_str()?;
-                    Some((id.to_owned(), &computer["workspace"], &computer["launch"]))
+                    Some((
+                        id.to_owned(),
+                        &computer["workspace"],
+                        &computer["launch"],
+                        computer["owned"] != false,
+                    ))
                 })
                 .collect();
         let gone: Vec<String> = self
@@ -2498,9 +2503,17 @@ impl AppState {
                 self.forget_cloud_zapper(zapper);
             }
         }
-        for (id, row, launch) in computers {
+        for (id, row, launch, owned) in computers {
             let workspace = row["workspaceId"].as_str().unwrap_or_default().to_owned();
-            self.cloud_zapper_computers.insert(id.clone(), row.clone());
+            let mut row = row.clone();
+            // Only the owner deletes a team Zapper; servers from before
+            // shared team Zappers list only the caller's own.
+            row["owned"] = serde_json::json!(owned);
+            if !owned {
+                // Its conversation's Hand off is the owner's too.
+                row["sharing"]["canManage"] = serde_json::json!(false);
+            }
+            self.cloud_zapper_computers.insert(id.clone(), row);
             self.cloud_zapper_workspaces
                 .insert(id.clone(), workspace.clone());
             for snapshot in snapshots.remove(&workspace).unwrap_or_default() {
@@ -2535,6 +2548,14 @@ impl AppState {
         self.cloud_zapper_workspaces.remove(id);
         self.cloud_zapper_snapshots.remove(id);
         self.cloud_zapper_computers.remove(id);
+    }
+
+    /// Whether the user may delete Zapper `id`: every Zapper except a team
+    /// cloud Zapper someone else owns, which teammates may only talk to.
+    pub(crate) fn owns_zapper(&self, id: &str) -> bool {
+        self.cloud_zapper_computers
+            .get(id)
+            .is_none_or(|row| row["owned"] != false)
     }
 
     /// What a cloud Zapper's computer is doing; `None` for other Zappers.
@@ -7316,6 +7337,16 @@ mod tests {
             Some(ComputerStatus::Asleep)
         );
         assert_eq!(state.cloud_zapper_workspaces["captain"], "w1");
+        // A server from before shared team Zappers sends no `owned`.
+        assert!(state.owns_zapper("captain") && state.owns_zapper("local-zapper"));
+        let mut teammate = listed("paused");
+        teammate["zapperComputers"][0]["owned"] = serde_json::json!(false);
+        state.apply_cloud_zapper_computers(&teammate, HashMap::new());
+        assert!(!state.owns_zapper("captain"));
+        assert_eq!(
+            state.cloud_zapper_computers["captain"]["sharing"]["canManage"],
+            false
+        );
         state.apply_cloud_zapper_computers(
             &serde_json::json!({"zapperComputers": []}),
             HashMap::new(),

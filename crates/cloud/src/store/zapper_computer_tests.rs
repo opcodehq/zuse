@@ -1,5 +1,6 @@
 //! A Zapper's computer belongs to its Zapper: chat lists leave it out, the
-//! Zapper's creator finds it by Zapper, and its row says whose it is.
+//! people who may talk to the Zapper find it by Zapper, and its row says
+//! whose it is.
 use super::*;
 use crate::auth::{Membership, MembershipRole, Principal};
 
@@ -64,7 +65,7 @@ fn a_zapper_computer_row_names_its_zapper() {
 }
 
 #[test]
-fn only_the_zappers_creator_owns_its_computer() {
+fn a_team_zapper_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
     let row = zapper_row(
         "alice",
         "w1",
@@ -75,9 +76,10 @@ fn only_the_zappers_creator_owns_its_computer() {
     assert_eq!(entry["zapperId"], "captain");
     assert_eq!(entry["workspace"]["workspaceId"], "w1");
     assert_eq!(entry["launch"]["zapperId"], "captain");
-    // Another account never sees it.
+    assert_eq!(entry["owned"], true);
+    // A personal Zapper stays private: another account never sees it.
     assert!(zapper_computer_entry(&personal("bob"), row).is_none());
-    // In a team, the Zapper's creator owns it; a teammate does not.
+    // In a team, every member sees the Zapper; only its creator owns it.
     let policy = json!({"audience": "private", "permission": "view", "creatorSubject": "alice",
         "creatorMembershipId": "m-alice", "grants": [], "revision": 1});
     let team = zapper_row(
@@ -86,8 +88,22 @@ fn only_the_zappers_creator_owns_its_computer() {
         "captain",
         json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain"), "sharingPolicy": policy}),
     );
-    assert!(zapper_computer_entry(&member("alice"), team.clone()).is_some());
-    assert!(zapper_computer_entry(&member("bob"), team).is_none());
+    assert_eq!(
+        zapper_computer_entry(&member("alice"), team.clone()).unwrap()["owned"],
+        true
+    );
+    assert_eq!(
+        zapper_computer_entry(&member("bob"), team.clone()).unwrap()["owned"],
+        false
+    );
+    // Someone outside the team does not.
+    let mut outsider = member("eve");
+    outsider.owner_id = "organization:other".into();
+    outsider.scope = crate::access::Scope::Organization {
+        organization_id: "other".into(),
+    };
+    outsider.membership.as_mut().unwrap().organization_id = "other".into();
+    assert!(zapper_computer_entry(&outsider, team).is_none());
 }
 
 /// Chat lists leave Zapper computers out only when asked, so released apps

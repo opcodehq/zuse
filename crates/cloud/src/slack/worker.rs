@@ -160,7 +160,13 @@ impl Slack {
         }
         let member = self.member(&e.team, &e.user).await?;
         let Some(member) = member else {
-            self.progress(e,token,"Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again.").await?;
+            // Only a Slack user we cannot map to a member is asked to connect.
+            let prompt = if e.zapper.is_some() {
+                super::zappers::CONNECT
+            } else {
+                "Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again."
+            };
+            self.progress(e, token, prompt).await?;
             return self.save(e, "done", 0).await;
         };
         if e.revision != member.revision {
@@ -176,7 +182,12 @@ impl Slack {
         let access = match self.member_access(&member).await {
             Ok(access) => access,
             Err(error) if error.status.is_client_error() => {
-                self.progress(e,token,"Your connected workspace is no longer accessible. Reconnect from Zuse settings.").await?;
+                let text = if e.zapper.is_some() {
+                    super::zappers::refusal(&error)
+                } else {
+                    "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
+                };
+                self.progress(e, token, text).await?;
                 return self.save(e, "done", 0).await;
             }
             Err(error) => return Err(error),

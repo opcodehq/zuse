@@ -350,7 +350,7 @@ impl RuntimeControl {
             crate::billing::require_member_capacity(
                 tx,
                 owner,
-                access.membership.as_ref().map(|m| m.id.as_str()),
+                crate::billing::turn_member(row, access.membership.as_ref().map(|m| m.id.as_str())),
                 now,
             )
             .await?;
