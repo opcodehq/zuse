@@ -719,7 +719,7 @@ impl Workspace {
         out["imageGeneration"] = row["build_id"].clone();
         if config["rustPreparationVersion"] == 1 {
             let mut steps = json!({});
-            for stage in ["repository", "environment", "credentials"] {
+            for stage in ["repository", "environment", "credentials", "agent"] {
                 let step = &config["preparation"][stage];
                 if matches!(
                     step["state"].as_str(),
@@ -735,6 +735,9 @@ impl Workspace {
                         Some("environment_setup_failed") => Some("environment_setup_failed"),
                         Some("credential_preparation_failed") => {
                             Some("credential_preparation_failed")
+                        }
+                        Some(zuse_protocol::cloud_computers::AGENT_START_FAILED) => {
+                            Some(zuse_protocol::cloud_computers::AGENT_START_FAILED)
                         }
                         _ => None,
                     };

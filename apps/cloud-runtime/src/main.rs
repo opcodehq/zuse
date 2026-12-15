@@ -762,7 +762,8 @@ async fn run() -> Result<()> {
         ));
         // Only install conversation identity. No initial command, assets or
         // model handshake is admitted until project preparation completes.
-        adopt(&core, &bootstrap, &checkout, args.test_harness, &command_key, &authority, true).await?;
+        let adopted = adopt(&core, &bootstrap, &checkout, args.test_harness, &command_key, &authority, true).await;
+        report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
         let ingress = if bootstrap.extra.get("preparationIngressVersion") == Some(&serde_json::json!(1)) {
             serde_json::json!({"diagnosticsReady":true,"agentReady":false,"credentialPreparationVersion":1})
         } else if !bootstrap.extra.contains_key("rustAllocationOperationId") {
@@ -1467,7 +1468,7 @@ async fn run() -> Result<()> {
             None
         };
         let prepared_bootstrap = updates.borrow().clone();
-        adopt(
+        let adopted = adopt(
             &core,
             &prepared_bootstrap,
             &checkout,
@@ -1476,7 +1477,8 @@ async fn run() -> Result<()> {
             &authority,
             false,
         )
-        .await?;
+        .await;
+        report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
         if !core.chat_runtime.preparation_ready() { core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?; }
         core.chat_runtime.kick();
         early_ingress::complete(&directory, &bootstrap, &enrollment)?;
@@ -1708,6 +1710,28 @@ async fn run() -> Result<()> {
     }
     result
 }
+/// A conversation the runtime cannot adopt fails the agent step, so the chat
+/// shows why instead of sitting in setup after this process exits. The report
+/// is best effort: a server that predates the agent step refuses it.
+async fn report_adoption(
+    adopted: Result<()>,
+    authority: &Authority,
+    updates: &tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: &CancellationToken,
+    data: &std::path::Path,
+) -> Result<()> {
+    if let Err(error) = &adopted {
+        tracing::warn!(%error, "Cloud conversation adoption failed");
+        let failed = PreparationStepState::Failed;
+        if let Err(report) =
+            report_preparation(authority, updates, cancel, data, PreparationStage::Agent, failed, None)
+                .await
+        {
+            tracing::warn!(error = %report, "Agent startup failure was not reported");
+        }
+    }
+    adopted
+}
 /// Stage reports are durable and idempotent, and cannot admit a turn. Retained
 /// resume skips initial preparation reporting and keeps the original source pin.
 async fn report_preparation(
@@ -1808,6 +1832,7 @@ async fn report_preparation_detail(
                 PreparationStage::Repository => "repository_preparation_failed",
                 PreparationStage::Environment => "environment_setup_failed",
                 PreparationStage::Credentials => "credential_preparation_failed",
+                PreparationStage::Agent => zuse_protocol::cloud_computers::AGENT_START_FAILED,
                 _ => anyhow::bail!("runtime_preparation_stage_invalid"),
             }
             .to_owned(),
@@ -1893,6 +1918,11 @@ async fn adopt(
         harness != HarnessId::Mock || allow_test,
         "runtime_test_harness_disabled"
     );
+    // "Approve for me" runs on every harness, as on a device: the built-in
+    // harness has its own Auto mode (routine Zapper actions approved, the
+    // rest asked), and an agent without an automatic reviewer asks. Later
+    // messages already pass it through unchecked; refusing it only here
+    // stopped the computer at startup with the chat stuck in setup.
     let (sandbox, auto) = match intent.runtime_mode.as_ref() {
         Some(CloudRuntimeMode::FullAccess) => (SandboxLevel::DangerFullAccess, true),
         Some(CloudRuntimeMode::Auto) => (SandboxLevel::Auto, false),
@@ -1901,10 +1931,6 @@ async fn adopt(
         }
         _ => (SandboxLevel::WorkspaceWrite, false),
     };
-    if sandbox == SandboxLevel::Auto {
-        SandboxLevel::automatic_review_support(&harness)
-            .map_err(|_| anyhow::anyhow!("runtime_permission_mode_requires_port"))?;
-    }
     let service = core.rpc_service();
     service.handle(methods::MUTATE,serde_json::json!({"op":"createChat","chatId":bootstrap.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":{"harness":harness,"model":choice.as_ref().map_or(&intent.model,|c|&c.model),"reasoning":choice.as_ref().map_or(intent.reasoning,|c|c.reasoning),"modelOptions":choice.as_ref().map_or(serde_json::json!(intent.model_options),|c|serde_json::json!(c.model_options)),"sandbox":sandbox}})).await?;
     if bootstrap.initial_session_id != bootstrap.chat_id {
