@@ -199,6 +199,14 @@ struct SettingsRow: View {
 }
 
 extension ToolbarItemPlacement {
+  /// Leading slot of the Chats list, for the workspace it shows.
+  static var workspaceSwitcher: ToolbarItemPlacement {
+    #if os(iOS)
+      .topBarLeading
+    #else
+      .navigation
+    #endif
+  }
   /// Trailing, non-prominent slot for a sheet's close control.
   static var sheetClose: ToolbarItemPlacement {
     #if os(iOS)

@@ -28,6 +28,8 @@ public struct CloudChat: Codable, Identifiable, Sendable {
   /// The repository as the cloud names it (`CloudProject.repositoryIdentity`, like
   /// `github.com/acme/web`), from the projects list; nil when that couldn't load.
   public var repositoryIdentity: String? = nil
+  /// Who else can see the chat and what you may do in it; nil from older servers.
+  public var sharing: CloudChatSharing? = nil
   public var id: String { workspaceId + ":" + chatId }
   public var sessionID: String { activeSessionId ?? initialSessionId }
   /// The repository's name for display. Never the raw project id, which older catalogs (and
@@ -364,6 +366,8 @@ public struct CloudClient: Sendable {
       let branch = row["branch"].string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       value["branch"] = branch.isEmpty ? .null : .string(branch)
       // Unix milliseconds; anything else (an older server's date string) is dropped.
+      // A shape this version doesn't know must not hide the whole list.
+      if (try? row["sharing"].decode(CloudChatSharing.self)) == nil { value["sharing"] = .null }
       let activity = row["lastActivityAt"].int ?? row["updatedAt"].int
       value["lastActivityAt"] = activity.map { .number(Double($0)) } ?? .null
       return try JSONValue.object(value).decode(CloudChat.self)

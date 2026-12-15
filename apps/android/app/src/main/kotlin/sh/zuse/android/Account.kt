@@ -2,6 +2,9 @@ package sh.zuse.android
 
 import android.net.Uri
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +31,36 @@ class Account(private val vault: Vault) {
 
     var identity = "signed-out"
         private set
+
+    /** The workspace cloud chats, repositories and agents come from. Computers are the account's. */
+    var workspace by mutableStateOf(AccountWorkspace.Personal)
+        private set
+
+    /** Whether this account has settled on a workspace, here or on an earlier launch. */
+    var workspaceSettled = false
+        private set
+
+    /** What cloud state on this phone belongs to: the account, in its selected workspace. */
+    val cloudIdentity: String
+        get() = AccountWorkspace.identity(identity, workspace)
+
+    private suspend fun restoreWorkspace() {
+        val saved =
+            runCatching { vault.read(WORKSPACE)?.let(WireJson::parseToJsonElement) }.getOrNull()
+                ?.takeIf { it.text("account") == identity }
+        val restored = runCatching { saved?.field("workspace")?.decode<AccountWorkspace>() }.getOrNull()
+        workspace = restored ?: AccountWorkspace.Personal
+        workspaceSettled = restored != null
+    }
+
+    suspend fun settle(next: AccountWorkspace) {
+        workspace = next
+        workspaceSettled = true
+        vault.write(
+            WORKSPACE,
+            obj("account" to identity.json(), "workspace" to WireJson.encodeToJsonElement(next)).toString(),
+        )
+    }
 
     /** Shown in Settings; absent when the sign-in response didn't include them. */
     var displayName: String? = null
@@ -62,6 +95,7 @@ class Account(private val vault: Vault) {
             val parsed = WireJson.parseToJsonElement(credentials)
             identity = identityOf(parsed)
             readProfile(parsed)
+            restoreWorkspace()
         }
     }
 
@@ -131,6 +165,7 @@ class Account(private val vault: Vault) {
             signedIn = true
             identity = identityOf(credentials)
             readProfile(credentials)
+            restoreWorkspace()
         }
 
     suspend fun token(): String =
@@ -164,6 +199,9 @@ class Account(private val vault: Vault) {
             readProfile(null)
             vault.write("account", null)
             vault.write("oauth", null)
+            vault.write(WORKSPACE, null)
+            workspace = AccountWorkspace.Personal
+            workspaceSettled = false
         }
 
     private suspend fun authenticate(body: JsonObject): JsonElement =
@@ -207,9 +245,12 @@ class Account(private val vault: Vault) {
 
     private fun identityOf(credentials: JsonElement): String {
         val claims = claims(credentials.text("access_token").orEmpty())
-        // Cloud requests act in the personal workspace, so what is kept for them is the personal
-        // workspace's too.
+        // The account itself; `cloudIdentity` names the selected workspace instead of "personal".
         return "${BuildConfig.API_URL}|${claims.text("sub") ?: throw ClientException("Missing account identity.")}|personal"
+    }
+
+    private companion object {
+        const val WORKSPACE = "account-workspace"
     }
 }
 

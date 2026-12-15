@@ -3,7 +3,7 @@ import ZuseCore
 
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
-  case account, issues, computers, appearance, archived, privacy, help
+  case account, workspace, issues, computers, appearance, archived, privacy, help
 }
 
 /// The More tab: your account, everything across Zappers, your computers and the app's settings.
@@ -55,6 +55,15 @@ struct MoreView: View {
     Section {
       NavigationLink(value: MoreRoute.account) { accountRow }
         .accessibilityIdentifier("more-account")
+      if workspace.account.signedIn {
+        NavigationLink(value: MoreRoute.workspace) {
+          MoreRow(title: "Workspace", icon: "building.2") {
+            Text(workspace.selectedWorkspace.title(accountName: workspace.account.displayName))
+              .foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+        .accessibilityIdentifier("more-workspace")
+      }
     }
     if selection == nil {
       Section {
@@ -156,6 +165,100 @@ struct MoreRow<Trailing: View>: View {
 extension MoreRow where Trailing == EmptyView {
   init(title: String, icon: String) {
     self.init(title: title, icon: icon) { EmptyView() }
+  }
+}
+
+/// The account's workspaces, to pick the one whose cloud chats the app shows.
+struct WorkspaceSettingsView: View {
+  @Bindable var workspace: WorkspaceModel
+  @State private var loading = false
+  /// Shown chosen at once, while the chat being left is put away.
+  @State private var choosing: String?
+  private var rows: [AccountWorkspace] {
+    workspace.accountWorkspaces.isEmpty
+      ? [workspace.selectedWorkspace] : workspace.accountWorkspaces
+  }
+  var body: some View {
+    let name = workspace.account.displayName ?? workspace.account.email
+    let selected = choosing ?? workspace.selectedWorkspace.id
+    List {
+      Section {
+        ForEach(rows) { row in
+          Button {
+            choose(row)
+          } label: {
+            HStack(spacing: 12) {
+              VStack(alignment: .leading, spacing: 1) {
+                Text(row.title(accountName: name)).foregroundStyle(.primary).lineLimit(1)
+                Text(row.subtitle).font(.footnote).foregroundStyle(.secondary)
+              }
+              Spacer(minLength: 8)
+              if row.id == selected {
+                Image(systemName: "checkmark").fontWeight(.semibold).accessibilityHidden(true)
+              }
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .disabled(choosing != nil)
+          .accessibilityAddTraits(row.id == selected ? .isSelected : [])
+          .accessibilityIdentifier("workspace-" + row.id)
+        }
+        if loading && workspace.accountWorkspaces.isEmpty { ProgressView() }
+      } footer: {
+        Text(
+          workspace.workspacesProblem
+            ?? "Cloud chats, repositories and agents belong to a workspace. Your computers stay connected in all of them. Create workspaces and invite people in Zuse on your computer."
+        )
+      }
+    }
+    .settingsList().navigationTitle("Workspace").compactNavigationTitle()
+    .refreshable { await workspace.refreshWorkspaces() }
+    .task {
+      loading = true
+      await workspace.refreshWorkspaces()
+      loading = false
+    }
+  }
+  private func choose(_ row: AccountWorkspace) {
+    guard choosing == nil, row.id != workspace.selectedWorkspace.id else { return }
+    choosing = row.id
+    Task {
+      defer { choosing = nil }
+      await workspace.selectWorkspace(row)
+    }
+  }
+}
+
+/// The workspace on screen, opening the others: the Chats list's leading button.
+struct WorkspaceSwitcher: View {
+  let workspace: WorkspaceModel
+  var body: some View {
+    let name = workspace.account.displayName ?? workspace.account.email
+    let title = workspace.selectedWorkspace.title(accountName: name)
+    Menu {
+      ForEach(workspace.accountWorkspaces) { row in
+        Toggle(
+          isOn: Binding(
+            get: { row.id == workspace.selectedWorkspace.id },
+            set: { _ in Task { await workspace.selectWorkspace(row) } })
+        ) {
+          Text(row.title(accountName: name))
+          Text(row.subtitle)
+        }
+      }
+    } label: {
+      HStack(spacing: 4) {
+        // Cut short here: a toolbar gives a long name all the room the title needs.
+        Text(title.count > 14 ? String(title.prefix(13)) + "…" : title)
+          .font(.system(size: 15, weight: .medium)).lineLimit(1)
+        Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).opacity(0.8)
+      }
+      .contentShape(Rectangle())
+    }
+    .menuIndicator(.hidden)
+    .accessibilityLabel("Workspace: \(title)")
+    .accessibilityIdentifier("workspace-switcher")
   }
 }
 

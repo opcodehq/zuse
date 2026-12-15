@@ -642,7 +642,11 @@ struct NewChatSetupView: View {
       if cloud && workspace.account.signedIn {
         CloudLaunchView(
           workspace: workspace, draft: draft, destination: AnyView(destinationMenu),
-          busyChanged: { busy = $0 })
+          busyChanged: { busy = $0 }
+        )
+        // Another workspace has its own repositories and agents.
+        .id(workspace.cloudIdentity)
+        .onChange(of: workspace.cloudIdentity) { busy = false }
       } else if !cloud, let scope = workspace.operationScope,
         workspace.rpc != nil || openedScope == scope
       {

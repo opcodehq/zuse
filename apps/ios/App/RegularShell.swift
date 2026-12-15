@@ -464,6 +464,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     Group {
       switch page {
       case .account: AccountSettingsView(workspace: workspace)
+      case .workspace: WorkspaceSettingsView(workspace: workspace)
       case .appearance: AppearanceSettingsView()
       case .archived: ArchivedChatsView(workspace: workspace, open: actions.openChat)
       case .privacy: PrivacySettingsView()

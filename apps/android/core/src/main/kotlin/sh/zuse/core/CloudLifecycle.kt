@@ -56,12 +56,12 @@ val CloudChat.statusLabel: String
 val CloudChat.availableActions: List<CloudWorkspaceAction>
     get() {
         if (isTransitioning) return emptyList()
-        if (isArchived) return listOf(CloudWorkspaceAction.Unarchive)
+        if (isArchived) return if (canArchive) listOf(CloudWorkspaceAction.Unarchive) else emptyList()
         return when (state) {
             "paused", "failed" -> listOf(CloudWorkspaceAction.Resume, CloudWorkspaceAction.Archive)
             "ready" -> listOf(CloudWorkspaceAction.Pause, CloudWorkspaceAction.Archive)
             else -> emptyList()
-        }
+        }.filter { if (it == CloudWorkspaceAction.Archive) canArchive else !isViewOnly }
     }
 
 /** Pauses, wakes, archives or restores a cloud workspace. Repeating [commandId] is harmless. */

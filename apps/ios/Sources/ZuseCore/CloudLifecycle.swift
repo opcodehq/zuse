@@ -50,12 +50,14 @@ extension CloudChat {
   }
   public var availableActions: [CloudWorkspaceAction] {
     if isTransitioning { return [] }
-    if isArchived { return [.unarchive] }
+    if isArchived { return canArchive ? [.unarchive] : [] }
+    let actions: [CloudWorkspaceAction]
     switch state {
-    case "paused", "failed": return [.resume, .archive]
-    case "ready": return [.pause, .archive]
-    default: return []
+    case "paused", "failed": actions = [.resume, .archive]
+    case "ready": actions = [.pause, .archive]
+    default: actions = []
     }
+    return actions.filter { $0 == .archive ? canArchive : !isViewOnly }
   }
 }
 

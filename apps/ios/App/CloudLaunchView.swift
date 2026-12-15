@@ -22,7 +22,11 @@ struct CloudLaunchView: View {
     self.workspace = workspace
     client = workspace.cloud
     accountGeneration = workspace.account.generation
-    accountIdentity = workspace.account.archiveIdentity
+    accountIdentity = workspace.cloudIdentity
+  }
+  /// The account and workspace this page was opened for are still the ones in use.
+  private var current: Bool {
+    accountGeneration == workspace.account.generation && accountIdentity == workspace.cloudIdentity
   }
   @State private var options: CloudLaunchOptions?
   @State private var projects: [CloudProject] = []
@@ -221,7 +225,7 @@ struct CloudLaunchView: View {
   // MARK: Loading
 
   private func load() async {
-    guard accountGeneration == workspace.account.generation else { return }
+    guard current else { return }
     busy = true
     defer { busy = false }
     do {
@@ -229,13 +233,13 @@ struct CloudLaunchView: View {
       async let contextRequest = client.context()
       async let capabilitiesRequest = try? client.capabilities()
       let (context, capabilities) = try await (contextRequest, capabilitiesRequest)
-      guard accountGeneration == workspace.account.generation, !Task.isCancelled else { return }
+      guard current, !Task.isCancelled else { return }
       apply(CloudLaunchOptions(context: context, capabilities: capabilities))
       if !loaded { try restoreIntent() }
       loaded = true
       failure = nil
     } catch is CancellationError {} catch {
-      guard accountGeneration == workspace.account.generation else { return }
+      guard current else { return }
       workspace.account.recordAuthenticationFailure(error)
       loaded = true
       failure = error.localizedDescription
@@ -324,7 +328,7 @@ struct CloudLaunchView: View {
   // MARK: Actions
 
   private func connectRepository(_ request: CloudProjectConnectRequest) async throws {
-    guard accountGeneration == workspace.account.generation, let account = accountIdentity else {
+    guard current, let account = accountIdentity else {
       throw ClientError("Sign in first.")
     }
     do {
@@ -333,7 +337,7 @@ struct CloudLaunchView: View {
       let row = try await client.connectProject(body: intent.requestBody())
       try Vault.write(nil, key: key)
       let rows = try await client.projects()
-      guard accountGeneration == workspace.account.generation, !Task.isCancelled else { return }
+      guard current, !Task.isCancelled else { return }
       projects = rows.filter { $0.canCreate != false }
       if !projects.contains(where: { $0.projectId == row.projectId }) { projects.append(row) }
       choose(row.projectId)
@@ -373,9 +377,8 @@ struct CloudLaunchView: View {
   }
   private func launch() async {
     guard !busy, await AIConsent.shared.request() else { return }
-    guard accountGeneration == workspace.account.generation, !busy else { return }
+    guard current, !busy else { return }
     failure = nil
-    let generation = accountGeneration
     busy = true
     defer { busy = false }
     do {
@@ -389,7 +392,7 @@ struct CloudLaunchView: View {
           intent = try CloudIntent.prepare(request.body, key: key)
         } else {
           let (id, files) = try await uploadFiles()
-          guard workspace.account.generation == generation else { return }
+          guard current else { return }
           request.attachments = files
           intent = try CloudIntent.prepare(request.body, id: id, key: key)
         }
@@ -406,9 +409,10 @@ struct CloudLaunchView: View {
         uploads = nil
         throw error
       }
-      guard workspace.account.generation == generation else { return }
+      // Created, so nothing is left to retry; the chat waits in the workspace it was started in.
       try Vault.write(nil, key: key)
       pendingIntent = nil
+      guard current else { return }
       // Drop straight into the conversation while the computer boots in the background, the way
       // desktop does: the chat opens now on its first message (already carried in the create
       // request), and the reply streams in under it once the runtime connects.

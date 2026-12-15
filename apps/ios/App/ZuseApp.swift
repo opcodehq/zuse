@@ -386,6 +386,7 @@ struct WorkspaceView: View {
         case "computers": morePath.append(MoreRoute.computers)
         case "appearance": morePath.append(MoreRoute.appearance)
         case "account": morePath.append(MoreRoute.account)
+        case "workspace": morePath.append(MoreRoute.workspace)
         case "privacy": morePath.append(MoreRoute.privacy)
         case "help": morePath.append(MoreRoute.help)
         default: break
@@ -394,6 +395,7 @@ struct WorkspaceView: View {
         case "issues": section = .issues
         case "computers": section = .computers
         case "account": settingsPage = .account
+        case "workspace": settingsPage = .workspace
         case "appearance": settingsPage = .appearance
         case "archived": settingsPage = .archived
         case "privacy": settingsPage = .privacy
@@ -549,6 +551,11 @@ struct WorkspaceView: View {
         showProject = false
         showComputers = false
         showDiff = false
+        chatActions = nil
+      }
+      .onChange(of: workspace.cloudIdentity) {
+        // The open cloud chat stays behind in the workspace it belongs to.
+        if workspace.selectedSession == nil && selection != nil { closeChat() }
         chatActions = nil
       }
       .onChange(of: workspace.connectionState) { _, state in
@@ -923,6 +930,7 @@ struct WorkspaceView: View {
         case .account: AccountSettingsView(workspace: workspace)
         case .issues: IssuesListView(workspace: workspace) { morePath.append($0) }
         case .computers: ComputersView(workspace: workspace)
+        case .workspace: WorkspaceSettingsView(workspace: workspace)
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
         case .privacy: PrivacySettingsView()
@@ -1290,7 +1298,7 @@ struct WorkspaceView: View {
           }.padding(.horizontal)
         }.frame(maxHeight: 100)
       }
-      if live, !workspace.transcript.interactions.isEmpty {
+      if live, workspace.viewOnlyNote == nil, !workspace.transcript.interactions.isEmpty {
         ForEach(workspace.transcript.interactions, id: \.interactionIdentity) { interaction in
           if interaction["_tag"].string == "Permission", let id = interaction["id"].string {
             PermissionView(
@@ -1357,7 +1365,22 @@ struct WorkspaceView: View {
   }
   /// Mid-turn a written message is a follow-up that waits for the agent to finish.
   private var stopsTurn: Bool { workspace.transcript.activeTurnID != nil && !hasDraft }
-  private var composer: some View {
+  /// A chat a teammate shared for viewing has nothing to write with.
+  @ViewBuilder private var composer: some View {
+    if let note = workspace.viewOnlyNote {
+      VStack(spacing: 8) {
+        connectionNotice
+        Label(note, systemImage: "eye").font(.footnote).foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .accessibilityIdentifier("chat-view-only")
+      }
+      .frame(maxWidth: 720).frame(maxWidth: .infinity)
+      .padding(.horizontal, 12).padding(.vertical, 12)
+    } else {
+      editableComposer
+    }
+  }
+  private var editableComposer: some View {
     VStack(spacing: 8) {
       connectionNotice
       QueuedMessages(workspace: workspace) { composerFocused = true }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Switch workspaces on iPhone, iPad and Android from the top left of Chats, or More → Workspace. Cloud chats, repositories and agents follow the workspace you pick, and your computers stay connected. Chats a teammate shared for viewing open read-only.
+
 ## 0.28.0-preview.10 - 2026-12-16
 
 ### Added

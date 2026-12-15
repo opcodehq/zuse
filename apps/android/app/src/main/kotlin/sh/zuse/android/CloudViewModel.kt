@@ -17,10 +17,8 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             BuildConfig.API_URL,
             app.account::token,
             allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
-            // The personal workspace, as on desktop and the server's default: a token's org_id
-            // claim is not a choice to work in that organization, and organization workspaces
-            // are opt-in.
-            organizationId = null,
+            // The workspace picked on this phone: a token's org_id claim is not a choice to work there.
+            organizationId = app.account.workspace.organizationId,
         )
 
     /** Launch choices from `/cloud/context` and capabilities; null until they first load. */
@@ -63,6 +61,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
 
     private var activeIntentKey: String? = null
 
+    /** What is running, and the account and workspace the choices above are for. */
+    private var running: Job? = null
+    private var loadedFor: String? = null
+
     private fun action(block: suspend () -> Unit) =
         viewModelScope.launch {
             if (busy) return@launch
@@ -86,18 +88,36 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 busy = false
             }
-        }
+        }.also { if (running?.isActive != true) running = it }
 
-    fun load() = action { loadData() }
+    fun load() = viewModelScope.launch {
+        val identity = app.account.cloudIdentity
+        if (loadedFor != identity) {
+            // Another workspace has its own repositories and agents. A launch under way stays saved
+            // with the workspace it was for.
+            running?.cancelAndJoin()
+            options = null
+            projects = emptyList()
+            catalog = emptyList()
+            provider = ""
+            providerProblem = null
+            pendingLaunch = JsonNull
+            pendingRepository = JsonNull
+            uploads = null
+            failure = null
+            loadedFor = identity
+        }
+        action { loadData() }
+    }
 
     private suspend fun loadData() = coroutineScope {
-        val identity = app.account.identity
+        val identity = app.account.cloudIdentity
         // Capabilities add allocation blockers; context alone is enough when they fail.
         val contextRequest = async { cloud.context() }
         val capabilitiesRequest = async { runCatching { cloud.capabilities() }.getOrNull() }
         val context = contextRequest.await()
         val capabilities = capabilitiesRequest.await()
-        check(identity == app.account.identity)
+        check(identity == app.account.cloudIdentity)
         val value = CloudLaunchOptions(context, capabilities)
         options = value
         projects = context.projects.filter { it.canCreate != false }
@@ -128,20 +148,20 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Forgets the message that didn't go through, so the choices can change again. */
     fun discardLaunch() = action {
-        app.vault.write("cloud-intent:${app.account.identity}:launch", null)
+        app.vault.write("cloud-intent:${app.account.cloudIdentity}:launch", null)
         pendingLaunch = JsonNull
         uploads = null
     }
 
     private suspend fun prepare(operation: String, body: JsonObject): Pair<String, JsonObject> {
-        val key = "cloud-intent:${app.account.identity}:$operation"
+        val key = "cloud-intent:${app.account.cloudIdentity}:$operation"
         activeIntentKey = key
         return key to app.vault.prepareIntent(key, body)
     }
 
     fun connectRepository(url: String, branch: String, private: Boolean, done: (String) -> Unit) =
         action {
-            val identity = app.account.identity
+            val identity = app.account.cloudIdentity
             val (key, request) =
                 prepare(
                     "repository",
@@ -152,8 +172,8 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                 )
             val result = cloud.request("/v1/cloud/projects", "POST", request)
-            check(identity == app.account.identity)
             app.vault.write(key, null)
+            if (identity != app.account.cloudIdentity) return@action
             loadData()
             done(result.text("projectId") ?: result.field("project").text("projectId").orEmpty())
         }
@@ -180,7 +200,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     fun launch(choice: Launch, done: (Launched) -> Unit) = action {
         // Starting a cloud chat runs an agent, so consent is asked for every launch, as on iPhone.
         if (!AIConsent.request()) return@action
-        val identity = app.account.identity
+        val identity = app.account.cloudIdentity
         val key = "cloud-intent:$identity:launch"
         activeIntentKey = key
         val request =
@@ -215,7 +235,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                 if (choice.files.isEmpty()) app.vault.prepareIntent(key, base.body)
                 else {
                     val (id, files) = uploadFiles(choice.files, value.context.launchAttachmentLimit)
-                    check(identity == app.account.identity)
+                    check(identity == app.account.cloudIdentity)
                     app.vault.prepareIntent(key, base.copy(attachments = files).body, id = id)
                 }
             }
@@ -232,8 +252,9 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 throw failure
             }
-        check(identity == app.account.identity)
+        // Created, so nothing is left to retry; the chat waits in the workspace it was started in.
         app.vault.write(key, null)
+        if (identity != app.account.cloudIdentity) return@action
         pendingLaunch = JsonNull
         uploads = null
         val sent = request.text("firstMessage").orEmpty()

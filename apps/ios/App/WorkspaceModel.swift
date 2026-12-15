@@ -128,7 +128,9 @@ private struct CloudLaunch {
   var clearingAccount = false
   private var sessionActivity = SessionActivity()
   var sessionReady: Bool { sessionActivity.isReady }
-  var composerEditable: Bool { sessionReady && !enqueueing }
+  var composerEditable: Bool { sessionReady && !enqueueing && viewOnlyNote == nil }
+  /// Why the open chat takes no messages: a teammate shared it for viewing only.
+  var viewOnlyNote: String? { openCloudChat?.viewOnlyNote }
   var sessionSelection: UUID { sessionActivity.generation }
   var sessionRestorationError: String? { sessionActivity.restorationError }
   var sending: Bool { sessionActivity.isActive(.send) }
@@ -643,6 +645,7 @@ private struct CloudLaunch {
 
   func restoreWorkspace() {
     defer { connectSavedComputers() }
+    restoreSelectedWorkspace()
     guard source == nil, !ProcessInfo.processInfo.arguments.contains("--native-preview"),
       !ProcessInfo.processInfo.arguments.contains("--rpc-fixture")
     else { return }
@@ -662,7 +665,7 @@ private struct CloudLaunch {
             openRemote(computer)
             return
           }
-          if account.signedIn, account.archiveIdentity == saved.account {
+          if account.signedIn, cloudIdentity == saved.account {
             focus(on: .cloud(saved.id))
             return
           }
@@ -798,12 +801,15 @@ private struct CloudLaunch {
   #endif
   var cloud: CloudClient {
     #if DEBUG
-      if CloudPreview.enabled { return CloudPreview.client() }
+      if CloudPreview.enabled {
+        return CloudPreview.client(organizationID: selectedWorkspace.organizationID)
+      }
     #endif
     let generation = account.generation
-    // Personal workspace, as on desktop and the server's default: a token's org_id claim is
-    // not a choice to work in that organization, and organization workspaces are opt-in.
-    return CloudClient(baseURL: account.apiURL, organizationID: nil) {
+    // The workspace picked on this device: a token's org_id claim is not a choice to work there.
+    return CloudClient(
+      baseURL: account.apiURL, organizationID: selectedWorkspace.organizationID
+    ) {
       [account] in
       try await account.token(expectedGeneration: generation)
     }
@@ -823,23 +829,34 @@ private struct CloudLaunch {
       cloudCatalogProblem = nil
       return
     }
+    // With nothing picked yet, the list decides which workspace to load.
+    if restoreSelectedWorkspace() {
+      if workspacesStale { Task { await refreshWorkspaces() } }
+    } else {
+      await refreshWorkspaces()
+      guard account.signedIn, !Task.isCancelled else { return }
+    }
     let request = UUID()
     catalogRequest = request
+    let identity = cloudIdentity
     let accountURL = account.apiURL
     let accountGeneration = account.generation
     let client = cloud
     var catalog: ArchiveStore?
     do {
-      let store = try makeArchive(for: .cloud("__catalog"))
+      let store = try makeArchive(for: .cloud(catalogID))
       catalog = store
-      if hydratedCatalog != account.archiveIdentity {
+      if hydratedCatalog != identity {
         let cached = try await store.load("catalog").metadata
         guard account.generation == accountGeneration, catalogRequest == request else { return }
         if let cached {
           cloudChats = (try? cached["chats"].decode([CloudChat].self)) ?? []
-          environments = (try? cached["environments"].decode([RemoteEnvironment].self)) ?? []
+          // Computers are the account's; switching workspaces doesn't go back to older ones.
+          if environments.isEmpty {
+            environments = (try? cached["environments"].decode([RemoteEnvironment].self)) ?? []
+          }
         }
-        hydratedCatalog = account.archiveIdentity
+        hydratedCatalog = identity
       }
     } catch {
       if reportErrors {
@@ -862,6 +879,13 @@ private struct CloudLaunch {
       cloudCatalogProblem = nil
     case .failure(let failure):
       account.recordAuthenticationFailure(failure)
+      // Perhaps no longer a member here: the list says so, and which workspace to use instead.
+      if (failure as? ClientError)?.code == "access-unavailable",
+        await refreshWorkspaces()
+      {
+        return
+      }
+      guard catalogRequest == request else { return }
       if reportErrors {
         error = failure.localizedDescription
       } else {
@@ -915,6 +939,112 @@ private struct CloudLaunch {
     }
   }
 
+  // MARK: Workspaces
+
+  /// The account's workspaces as last listed, those it can open chats in.
+  private(set) var accountWorkspaces: [AccountWorkspace] = []
+  /// Where cloud chats, repositories and agents come from. Computers are the account's.
+  private(set) var selectedWorkspace = AccountWorkspace.personal
+  /// The account `selectedWorkspace` was settled for.
+  @ObservationIgnored private var workspacesAccount: String?
+  @ObservationIgnored private var workspacesLoaded: Date?
+  private(set) var workspacesProblem: String?
+  private static let savedWorkspaceKey = "account.workspace"
+  private struct SavedWorkspace: Codable {
+    let account: String
+    let workspace: AccountWorkspace
+  }
+  /// What cloud state on this device belongs to: the account, in the selected workspace.
+  var cloudIdentity: String? {
+    account.archiveIdentity.map {
+      AccountWorkspace.identity(account: $0, workspace: selectedWorkspace)
+    }
+  }
+  private var catalogID: String {
+    selectedWorkspace.organizationID.map { "__catalog|" + $0 } ?? "__catalog"
+  }
+  private var workspacesStale: Bool {
+    workspacesLoaded.map { Date.now.timeIntervalSince($0) > 300 } ?? true
+  }
+  /// Takes up the workspace picked last time. False when this account hasn't settled on one.
+  @discardableResult private func restoreSelectedWorkspace() -> Bool {
+    guard let identity = account.archiveIdentity else { return false }
+    if workspacesAccount == identity { return true }
+    guard let data = UserDefaults.standard.data(forKey: Self.savedWorkspaceKey),
+      let saved = try? JSONDecoder().decode(SavedWorkspace.self, from: data),
+      saved.account == identity
+    else { return false }
+    workspacesAccount = identity
+    selectedWorkspace = saved.workspace
+    return true
+  }
+  private func settle(on workspace: AccountWorkspace) {
+    guard let identity = account.archiveIdentity else { return }
+    workspacesAccount = identity
+    selectedWorkspace = workspace
+    UserDefaults.standard.set(
+      try? JSONEncoder().encode(SavedWorkspace(account: identity, workspace: workspace)),
+      forKey: Self.savedWorkspaceKey)
+  }
+  /// Lists the account's workspaces again. When the selected one can't be opened any more,
+  /// moves to another and returns true. A list that didn't load changes nothing.
+  @discardableResult func refreshWorkspaces() async -> Bool {
+    guard account.signedIn else { return false }
+    let generation = account.generation
+    let settled = restoreSelectedWorkspace()
+    let listed: [AccountWorkspace]
+    do {
+      listed = try await cloud.accountWorkspaces()
+    } catch {
+      if account.generation == generation {
+        account.recordAuthenticationFailure(error)
+        workspacesProblem = error.localizedDescription
+      }
+      return false
+    }
+    guard account.generation == generation else { return false }
+    workspacesProblem = nil
+    workspacesLoaded = .now
+    accountWorkspaces = listed.filter(\.canOpen)
+    // Compared after the request: another workspace may have been picked meanwhile.
+    let previous = selectedWorkspace
+    let next = AccountWorkspace.choose(from: listed, saved: previous.id)
+    if next.id == previous.id || !settled {
+      settle(on: next)
+      return false
+    }
+    await selectWorkspace(next)
+    // The personal space moving into a workspace of its own isn't a loss to report.
+    if !previous.isPersonal {
+      let name = account.displayName
+      error =
+        "You can’t open \(previous.title(accountName: name)) any more. Showing \(next.title(accountName: name))."
+    }
+    return true
+  }
+  /// Works in another workspace: its cloud chats replace this one's. Computers stay connected.
+  func selectWorkspace(_ next: AccountWorkspace) async {
+    guard account.signedIn, next.id != selectedWorkspace.id else { return }
+    if case .cloud = source {
+      // Leaving the chat keeps its draft; it belongs to the workspace being left.
+      do { try Vault.write(nil, key: "last-workspace") } catch {
+        self.error = error.localizedDescription
+        return
+      }
+      leaveFocus()
+    }
+    catalogRequest = UUID()
+    hydratedCatalog = nil
+    cloudChats = []
+    pendingCloudActions = [:]
+    cloudRequestsBusy = []
+    cloudCatalogProblem = nil
+    settle(on: next)
+    for place in places.values { place.pullRequests.cloudChanged() }
+    noPullRequests.cloudChanged()
+    await refreshCloud(reportErrors: false)
+  }
+
   private func cloudActionIntentKey(_ id: String) -> String? {
     account.archiveIdentity.map { CloudIntent.key(account: $0, operation: "lifecycle:" + id) }
   }
@@ -925,8 +1055,15 @@ private struct CloudLaunch {
       error = "Sign in to manage cloud workspaces."
       return false
     }
+    guard chat.canArchive || (action != .archive && action != .unarchive) else {
+      error =
+        "Only the person who created this chat can \(action == .archive ? "archive" : "restore") it."
+      return false
+    }
     guard cloudRequestsBusy.insert(chat.workspaceId).inserted else { return false }
     let generation = account.generation
+    let client = cloud
+    let identity = cloudIdentity
     defer { if account.generation == generation { cloudRequestsBusy.remove(chat.workspaceId) } }
     do {
       let body: JSONValue = .object([
@@ -953,13 +1090,14 @@ private struct CloudLaunch {
           leaveFocus()
         }
       }
-      _ = try await cloud.control(
+      _ = try await client.control(
         workspaceID: chat.workspaceId, action: action, commandID: intent.id)
       guard account.generation == generation else { return false }
       try Vault.write(nil, key: key)
       pendingCloudActions.removeValue(forKey: chat.workspaceId)
+      guard cloudIdentity == identity else { return false }
       await refreshCloud()
-      guard account.generation == generation else { return false }
+      guard account.generation == generation, cloudIdentity == identity else { return false }
       if action == .resume { openCloud(chat) }
       return true
     } catch {
@@ -1011,7 +1149,8 @@ private struct CloudLaunch {
         launches[sessionID] = CloudLaunch(
           workspaceID: workspaceID, repository: repository ?? chat?.repositoryName, agent: agent)
       }
-      focus(on: .cloud(workspaceID), sessionID: sessionID, waking: true)
+      // Only someone who can continue the chat may wake its computer; its history reads without.
+      focus(on: .cloud(workspaceID), sessionID: sessionID, waking: chat?.isViewOnly != true)
       if launches[sessionID] != nil { followLaunch(sessionID) }
     } catch {
       ZuseTrace.log("cloud", "open \(workspaceID) refused: \(error)")
@@ -1141,7 +1280,7 @@ private struct CloudLaunch {
     switch source {
     case .remote(let connection): location = WorkspaceLocation(kind: .computer, id: connection.id)
     case .cloud(let id):
-      location = WorkspaceLocation(kind: .cloud, id: id, account: account.archiveIdentity)
+      location = WorkspaceLocation(kind: .cloud, id: id, account: cloudIdentity)
     case .environment(let id):
       location = WorkspaceLocation(kind: .environment, id: id, account: account.archiveIdentity)
     }
@@ -1767,7 +1906,7 @@ private struct CloudLaunch {
     } catch { if generation == sessionGeneration { self.error = error.localizedDescription } }
   }
   var canSend: Bool {
-    sessionReady && selectedSession != nil && archive != nil && !sending && !enqueueing
+    composerEditable && selectedSession != nil && archive != nil && !sending
       && !uploading && !importingAttachment
   }
   var selectedModelOptions: [String: String] {
@@ -2283,6 +2422,10 @@ private struct CloudLaunch {
       cloudCatalogProblem = nil
       environments = []
       hydratedCatalog = nil
+      accountWorkspaces = []
+      selectedWorkspace = .personal
+      workspacesAccount = nil
+      workspacesLoaded = nil
       drafts = [:]
       draft = ""
     }
@@ -2324,6 +2467,11 @@ private struct CloudLaunch {
     NewChatDraft.shared.erase()
     cloudChoices = CloudChatChoices()
     startedSessions = []
+    accountWorkspaces = []
+    selectedWorkspace = .personal
+    workspacesAccount = nil
+    workspacesLoaded = nil
+    UserDefaults.standard.removeObject(forKey: Self.savedWorkspaceKey)
     do {
       try account.signOut()
       for store in retiredArchives { try await store.erase() }

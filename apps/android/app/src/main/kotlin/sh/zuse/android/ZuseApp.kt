@@ -324,6 +324,13 @@ internal fun ChatsPane(
     showHeader: Boolean = true,
 ) {
     var project by rememberSaveable { mutableStateOf<String?>(null) }
+    // A project picked in one workspace would hide every chat of the next.
+    val shownWorkspace = workspace.account.workspace.id
+    var projectWorkspace by rememberSaveable { mutableStateOf(shownWorkspace) }
+    LaunchedEffect(shownWorkspace) {
+        if (projectWorkspace != shownWorkspace) project = null
+        projectWorkspace = shownWorkspace
+    }
     var viewMenu by remember { mutableStateOf(false) }
     var actions by remember { mutableStateOf(false) }
     var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -346,6 +353,7 @@ internal fun ChatsPane(
             if (showHeader) {
                 NativeNavigationHeader(
                     "Chats",
+                    leading = { WorkspaceSwitcher(workspace) },
                     actions = {
                         Box {
                             SmallIcon(Icons.Outlined.MoreHoriz, "Chats menu", { actions = true })
@@ -527,6 +535,49 @@ private fun ShowMoreRow(title: String, onClick: () -> Unit) {
 }
 
 /** Shown only with more than one place to run chats: every place, or one computer or Cloud. */
+/** The workspace on screen, opening the others. Nothing for an account with only one. */
+@Composable
+private fun WorkspaceSwitcher(workspace: WorkspaceViewModel) {
+    if (!workspace.signedIn || workspace.accountWorkspaces.size < 2) return
+    var open by remember { mutableStateOf(false) }
+    val account = workspace.account
+    val name = account.displayName ?: account.email
+    val title = account.workspace.title(name)
+    Box {
+        Row(
+            Modifier.clip(CircleShape)
+                .clickable(role = Role.DropdownList, onClickLabel = "Switch workspace") { open = true }
+                .semantics(mergeDescendants = true) { contentDescription = "Workspace: $title" }
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                title,
+                // Clear of the centred title on a narrow phone.
+                Modifier.widthIn(max = 96.dp),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp))
+        }
+        ZuseMenu(open, { open = false }, alignEnd = false) {
+            workspace.accountWorkspaces.forEach { row ->
+                MenuItem(
+                    row.title(name),
+                    detail = row.subtitle,
+                    selected = row.id == account.workspace.id,
+                ) {
+                    workspace.selectWorkspace(row)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaceSwitcher(
     workspace: WorkspaceViewModel,
@@ -1444,9 +1495,19 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     }
                 }
             }
-            InteractionBar(workspace)
+            // A chat a teammate shared for viewing has nothing to answer or write with.
+            val viewOnly = workspace.openCloudChat?.viewOnlyNote
+            if (viewOnly == null) InteractionBar(workspace)
             QueuedMessages(workspace)
-            Composer(workspace)
+            if (viewOnly == null) Composer(workspace)
+            else
+                Text(
+                    viewOnly,
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
     }
 }
 

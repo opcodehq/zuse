@@ -851,7 +851,7 @@ internal fun RegularDetail(
             val page = shell.settingsPage
             // Once the account is gone, its delete page has nothing left to show.
             LaunchedEffect(workspace.signedIn) {
-                if (!workspace.signedIn && page == "delete-account") shell.settingsPage = "account"
+                if (!workspace.signedIn && page in listOf("delete-account", "workspace")) shell.settingsPage = "account"
             }
             Column(Modifier.fillMaxSize()) {
                 PaneHeader(
