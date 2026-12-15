@@ -615,7 +615,12 @@ async fn run() -> Result<()> {
             }
         });
     let native_execution = match &choice {
-        Some(choice) => choice.harness() == HarnessId::Zuse,
+        // Native execution means subscription models run in Zuse's own
+        // harness; credits use the managed transport, not hosted brokers.
+        Some(choice) => {
+            choice.harness() == HarnessId::Zuse
+                && choice.payer != zuse_protocol::cloud_launch::Payer::Credits
+        }
         None => legacy_native_execution(&bootstrap),
     };
     // Agent CLIs installed from harness bundles, adopted independently of
