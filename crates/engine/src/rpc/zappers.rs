@@ -51,6 +51,29 @@ impl EngineRpc {
         } else {
             workspace.unwrap_or_default()
         };
+        // A cloud Zapper lives on its own computer: deleting the Zapper
+        // deletes that computer, without waking it first.
+        if computer.is_none()
+            && method == zuse_protocol::control::ZAPPER_COMMAND
+            && let Some(command) = zuse_protocol::zappers::parse_command(params.clone())
+                .ok()
+                .filter(|command| matches!(command.action, ZapperAction::Delete))
+        {
+            crate::cloud::handle(
+                &auth,
+                methods::CLOUD_ZAPPER_COMPUTER_DELETE,
+                serde_json::json!({
+                    "zapperId": command.zapper_id,
+                    "expectedAccountId": account,
+                    "expectedOrganizationId": organization,
+                }),
+            )
+            .await
+            .map_err(failed)?;
+            return RpcReply::value(
+                &serde_json::json!({ "cloudZapperDeleted": command.zapper_id }),
+            );
+        }
         let workspace = workspace
             .as_str()
             .filter(|id| !id.is_empty())
@@ -522,8 +545,7 @@ fn cloud_create_request(
     create["forkSource"] = serde_json::Value::Null;
     create["attachments"] = serde_json::json!([]);
     create["pendingAttachments"] = serde_json::json!([]);
-    create["idempotencyKey"] = serde_json::json!(format!(
-        "zapper:{}",
+    create["idempotencyKey"] = serde_json::json!(zuse_protocol::zappers::computer_key(
         create[zuse_protocol::zappers::LAUNCH_FIELD]["zapperId"]
             .as_str()
             .unwrap_or_default()

@@ -114,6 +114,18 @@ fn withdraws_access(failure: &CloudHttpFailure) -> bool {
 fn is_catalog_list(path: &[&str]) -> bool {
     matches!(path, ["v1", "cloud", "projects" | "workspaces"])
 }
+/// The chat list asks for chats only: Zapper computers belong to their
+/// Zappers (`CloudZapperComputers`), never to the chat list.
+fn catalog_query(path: &[&str]) -> Vec<(String, String)> {
+    if path == ["v1", "cloud", "workspaces"] {
+        vec![(
+            zuse_protocol::zappers::CHATS_ONLY_QUERY.into(),
+            "true".into(),
+        )]
+    } else {
+        vec![]
+    }
+}
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
 impl CloudHttpFailure {
@@ -761,13 +773,14 @@ impl CloudApi {
         let scope = self.cache_scope(account, organization);
         let revision = scope.revision();
         let cached = self.etag_cached(scope, revision, route_key);
+        let query = catalog_query(path);
         let (mut status, mut etag, mut bytes) = self
             .exchange_conditional(
                 token,
                 path,
                 None,
                 organization,
-                &[],
+                &query,
                 reqwest::Method::GET,
                 cached.as_ref().map(|(tag, _)| tag.as_str()),
             )
@@ -784,7 +797,7 @@ impl CloudApi {
                     path,
                     None,
                     organization,
-                    &[],
+                    &query,
                     reqwest::Method::GET,
                     None,
                 )
@@ -2697,7 +2710,13 @@ impl CloudApi {
                         self.local_cleanup(&account, &mut row.workspace, false);
                     }
                 }
-                rows.retain(|row| row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
+                // A Zapper's computer is its Zapper's, never a chat, even
+                // from a server that ignores the chats-only ask.
+                rows.retain(|row| {
+                    row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1")
+                        && row.workspace.computer_purpose.as_deref()
+                            != Some(zuse_protocol::zappers::COMPUTER_PURPOSE)
+                });
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
@@ -3210,6 +3229,53 @@ impl CloudApi {
                     )
                     .await?;
                 json!({"accountId":account,"zappers":zappers})
+            }
+            zuse_protocol::methods::CLOUD_ZAPPER_COMPUTERS => {
+                let computers = match self
+                    .request_unmapped(
+                        &token,
+                        &["v1", "cloud", "zapper-computers"],
+                        None,
+                        organization.as_deref(),
+                        reqwest::Method::GET,
+                    )
+                    .await
+                {
+                    Ok(value) => value["zapperComputers"].clone(),
+                    // A server from before Zapper computers were their own
+                    // lists none; it is deployed before apps that ask.
+                    Err(error)
+                        if error
+                            .downcast_ref::<CloudHttpFailure>()
+                            .is_some_and(|failure| failure.status() == 404) =>
+                    {
+                        json!([])
+                    }
+                    Err(error) => return Err(error),
+                };
+                json!({"accountId":account,"organizationId":organization,"zapperComputers":computers})
+            }
+            zuse_protocol::methods::CLOUD_ZAPPER_COMPUTER_DELETE => {
+                let zapper = params["zapperId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Select a Zapper."))?;
+                ensure!(
+                    params["expectedAccountId"].as_str() == Some(account.as_str())
+                        && params["expectedOrganizationId"].as_str() == organization.as_deref(),
+                    "The account changed. Select the Zapper again."
+                );
+                let deleted = self
+                    .request_scoped_verb(
+                        &token,
+                        &["v1", "cloud", "zapper-computers", zapper],
+                        None,
+                        organization.as_deref(),
+                        &[],
+                        reqwest::Method::DELETE,
+                    )
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"deleted":deleted})
             }
             zuse_protocol::methods::CLOUD_WORKSPACE_RENAME => {
                 let id = params["workspaceId"]
