@@ -292,8 +292,8 @@ they can't be deleted, moved or replaced by a folder:
 | `WORKERS.md` | People only | Every worker prompt, unchanged |
 | `DIGEST.md` | The coordinator | Nobody's prompt; the user reads it |
 | `SOUL.md` | People only | Identity in the coordinator brief |
-| `USER.md` | The coordinator and people | Explicit preferences, refreshed when changed |
-| `MEMORY.md` | The coordinator and people | Short index of knowledge and skill paths |
+| `USER.md` | The coordinator, automatic memory and people | Explicit preferences, refreshed when changed |
+| `MEMORY.md` | The coordinator, automatic memory and people | Short index of knowledge and skill paths |
 
 New Zappers start with all eight plus empty `handoffs/` and `reports/`
 folders. Zappers created earlier keep their files exactly as they were. They
@@ -459,6 +459,31 @@ FTS5 index tracks live Markdown versions and returns up to eight excerpts.
 Search hits cannot change role or permissions. Store verified procedures in
 `skills/<name>/SKILL.md` and link their triggers from `MEMORY.md`.
 
+Three parts of memory work without the Zapper choosing to use them:
+
+- **Saving** (`zappers/capture.rs`). When the conversation has been quiet for
+  90 seconds, one tool-less request reads the owner's new messages and returns
+  lasting facts. It goes to the provider the Zapper already uses: the cheapest
+  model on Claude Code and Codex, the Zapper's own model on the built-in
+  harness, and not at all on other agents. Replies, worker reports and files are never
+  sent. Each fact must quote the owner and carry no credential. Facts become
+  dated lines in `USER.md` (about the owner) or `MEMORY.md` (about the work).
+  Only lines written this way are ever replaced, or moved to
+  `memory/archive.md` once a file passes 4 KB. "Automatic memory" under
+  Advanced turns it off (`autoMemory`, on by default).
+- **Recall** (`Zappers::recall`). An owner message brings along up to three
+  excerpts of notes that share at least two meaningful words with it. Each
+  version of a note is sent once per conversation. Drive-backed notes use the
+  index as it stands and refresh it behind the turn.
+- **After a summary.** An agent that summarizes its conversation may drop what
+  it was sent. A clear fall in the reported context size marks the chat, and
+  its next turn repeats `USER.md`, `MEMORY.md`, `NOTES.md` and, where the brief
+  is not a system prompt, the brief.
+
+The built-in harness also summarizes ahead: once a Zapper's reply is out and
+its conversation is past three quarters of the compaction limit, it writes the
+summary in the background. A message that arrives meanwhile starts at once.
+
 Under Advanced, weekly memory review queues one event per UTC week when the
 Zapper is active and idle. Enabling it can trigger the current week's review
 immediately. It uses model credits. Collaborators must be enabled on both
@@ -466,6 +491,9 @@ Zappers on the same home device. Use `zapper_files` with `peer` for shared
 Markdown, or `consult` before acknowledging the request for one question and
 one reply per peer. A reply cannot trigger another consultation. Both features
 default off.
+
+The chat shows a reply's first three progress messages. Later short ones fold
+into one row that opens; long ones and the last message always stay.
 
 ## Cloud Zapper files
 
@@ -601,7 +629,7 @@ them.
 
 ## Desktop cloud creation
 
-Enable **Settings → Experimental → Zappers**, then use **New Zapper → Run on →
+Enable **Settings → Experimental → Zappers**, then use **New Zapper → Runs on →
 Cloud** and choose a configured Cloud project. A connected Cloud agent is required.
 The account engine creates a default-size computer with `purpose: "zapper"`, then
 creates the Zapper on that computer's engine. Stable computer and command IDs

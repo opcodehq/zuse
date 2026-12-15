@@ -167,6 +167,38 @@ fn send(
             .await;
     })
 }
+/// Summarizes a nearly full Zapper conversation once its reply is out, so the
+/// owner's next message never waits for it. Only Zappers: their conversation
+/// always goes on, while an ordinary chat may have just ended.
+struct SummaryAhead {
+    pause: tokio_util::sync::CancellationToken,
+    task: JoinHandle<()>,
+}
+impl SummaryAhead {
+    /// A quick reply comes first; well inside the window that keeps an idle
+    /// runtime open.
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn start(engine: Engine, stop: &tokio_util::sync::CancellationToken) -> Self {
+        let pause = stop.child_token();
+        let (waiting, stop) = (pause.clone(), stop.child_token());
+        let task = tokio::spawn(async move {
+            tokio::select! {biased;_=waiting.cancelled()=>return,_=tokio::time::sleep(Self::PAUSE)=>{}}
+            if let Err(error) = engine.compact_ahead(&stop).await {
+                tracing::debug!(%error, "summarizing ahead skipped; the next turn can still do it");
+            }
+        });
+        Self { pause, task }
+    }
+    fn running(&self) -> bool {
+        !self.task.is_finished()
+    }
+    /// A turn started during the pause. A summary already being written
+    /// finishes beside it.
+    fn yield_to_turn(&self) {
+        self.pause.cancel();
+    }
+}
 pub(super) async fn start(
     harness: NativeHarness,
     mut request: RunRequest,
@@ -403,11 +435,13 @@ pub(super) async fn start(
         }
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
         let mut steering_open = true;
+        let mut ahead: Option<SummaryAhead> = None;
         loop {
             controls.turn.set_background(
                 engine
                     .background_count()
                     .saturating_sub(usize::from(working))
+                    + usize::from(ahead.as_ref().is_some_and(SummaryAhead::running))
                     + native
                         .processes
                         .list(&root)
@@ -434,6 +468,7 @@ pub(super) async fn start(
                     let is_root = Mapper::agent(&event) == root;
                     if is_root { admitted = true; }
                     let ended = is_root && matches!(event, Event::Completed { .. } | Event::Paused { .. });
+                    let answered = is_root && !stopped && matches!(event, Event::Completed { .. });
                     if ended {
                         if let Some(task) = task.take() { let _ = task.await; }
                         working = false;
@@ -447,6 +482,12 @@ pub(super) async fn start(
                     if ended { controls.turn.set_background(engine.background_count() + native.processes.list(&root).iter().filter(|p| p.status == ProcessStatus::Running).count()); }
                     for event in translated { if !emit(&tx, Ok(event), &stop).await { stop.cancel(); break; } }
                     if ended { stopped = false; }
+                    if answered && app.coordinator()
+                        && !ahead.as_ref().is_some_and(SummaryAhead::running)
+                        && engine.compaction_due().await.unwrap_or(false)
+                    {
+                        ahead = Some(SummaryAhead::start(engine.clone(), &stop));
+                    }
                 },
                 steer=controls.steering.recv(), if steering_open && (!working || admitted)=>{
                     let Some(steer) = steer else { steering_open = false; continue; };
@@ -472,6 +513,7 @@ pub(super) async fn start(
                         attachment_callbacks.authorize_images(&steer.attachments, &attachments).map_err(failure)?;
                         mapper.steers.insert(id.clone());
                         engine.enqueue(id, &root, steer.prompt, attachments, working).await.map_err(failure)?;
+                        if let Some(ahead) = &ahead { ahead.yield_to_turn(); }
                         if !working { admission = tokio_util::sync::CancellationToken::new(); admitted = false; stopped = false; working = true; task = Some(send(engine.clone(), String::new(), vec![], event_tx.clone(), admission.clone(), None)); }
                         Ok::<_, HarnessError>(())
                     }.await;
@@ -482,6 +524,9 @@ pub(super) async fn start(
         }
         stop.cancel();
         admission.cancel();
+        if let Some(ahead) = ahead {
+            let _ = ahead.task.await;
+        }
         // Freeze runners before withdrawing only the deliveries explicitly
         // cancelled by the host. A dropped stream must retain retryable mail.
         let _ = engine.interrupt(None).await;

@@ -229,93 +229,113 @@ impl TitleGenerator {
         if !zuse_providers::supports_titles(harness_id) {
             return None;
         }
-        // Order this entire isolated subprocess against a queued update for
-        // the same CLI. The fair registry gate prevents late title work from
-        // jumping ahead of an accepted writer.
-        let execution_lease = Arc::new(self.inner.registry.execution_lease(harness_id).await);
-        // No repository instructions, files, or active coding-session context.
-        let scratch = tempfile::tempdir().ok()?;
-        let harness = match self.inner.registry.resolve(harness_id) {
-            Ok(harness) => harness,
-            Err(err) => {
-                tracing::debug!(error = %err, "titling harness unavailable");
-                return None;
-            }
-        };
         let own = (harness_id == turn_harness).then_some(turn);
-        let model_options = own.map_or_else(Default::default, |turn| {
-            zuse_providers::claude::connection_options(&turn.model_options)
-        });
-        let proxied = model_options
-            .values()
-            .filter_map(serde_json::Value::as_str)
-            .any(|c| c.starts_with(zuse_providers::claude::PROXY_CONNECTION));
-        let model = match settings.model {
-            Some(model) => Some(model),
-            None if proxied => own.and_then(|turn| turn.model.clone()),
-            None => cheapest_model(
-                &tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    self.inner
-                        .registry
-                        .discover_models_with_lease(harness_id, execution_lease.clone()),
-                )
-                .await
-                .ok()?
-                .unwrap_or_default(),
-            ),
-        };
-        let title_prompt = format!(
-            "{}\n\nSession request (JSON string):\n{}",
+        let raw = run_isolated(
+            &self.inner.registry,
+            harness_id,
+            own,
+            settings.model,
             zuse_providers::TITLE_INSTRUCTIONS,
-            serde_json::to_string(&turn.prompt).ok()?
-        );
-        for attempt in 0..=RETRY_DELAYS_MS.len() {
-            let request = RunRequest {
-                plan: true,
-                mcp: None,
-                prompt: title_prompt.clone(),
-                harness: Some(harness_id),
-                model: model.clone(),
-                reasoning: Some(ReasoningLevel::Minimal),
-                model_options: model_options.clone(),
-                cwd: scratch.path().to_string_lossy().into_owned(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                auto_approve: false,
-                attachments: Vec::new(),
-                resume: None,
-                worktree: None,
-            };
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                collect_text(harness.as_ref(), request, Some(execution_lease.clone())),
+            &format!(
+                "Session request (JSON string):\n{}",
+                serde_json::to_string(&turn.prompt).ok()?
+            ),
+        )
+        .await?;
+        // The model answered cleanly without JSON (e.g. quota text or a fixed
+        // reply): retrying immediately just burns tokens.
+        let reply = parse_naming_reply(&raw);
+        if reply.is_none() {
+            tracing::debug!("automatic chat title reply was not a naming object");
+        }
+        reply
+    }
+}
+
+/// One throwaway answer from `harness_id`: no tools, no repository, no session.
+/// `own` is a turn of the conversation it is for, when that runs on the same
+/// harness: its connection is kept. `model` defaults to the cheapest one.
+/// Retries a run that fails; `None` once every attempt did.
+pub(crate) async fn run_isolated(
+    registry: &HarnessRegistry,
+    harness_id: HarnessId,
+    own: Option<&RunRequest>,
+    model: Option<String>,
+    instructions: &'static str,
+    input: &str,
+) -> Option<String> {
+    // Order this entire isolated subprocess against a queued update for
+    // the same CLI. The fair registry gate prevents late work from
+    // jumping ahead of an accepted writer.
+    let execution_lease = Arc::new(registry.execution_lease(harness_id).await);
+    // No repository instructions, files, or active coding-session context.
+    let scratch = tempfile::tempdir().ok()?;
+    let harness = match registry.resolve(harness_id) {
+        Ok(harness) => harness,
+        Err(err) => {
+            tracing::debug!(error = %err, "harness for an isolated run unavailable");
+            return None;
+        }
+    };
+    let model_options = own.map_or_else(Default::default, |turn| {
+        zuse_providers::claude::connection_options(&turn.model_options)
+    });
+    let proxied = model_options
+        .values()
+        .filter_map(serde_json::Value::as_str)
+        .any(|c| c.starts_with(zuse_providers::claude::PROXY_CONNECTION));
+    let model = match model {
+        Some(model) => Some(model),
+        None if proxied => own.and_then(|turn| turn.model.clone()),
+        None => cheapest_model(
+            &tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                registry.discover_models_with_lease(harness_id, execution_lease.clone()),
             )
             .await
-            .unwrap_or_else(|_| Err(EngineError::Other("title generation timed out".into())))
-            {
-                Ok(raw) => {
-                    if let Some(reply) = parse_naming_reply(&raw) {
-                        return Some(reply);
-                    }
-                    tracing::debug!(
-                        attempt = attempt + 1,
-                        "automatic chat title reply was not a naming object"
-                    );
-                    // The model answered cleanly without JSON (e.g. quota text
-                    // or a fixed reply): retrying immediately just burns tokens.
-                    return None;
-                }
-                Err(err) => {
-                    tracing::warn!(attempt = attempt + 1, error = %err,
-                        "automatic chat title generation attempt failed");
-                }
-            }
-            if let Some(delay) = RETRY_DELAYS_MS.get(attempt) {
-                tokio::time::sleep(std::time::Duration::from_millis(*delay)).await;
+            .ok()?
+            .unwrap_or_default(),
+        ),
+    };
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
+        let request = RunRequest {
+            plan: true,
+            mcp: None,
+            prompt: format!("{instructions}\n\n{input}"),
+            harness: Some(harness_id),
+            model: model.clone(),
+            reasoning: Some(ReasoningLevel::Minimal),
+            model_options: model_options.clone(),
+            cwd: scratch.path().to_string_lossy().into_owned(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            attachments: Vec::new(),
+            resume: None,
+            worktree: None,
+        };
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            collect_text(
+                harness.as_ref(),
+                request,
+                instructions,
+                Some(execution_lease.clone()),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(EngineError::Other("isolated run timed out".into())))
+        {
+            Ok(raw) => return Some(raw),
+            Err(err) => {
+                tracing::warn!(attempt = attempt + 1, error = %err,
+                    "isolated model run failed");
             }
         }
-        None
+        if let Some(delay) = RETRY_DELAYS_MS.get(attempt) {
+            tokio::time::sleep(std::time::Duration::from_millis(*delay)).await;
+        }
     }
+    None
 }
 
 /// The cheapest model a harness offers (zuse's `cheapestModel` heuristic):
@@ -403,11 +423,12 @@ fn clean_title(raw: &str) -> String {
         .collect()
 }
 
-/// Drive one titling run through the harness: no steering, questions resolved
-/// empty immediately (a titling prompt must never block on input).
+/// Drive one isolated run through the harness: no steering, questions resolved
+/// empty immediately (it must never block on input).
 async fn collect_text(
     harness: &dyn zuse_providers::Harness,
     request: RunRequest,
+    instructions: &'static str,
     execution_lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 ) -> Result<String, EngineError> {
     let (steer_tx, steer_rx) = tokio::sync::mpsc::channel::<SteerMessage>(1);
@@ -425,7 +446,9 @@ async fn collect_text(
         interrupt: interrupt.clone(),
         turn: Default::default(),
     };
-    let mut stream = harness.run_title(request, controls).await?;
+    let mut stream = harness
+        .run_isolated(request, controls, instructions)
+        .await?;
     let mut text = String::new();
     let mut completed = false;
     while let Some(event) = stream.next().await {
@@ -433,11 +456,11 @@ async fn collect_text(
             AgentEvent::TextDelta { text: delta } => text.push_str(&delta),
             AgentEvent::ToolCall { .. } => {
                 return Err(EngineError::Other(
-                    "title generation attempted to use a tool".into(),
+                    "isolated run attempted to use a tool".into(),
                 ));
             }
             AgentEvent::Error { message } => {
-                return Err(EngineError::Other(format!("titling run error: {message}")));
+                return Err(EngineError::Other(format!("isolated run error: {message}")));
             }
             AgentEvent::Done { status, error, .. } => {
                 if status == DoneStatus::Completed {
@@ -445,7 +468,7 @@ async fn collect_text(
                     break;
                 }
                 return Err(EngineError::Other(format!(
-                    "titling run ended {status:?}: {}",
+                    "isolated run ended {status:?}: {}",
                     error.unwrap_or_default()
                 )));
             }
@@ -457,7 +480,7 @@ async fn collect_text(
         Ok(text)
     } else {
         Err(EngineError::Other(
-            "title stream ended without completion".into(),
+            "isolated run ended without completion".into(),
         ))
     }
 }

@@ -93,6 +93,7 @@ fn sample_zapper() -> Zapper {
         activity_revision: 0,
         config: ZapperConfig {
             weekly_review: false,
+            auto_memory: true,
             collaborators: vec![],
             avatar_image: None,
             name: "zappers stuff".into(),

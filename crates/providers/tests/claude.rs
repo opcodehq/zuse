@@ -496,7 +496,11 @@ async fn captured_live_background_subagent_frames_replay_correctly() {
 async fn title_run_disables_tools_and_denies_unexpected_permissions() {
     let (controls, _steer, token) = controls("Yes");
     let mut stream = harness()
-        .run_title(request("scenario:title"), controls)
+        .run_isolated(
+            request("scenario:title"),
+            controls,
+            zuse_providers::TITLE_INSTRUCTIONS,
+        )
         .await
         .unwrap();
     let events = tokio::time::timeout(Duration::from_secs(10), async {

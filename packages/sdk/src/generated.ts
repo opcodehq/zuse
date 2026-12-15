@@ -9,6 +9,11 @@ export type ZapperConfig = {
  */
 weeklyReview?: boolean,
 /**
+ * Save lasting facts from the owner's messages once a conversation goes
+ * quiet. Uses a small request on the Zapper's own provider.
+ */
+autoMemory?: boolean,
+/**
  * Reciprocal grants on the same home. Only shared/ is readable by peers.
  */
 collaborators?: Array<string>, name: string, purpose: string, homeDeviceId: string, repositories: Array<ZapperRepository>, coordinatorModel: ZapperModel, workerDeviceId: string, maxConcurrentWorkers: number, maxFollowups: number,

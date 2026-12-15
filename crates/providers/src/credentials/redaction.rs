@@ -575,13 +575,18 @@ impl Harness for Filtered {
             .await
             .map_err(|error| self.secrets.error(error))
     }
-    async fn run_title(
+    async fn run_isolated(
         &self,
         request: RunRequest,
         controls: RunControls,
+        instructions: &'static str,
     ) -> Result<futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError>
     {
-        self.events(self.inner.run_title(request, controls).await)
+        self.events(
+            self.inner
+                .run_isolated(request, controls, instructions)
+                .await,
+        )
     }
     async fn start_idle(
         &self,
