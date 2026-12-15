@@ -25,8 +25,8 @@ impl Shell {
         let id = id.to_owned();
         let row_id = format!("chat-{id}");
         let cloud = RowId::parse(&id).is_cloud();
-        let archive_allowed =
-            !cloud || (!archived && on.source.read(cx).cloud_organization_id().is_none());
+        // Archived cloud chats are restored from Settings → Archived.
+        let archive_allowed = !cloud || !archived;
         let activity_target =
             (self.sidebar_activity() && !archived && on.source.read(cx).attention_supported())
                 .then(|| self.attention_target_for_row(on, &id, cx))
@@ -221,12 +221,7 @@ impl Shell {
         ];
         let mut rows = Vec::with_capacity(actions.len() + 6);
         let id_for_attention = id.to_owned();
-        let archive_available =
-            !RowId::parse(id).is_cloud() || on.source.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
-            if action == "archive" && !archive_available {
-                continue;
-            }
             let destructive = action == "delete";
             if destructive {
                 rows.push(popover::menu_separator().into_any_element());
@@ -285,7 +280,7 @@ impl Shell {
                     .into_any_element(),
             );
             // Attention controls sit just above the destructive group.
-            if action == "archive" || (action == "rename" && !archive_available) {
+            if action == "archive" {
                 rows.extend(self.render_attention_menu_rows(on, &id_for_attention, theme, cx));
             }
         }

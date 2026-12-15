@@ -337,16 +337,6 @@ impl Shell {
         let Some(target) = row.and_then(|row| self.cloud_row_target(&row, cx)) else {
             return;
         };
-        // Settings → Archived restores personal computers only; an archived
-        // organization task would have nowhere to be restored from.
-        if target.organization.is_some() {
-            self.show_notice(
-                crate::toast::ToastKind::Info,
-                "Archiving is available for personal cloud chats.",
-                cx,
-            );
-            return;
-        }
         // The row leaves at once and stays out of every list, including one
         // read before the server records the archive, until it is confirmed.
         // A row already archiving is hidden, so it cannot be sent twice.
