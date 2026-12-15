@@ -1173,6 +1173,8 @@ pub struct UiSettings {
     pub language: zuse_i18n::LanguagePreference,
     /// Workspace profile keys: false while setting up, true after dismissal.
     pub setup_checklists: std::collections::BTreeMap<String, bool>,
+    /// The sidebar's "Get started" checklist is folded to its header.
+    pub setup_checklist_collapsed: bool,
     pub desktop_import_dismissed: bool,
     /// The one-time "Reconnect your plugins" list was dismissed.
     pub plugins_moved_dismissed: bool,
@@ -1459,6 +1461,7 @@ impl Default for UiSettings {
             language: Default::default(),
             display_name: String::new(),
             setup_checklists: Default::default(),
+            setup_checklist_collapsed: false,
             desktop_import_dismissed: false,
             plugins_moved_dismissed: false,
             desktop_import_pending: None,
@@ -2392,6 +2395,7 @@ impl UiSettings {
         merge!(
             language,
             setup_checklists,
+            setup_checklist_collapsed,
             desktop_import_dismissed,
             plugins_moved_dismissed,
             desktop_import_pending,

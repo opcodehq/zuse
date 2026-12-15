@@ -1,102 +1,168 @@
+//! The sidebar's "Get started" checklist: the next steps after onboarding,
+//! each wired to the action that already does it, ticked off from workspace
+//! state. Shown per workspace; dismissal and folding persist in settings.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SetupTask {
+    BaseComputer,
     Project,
     Chat,
-    Github,
-    CloudComputer,
+    Zapper,
+    Invite,
     Plugin,
 }
 
 impl SetupTask {
     fn label(self) -> &'static str {
         match self {
+            Self::BaseComputer => "Set up base computer",
             Self::Project => "Add a project",
             Self::Chat => "Start your first chat",
-            Self::Github => "Connect GitHub",
-            Self::CloudComputer => "Set up a cloud computer",
-            Self::Plugin => "Install a plugin",
+            Self::Zapper => "Create a Zapper",
+            Self::Invite => "Invite a teammate",
+            Self::Plugin => "Connect a plugin",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::BaseComputer => {
+                "The agent reads your repositories and installs what they need (toolchains, package managers, dependencies), so every cloud chat starts ready."
+            }
+            Self::Project => "Add a folder on this computer or a repository.",
+            Self::Chat => "Ask an agent to fix a bug, explain some code or build something.",
+            Self::Zapper => "An agent that keeps working on its own and remembers what it learns.",
+            Self::Invite => "Share repositories, agents and billing with your team.",
+            Self::Plugin => "Connect your agents to the services your projects use.",
         }
     }
 }
 
-/// Completion comes from workspace registries and account-scoped setup catalogs.
-fn tasks(
+/// What the checklist reads. `None` hides a task that doesn't apply here
+/// (local-only builds, members who can't invite, no Cloud plan).
+#[derive(Clone, Copy, Debug, Default)]
+struct Signals {
     has_project: bool,
     has_chat: bool,
-    has_plugin: Option<bool>,
-    has_github: Option<bool>,
-    has_computer: Option<bool>,
-) -> Vec<(SetupTask, bool)> {
-    let mut tasks = vec![
-        (SetupTask::Project, has_project),
-        (SetupTask::Chat, has_chat),
-    ];
-    if let Some(done) = has_github {
-        tasks.push((SetupTask::Github, done));
-    }
-    if let Some(done) = has_computer {
-        tasks.push((SetupTask::CloudComputer, done));
-    }
-    if let Some(done) = has_plugin {
-        tasks.push((SetupTask::Plugin, done));
-    }
-    tasks
+    base_computer: Option<bool>,
+    zapper: Option<bool>,
+    invite: Option<bool>,
+    plugin: Option<bool>,
 }
 
-fn visible(enrolled: Option<bool>, tasks: &[(SetupTask, bool)]) -> bool {
-    enrolled != Some(true)
-        && (enrolled.is_some() || !tasks[0].1)
-        && tasks.iter().any(|(_, done)| !done)
+fn tasks(signals: Signals) -> Vec<(SetupTask, bool)> {
+    [
+        (SetupTask::BaseComputer, signals.base_computer),
+        (SetupTask::Project, Some(signals.has_project)),
+        (SetupTask::Chat, Some(signals.has_chat)),
+        (SetupTask::Zapper, signals.zapper),
+        (SetupTask::Invite, signals.invite),
+        (SetupTask::Plugin, signals.plugin),
+    ]
+    .into_iter()
+    .filter_map(|(task, done)| Some((task, done?)))
+    .collect()
+}
+
+/// A workspace without a recorded choice starts the checklist when it is
+/// new and empty, or once it has finished onboarding.
+fn enrolls(has_project: bool, onboarded: bool) -> bool {
+    !has_project || onboarded
+}
+
+/// `enrolled`: `Some(false)` while setting up, `Some(true)` once hidden.
+fn visible(enrolled: Option<bool>, enrolls_now: bool, tasks: &[(SetupTask, bool)]) -> bool {
+    enrolled.map_or(enrolls_now, |dismissed| !dismissed) && tasks.iter().any(|(_, done)| !done)
 }
 
 type CloudKey = (String, String, Option<String>, u64);
 
 pub(super) struct CloudState {
     key: CloudKey,
-    github_connected: bool,
+    /// `None` until the machine settings load, or when this person can't
+    /// change them.
+    base_computer: Option<bool>,
     _watch: Task<()>,
 }
 
-fn github_connected(
-    value: serde_json::Value,
+/// Whether the base computer has been set up: a setup script was saved
+/// (by the setup chat or by hand) and its build didn't fail. `None` for a
+/// reply about another account; `Some(None)` when this person can't edit it.
+fn base_computer_configured(
+    value: &serde_json::Value,
     account: &str,
     organization: Option<&str>,
-) -> Option<bool> {
+) -> Option<Option<bool>> {
     if value["accountId"].as_str() != Some(account)
         || value["organizationId"].as_str() != organization
     {
         return None;
     }
-    let catalog: zuse_protocol::cloud_projects::GithubCatalog =
-        serde_json::from_value(value["data"].clone()).ok()?;
-    Some(
-        catalog
-            .installations
-            .iter()
-            .any(|installation| !installation.suspended),
-    )
+    let data = &value["data"];
+    if data["canEdit"] == false {
+        return Some(None);
+    }
+    let script = data["recipe"]["setupScript"].as_str()?;
+    Some(Some(
+        !script.trim().is_empty() && data["imageState"].as_str() != Some("failed"),
+    ))
 }
 
-/// The account/workspace-scoped CLOUD_WORKSPACES catalog contains managed
-/// runtimes. A queued request has not established a computer yet; ready and
-/// paused records have. Device enrollment is unrelated to this catalog.
-fn managed_cloud_computer(workspaces: &[serde_json::Value]) -> bool {
-    workspaces.iter().any(|workspace| {
-        workspace["providerId"] == "boxd"
-            && workspace["workspaceId"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty())
-            && matches!(workspace["state"].as_str(), Some("ready" | "paused"))
-            && !matches!(
-                workspace["desiredState"].as_str(),
-                Some("deleted" | "archived")
-            )
+/// The setup chat onboarding opens, from the sidebar's Cloud projects: on
+/// the newest repository, asking the agent to read every one.
+fn base_setup_chat(
+    projects: &[serde_json::Value],
+) -> Option<zuse_viewport::cloud_repositories::StartSetupChat> {
+    use zuse_viewport::cloud_repositories::{
+        FirstChatRepository, StartSetupChat, setup_chat_prompt,
+    };
+    let mut projects: Vec<&serde_json::Value> = projects
+        .iter()
+        .filter(|p| p["projectId"].as_str().is_some_and(|id| !id.is_empty()))
+        .collect();
+    projects.sort_by_key(|p| std::cmp::Reverse(p["createdAt"].as_i64().unwrap_or(0)));
+    let text = |p: &serde_json::Value, key: &str| p[key].as_str().unwrap_or_default().to_owned();
+    let first = projects.first()?;
+    let names: Vec<String> = projects
+        .iter()
+        .map(|p| text(p, "repositoryIdentity").replace("github.com/", ""))
+        .collect();
+    Some(StartSetupChat {
+        repository: FirstChatRepository {
+            project_id: text(first, "projectId"),
+            repository_identity: text(first, "repositoryIdentity"),
+            repository_url: text(first, "repositoryUrl"),
+            display_name: text(first, "displayName"),
+            default_branch: Some(text(first, "defaultBranch"))
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "main".into()),
+        },
+        prompt: Some(setup_chat_prompt(&names)),
     })
 }
 
 impl Shell {
+    fn setup_checklist_onboarded(&self, cx: &App) -> bool {
+        self.state
+            .read(cx)
+            .workspace_identity()
+            .is_some_and(|w| self.settings.onboarding_completed_workspaces.contains(&w))
+    }
+
+    /// Onboarding just finished: its next steps continue in the sidebar.
+    pub(super) fn enroll_setup_checklist(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self.active_sidebar_pin_profile_key(&self.own_rows(), cx) else {
+            return;
+        };
+        if self.settings.setup_checklists.contains_key(&profile) {
+            return;
+        }
+        self.settings.setup_checklists.insert(profile, false);
+        self.schedule_save(cx);
+        self.sync_setup_checklist(cx);
+    }
+
     /// Called when workspace state changes, and once after constructing a shell.
     pub(super) fn sync_setup_checklist(&mut self, cx: &mut Context<Self>) {
         let Some(profile) = self.active_sidebar_pin_profile_key(&self.own_rows(), cx) else {
@@ -109,7 +175,9 @@ impl Shell {
         }
         let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
         let enrolled = self.settings.setup_checklists.get(&profile).copied();
-        if enrolled == Some(true) || (enrolled.is_none() && has_project) {
+        if enrolled == Some(true)
+            || (enrolled.is_none() && !enrolls(has_project, self.setup_checklist_onboarded(cx)))
+        {
             self.setup_cloud = None;
             self.setup_plugins_observation = None;
             return;
@@ -149,7 +217,7 @@ impl Shell {
         if self
             .setup_cloud
             .as_ref()
-            .is_some_and(|github| github.key == key)
+            .is_some_and(|cloud| cloud.key == key)
         {
             return;
         }
@@ -160,14 +228,14 @@ impl Shell {
                     "expectedAccountId": account,
                     "expectedOrganizationId": organization,
                 });
-                let github = engine
+                let machine = engine
                     .client()
-                    .call_scoped(methods::CLOUD_GITHUB, params)
+                    .call_scoped(methods::CLOUD_MACHINE, params)
                     .await;
-                let connected = github
-                    .ok()
-                    .and_then(|value| github_connected(value, &account, organization.as_deref()));
-                if !this
+                let configured = machine.ok().and_then(|value| {
+                    base_computer_configured(&value, &account, organization.as_deref())
+                });
+                let keep_watching = this
                     .update(cx, |this, cx| {
                         let state = this.state.read(cx);
                         if state.cloud_user_id() != Some(account.as_str())
@@ -183,17 +251,17 @@ impl Shell {
                         else {
                             return false;
                         };
-                        let before = cloud.github_connected;
-                        if let Some(connected) = connected {
-                            cloud.github_connected = connected;
-                        }
-                        if before != cloud.github_connected {
+                        if let Some(configured) = configured
+                            && cloud.base_computer != configured
+                        {
+                            cloud.base_computer = configured;
                             cx.notify();
                         }
-                        true
+                        // Set up, or not this person's to change: done.
+                        !matches!(configured, Some(Some(true) | None))
                     })
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                if !keep_watching {
                     break;
                 }
                 cx.background_executor()
@@ -203,13 +271,21 @@ impl Shell {
         });
         self.setup_cloud = Some(CloudState {
             key,
-            github_connected: false,
+            base_computer: None,
             _watch: watch,
         });
     }
 
-    fn run_setup_task(&mut self, task: SetupTask, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_setup_task(&mut self, task: SetupTask, cx: &mut Context<Self>) {
         match task {
+            SetupTask::BaseComputer => {
+                let projects = self.state.read(cx).cloud_sidebar_projects(cx);
+                match base_setup_chat(&projects) {
+                    Some(start) => self.open_setup_chat(&start, cx),
+                    // A setup chat needs a repository: add one first.
+                    None => self.open_settings(SettingsSection::CloudRepositories, cx),
+                }
+            }
             SetupTask::Project => self.open_add_space(cx),
             SetupTask::Chat => {
                 self.open_new_session(None, cx);
@@ -217,8 +293,12 @@ impl Shell {
                     .update(cx, |state, cx| state.select_space(None, cx));
                 self.focus_composer(cx);
             }
-            SetupTask::Github => self.open_cloud_onboarding(Some("repositories"), window, cx),
-            SetupTask::CloudComputer => self.open_cloud_onboarding(None, window, cx),
+            SetupTask::Zapper => self.pick_new_zapper_computer(cx),
+            SetupTask::Invite => {
+                if let Some(card) = self.workspace_card.clone() {
+                    card.update(cx, |card, cx| card.invite_people(cx));
+                }
+            }
             SetupTask::Plugin => self.open_plugins_page(cx),
         }
     }
@@ -230,6 +310,40 @@ impl Shell {
         self.setup_cloud = None;
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    fn toggle_setup_checklist(&mut self, cx: &mut Context<Self>) {
+        self.settings.setup_checklist_collapsed = !self.settings.setup_checklist_collapsed;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    fn setup_signals(&self, has_project: bool, cx: &App) -> Signals {
+        let state = self.state.read(cx);
+        let cloud = zuse_viewport::cloud_gate::enabled();
+        let zapper = (!self.zapper_computer_choices(cx).is_empty()).then(|| {
+            self.row_computers(cx)
+                .iter()
+                .any(|on| !on.source.read(cx).zappers.is_empty())
+        });
+        let invite = self.workspace_card.as_ref().and_then(|card| {
+            let card = card.read(cx);
+            (card.can_invite() == Some(true)).then(|| card.has_invited_anyone())
+        });
+        Signals {
+            has_project,
+            has_chat: !state.chats.is_empty() || state.has_cloud_sidebar_workspaces(cx),
+            base_computer: cloud
+                .then(|| self.setup_cloud.as_ref()?.base_computer)
+                .flatten(),
+            zapper,
+            invite,
+            plugin: cloud.then(|| {
+                self.setup_plugins_observation
+                    .as_ref()
+                    .is_some_and(|(plugins, _)| plugins.read(cx).has_installed_plugin())
+            }),
+        }
     }
 
     pub(super) fn render_setup_checklist(
@@ -244,140 +358,171 @@ impl Shell {
             return None;
         }
         let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
-        let has_chat = !state.chats.is_empty() || state.has_cloud_sidebar_workspaces(cx);
         let enrolled = self.settings.setup_checklists.get(&profile).copied();
-        if enrolled == Some(true) || (enrolled.is_none() && has_project) {
-            return None;
-        }
-        let cloud = zuse_viewport::cloud_gate::enabled();
-        let has_plugin = cloud.then(|| {
-            self.setup_plugins_observation
-                .as_ref()
-                .is_some_and(|(plugins, _)| plugins.read(cx).has_installed_plugin())
-        });
-        let has_github = cloud.then(|| {
-            self.setup_cloud
-                .as_ref()
-                .is_some_and(|github| github.github_connected)
-        });
-        let has_computer =
-            cloud.then(|| managed_cloud_computer(&state.cloud_sidebar_workspaces(cx)));
-        let tasks = tasks(has_project, has_chat, has_plugin, has_github, has_computer);
-        if !visible(enrolled, &tasks) {
+        let enrolls_now = enrolls(has_project, self.setup_checklist_onboarded(cx));
+        let tasks = tasks(self.setup_signals(has_project, cx));
+        if !visible(enrolled, enrolls_now, &tasks) {
             return None;
         }
         let done = tasks.iter().filter(|(_, done)| *done).count();
         let next = tasks.iter().find(|(_, done)| !done)?.0;
-        let rows =
-            tasks
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(index, (task, done))| {
-                    div()
-                        .id(("setup-task", index))
-                        .role(gpui::Role::Button)
-                        .aria_label(task.label())
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .py(px(5.))
-                        .text_color(if done { theme.text_faint } else { theme.text })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run_setup_task(task, window, cx)
-                        }))
-                        .child(
-                            div()
-                                .size(px(14.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(theme.text_faint)
-                                .when(done, |circle| {
-                                    circle.child(icon(icons::CHECK).size(px(12.)))
-                                }),
-                        )
-                        .child(task.label())
+        let collapsed = self.settings.setup_checklist_collapsed;
+        let hover = theme.element_hover;
+
+        let segments = tasks.iter().map(|(_, done)| {
+            div().flex_1().h(px(3.)).rounded_full().bg(if *done {
+                theme.success
+            } else {
+                theme.border
+            })
+        });
+        let header = div()
+            .id("setup-checklist-toggle")
+            .role(gpui::Role::Button)
+            .aria_label(if collapsed {
+                "Show setup checklist"
+            } else {
+                "Fold setup checklist"
+            })
+            .aria_expanded(!collapsed)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_setup_checklist(cx)))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child("Get started"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(format!("{done} of {}", tasks.len())),
+            )
+            .child(
+                div()
+                    .id("dismiss-setup-checklist")
+                    .role(gpui::Role::Button)
+                    .aria_label("Hide setup checklist")
+                    .cursor_pointer()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .hover(move |s| s.bg(hover))
+                    .tip("Hide this checklist for this workspace")
+                    .child("Hide")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_setup_checklist(&profile, cx);
+                    })),
+            )
+            .child(
+                icon(if collapsed {
+                    icons::ALT_ARROW_UP
+                } else {
+                    icons::ALT_ARROW_DOWN
                 })
-                .collect::<Vec<_>>();
+                .size(px(11.))
+                .text_color(theme.text_muted),
+            );
+
+        let rows =
+            (!collapsed).then(|| {
+                div()
+                    .mt(px(6.))
+                    .flex()
+                    .flex_col()
+                    .children(
+                        tasks
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(index, (task, is_done))| {
+                                let is_next = task == next;
+                                div()
+                                    .id(("setup-task", index))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(task.label())
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .h(px(26.))
+                                    .px(px(6.))
+                                    .mx(px(-6.))
+                                    .rounded(px(6.))
+                                    .hover(move |s| s.bg(hover))
+                                    .when(is_next, |row| row.bg(theme.hairline(0.05)))
+                                    .text_color(if is_done {
+                                        theme.text_faint
+                                    } else if is_next {
+                                        theme.text_strong
+                                    } else {
+                                        theme.text
+                                    })
+                                    .tip(task.detail())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_setup_task(task, cx)
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(px(14.))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .map(|circle| {
+                                                if is_done {
+                                                    circle.bg(theme.success).child(
+                                                        icon(icons::CHECK)
+                                                            .size(px(10.))
+                                                            .text_color(theme.bg),
+                                                    )
+                                                } else {
+                                                    circle.border_1().border_color(if is_next {
+                                                        theme.text_muted
+                                                    } else {
+                                                        theme.text_faint
+                                                    })
+                                                }
+                                            }),
+                                    )
+                                    .child(div().flex_1().min_w_0().truncate().child(task.label()))
+                                    .when(is_next, |row| {
+                                        row.child(
+                                            icon(icons::ALT_ARROW_RIGHT)
+                                                .size(px(11.))
+                                                .text_color(theme.text_muted),
+                                        )
+                                    })
+                            }),
+                    )
+            });
+
         Some(
             div()
                 .id("setup-checklist")
                 .flex_none()
-                .mx(px(8.))
-                .mb(px(8.))
-                .p(px(12.))
-                .rounded(px(12.))
+                .mx(px(Theme::SPACE_SM))
+                .mb(px(6.))
+                .px(px(10.))
+                .pt(px(8.))
+                .pb(px(if collapsed { 9. } else { 6. }))
+                .rounded(px(10.))
                 .bg(theme.bg)
                 .border_1()
                 .border_color(theme.border)
                 .text_size(crate::typography::text_sm())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_strong)
-                                .child("Finish setting up"),
-                        )
-                        .child(
-                            div()
-                                .id("dismiss-setup-checklist")
-                                .aria_label("Dismiss setup checklist")
-                                .role(gpui::Role::Button)
-                                .cursor_pointer()
-                                .p(px(4.))
-                                .tip("Dismiss setup checklist")
-                                .child(
-                                    icon(icons::CLOSE)
-                                        .size(px(12.))
-                                        .text_color(theme.text_muted),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dismiss_setup_checklist(&profile, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(3.))
-                                .rounded_full()
-                                .bg(theme.border)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(done as f32 / tasks.len() as f32))
-                                        .rounded_full()
-                                        .bg(theme.text_muted),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.text_muted)
-                                .child(format!("{done} of {}", tasks.len())),
-                        ),
-                )
-                .child(div().my(px(8.)).children(rows))
-                .child(
-                    popover::btn_primary(theme, next.label())
-                        .id("setup-next-task")
-                        .role(gpui::Role::Button)
-                        .aria_label(next.label())
-                        .w_full()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run_setup_task(next, window, cx)
-                        })),
-                )
+                .child(header)
+                .child(div().mt(px(7.)).flex().gap(px(3.)).children(segments))
+                .children(rows)
                 .into_any_element(),
         )
     }
@@ -387,163 +532,149 @@ impl Shell {
 mod tests {
     use super::*;
 
-    #[test]
-    fn task_completion_tracks_each_registry_independently() {
-        for mask in 0..32 {
-            let states = [
-                mask & 1 != 0,
-                mask & 2 != 0,
-                mask & 4 != 0,
-                mask & 8 != 0,
-                mask & 16 != 0,
-            ];
-            let derived = tasks(
-                states[0],
-                states[1],
-                Some(states[4]),
-                Some(states[2]),
-                Some(states[3]),
-            );
-            assert_eq!(
-                derived.iter().map(|(_, done)| *done).collect::<Vec<_>>(),
-                states
-            );
-            assert_eq!(
-                derived
-                    .iter()
-                    .find(|(_, done)| !done)
-                    .map(|(task, _)| *task),
-                [
-                    SetupTask::Project,
-                    SetupTask::Chat,
-                    SetupTask::Github,
-                    SetupTask::CloudComputer,
-                    SetupTask::Plugin
-                ]
-                .into_iter()
-                .zip(states)
-                .find(|(_, done)| !done)
-                .map(|(task, _)| task)
-            );
-        }
+    fn order(signals: Signals) -> Vec<SetupTask> {
+        tasks(signals).into_iter().map(|(task, _)| task).collect()
     }
 
     #[test]
-    fn enrollment_survives_adding_a_project_and_dismissal_wins() {
-        assert!(visible(None, &tasks(false, false, Some(false), None, None)));
-        assert!(!visible(None, &tasks(true, false, Some(false), None, None)));
-        assert!(visible(
-            Some(false),
-            &tasks(true, false, Some(false), None, None)
-        ));
-        assert!(!visible(
-            Some(true),
-            &tasks(false, false, Some(false), None, None)
-        ));
-        assert!(!visible(
-            Some(false),
-            &tasks(true, true, Some(true), None, None)
-        ));
+    fn tasks_that_do_not_apply_are_left_out() {
+        // A local-only build: projects and chats.
+        assert_eq!(
+            order(Signals::default()),
+            [SetupTask::Project, SetupTask::Chat]
+        );
+        let everything = Signals {
+            base_computer: Some(false),
+            zapper: Some(false),
+            invite: Some(true),
+            plugin: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            order(everything),
+            [
+                SetupTask::BaseComputer,
+                SetupTask::Project,
+                SetupTask::Chat,
+                SetupTask::Zapper,
+                SetupTask::Invite,
+                SetupTask::Plugin
+            ]
+        );
+        let derived = tasks(everything);
+        assert_eq!(
+            derived.iter().filter(|(_, done)| *done).count(),
+            1,
+            "only the invite is done"
+        );
     }
+
     #[test]
-    fn dismissal_round_trips_without_affecting_another_workspace() {
+    fn onboarding_enrolls_a_workspace_that_already_has_projects() {
+        let open = tasks(Signals {
+            has_project: true,
+            ..Default::default()
+        });
+        // A new, empty workspace, or one that finished onboarding.
+        assert!(visible(None, enrolls(false, false), &open));
+        assert!(visible(None, enrolls(true, true), &open));
+        // An established workspace that never onboarded here stays quiet.
+        assert!(!visible(None, enrolls(true, false), &open));
+        // Enrollment survives adding a project; hiding wins.
+        assert!(visible(Some(false), false, &open));
+        assert!(!visible(Some(true), true, &open));
+        // Everything done: nothing to show.
+        let finished = tasks(Signals {
+            has_project: true,
+            has_chat: true,
+            ..Default::default()
+        });
+        assert!(!visible(Some(false), true, &finished));
+    }
+
+    #[test]
+    fn dismissal_and_folding_round_trip_per_workspace() {
         let mut settings = UiSettings::default();
         settings.setup_checklists.insert("local".into(), true);
         settings
             .setup_checklists
             .insert("synced:org:user".into(), false);
+        settings.setup_checklist_collapsed = true;
         let saved = serde_json::to_string(&settings).unwrap();
         let loaded: UiSettings = serde_json::from_str(&saved).unwrap();
+        let open = tasks(Signals::default());
         assert!(!visible(
             loaded.setup_checklists.get("local").copied(),
-            &tasks(false, false, Some(false), None, None)
+            true,
+            &open
         ));
         assert!(visible(
             loaded.setup_checklists.get("synced:org:user").copied(),
-            &tasks(false, false, Some(false), None, None)
+            false,
+            &open
         ));
+        assert!(loaded.setup_checklist_collapsed);
     }
+
     #[test]
-    fn local_only_builds_can_finish_without_plugins() {
-        let derived = tasks(true, true, None, None, None);
-        assert_eq!(derived.len(), 2);
-        assert!(!visible(Some(false), &derived));
-    }
-    #[test]
-    fn github_requires_an_active_installation_in_the_current_account() {
-        let catalog = |installations| {
-            serde_json::json!({
-                "accountId": "alice", "organizationId": "workspace",
-                "data": {"configured": true, "installations": installations, "repositories": []}
-            })
+    fn base_computer_is_set_up_once_a_script_is_saved_and_builds() {
+        use serde_json::json;
+        let reply = |data: serde_json::Value| json!({"accountId": "alice", "organizationId": "team", "data": data});
+        let machine = |script: &str, image: &str| {
+            reply(json!({"recipe": {"setupScript": script}, "imageState": image, "canEdit": true}))
         };
-        let installation = |suspended| {
-            serde_json::json!({
-                "installationId": 1, "accountLogin": "alice", "accountType": "User",
-                "repositorySelection": "all", "suspended": suspended
-            })
-        };
+        let check =
+            |value: serde_json::Value| base_computer_configured(&value, "alice", Some("team"));
+        assert_eq!(check(machine("", "ready")), Some(Some(false)));
+        assert_eq!(check(machine("  \n", "none")), Some(Some(false)));
         assert_eq!(
-            github_connected(catalog(serde_json::json!([])), "alice", Some("workspace")),
-            Some(false)
+            check(machine("apt-get install -y jq", "building")),
+            Some(Some(true))
         );
         assert_eq!(
-            github_connected(
-                catalog(serde_json::json!([installation(true)])),
-                "alice",
-                Some("workspace")
-            ),
-            Some(false)
+            check(machine("apt-get install -y jq", "ready")),
+            Some(Some(true))
         );
         assert_eq!(
-            github_connected(
-                catalog(serde_json::json!([installation(false)])),
-                "alice",
-                Some("workspace")
-            ),
-            Some(true)
+            check(machine("apt-get install -y jq", "failed")),
+            Some(Some(false))
         );
+        // Members who can't change it don't get the task.
         assert_eq!(
-            github_connected(
-                catalog(serde_json::json!([installation(false)])),
-                "bob",
-                Some("workspace")
-            ),
+            check(reply(
+                json!({"recipe": {"setupScript": ""}, "imageState": "none", "canEdit": false})
+            )),
+            Some(None)
+        );
+        // A reply about another account or workspace is ignored.
+        assert_eq!(
+            base_computer_configured(&machine("", "ready"), "bob", Some("team")),
             None
         );
         assert_eq!(
-            github_connected(
-                catalog(serde_json::json!([installation(false)])),
-                "alice",
-                Some("other")
-            ),
+            base_computer_configured(&machine("", "ready"), "alice", None),
             None
         );
     }
 
     #[test]
-    fn computer_completion_requires_a_managed_runtime() {
+    fn the_base_setup_chat_starts_on_the_newest_repository() {
         use serde_json::json;
-        let machine = |state: &str| {
-            json!({
-                "workspaceId": "managed-task", "providerId": "boxd", "state": state,
-                "desiredState": "ready"
-            })
+        let project = |id: &str, name: &str, created: i64| {
+            json!({"projectId": id, "repositoryIdentity": format!("github.com/{name}"),
+                "repositoryUrl": format!("https://github.com/{name}"), "displayName": name,
+                "defaultBranch": "main", "createdAt": created})
         };
-        assert!(!managed_cloud_computer(&[]));
-        assert!(!managed_cloud_computer(&[
-            json!({"deviceId": "desktop", "connected": true})
-        ]));
-        assert!(managed_cloud_computer(&[machine("ready")]));
-        assert!(managed_cloud_computer(&[machine("paused")]));
-        for state in ["queued", "setup", "failed", "deleted", "archived"] {
-            assert!(!managed_cloud_computer(&[machine(state)]), "{state}");
-        }
-        let mut archived = machine("ready");
-        archived["desiredState"] = json!("archived");
-        assert!(!managed_cloud_computer(&[archived]));
-        let mut local = machine("ready");
-        local["providerId"] = json!("local");
-        assert!(!managed_cloud_computer(&[local]));
+        assert!(base_setup_chat(&[]).is_none());
+        let start =
+            base_setup_chat(&[project("old", "acme/api", 1), project("new", "acme/web", 2)])
+                .unwrap();
+        assert_eq!(start.repository.project_id, "new");
+        assert!(
+            start
+                .prompt
+                .unwrap()
+                .starts_with("Set up my base computer for acme/web and acme/api.")
+        );
     }
 }

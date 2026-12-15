@@ -26,14 +26,8 @@ impl Shell {
                 });
             }
             Request::StartSetupChat(start) => {
-                self.start_machine_setup_chat(start, cx);
+                self.open_setup_chat(start, cx);
                 self.tour_setup_chat = true;
-                if let Some(prompt) = start.prompt.clone() {
-                    self.chat(cx)
-                        .composer()
-                        .clone()
-                        .update(cx, |composer, cx| composer.seed_draft(prompt, cx));
-                }
             }
             Request::StartChat(start) => {
                 self.start_first_cloud_chat(start, cx);
@@ -46,6 +40,7 @@ impl Shell {
             }
             Request::Finished { pair_phone } => {
                 self.pull_settings(cx);
+                self.enroll_setup_checklist(cx);
                 let pickers = self.chat(cx).composer().read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();

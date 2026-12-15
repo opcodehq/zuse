@@ -19,6 +19,10 @@
 //! `FIXTURE_KEYS=Down,space` then presses those X keysyms.
 //! `FIXTURE_NEW_INSTALL=1` adds the organization's repositories on the
 //! second GitHub read, as a fresh installation would.
+//! `FIXTURE_PROJECT_STATES=ready,connected,failed` sets each repository's
+//! setup state, in order. `FIXTURE_CHECKLIST=open|collapsed` shows the
+//! sidebar's "Get started" checklist as after onboarding (`FIXTURE_NO_CHATS=1`
+//! drops the chats, so starting one is still to do).
 //! `FIXTURE_AGENTS=multi` adds a second Codex account. Device sign-in hands
 //! out a code and keeps waiting; `FIXTURE_LOGIN=connect` finishes it after a
 //! few status checks.
@@ -102,7 +106,22 @@ fn projects() -> Value {
         "repositoryUrl": format!("https://github.com/{name}"), "displayName": name,
         "defaultBranch": "main", "visibility": vis, "state": "ready",
         "activeBuilds": {}, "latestBuilds": {}, "createdAt": now() - 9 * DAY, "updatedAt": now() - DAY,
-    })).collect::<Vec<_>>()})
+    })).zip(project_states()).map(|(mut project, state)| {
+        if let Some(state) = state {
+            project["state"] = json!(state);
+        }
+        project
+    }).collect::<Vec<_>>()})
+}
+
+fn project_states() -> impl Iterator<Item = Option<String>> {
+    let states = std::env::var("FIXTURE_PROJECT_STATES").unwrap_or_default();
+    let states: Vec<String> = states
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (0..).map(move |i| states.get(i).cloned())
 }
 
 /// Computers that ran this period, named by their chats.
@@ -405,7 +424,12 @@ fn machine(image: &str) -> Value {
 /// What the composer's pickers read to offer Cloud: the repositories, a
 /// ready computer and one connected agent.
 fn cloud_context() -> Value {
-    let projects: Vec<Value> = projects()["projects"].as_array().unwrap().iter().map(|p| json!({
+    let projects: Vec<Value> = if std::env::var("FIXTURE_NO_REPOS").is_ok() {
+        vec![]
+    } else {
+        projects()["projects"].as_array().unwrap().clone()
+    };
+    let projects: Vec<Value> = projects.iter().map(|p| json!({
         "projectId": p["projectId"], "repositoryIdentity": p["repositoryIdentity"], "displayName": p["displayName"],
         "repositoryUrl": p["repositoryUrl"], "defaultBranch": "main", "state": "ready", "canCreate": true})).collect();
     json!({"accountId": OWNER, "organizationId": null, "ownerId": OWNER, "apiOrigin": "https://cloud.example.test",
@@ -573,7 +597,12 @@ impl RpcService for Controller {
             methods::CLOUD_MACHINE => bound(machine(&self.image)),
             // Saving or a rebuild starts the image build.
             methods::CLOUD_MACHINE_SAVE | methods::CLOUD_MACHINE_REBUILD => {
-                bound(machine("building"))
+                let mut building = machine("building");
+                // The first build of an account with no setup script yet.
+                if self.image == "none" {
+                    building["recipe"]["setupScript"] = json!("");
+                }
+                bound(building)
             }
             methods::CLOUD_CONTEXT => RpcReply::value(&cloud_context()),
             methods::CLOUD_PROJECT_ENVIRONMENT => bound(
@@ -635,7 +664,14 @@ fn main() {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx);
         gpui_base::init(cx);
-        let settings = settings::UiSettings::default();
+        let mut settings = settings::UiSettings::default();
+        // As after onboarding: the workspace finished it, so its next steps
+        // continue in the sidebar.
+        if let Ok(checklist) = std::env::var("FIXTURE_CHECKLIST") {
+            settings.onboarding_completed_workspaces.insert(format!("personal:{OWNER}"));
+            settings.tour_completed = true;
+            settings.setup_checklist_collapsed = checklist == "collapsed";
+        }
         settings::init(settings.clone(), data.clone(), cx);
         let fonts = typography::register_fonts(cx);
         typography::init(settings.ui_font_family.clone(), settings.ui_font_size,
@@ -669,9 +705,11 @@ fn main() {
                 s.apply_cloud_account(json!({"user":{"id": OWNER,"email":"you@example.com"},"orgId":null}));
                 s.fixture_cloud_subscription(plan != PlanState::None);
             }
+            if std::env::var("FIXTURE_NO_CHATS").is_err() {
             s.chats = MACHINES.iter().zip(TITLES).map(|((_, chat, branch), title)| serde_json::from_value(json!({
                 "id": chat, "deviceId": "fixture-local", "title": title, "branch": branch, "archived": false,
                 "createdAt": "2026-11-02T12:00:00Z"})).unwrap()).collect();
+            }
             if std::env::var("FIXTURE_ARCHIVED").is_ok()
                 && let Some(chat) = s.chats.first_mut()
             {
