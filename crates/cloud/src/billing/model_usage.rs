@@ -192,6 +192,13 @@ impl BillingControl {
         owner: &str,
         request: &str,
     ) -> Result<bool, ApiError> {
+        // Before migration 0106 no request can be plan billed.
+        if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_cloud_model_usage') IS NOT NULL")
+            .fetch_one(&self.pool)
+            .await?
+        {
+            return Ok(false);
+        }
         Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_model_usage WHERE account_id=$1 AND request_id=$2)")
             .bind(owner)
             .bind(request)

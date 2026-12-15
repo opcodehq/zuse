@@ -324,6 +324,15 @@ impl Store {
             control.release_model_usage(owner, request, now()).await?;
             return Ok(true);
         }
+        // Deployments without embedded billing tables never held one there.
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('zuse_brokeboy_model_requests') IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?
+        {
+            return Ok(false);
+        }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND request_id=$2)").bind(owner).bind(request).fetch_one(&self.pool).await?;
         if !exists {
             return Ok(false);
