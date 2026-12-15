@@ -275,9 +275,26 @@ pub(super) async fn catalog(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    let value = runtime(&state)?
+    let mut value = runtime(&state)?
         .task_model_catalog(&id, &access, chrono::Utc::now().timestamp_millis())
         .await?;
+    // Offers narrowed to this chat's computer, paid by the member's
+    // connections in this workspace or by credits.
+    if let Some(installed) = value
+        .as_object_mut()
+        .and_then(|value| value.remove("offerCatalog"))
+        .and_then(|catalog| serde_json::from_value(catalog).ok())
+        && let Ok(connections) = state
+            .store
+            .agent_connections(&access.owner_id, &access.actor.account_id)
+            .await
+    {
+        value["offers"] = serde_json::to_value(crate::managed_bases::offers::for_chat(
+            &installed,
+            &connections,
+        ))
+        .unwrap_or(Value::Null);
+    }
     state.gateway.nudge_runtime_update(&id);
     Ok(Json(value))
 }

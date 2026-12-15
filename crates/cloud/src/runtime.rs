@@ -926,6 +926,17 @@ impl RuntimeControl {
         if let Some(intent) = intent {
             response["launchIntent"] = intent;
         }
+        // The sealed Launch choice survives intent expiry and restarts; only
+        // runtimes that start from it receive it.
+        if config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY].is_object()
+            && receipt.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY)
+            })
+        {
+            response[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY] =
+                config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY].clone();
+        }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
             response["rustTaskHistoryPrefixDedup"] = json!(true);
             if config["rustFastStartVersion"] == 1
