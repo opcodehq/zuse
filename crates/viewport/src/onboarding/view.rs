@@ -679,11 +679,18 @@ impl Onboarding {
                 }
             }
             Step::LinkGithub => match panel.map(|p| p.github_identity().step) {
-                Some(GithubLinkStep::Link) => ("Connect GitHub".into(), true, Some("site-github")),
-                Some(GithubLinkStep::Waiting) => {
-                    ("Waiting for GitHub…".into(), false, Some("site-github"))
+                Some(GithubLinkStep::Link) => {
+                    ("Continue with GitHub".into(), true, Some("site-github"))
                 }
+                Some(GithubLinkStep::Waiting) => ("Waiting for GitHub…".into(), false, None),
                 Some(GithubLinkStep::Loading) => ("Checking GitHub…".into(), false, None),
+                _ if self.link_reaches_nothing(cx) => {
+                    if panel.is_some_and(|p| p.github_checking()) {
+                        ("Checking…".into(), false, None)
+                    } else {
+                        ("Check again".into(), true, None)
+                    }
+                }
                 _ => ("Continue".into(), true, None),
             },
             Step::Plan => match self.plan_checkout(cx) {
@@ -755,16 +762,17 @@ impl Onboarding {
                 }
             }
             Step::LinkGithub => {
-                let panel = self
-                    .repositories
-                    .clone()
-                    .filter(|p| p.read(cx).github_identity().step == GithubLinkStep::Link);
-                match panel {
-                    Some(panel) => {
-                        self.flow.linking_github();
-                        panel.update(cx, |p, cx| p.link_github(cx));
-                    }
-                    None => self.advance(cx),
+                let Some(panel) = self.repositories.clone() else {
+                    return self.advance(cx);
+                };
+                if panel.read(cx).github_identity().step == GithubLinkStep::Link {
+                    self.flow.linking_github();
+                    panel.update(cx, |p, cx| p.link_github(cx));
+                } else if self.link_reaches_nothing(cx) {
+                    // "Check again": an admin may have granted access since.
+                    panel.update(cx, |p, cx| p.refresh(cx));
+                } else {
+                    self.advance(cx);
                 }
             }
             Step::Invite => {
@@ -1514,38 +1522,101 @@ impl Onboarding {
         let (title, summary) = self.step_heading(cx);
         (title, summary.into())
     }
-    /// "Link your GitHub", naming the workspace and whose repositories it
-    /// works on when those are known.
+    /// "Link your GitHub" in the workspace's name; once linked, who cloud
+    /// chats push as, or whom to ask when that reaches none of the
+    /// workspace's repositories.
     fn link_github_heading(&self, cx: &App) -> (String, SharedString) {
         let link = self
             .repositories
             .as_ref()
             .map(|p| p.read(cx).github_identity());
-        if link
-            .as_ref()
-            .is_some_and(|l| l.step == GithubLinkStep::Linked)
-        {
-            return (
-                "Your GitHub is linked".into(),
-                "Your cloud chats push and open pull requests as you.".into(),
-            );
+        if let Some(link) = link.as_ref().filter(|l| l.step == GithubLinkStep::Linked) {
+            let summary = if self.link_reaches_nothing(cx) {
+                match link.organizations_label() {
+                    Some(org) => format!(
+                        "You don't have access to {org}'s repositories on GitHub yet. Ask an org admin, then check again."
+                    ),
+                    None => "You don't have access to the workspace's repositories on GitHub yet. Ask an org admin, then check again.".into(),
+                }
+            } else {
+                match &link.login {
+                    Some(login) => {
+                        format!("Cloud chats push and open pull requests as @{login}.")
+                    }
+                    None => "Cloud chats push and open pull requests as you.".into(),
+                }
+            };
+            return ("You're linked".into(), summary.into());
         }
         let workspace = self
             .team
             .as_ref()
             .and_then(|t| t.read(cx).selected_workspace_name())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "This workspace".into());
-        let works_on = match link.and_then(|l| l.organizations_label()) {
-            Some(org) => format!("{workspace} works on {org}'s repositories."),
-            None => format!("{workspace} works on repositories on GitHub."),
+            .filter(|name| !name.trim().is_empty());
+        let summary = match workspace {
+            Some(name) => format!("Cloud chats in {name} push and open pull requests as you."),
+            None => "Cloud chats push and open pull requests as you.".into(),
         };
-        (
-            "Link your GitHub".into(),
-            format!(
-                "{works_on} Link your GitHub so your cloud chats can push and open pull requests as you."
-            )
-            .into(),
+        ("Link your GitHub".into(), summary.into())
+    }
+    /// Linked, but this GitHub account reaches none of the workspace's
+    /// repositories: the step asks to check again.
+    fn link_reaches_nothing(&self, cx: &App) -> bool {
+        self.repositories.as_ref().is_some_and(|p| {
+            let link = p.read(cx).github_identity();
+            link.step == GithubLinkStep::Linked && link.reachable == 0
+        })
+    }
+    /// The primary button waits on GitHub in the browser.
+    fn primary_waiting(&self, cx: &App) -> bool {
+        let Some(panel) = self.repositories.as_ref().map(|p| p.read(cx)) else {
+            return false;
+        };
+        match self.flow.current() {
+            Step::LinkGithub => panel.github_identity().step == GithubLinkStep::Waiting,
+            _ => false,
+        }
+    }
+    /// Under the waiting button: "Finish in your browser · Reopen · Cancel".
+    fn link_github_waiting(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let panel = self.repositories.clone()?;
+        let (waiting, url) = {
+            let p = panel.read(cx);
+            (p.github_waiting_in_browser(), p.github_sign_in_url())
+        };
+        if !(self.primary_waiting(cx) && waiting) {
+            return None;
+        }
+        let dot = || {
+            div()
+                .text_size(px(13.))
+                .text_color(look::muted())
+                .child("·")
+        };
+        let cancel = panel.clone();
+        Some(
+            row()
+                .w_full()
+                .justify_center()
+                .gap(px(8.))
+                .child(look::note("Finish in your browser"))
+                .when_some(url, |v, url| {
+                    v.child(dot()).child(
+                        look::link("onboarding-link-github-reopen", "Reopen")
+                            .text_size(px(13.))
+                            .text_color(look::text())
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })
+                .child(dot())
+                .child(
+                    look::link("onboarding-link-github-cancel", "Cancel")
+                        .text_size(px(13.))
+                        .text_color(look::text())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cancel.update(cx, |p, cx| p.cancel_github_sign_in(cx))
+                        })),
+                ),
         )
     }
     fn step_heading(&self, cx: &App) -> (String, &'static str) {
@@ -1644,6 +1715,9 @@ impl Onboarding {
 
     fn primary_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (label, enabled, glyph) = self.primary(cx);
+        if self.primary_waiting(cx) {
+            return look::waiting("onboarding-primary", label);
+        }
         look::primary("onboarding-primary", label, enabled, glyph).when(enabled, |b| {
             b.on_click(cx.listener(|this, _, window, cx| this.run_primary(window, cx)))
         })
@@ -1656,8 +1730,16 @@ impl Onboarding {
         let back = self.flow.can_go_back(&facts);
         // Sign-in's skip is the "without an account" button, the plan's is
         // "Keep using Zuse on this computer".
-        let skip = step.skippable() && !matches!(step, Step::SignIn | Step::Plan);
-        (back || skip).then(|| {
+        let linked = step == Step::LinkGithub
+            && self
+                .repositories
+                .as_ref()
+                .is_some_and(|p| p.read(cx).github_identity().step == GithubLinkStep::Linked);
+        // Once linked there's nothing to skip; reaching none of the
+        // repositories, "Continue anyway" goes on without them.
+        let anyway = linked && self.link_reaches_nothing(cx);
+        let skip = step.skippable() && !matches!(step, Step::SignIn | Step::Plan) && !linked;
+        (back || skip || anyway).then(|| {
             row()
                 .w_full()
                 .justify_between()
@@ -1669,6 +1751,12 @@ impl Onboarding {
                         .into_any_element()
                 } else {
                     div().into_any_element()
+                })
+                .when(anyway, |v| {
+                    v.child(
+                        look::link("onboarding-continue-anyway", "Continue anyway")
+                            .on_click(cx.listener(|this, _, _, cx| this.advance(cx))),
+                    )
                 })
                 .when(skip, |v| {
                     v.child(
@@ -1770,6 +1858,9 @@ impl Onboarding {
             .child(div().pt(px(24.)).child(body))
             .when(!inline_primary, |v| {
                 v.child(div().pt(px(16.)).child(self.primary_button(cx)))
+            })
+            .when_some(self.link_github_waiting(cx), |v, line| {
+                v.child(div().pt(px(12.)).child(line))
             })
             .when(
                 step == Step::Plan

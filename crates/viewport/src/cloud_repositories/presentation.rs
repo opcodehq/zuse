@@ -505,9 +505,9 @@ impl RepositoryPanel {
             body = body.child(kit::empty_state(
                 "site-github",
                 "Link your GitHub",
-                "Your cloud chats push and open pull requests as you.",
+                "Cloud chats push and open pull requests as you.",
                 Some(
-                    kit::primary_button("link-cloud-github", "Connect GitHub", !loading)
+                    kit::primary_button("link-cloud-github", "Link GitHub", !loading)
                         .when(!loading, |b| {
                             b.on_click(cx.listener(|this, _, _, cx| this.link_github(cx)))
                         })

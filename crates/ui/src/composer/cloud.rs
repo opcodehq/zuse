@@ -1338,51 +1338,56 @@ impl Composer {
                 cx,
             )));
         }
-        let pill = pill.glyph(crate::icons::CLOUD);
         if self.cloud.status_link_github {
             // Only set on a failed computer. Retrying can't help until GitHub
-            // is linked, so linking comes first.
+            // is linked, so linking is the main action; Retry stays quiet
+            // for once it is.
             return Some(
-                pill.subtitle(zuse_viewport::CLOUD_GITHUB_LINK_DETAIL)
-                    .tone(super::tray::TrayTone::Danger)
+                super::tray::TrayPill::new("native-cloud-status", "Link your GitHub to continue")
+                    .subtitle("Your message stays saved")
+                    .icon_element(
+                        crate::icons::icon(crate::icons::SITE_GITHUB)
+                            .size(px(14.))
+                            .text_color(theme.text),
+                    )
                     .action(
-                        super::tray::tray_text_action(
+                        super::tray::tray_quiet_action("retry-cloud-computer", "Retry", theme)
+                            .debug_selector(|| "retry-cloud-computer".into())
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::CloudStatusRetry)),
+                            ),
+                    )
+                    .action(
+                        super::tray::tray_primary_action(
                             "link-github-cloud-computer",
                             "Link GitHub",
-                            None,
                             theme,
                         )
                         .debug_selector(|| "link-github-cloud-computer".into())
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(crate::shell::LinkGithub), cx)
                         }),
-                    )
-                    .action(
-                        super::tray::tray_text_action("retry-cloud-computer", "Retry", None, theme)
-                            .debug_selector(|| "retry-cloud-computer".into())
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::CloudStatusRetry)),
-                            ),
                     ),
             );
         }
+        let pill = pill.glyph(crate::icons::CLOUD);
         if !self.cloud.status_actions {
             return Some(pill);
         }
         Some(
             pill.tone(super::tray::TrayTone::Danger)
                 .action(
-                    super::tray::tray_text_action("retry-cloud-computer", "Retry", None, theme)
-                        .debug_selector(|| "retry-cloud-computer".into())
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::CloudStatusRetry)),
-                        ),
-                )
-                .action(
-                    super::tray::tray_text_action("delete-cloud-computer", "Delete", None, theme)
+                    super::tray::tray_quiet_action("delete-cloud-computer", "Delete", theme)
                         .debug_selector(|| "delete-cloud-computer".into())
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::CloudStatusDelete)),
+                        ),
+                )
+                .action(
+                    super::tray::tray_primary_action("retry-cloud-computer", "Retry", theme)
+                        .debug_selector(|| "retry-cloud-computer".into())
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::CloudStatusRetry)),
                         ),
                 ),
         )

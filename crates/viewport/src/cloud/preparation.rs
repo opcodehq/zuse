@@ -290,7 +290,7 @@ impl Issue {
 /// A cloud chat's computer can't push because this person's GitHub isn't
 /// linked. The desktop's computer menu says the same.
 pub const GITHUB_LINK_TITLE: &str = "Link your GitHub account";
-pub const GITHUB_LINK_DETAIL: &str = "Your cloud chats push and open pull requests as you. Link your GitHub to continue — your message stays saved.";
+pub const GITHUB_LINK_DETAIL: &str = "Cloud chats push as you. Your message stays saved.";
 /// Whether `code` means this person's own GitHub needs linking.
 pub fn needs_github_link(code: &str) -> bool {
     issue(code).is_some_and(|issue| issue.recovery == Recovery::GithubLink)

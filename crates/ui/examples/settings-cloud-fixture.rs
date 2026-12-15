@@ -29,7 +29,8 @@
 //! you own, with its model policy; `FIXTURE_ALLOWED=a,b` presets the
 //! policy's allowed models. `FIXTURE_GITHUB_UNLINKED=1` answers as a
 //! member of a workspace whose repositories are on GitHub who hasn't linked
-//! their own GitHub yet.
+//! their own GitHub yet. `FIXTURE_CLOUD_GITHUB_LINK=1` shows the composer's
+//! status line for a cloud computer that stopped until GitHub is linked.
 use chrono::{Duration, Utc};
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -794,6 +795,11 @@ fn main() {
             if std::env::var_os("FIXTURE_GITHUB_UNLINKED").is_some() {
                 window
                     .update(cx, |shell, _, cx| shell.fixture_github_unlinked(cx))
+                    .unwrap();
+            }
+            if std::env::var_os("FIXTURE_CLOUD_GITHUB_LINK").is_some() {
+                window
+                    .update(cx, |shell, _, cx| shell.fixture_cloud_github_link(cx))
                     .unwrap();
             }
             if let Some(step) = onboarding {

@@ -392,6 +392,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// The composer in front shows a cloud computer that stopped because
+    /// this person's GitHub isn't linked, as a cloud chat's would. For
+    /// fixtures.
+    #[doc(hidden)]
+    pub fn fixture_cloud_github_link(&mut self, cx: &mut Context<Self>) {
+        let composer = self.conversation_composer(cx);
+        composer.update(cx, |composer, cx| {
+            composer.set_cloud_status(
+                Some((zuse_viewport::CLOUD_GITHUB_LINK_TITLE.to_owned(), false)),
+                cx,
+            );
+            composer.set_cloud_status_actions(true, cx);
+            composer.set_cloud_status_link_github(true, cx);
+        });
+    }
+
     fn dismiss_setup_checklist(&mut self, profile: &str, cx: &mut Context<Self>) {
         self.settings
             .setup_checklists

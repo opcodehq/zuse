@@ -244,6 +244,7 @@ impl RepositoryPanel {
             "operationId": "00000000-0000-4000-8000-000000000000",
             "state": "authorizing",
             "expiresAt": 4_102_444_800_000_i64,
+            "url": "https://github.com/login/oauth/authorize",
         }));
         cx.notify();
     }
@@ -499,23 +500,24 @@ impl RepositoryPanel {
         .when_some(self.error.clone(), |v, error| v.child(look::error(error)))
     }
 
-    /// Onboarding's Link your GitHub section: the GitHub sign-in while it
-    /// runs, then who is linked and which of the workspace's repositories
-    /// that reaches. The step's primary button starts the link.
+    /// Onboarding's Link your GitHub section: one card. Before linking it
+    /// names whose repositories cloud chats work on; once linked, who is
+    /// linked and which of the workspace's repositories that reaches. The
+    /// step's primary button starts the link.
     pub(super) fn onboarding_github_link(&mut self, cx: &mut Context<Self>) -> Div {
         let link = self.github_identity();
         let mut body = column().w_full().gap(px(12.));
-        if let Some(rows) = self.github_operation_rows(cx) {
+        // Choosing an installation or typing a code still needs its rows;
+        // a plain wait in the browser is the primary button's to show.
+        if !self.github_waiting_in_browser()
+            && let Some(rows) = self.github_operation_rows(cx)
+        {
             body = body.child(look::card(vec![rows.into_any_element()]));
         }
         if link.step == GithubLinkStep::Unavailable {
             return body.child(look::note(
                 "GitHub isn't set up on this server yet. You can skip this for now.",
             ));
-        }
-        let linked = link.step == GithubLinkStep::Linked;
-        if let Some(login) = link.login.as_ref().filter(|_| linked) {
-            body = body.child(look::connected(format!("Linked as @{login}")));
         }
         let reachable: Vec<String> = self
             .github
@@ -527,126 +529,142 @@ impl RepositoryPanel {
                     .collect()
             })
             .unwrap_or_default();
-        let mut projects: Vec<&CloudProject> = self.projects.iter().collect();
-        projects.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        const SHOWN: usize = 5;
-        let mut rows = Vec::new();
-        for (index, project) in projects.iter().take(SHOWN).enumerate() {
-            let name = project
-                .repository_identity
-                .trim_start_matches("github.com/")
-                .to_owned();
-            let reaches = reachable.contains(&name.to_lowercase());
-            rows.push(
-                div()
-                    .w_full()
-                    .h(px(44.))
-                    .flex_none()
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .when(index > 0, |v| v.border_t_1().border_color(look::hairline()))
-                    .child(icon("site-github").size(px(14.)).text_color(look::muted()))
-                    .child(
+        let mut projects: Vec<(String, bool)> = self
+            .projects
+            .iter()
+            .map(|p| {
+                let name = p
+                    .repository_identity
+                    .trim_start_matches("github.com/")
+                    .to_owned();
+                let reaches = reachable.contains(&name.to_lowercase());
+                (name, reaches)
+            })
+            .collect();
+        projects.sort_by(|a, b| a.0.cmp(&b.0));
+        let count = |n: usize| match n {
+            1 => "1 repository".to_owned(),
+            n => format!("{n} repositories"),
+        };
+        let card =
+            match link
+                .login
+                .as_ref()
+                .filter(|_| link.step == GithubLinkStep::Linked)
+            {
+                None => {
+                    // Whose repositories, and which: "opcodehq", "3 repositories
+                    // · web, zkit, zuse".
+                    let org = link
+                        .organizations_label()
+                        .unwrap_or_else(|| "GitHub".into());
+                    let names: Vec<&str> = projects
+                        .iter()
+                        .map(|(name, _)| name.rsplit('/').next().unwrap_or(name))
+                        .collect();
+                    let description = match projects.len() {
+                        0 => "Your workspace's repositories".to_owned(),
+                        n => format!("{} · {}", count(n), names.join(", ")),
+                    };
+                    look::card(vec![
+                        look::list_row(
+                            true,
+                            Some(look::glyph_tile("site-github").into_any_element()),
+                            org,
+                            description,
+                            None,
+                        )
+                        .into_any_element(),
+                    ])
+                }
+                Some(login) => {
+                    let summary = if link.repositories == 0 {
+                        count(link.reachable)
+                    } else {
+                        format!("{} of {}", link.reachable, count(link.repositories))
+                    };
+                    let initial = login
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_default();
+                    let avatar = look::tile(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
                             .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(look::text())
-                            .child(name),
-                    )
-                    .when(linked, |v| {
-                        v.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .text_color(look::muted())
-                                .child(if reaches { "Can push" } else { "No access" }),
+                            .child(initial),
+                    );
+                    let check = icon("check-circle-filled")
+                        .size(px(16.))
+                        .text_color(crate::cloud_settings::kit::accent());
+                    let mut rows = vec![
+                        look::list_row(
+                            true,
+                            Some(avatar.into_any_element()),
+                            format!("@{login}"),
+                            summary,
+                            Some(check.into_any_element()),
                         )
-                    })
-                    .into_any_element(),
-            );
-        }
-        if projects.len() > SHOWN {
-            rows.push(
-                div()
-                    .w_full()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(look::hairline())
-                    .child(look::note(format!("{} more", projects.len() - SHOWN)))
-                    .into_any_element(),
-            );
-        }
-        if !rows.is_empty() {
-            body = body.child(look::card(rows));
-        }
-        if linked {
-            let summary = if link.reachable == 0 {
-                let who = link
-                    .login
-                    .as_ref()
-                    .map(|login| format!("@{login}"))
-                    .unwrap_or_else(|| "your account".into());
-                match link.organizations_label() {
-                    Some(org) => format!(
-                        "You can't reach any of the workspace's repositories yet. Ask an admin of {org} on GitHub to give {who} access, then check again."
-                    ),
-                    None => format!(
-                        "You can't reach any of the workspace's repositories yet. Ask an organization admin on GitHub to give {who} access, then check again."
-                    ),
+                        .into_any_element(),
+                    ];
+                    const SHOWN: usize = 5;
+                    if !projects.is_empty() {
+                        let mut list = column()
+                            .w_full()
+                            .py(px(6.))
+                            .border_t_1()
+                            .border_color(look::hairline());
+                        for (name, reaches) in projects.iter().take(SHOWN) {
+                            list = list.child(link_repository_row(name.clone(), *reaches));
+                        }
+                        if projects.len() > SHOWN {
+                            list =
+                                list.child(
+                                    div().h(px(30.)).px(px(14.)).flex().items_center().child(
+                                        look::note(format!("{} more", projects.len() - SHOWN)),
+                                    ),
+                                );
+                        }
+                        rows.push(list.into_any_element());
+                    }
+                    look::card(rows)
                 }
-            } else if link.repositories == 0 {
-                match link.reachable {
-                    1 => "You can reach 1 repository through the workspace's GitHub.".into(),
-                    n => format!("You can reach {n} repositories through the workspace's GitHub."),
-                }
-            } else if link.repositories == 1 {
-                "You can reach the workspace's repository.".into()
-            } else {
-                format!(
-                    "You can reach {} of the workspace's {} repositories.",
-                    link.reachable, link.repositories
-                )
             };
-            let loading = self.pending.values().any(|p| p.kind == "github");
-            body = body.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(div().flex_1().min_w_0().child(look::note(summary)))
-                    .when(link.reachable == 0, |v| {
-                        v.child(
-                            div().flex_none().mr(px(-8.)).mt(px(-5.)).child(
-                                footer_action(
-                                    "onboarding-link-refresh-github",
-                                    "refresh",
-                                    if loading {
-                                        "Checking…"
-                                    } else {
-                                        "Check again"
-                                    },
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                            ),
-                        )
-                    }),
-            );
-        }
+        body = body.child(card);
         if self.github_operation.is_none()
             && let Some(error) = &self.error
         {
             body = body.child(look::error(error.clone()));
         }
         body
+    }
+
+    /// A GitHub sign-in is waiting on the browser, with nothing to choose
+    /// or type here yet.
+    pub fn github_waiting_in_browser(&self) -> bool {
+        self.github_operation
+            .as_ref()
+            .is_some_and(|op| op["state"] == "authorizing")
+    }
+    /// The GitHub sign-in page this sign-in opened, to open it again.
+    pub fn github_sign_in_url(&self) -> Option<String> {
+        self.github_operation
+            .as_ref()
+            .and_then(|op| op["url"].as_str())
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_owned)
+    }
+    /// Stops waiting for the GitHub sign-in, as its Cancel does.
+    pub fn cancel_github_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.github_operation.is_some() {
+            self.github_poll = None;
+            self.github_action("github-cancel", "cancel", None, cx);
+        }
+    }
+    /// The GitHub read is under way ("Check again").
+    pub fn github_checking(&self) -> bool {
+        self.pending.values().any(|p| p.kind == "github")
     }
 
     pub fn first_task_image(&self) -> ImageReadiness {
@@ -710,4 +728,47 @@ fn footer_action(
                 .group_hover(id, |v| v.text_color(look::text())),
         )
         .child(label)
+}
+
+/// One of the workspace's repositories under the linked account: plain when
+/// it reaches it, muted with a lock and "No access" when it doesn't.
+fn link_repository_row(name: String, reaches: bool) -> Div {
+    let tone = if reaches { look::text() } else { look::muted() };
+    div()
+        .w_full()
+        .h(px(32.))
+        .px(px(14.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div().flex_none().w(px(32.)).flex().justify_center().child(
+                icon(if reaches {
+                    "site-github"
+                } else {
+                    "status-permission"
+                })
+                .size(px(13.))
+                .text_color(look::muted()),
+            ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .text_color(tone)
+                .child(name),
+        )
+        .when(!reaches, |v| {
+            v.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(look::muted())
+                    .child("No access"),
+            )
+        })
 }

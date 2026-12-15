@@ -190,6 +190,11 @@ impl WorkspaceView {
             } else {
                 preparation.title.as_str()
             };
+            // This person's GitHub isn't linked: one line with the GitHub
+            // mark, a bold title and a filled Link GitHub.
+            let link_github = issue.is_some_and(|issue| {
+                issue.recovery == crate::cloud::preparation::Recovery::GithubLink
+            });
             view = view.child(
                 row()
                     .min_h(px(32.))
@@ -198,8 +203,14 @@ impl WorkspaceView {
                     .id("cloud-preparation-status")
                     .role(Role::Status)
                     .aria_label(title.to_owned())
+                    .when(link_github, |v| v.min_h(px(40.)))
                     .child(if preparation.busy {
                         crate::acp_catalog::spinner("cloud-preparation-spinner", 14.)
+                    } else if link_github {
+                        icon("site-github")
+                            .size(px(14.))
+                            .text_color(rgb(TEXT))
+                            .into_any_element()
                     } else {
                         icon("cloud").size(px(14.)).into_any_element()
                     })
@@ -207,7 +218,9 @@ impl WorkspaceView {
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(label(title.to_owned()))
+                            .child(label(title.to_owned()).when(link_github, |v| {
+                                v.text_color(rgb(TEXT)).font_weight(FontWeight::MEDIUM)
+                            }))
                             .when_some(
                                 issue.map(|issue| issue.detail.to_owned()).or_else(|| {
                                     self.cloud.guest_status["message"]
@@ -217,7 +230,13 @@ impl WorkspaceView {
                                             preparation.busy.then(|| preparation.next.to_owned())
                                         })
                                 }),
-                                |view, detail| view.child(label(detail).text_size(px(11.))),
+                                |view, detail| {
+                                    view.child(
+                                        label(detail)
+                                            .text_size(px(11.))
+                                            .when(link_github, |v| v.truncate()),
+                                    )
+                                },
                             ),
                     )
                     .child(
@@ -242,21 +261,28 @@ impl WorkspaceView {
                     .when_some(
                         issue.and_then(|issue| issue.recovery.label()),
                         |view, action| {
-                            view.child(control("cloud-preparation-recovery", action).on_click(
-                                cx.listener(move |this, _, _, _| {
-                                    let ui = match issue.map(|issue| issue.recovery) {
-                                        Some(crate::cloud::preparation::Recovery::Agent) => {
-                                            "cloudAgentSetup"
-                                        }
-                                        // Settings → GitHub & repositories, where Connect GitHub links it.
-                                        Some(crate::cloud::preparation::Recovery::GithubLink) => {
-                                            "cloudGithubLink"
-                                        }
-                                        _ => "cloudSetup",
-                                    };
-                                    let _ = this.requests.unbounded_send(json!({"ui":ui}));
-                                }),
-                            ))
+                            let button = if link_github {
+                                crate::cloud_settings::kit::primary_button(
+                                    "cloud-preparation-recovery",
+                                    action,
+                                    true,
+                                )
+                            } else {
+                                control("cloud-preparation-recovery", action)
+                            };
+                            view.child(button.on_click(cx.listener(move |this, _, _, _| {
+                                let ui = match issue.map(|issue| issue.recovery) {
+                                    Some(crate::cloud::preparation::Recovery::Agent) => {
+                                        "cloudAgentSetup"
+                                    }
+                                    // Settings → GitHub & repositories, where Connect GitHub links it.
+                                    Some(crate::cloud::preparation::Recovery::GithubLink) => {
+                                        "cloudGithubLink"
+                                    }
+                                    _ => "cloudSetup",
+                                };
+                                let _ = this.requests.unbounded_send(json!({"ui":ui}));
+                            })))
                         },
                     )
                     .when(retry, |view| {
