@@ -262,6 +262,8 @@ pub(super) fn notice(
         .text_color(text)
         .child(
             icon(icon_path)
+                // A long message wraps; the triangle keeps its size.
+                .flex_none()
                 .mt(px(1.0))
                 .size(px(14.0))
                 .text_color(icon_color),

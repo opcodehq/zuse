@@ -4,9 +4,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -124,8 +124,14 @@ impl Manifest {
 /// Discover only the reference's managed default tree, never arbitrary home folders.
 /// Stop at a marker: checkout files are not another registry to traverse.
 pub fn discover(base: &Path, workspace: &str) -> Result<Vec<PathBuf>> {
+    Ok(discover_all(base)?.remove(workspace).unwrap_or_default())
+}
+
+/// Every managed folder, by owning workspace. One walk answers for any number of
+/// workspaces, so callers with several must not repeat it.
+fn discover_all(base: &Path) -> Result<HashMap<String, Vec<PathBuf>>> {
     let mut stack = vec![(base.to_owned(), 0)];
-    let mut roots = Vec::new();
+    let mut roots = HashMap::<_, Vec<_>>::new();
     let mut visited = 0;
     while let Some((path, depth)) = stack.pop() {
         let Some(dir) = unix::Dir::optional(&path)? else {
@@ -137,10 +143,10 @@ pub fn discover(base: &Path, workspace: &str) -> Result<Vec<PathBuf>> {
             "Local sync folder discovery exceeded its limit."
         );
         if let Some(file) = dir.optional_file(MARKER)? {
-            let raw: serde_json::Value = serde_json::from_reader(file.take(MANIFEST_LIMIT + 1))
-                .context("Invalid local sync ownership marker.")?;
-            if raw["workspaceId"].as_str() == Some(workspace) {
-                roots.push(path);
+            let raw: serde_json::Value =
+                parse_manifest(file).context("Invalid local sync ownership marker.")?;
+            if let Some(workspace) = raw["workspaceId"].as_str() {
+                roots.entry(workspace.to_owned()).or_default().push(path);
             }
             continue;
         }
@@ -163,10 +169,10 @@ pub fn cleanup_default(base: &Path, workspace: &str) -> Cleanup {
     cleanup_default_checked(base, workspace, &|| false)
 }
 fn cleanup_default_checked(base: &Path, workspace: &str, cancelled: &dyn Fn() -> bool) -> Cleanup {
-    cleanup_all_checked(base, workspace, &HashSet::new(), cancelled)
+    cleanup_all_checked(&discover_all(base), workspace, &HashSet::new(), cancelled)
 }
 fn cleanup_all_checked(
-    base: &Path,
+    discovered: &Result<HashMap<String, Vec<PathBuf>>>,
     workspace: &str,
     registered: &HashSet<PathBuf>,
     cancelled: &dyn Fn() -> bool,
@@ -177,7 +183,10 @@ fn cleanup_all_checked(
     };
     let result = (|| {
         let mut roots = registered.clone();
-        roots.extend(discover(base, workspace)?);
+        match discovered {
+            Ok(found) => roots.extend(found.get(workspace).into_iter().flatten().cloned()),
+            Err(error) => bail!("{error}"),
+        }
         for root in roots {
             ensure!(!cancelled(), "Cleanup interrupted.");
             let (removed, preserved) = cleanup_checked(&root, workspace, cancelled)?;
@@ -193,6 +202,15 @@ fn cleanup_all_checked(
     status
 }
 
+/// Manifests reach megabytes and `from_reader` pulls one byte at a time, so an
+/// unbuffered file costs a system call per byte.
+fn parse_manifest(file: impl Read) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_reader(BufReader::with_capacity(
+        64 * 1024,
+        file.take(MANIFEST_LIMIT + 1),
+    ))
+}
+
 fn read_manifest(dir: &unix::Dir, workspace: &str) -> Result<Manifest> {
     let file = dir
         .optional_file(MARKER)?
@@ -201,7 +219,7 @@ fn read_manifest(dir: &unix::Dir, workspace: &str) -> Result<Manifest> {
         file.metadata()?.len() <= MANIFEST_LIMIT,
         "Local sync ownership marker is too large."
     );
-    let mut raw: serde_json::Value = serde_json::from_reader(file.take(MANIFEST_LIMIT + 1))?;
+    let mut raw = parse_manifest(file)?;
     ensure!(raw.is_object(), "Invalid local sync ownership marker.");
     if raw.get("version").is_none() {
         raw["files"] = serde_json::json!([]);
@@ -599,6 +617,14 @@ pub struct Manager {
     roots: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<(String, String), HashSet<PathBuf>>>,
     >,
+    /// Cleanups waiting for the gate. One pass takes them all.
+    queue: std::sync::Arc<std::sync::Mutex<Vec<Queued>>>,
+    #[cfg(test)]
+    scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+struct Queued {
+    key: (String, String),
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 struct Record {
     status: Cleanup,
@@ -611,6 +637,9 @@ impl Manager {
             records: Default::default(),
             gate: Default::default(),
             roots: Default::default(),
+            queue: Default::default(),
+            #[cfg(test)]
+            scans: Default::default(),
         }
     }
     pub(crate) fn register_root(&self, account: &str, workspace: &str, root: PathBuf) {
@@ -675,30 +704,59 @@ impl Manager {
                 cancelled: cancelled.clone(),
             },
         );
-        let this = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _gate = this.gate.blocking_lock();
-            let roots = this
+        let first = {
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            queue.push(Queued { key, cancelled });
+            queue.len() == 1
+        };
+        // Whoever starts a batch schedules its pass; later arrivals join it until
+        // the pass takes the queue.
+        if first {
+            let this = self.clone();
+            tokio::spawn(async move {
+                // Wait here, not on a blocking thread: the runtime caps those, and
+                // waiting cleanups would stall everything else that needs one.
+                let gate = this.gate.clone().lock_owned().await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _gate = gate;
+                    this.clean_queued();
+                })
+                .await;
+            });
+        }
+        Some(Cleanup::pending())
+    }
+    /// Caller holds the gate. Sync is refused for every queued workspace, so the
+    /// folders found here cannot gain a new owner while the batch runs.
+    fn clean_queued(&self) {
+        use std::sync::{Arc, PoisonError, atomic::Ordering};
+        let queued =
+            std::mem::take(&mut *self.queue.lock().unwrap_or_else(PoisonError::into_inner));
+        #[cfg(test)]
+        self.scans.fetch_add(1, Ordering::SeqCst);
+        let discovered = discover_all(&self.base);
+        for Queued { key, cancelled } in queued {
+            let roots = self
                 .roots
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .get(&key)
                 .cloned()
                 .unwrap_or_default();
-            let result = cleanup_all_checked(&this.base, &key.1, &roots, &|| {
+            let result = cleanup_all_checked(&discovered, &key.1, &roots, &|| {
                 cancelled.load(Ordering::SeqCst)
             });
-            let mut records = this
-                .records
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(record) = records.get_mut(&key) {
-                if Arc::ptr_eq(&record.cancelled, &cancelled) && !cancelled.load(Ordering::SeqCst) {
-                    record.status = result;
-                }
+            let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(record) = records.get_mut(&key)
+                && Arc::ptr_eq(&record.cancelled, &cancelled)
+                && !cancelled.load(Ordering::SeqCst)
+            {
+                record.status = result;
             }
-        });
-        Some(Cleanup::pending())
+        }
     }
 }
 
@@ -815,5 +873,81 @@ mod tests {
         symlink(&outside, root.join("linked")).unwrap();
         assert_eq!(cleanup(&root, "ws").unwrap(), (0, 1));
         assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn many_archived_workspaces_share_one_scan_and_leave_blocking_threads_free() {
+        let temp = tempfile::tempdir().unwrap();
+        // macOS temp folders sit behind a symlink, which discovery refuses.
+        let base = temp.path().canonicalize().unwrap().join("mirrors");
+        for workspace in ["workspace-3", "workspace-250", "active"] {
+            let root = base.join("repo").join(workspace);
+            let files = vec![entry(&root, "src/lib.rs", workspace.as_bytes())];
+            marker(&root, workspace, files);
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let manager = Manager::new(base.clone());
+            let gate = manager.gate.clone().lock_owned().await;
+            for index in 0..300 {
+                manager.observe("account", &format!("workspace-{index}"), true, false);
+            }
+            // Unarchived while it waited: its files must survive the batch.
+            manager.observe("account", "workspace-250", false, false);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let free = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio::task::spawn_blocking(|| ()),
+            )
+            .await;
+            // Release before asserting so a failure cannot hang runtime shutdown.
+            drop(gate);
+            assert!(
+                free.is_ok(),
+                "queued cleanups occupied every blocking thread"
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                for index in (0..300).filter(|index| *index != 250) {
+                    let workspace = format!("workspace-{index}");
+                    while manager
+                        .observe("account", &workspace, true, false)
+                        .is_none_or(|status| status.state != "complete")
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
+            })
+            .await
+            .expect("queued cleanups finish once the gate is released");
+            assert_eq!(manager.scans.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let done = manager.observe("account", "workspace-3", true, false);
+            assert_eq!(done.unwrap().removed, 1);
+        });
+        assert!(!base.join("repo/workspace-3").exists());
+        assert!(base.join("repo/workspace-250/src/lib.rs").exists());
+        assert!(base.join("repo/active/src/lib.rs").exists());
+    }
+
+    #[test]
+    fn manifests_are_read_in_blocks() {
+        struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+        impl Read for Counted<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.1.set(self.1.get() + 1);
+                self.0.read(buffer)
+            }
+        }
+        let json = serde_json::to_vec(&serde_json::json!({
+            "workspaceId": "ws", "padding": "x".repeat(1024 * 1024),
+        }))
+        .unwrap();
+        let reads = std::cell::Cell::new(0);
+        parse_manifest(Counted(&json, &reads)).unwrap();
+        assert!(reads.get() < 64, "{} reads for 1 MiB", reads.get());
     }
 }

@@ -139,20 +139,20 @@ impl GitFiles {
         let mut paths = vec![
             common.join("config"),
             git_dir.join("config.worktree"),
-            // Holds `HEAD` and remote heads when refs are not plain files.
+            // Where refs live when they are not plain files. A linked worktree
+            // keeps its own list for `HEAD`, whose file is then a placeholder.
             common.join("reftable/tables.list"),
+            git_dir.join("reftable/tables.list"),
             home.join(".gitconfig"),
             user_config.join("git/config"),
         ];
-        // `<remote>/HEAD` names the default branch.
-        let mut remotes: Vec<_> = std::fs::read_dir(common.join("refs/remotes"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|remote| remote.path().join("HEAD"))
-            .collect();
-        remotes.sort();
-        paths.append(&mut remotes);
+        // `<remote>/HEAD` names the default branch. Names come from the config
+        // because they may contain slashes.
+        let config = std::fs::read_to_string(common.join("config")).unwrap_or_default();
+        paths.extend(config.lines().filter_map(|line| {
+            let name = line.trim().strip_prefix("[remote \"")?.split('"').next()?;
+            Some(common.join("refs/remotes").join(name).join("HEAD"))
+        }));
         Some(Self {
             stamps: paths
                 .into_iter()
@@ -764,10 +764,53 @@ mod tests {
         let source = service.inspect(&main).await.unwrap();
         assert_eq!(source.default_branch.as_deref(), Some("dev"));
 
+        // A remote name may contain slashes.
+        age(poll).await;
+        git(&main, &["remote", "rename", "origin", "team/origin"]);
+        service.inspect(&main).await.unwrap();
+        age(poll).await;
+        git(
+            &main,
+            &["update-ref", "refs/remotes/team/origin/next", "HEAD"],
+        );
+        git(
+            &main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/team/origin/HEAD",
+                "refs/remotes/team/origin/next",
+            ],
+        );
+        let source = service.inspect(&main).await.unwrap();
+        assert_eq!(source.default_branch.as_deref(), Some("next"));
+
         // A quiet checkout is still confirmed now and then.
         age(CONTEXT_MAX_AGE).await;
         let before = count();
         service.inspect(&main).await.unwrap();
         assert_eq!(count(), before + 1);
+    }
+
+    /// Reftable worktrees keep their own table list and a placeholder `HEAD`.
+    #[test]
+    fn a_branch_switch_is_seen_in_a_reftable_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("main");
+        let linked = temp.path().join("linked");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q", "--ref-format=reftable"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        for cwd in [&main, &linked] {
+            let before = GitFiles::read(cwd).unwrap();
+            assert_eq!(GitFiles::read(cwd).unwrap(), before);
+            let branch = format!("new-{}", cwd.file_name().unwrap().to_str().unwrap());
+            git(cwd, &["switch", "-q", "-c", &branch]);
+            assert_ne!(GitFiles::read(cwd).unwrap(), before, "{cwd:?}");
+        }
+        // Created beforehand, so only the worktree's own list changes.
+        let before = GitFiles::read(&linked).unwrap();
+        git(&linked, &["switch", "-q", "linked"]);
+        assert_ne!(GitFiles::read(&linked).unwrap(), before);
     }
 }
