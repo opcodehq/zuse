@@ -736,17 +736,14 @@ impl RepositoryPanel {
 /// Width of the status column, so every row's action lines up.
 const STATUS_WIDTH: f32 = 84.;
 
-/// A repository row's one action: an outlined button of one width, so they
-/// form a column. `strong` tints it for a failure that needs fixing.
+/// A repository row's one action: a borderless button of one width, so they
+/// form a column. `strong` gives a failure that needs fixing a soft red fill.
 pub(super) fn row_action(id: SharedString, label: &'static str, strong: bool) -> Stateful<Div> {
-    let button = cs::button(id, label, false, false, false)
-        .w(px(116.))
-        .border_color(palette::rgb(BORDER));
+    let button = cs::button(id, label, false, false, false).w(px(116.));
     if strong {
         let danger = s::destructive_text();
         button
-            .bg(danger.opacity(0.08))
-            .border_color(danger.opacity(0.35))
+            .bg(danger.opacity(0.12))
             .text_color(danger)
     } else {
         button
