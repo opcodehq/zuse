@@ -336,14 +336,15 @@ async fn a_member_limit_caps_that_members_model_spend() {
     let store = Store::from_pool(pool.clone()).with_billing_control(control.clone());
     let now = chrono::Utc::now().timestamp_millis();
     subscribe(&control, ORG, now - DAY).await;
-    // 1,680 machine minutes are $1 of the shared pool.
+    // $1 of the shared pool, in machine minutes at the period's rate.
+    let dollar = plans::catalog_rate(plans::CATALOG_VERSION).credit_machine_minutes(1_000_000);
     control
         .set_member_limits(
             ORG,
             "om_owner",
             &zuse_protocol::cloud_billing::MemberLimitsUpdate {
                 expected_revision: 0,
-                default_machine_minutes: Some(1_680),
+                default_machine_minutes: Some(dollar),
                 overrides: vec![],
             },
             now,
@@ -417,6 +418,7 @@ async fn model_usage_debits_the_money_allowance_of_either_machine_rate() {
         let p = period(&pool, owner).await;
         assert_eq!(p["price_catalog_version"], version);
         let included = p["included_provider_cost_micros"].as_i64().unwrap();
+        // The same request id in two accounts: each account's own charge.
         let spend = request("spend", 2_000_000);
         store
             .reserve_hosted_model(owner, &spend, now)

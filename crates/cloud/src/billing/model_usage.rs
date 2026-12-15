@@ -448,11 +448,9 @@ async fn charge_period(
         .into_iter()
         .chain(deltas.into_iter().filter(|(_, amount)| *amount != 0));
     for (kind, amount) in entries {
-        let entry = if kind == "provider-cost" {
-            format!("ledger:{request}")
-        } else {
-            format!("ledger:{kind}:{request}")
-        };
+        // Request ids are only unique per account, so the account scopes the
+        // ledger entry ids.
+        let entry = format!("ledger:{kind}:{owner}:{request}");
         sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)")
             .bind(entry)
             .bind(id)
