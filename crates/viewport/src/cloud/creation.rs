@@ -131,6 +131,56 @@ impl WorkspaceView {
             self.save_preferences();
         }
     }
+    /// The Launch choice for a new chat on `project`, from the server's
+    /// offers. `None` when the server publishes no offers (older servers).
+    pub(super) fn cloud_launch_choice(
+        &self,
+        project: &Value,
+    ) -> Option<Result<zuse_protocol::cloud_launch::LaunchChoice, String>> {
+        use zuse_protocol::cloud_launch::{Offers, Payer, Preference, Purpose};
+        let provider = self
+            .cloud
+            .compute_provider
+            .clone()
+            .or_else(|| project["providerId"].as_str().map(str::to_owned))?;
+        let offers: Offers =
+            serde_json::from_value(self.cloud.provider_offers.get(&provider)?.clone()).ok()?;
+        let harness = zuse_protocol::HarnessId::try_from(
+            self.composer_provider()?["id"].as_str()?.to_owned(),
+        )
+        .ok()?;
+        let model = self.selected_model().map(|model| model.id.clone());
+        let configured = self.cloud_model_configuration_available();
+        let payer = if model
+            .as_deref()
+            .is_some_and(zuse_protocol::cloud_launch::is_credit_model)
+        {
+            Some(Payer::Credits)
+        } else {
+            self.cloud_selected_connection()
+                .and_then(|row| row["connectionId"].as_str())
+                .map(|id| Payer::Connection {
+                    connection_id: id.to_owned(),
+                })
+        };
+        let preference = Preference::from_pick(
+            harness,
+            model.as_deref(),
+            if configured { self.reasoning } else { None },
+            if configured {
+                self.model_options.clone().into_iter().collect()
+            } else {
+                Default::default()
+            },
+            payer,
+        );
+        Some(
+            offers
+                .choose(&preference)
+                .map_err(|refusal| refusal.message(Purpose::NewChat)),
+        )
+    }
+
     pub(super) fn cloud_selected_connection(&self) -> Option<&Value> {
         let agent = self.composer_provider()?["id"].as_str()?;
         let agent = if agent == "claude-code" {

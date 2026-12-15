@@ -21,6 +21,29 @@ pub struct State {
     /// The chat each `reuse_session` automation continues, by automation ID.
     #[serde(default)]
     pub reused_sessions: BTreeMap<String, String>,
+    /// When each check-in last looked for anything new, by automation ID.
+    #[serde(default)]
+    pub checked: BTreeMap<String, i64>,
+}
+impl State {
+    pub fn run(&mut self, id: &str) -> Result<&mut StoredRun, String> {
+        self.runs
+            .iter_mut()
+            .find(|r| r.view.id == id)
+            .ok_or_else(|| "Run not found".into())
+    }
+    /// Forget an automation; its unfinished runs are cancelled.
+    pub fn remove(&mut self, id: &str) {
+        self.definitions.remove(id);
+        self.cursors.remove(id);
+        self.reused_sessions.remove(id);
+        self.checked.remove(id);
+        for run in &mut self.runs {
+            if run.view.automation_id == id && !run.view.status.terminal() {
+                super::finish(run, AutomationRunStatus::Cancelled, None);
+            }
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredRun {
@@ -45,6 +68,19 @@ pub struct StoredRun {
     pub notification_attempts: u32,
     #[serde(default)]
     pub notification_retry_at: i64,
+}
+impl StoredRun {
+    /// Whether this run keeps later ones of its automation waiting. Once a
+    /// Zapper has it, the Zapper's own queue takes over: later events are
+    /// handed over too and can share its next turn. Only a Zapper's own
+    /// schedule waits, so a slow run isn't piled up behind itself.
+    pub fn holds_slot(&self) -> bool {
+        let handed_over = self.config.action == AutomationAction::Zapper
+            && self.view.status == AutomationRunStatus::Running;
+        !self.view.status.terminal()
+            && (!handed_over
+                || (!self.config.queue.enabled && scoped_zapper(&self.config.project_id).is_some()))
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CloudReceipt {

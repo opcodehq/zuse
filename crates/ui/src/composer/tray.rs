@@ -77,6 +77,7 @@ pub(crate) enum ProviderErrorKind {
     UsageLimit,
     Reconnecting,
     SignIn,
+    MissingWorkingDirectory,
     Generic,
 }
 
@@ -133,6 +134,8 @@ pub(crate) fn classify_provider_error(message: &str) -> ProviderErrorKind {
         " 401",
     ]) {
         ProviderErrorKind::SignIn
+    } else if any(&["working directory not found", "working directory deleted"]) {
+        ProviderErrorKind::MissingWorkingDirectory
     } else if any(&["reconnecting", "retrying"]) {
         ProviderErrorKind::Reconnecting
     } else {
@@ -220,6 +223,7 @@ fn provider_error_copy(kind: ProviderErrorKind) -> &'static str {
         ProviderErrorKind::UsageLimit => "Limit reached",
         ProviderErrorKind::Reconnecting => "Reconnecting",
         ProviderErrorKind::SignIn => "Sign-in expired",
+        ProviderErrorKind::MissingWorkingDirectory => "Directory deleted",
         ProviderErrorKind::Generic => "Run failed",
     }
 }
@@ -677,6 +681,61 @@ pub(crate) fn tray_text_action(
         .child(label.into())
 }
 
+/// A row's main action: a compact solid button, as tall as the row's
+/// other small actions.
+pub(crate) fn tray_primary_action(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    crate::popover::solid_key(
+        div()
+            .id(id.into())
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .h(px(TEXT_ACTION_HEIGHT - 4.0))
+            .flex_none()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|s| s.opacity(0.9)),
+        theme,
+        crate::popover::ActionTone::Primary,
+        6.0,
+    )
+    .child(div().relative().child(label))
+}
+
+/// A secondary action beside [`tray_primary_action`]: muted text that
+/// lifts on hover.
+pub(crate) fn tray_quiet_action(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let (hover, text) = (theme.element_hover, theme.text);
+    div()
+        .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .h(px(TEXT_ACTION_HEIGHT - 4.0))
+        .flex_none()
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .hover(move |s| s.bg(hover).text_color(text))
+        .child(label)
+}
+
 /// Shared by the composer tray and a cloud window that has no composer yet.
 pub(crate) fn sleeping_computer_row(
     state: &Entity<crate::state::AppState>,
@@ -814,6 +873,7 @@ pub(crate) struct TrayState {
     login: Option<TrayLogin>,
     login_attempts: u64,
     usage_recovery: Option<UsageRecovery>,
+    directory_check: Option<DirectoryCheck>,
     /// Chats whose Background work row is expanded.
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
@@ -838,6 +898,23 @@ struct UsageRecovery {
     revision: u64,
     error: Option<String>,
     _task: Task<()>,
+}
+
+#[derive(Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatDirectoryStatus {
+    exists: bool,
+    cwd: Option<String>,
+    restorable: bool,
+}
+
+struct DirectoryCheck {
+    chat: String,
+    cwd: String,
+    status: Option<ChatDirectoryStatus>,
+    restoring: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
 }
 
 #[derive(Default)]
@@ -965,6 +1042,7 @@ impl Composer {
             self.attachment_row(&theme, window, cx)
                 .map(TrayRow::Element),
         );
+        rows.extend(self.directory_deleted_row(&theme, cx).map(TrayRow::Pill));
         let (sign_in, error) = self.provider_rows(&theme, cx);
         rows.extend(sign_in.map(TrayRow::Pill));
         rows.extend(error.map(TrayRow::Pill));
@@ -2108,6 +2186,200 @@ impl Composer {
         });
     }
 
+    fn directory_deleted_showing(&self, chat: &str) -> bool {
+        self.tray.directory_check.as_ref().is_some_and(|check| {
+            check.chat == chat
+                && check
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| !status.exists && status.restorable)
+        })
+    }
+
+    fn directory_deleted_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        if self.native_cloud_task() {
+            self.tray.directory_check = None;
+            return None;
+        }
+        let (chat, cwd, engine) = {
+            let state = self.state.read(cx);
+            let row = state.selected_chat_row()?;
+            let cwd = row
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())?
+                .to_string();
+            (row.id.clone(), cwd, state.engine().cloned())
+        };
+        let needs_check = self
+            .tray
+            .directory_check
+            .as_ref()
+            .is_none_or(|check| check.chat != chat || check.cwd != cwd);
+        if needs_check {
+            let Some(engine) = engine else {
+                self.tray.directory_check = None;
+                return None;
+            };
+            let check_chat = chat.clone();
+            let check_cwd = cwd.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let result = engine
+                    .client()
+                    .call_as::<ChatDirectoryStatus>(
+                        methods::CHECK_CHAT_DIRECTORY,
+                        serde_json::json!({ "chatId": check_chat }),
+                    )
+                    .await;
+                if let Ok(status) = result {
+                    this.update(cx, |this, cx| {
+                        if let Some(check) = this
+                            .tray
+                            .directory_check
+                            .as_mut()
+                            .filter(|c| c.chat == check_chat && c.cwd == check_cwd)
+                        {
+                            check.status = Some(status);
+                            check._task = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            });
+            self.tray.directory_check = Some(DirectoryCheck {
+                chat: chat.clone(),
+                cwd: cwd.clone(),
+                status: None,
+                restoring: false,
+                error: None,
+                _task: Some(task),
+            });
+            return None;
+        }
+        let check = self.tray.directory_check.as_ref()?;
+        let status = check.status.as_ref()?;
+        if status.exists || !status.restorable {
+            return None;
+        }
+        let subtitle = check
+            .error
+            .clone()
+            .unwrap_or_else(|| status.cwd.clone().unwrap_or_else(|| check.cwd.clone()));
+        let restoring = check.restoring;
+        let restore_chat = chat.clone();
+        let restore_button = tray_text_action(
+            "tray-restore-directory",
+            if restoring { "Restoring…" } else { "Restore" },
+            None,
+            theme,
+        )
+        .when(!restoring, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                this.restore_chat_directory(&restore_chat, cx);
+            }))
+        });
+        Some(
+            TrayPill::new("tray-directory-deleted", "Directory deleted")
+                .tone(TrayTone::Danger)
+                .glyph(icons::ALERT_CIRCLE)
+                .subtitle(subtitle)
+                .action(restore_button),
+        )
+    }
+
+    fn restore_chat_directory(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let (engine, row_cwd) = {
+            let state = self.state.read(cx);
+            let cwd = state
+                .selected_chat_row()
+                .filter(|r| r.id == chat)
+                .and_then(|r| r.cwd.clone())
+                .unwrap_or_default();
+            (state.engine().cloned(), cwd)
+        };
+        let Some(engine) = engine else {
+            return;
+        };
+        if self
+            .tray
+            .directory_check
+            .as_ref()
+            .is_some_and(|c| c.chat == chat && c.restoring)
+        {
+            return;
+        }
+        let cwd = self
+            .tray
+            .directory_check
+            .as_ref()
+            .filter(|c| c.chat == chat && !c.cwd.is_empty())
+            .map(|c| c.cwd.clone())
+            .unwrap_or(row_cwd);
+        self.tray.directory_check = Some(DirectoryCheck {
+            chat: chat.to_string(),
+            cwd: cwd.clone(),
+            status: Some(ChatDirectoryStatus {
+                exists: false,
+                cwd: (!cwd.is_empty()).then(|| cwd.clone()),
+                restorable: true,
+            }),
+            restoring: true,
+            error: None,
+            _task: None,
+        });
+        let chat_id = chat.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(
+                    methods::RESTORE_CHAT_DIRECTORY,
+                    serde_json::json!({ "chatId": chat_id }),
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(check) = this
+                    .tray
+                    .directory_check
+                    .as_mut()
+                    .filter(|c| c.chat == chat_id && c.cwd == cwd)
+                {
+                    check.restoring = false;
+                    match result {
+                        Ok(_) => {
+                            check.error = None;
+                            check.status = Some(ChatDirectoryStatus {
+                                exists: true,
+                                cwd: Some(cwd.clone()),
+                                restorable: false,
+                            });
+                            if let Some((err_id, err_msg)) =
+                                latest_transcript_error(&this.state.read(cx).transcript)
+                            {
+                                let kind = classify_provider_error(&err_msg);
+                                if kind == ProviderErrorKind::MissingWorkingDirectory
+                                    || err_msg
+                                        .to_ascii_lowercase()
+                                        .contains("harness binary not found")
+                                {
+                                    this.tray.dismissed_errors.insert(chat_id.clone(), err_id);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            check.error = Some(error.to_string());
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn change_usage_recovery(&mut self, chat: &str, enabled: Option<bool>, cx: &mut Context<Self>) {
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
@@ -2291,6 +2563,11 @@ impl Composer {
         let Some(((error_id, message), kind)) = error.zip(kind) else {
             return (sign_in, None);
         };
+        if kind == ProviderErrorKind::MissingWorkingDirectory
+            && self.directory_deleted_showing(&chat)
+        {
+            return (sign_in, None);
+        }
         let (tone, glyph) = match kind {
             ProviderErrorKind::UsageLimit => (TrayTone::Warning, icons::DASHBOARD_SPEED),
             ProviderErrorKind::Reconnecting => (TrayTone::Default, icons::REFRESH),
@@ -2347,9 +2624,34 @@ impl Composer {
         } else {
             entries_prompt.filter(|_| interrupted_tool(&message).is_none())
         };
-        if let Some(prompt) =
-            retry.filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting && !has_pending)
-        {
+        if kind == ProviderErrorKind::MissingWorkingDirectory {
+            let restore_chat = chat.clone();
+            let restoring = self
+                .tray
+                .directory_check
+                .as_ref()
+                .is_some_and(|c| c.chat == chat && c.restoring);
+            actions.push(
+                tray_text_action(
+                    "tray-error-restore-directory",
+                    if restoring { "Restoring…" } else { "Restore" },
+                    None,
+                    theme,
+                )
+                .when(!restoring, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.restore_chat_directory(&restore_chat, cx);
+                    }))
+                })
+                .into_any_element(),
+            );
+        }
+        if let Some(prompt) = retry.filter(|_| {
+            draft_empty
+                && kind != ProviderErrorKind::Reconnecting
+                && kind != ProviderErrorKind::MissingWorkingDirectory
+                && !has_pending
+        }) {
             let retry_chat = chat.clone();
             let retry_id = error_id.clone();
             actions.push(
@@ -3640,6 +3942,10 @@ mod tests {
         assert_eq!(
             classify_provider_error("Retrying connection"),
             ProviderErrorKind::Reconnecting
+        );
+        assert_eq!(
+            classify_provider_error("working directory not found: /tmp/deleted-worktree"),
+            ProviderErrorKind::MissingWorkingDirectory
         );
     }
 

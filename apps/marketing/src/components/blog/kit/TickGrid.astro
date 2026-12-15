@@ -1,0 +1,109 @@
+---
+/** A yes/no comparison you can read at a glance. Notes are for the few cells that need a word or two. */
+type Cell = "yes" | "no" | { state: "yes" | "no" | "part"; note: string };
+interface Props {
+	label: string;
+	columns: string[];
+	rows: { name: string; cells: Cell[] }[];
+}
+const { label, columns, rows } = Astro.props;
+const SAY = { yes: "Yes", no: "No", part: "Partly" };
+const PATHS = { yes: "M5 10.5l3.2 3.2L15 7", no: "M6.5 6.5l7 7M13.5 6.5l-7 7", part: "M6 10h8" };
+const read = (cell: Cell) => (typeof cell === "string" ? { state: cell, note: undefined } : cell);
+---
+
+<div class="ticks">
+	<table aria-label={label}>
+		<thead>
+			<tr>
+				<td></td>
+				{columns.map((column) => <th scope="col">{column}</th>)}
+			</tr>
+		</thead>
+		<tbody>
+			{
+				rows.map((row) => (
+					<tr>
+						<th scope="row">{row.name}</th>
+						{row.cells.map(read).map(({ state, note }) => (
+							<td>
+								<span class="mark" data-state={state}>
+									<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+										<path d={PATHS[state]} />
+									</svg>
+									<span class="sr-only">{SAY[state]}</span>
+								</span>
+								{note && <span class="note">{note}</span>}
+							</td>
+						))}
+					</tr>
+				))
+			}
+		</tbody>
+	</table>
+</div>
+
+<style>
+	.ticks {
+		margin-block: 2.4em;
+		padding: 8px 24px;
+		border-radius: 20px;
+		background: var(--tile);
+		line-height: 1.35;
+	}
+	table {
+		table-layout: fixed;
+		width: 100%;
+		font-size: 16px;
+	}
+	th,
+	td {
+		padding: 13px 8px;
+		border-bottom: 1px solid var(--line);
+		text-align: center;
+		vertical-align: middle;
+	}
+	tbody tr:last-child > * {
+		border-bottom: 0;
+	}
+	tr > :first-child {
+		width: 44%;
+		padding-left: 0;
+		text-align: left;
+	}
+	.mark {
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		margin-inline: auto;
+		border-radius: 50%;
+		background: var(--tile-fill);
+		color: var(--muted);
+	}
+	.mark[data-state="yes"] {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
+	path {
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	.note {
+		display: block;
+		margin-top: 4px;
+		color: var(--muted);
+		font-size: 13px;
+	}
+	@media (max-width: 480px) {
+		.ticks {
+			padding: 4px 16px;
+		}
+		table {
+			font-size: 15px;
+		}
+	}
+</style>

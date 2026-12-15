@@ -242,7 +242,7 @@ impl ChatSurface {
         cx: &mut Context<Self>,
     ) {
         self.defer_root(cx, move |shell, cx| {
-            shell.start_cloud_canvas(project, local_space, cx)
+            shell.start_cloud_canvas(project, local_space, cx);
         });
     }
 

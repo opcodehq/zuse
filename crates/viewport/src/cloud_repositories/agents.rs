@@ -378,7 +378,14 @@ impl RepositoryPanel {
                                 &c.connection_id == id && c.state != ConnectionState::Revoked
                             })
                         });
+                        let changed = connection_states(&self.agents.connections)
+                            != connection_states(&connections);
                         self.agents.connections = connections;
+                        if changed {
+                            // Connecting or disconnecting an agent changes
+                            // which models the policy picker can offer.
+                            self.invalidate_model_catalog(cx);
+                        }
                         self.agents.supports_reconnect = data["supportsDeviceReconnect"] == true;
                         self.agents.supports_reconfigure =
                             data["supportsCredentialReconfiguration"] == true;
@@ -2560,4 +2567,14 @@ mod tests {
         assert_eq!(sign_in_method(AgentId::Grok), ConnectionMethod::DeviceCode);
         assert!(takes_api_key(AgentId::Grok));
     }
+}
+
+/// Each connection and its state, to tell when the set of agents changed.
+fn connection_states(connections: &[AgentConnection]) -> Vec<(&str, ConnectionState)> {
+    let mut states: Vec<_> = connections
+        .iter()
+        .map(|c| (c.connection_id.as_str(), c.state))
+        .collect();
+    states.sort_by(|a, b| a.0.cmp(b.0));
+    states
 }

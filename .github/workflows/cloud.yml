@@ -192,10 +192,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.10
+      # Cached .debs only match the image they came from; a newer image
+      # rejects them and leaves dpkg half-upgraded.
+      - name: Key the package cache on the runner image
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/apt-debs
-          key: apt-debs-${{ runner.os }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
       - run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev ripgrep
       - uses: taiki-e/install-action@v2
         with:

@@ -1278,6 +1278,17 @@ impl Theme {
         }
     }
 
+    /// The viewer's own bubble in a Zapper's chat, where teammates and the
+    /// Zapper speak too: the accent, tinted so every body color still reads.
+    pub fn own_bubble_fill(&self) -> Hsla {
+        let tint = if self.appearance == Appearance::Dark {
+            0.2
+        } else {
+            0.16
+        };
+        flatten(self.accent.opacity(tint), self.bg)
+    }
+
     /// A softer body color for long-form conversation text in dark themes.
     pub(crate) fn transcript_text(&self) -> Hsla {
         if self.appearance != Appearance::Dark {

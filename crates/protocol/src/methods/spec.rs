@@ -530,6 +530,7 @@ pub const METHODS: &[Method] = &[
         .activity()
         .feature("reference switched"),
     m(LIST_FOLDERS).device().read(),
+    m(INSPECT_FOLDER).device().read(),
     m(GET_WORKTREE_SETTINGS).device(),
     m(SET_WORKTREE_SETTINGS).device(),
     m(LIST_DRIVES).device(),
@@ -602,6 +603,13 @@ pub const METHODS: &[Method] = &[
         .filesystem()
         .activity()
         .feature("worktree deleted"),
+    m(CHECK_CHAT_DIRECTORY).device().read(),
+    m(RESTORE_CHAT_DIRECTORY)
+        .device()
+        .filesystem()
+        .deadline(120)
+        .activity()
+        .feature("chat directory restored"),
     // Project actions live in the owning engine's private profile store.
     m(LIST_PROJECT_ACTIONS).device(),
     m(UPSERT_PROJECT_ACTION)
@@ -713,6 +721,7 @@ pub const METHODS: &[Method] = &[
     m(REMOVE_ACCOUNT_COMPUTER),
     m(BOOTSTRAP_ACCOUNT_CONNECTION),
     m(LIST_ACCOUNT_ENVIRONMENTS).read(),
+    m(LIST_CONNECTED_COMPUTERS).read(),
     m(MANAGED_HOST_STATUS).read(),
     m(WATCH_MANAGED_HOST).stream().read(),
     m(LINK_MANAGED_HOST),
@@ -846,6 +855,12 @@ pub const METHODS: &[Method] = &[
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).beta(),
     m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
+    m(CLOUD_ZAPPER_COMPUTERS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_ZAPPER_COMPUTER_DELETE).route(Cloud).hosted().beta(),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
@@ -1032,6 +1047,8 @@ pub const METHODS: &[Method] = &[
     m(control::ACK_ZAPPER_EVENTS)
         .device()
         .legacy("AckZotEvents"),
+    m(control::ZAPPER_AUTOMATIONS).device(),
+    m(control::ZAPPER_SLACK).device(),
     m(control::BIND_ZAPPER_WORKER)
         .device()
         .legacy(zappers::legacy::BIND_WORKER),

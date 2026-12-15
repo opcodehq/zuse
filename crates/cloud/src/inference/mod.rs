@@ -112,17 +112,41 @@ impl Inference {
             Err(ApiError::forbidden("managed_inference_not_enabled"))
         }
     }
+    /// The Zuse-credit models a chat for `owner` may run: the plan's models
+    /// narrowed by the workspace model policy.
     pub(crate) async fn launch_catalog(
         &self,
         connection: &mut sqlx::PgConnection,
         owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        self.catalog(connection, owner, true).await
+    }
+    /// Every Zuse-credit model the plan offers, ignoring the workspace model
+    /// policy, so the policy editor can allow models the policy excludes.
+    /// Never used to run a chat.
+    pub(crate) async fn policy_catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        self.catalog(connection, owner, false).await
+    }
+    async fn catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+        apply_policy: bool,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
         if self.authorize(owner).is_err()
             || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
             return Ok(None);
         }
-        let allowed = workspace_allowed_models(connection, owner).await?;
+        let allowed = if apply_policy {
+            workspace_allowed_models(connection, owner).await?
+        } else {
+            vec![]
+        };
         let models: Vec<_> = self
             .models
             .iter()
@@ -264,13 +288,15 @@ impl Inference {
             ledger.upstream_id(owner, id, upstream).await?;
         }
         if !response.status().is_success() {
-            // Only explicit request/auth rejection proves no generation was admitted.
-            if matches!(
-                response.status().as_u16(),
-                400 | 401 | 403 | 404 | 422 | 429
-            ) {
+            // Only explicit request/auth/payment rejection proves no
+            // generation was admitted. Provider billing details never reach
+            // the chat: a 402 is its own code, nothing more.
+            if let Some(code) = rejection_code(response.status().as_u16()) {
                 ledger.release(owner, id).await?;
-                let _ = sender.try_send(Ok("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"inference_upstream_rejected\"}}\n\n".into()));
+                let event = format!(
+                    "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n\n"
+                );
+                let _ = sender.try_send(Ok(event.into()));
                 return Ok(None);
             }
             return Err(ApiError::unavailable("inference_upstream_failed"));
@@ -457,6 +483,15 @@ pub async fn responses(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
+}
+/// The chat-visible code for an upstream answer that admitted no
+/// generation, or `None` when one may have been admitted.
+pub(crate) fn rejection_code(status: u16) -> Option<&'static str> {
+    match status {
+        402 => Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED),
+        400 | 401 | 403 | 404 | 422 | 429 => Some("inference_upstream_rejected"),
+        _ => None,
+    }
 }
 pub(crate) async fn responses_relay(
     store: Store,

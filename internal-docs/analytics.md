@@ -177,8 +177,8 @@ cross-platform reporting is wanted.
   `.github/workflows/native-compile.yml` reads optional repository variables
   `ZUSE_POSTHOG_KEY` (public ingest token) and `ZUSE_POSTHOG_HOST`, covering tagged
   native releases and main prebuilds through the reusable compiler. Distribution
-  fallback source builds receive the same variables. An empty host uses the US
-  default. No operations/personal API key is embedded. Reused prebuilt/release
+  fallback source builds receive the same variables. An empty host uses the
+  proxy default. No operations/personal API key is embedded. Reused prebuilt/release
   archives retain their original compiled settings: changing variables does not
   retrofit an existing artifact; rebuild to change its embedded configuration.
   This change does not set repository variables or verify their presence; without
@@ -186,8 +186,10 @@ cross-platform reporting is wanted.
   engines need their own runtime/build ingest configuration.
 - Vite reads `VITE_POSTHOG_*` at build time or from `apps/web-solid/.env.local`.
 - Expo uses `EXPO_PUBLIC_POSTHOG_*` in its build environment.
-- US ingest defaults to `https://us.i.posthog.com`; EU projects need
-  `https://eu.i.posthog.com`.
+- Every client defaults to `https://j.zuse.sh`, PostHog's managed reverse proxy
+  for the US project. A `*_POSTHOG_HOST` value overrides it, so the repository
+  variable and any Cloudflare or Expo build variable must hold the proxy URL or
+  be unset. Browser SDKs also set `ui_host` to `https://us.posthog.com`.
 - Missing keys disable delivery. Debug Rust/Vite builds also require their
   `*_POSTHOG_ENABLE_DEV=1`; use a separate test project. The engine override
   `ZUSE_ANALYTICS_ENABLED=0` disables collection regardless of saved preference.

@@ -171,6 +171,7 @@ fn command(root: &Path) -> Command {
             command.env_remove(name);
         }
     }
+    command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GIT_CONFIG_NOSYSTEM", "1");
     #[cfg(unix)]
     command.env("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -194,25 +195,96 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     output(command(root).args(args))
 }
 
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    const SIGKILL: std::os::raw::c_int = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 1
+    {
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+}
+
+struct ChildGuard(Option<std::process::Child>);
+impl ChildGuard {
+    fn kill_and_reap(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            #[cfg(unix)]
+            kill_process_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
 fn output(command: &mut Command) -> Result<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()
-        .context("Missing git output")?
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    let stdout = child.stdout.take().context("Missing git output")?;
+    let mut guard = ChildGuard(Some(child));
+    let deadline = std::time::Instant::now() + GIT_TIMEOUT;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let res = stdout
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(res);
+    });
+    let bytes = match rx.recv_timeout(GIT_TIMEOUT) {
+        Ok(Ok(bytes)) => {
+            let _ = reader.join();
+            bytes
+        }
+        Ok(Err(error)) => {
+            guard.kill_and_reap();
+            let _ = reader.join();
+            return Err(error.into());
+        }
+        Err(_) => {
+            // Do not join `reader`: a surviving descendant holding stdout open would hang.
+            guard.kill_and_reap();
+            anyhow::bail!("Git timed out preparing the repository checkpoint");
+        }
+    };
     if bytes.len() > MAX_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
+        guard.kill_and_reap();
         anyhow::bail!("Project changes {TOO_LARGE}");
     }
+    let status = loop {
+        let child = guard.0.as_mut().context("Missing git process")?;
+        if let Some(status) = child.try_wait()? {
+            guard.0 = None;
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            guard.kill_and_reap();
+            anyhow::bail!("Git timed out preparing the repository checkpoint");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     ensure!(
-        child.wait()?.success(),
+        status.success(),
         "Git could not prepare the repository checkpoint"
     );
     Ok(bytes)

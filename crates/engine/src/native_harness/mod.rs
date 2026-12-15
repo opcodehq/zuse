@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
-use zuse_harness::{Error, ModelInput, ModelOutput, Options};
+use zuse_harness::{
+    Error, Message, ModelInput, ModelOutput, Options, RequestBudget, RequestPurpose, Role,
+};
 use zuse_protocol::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 use zuse_providers::{Harness, HarnessError, ModelCatalog, RunControls, RunIdentity};
 
@@ -45,6 +47,14 @@ impl Models for HarnessModels {
         self.supports_managed_inference()
     }
 }
+/// An isolated request spends nothing from a conversation's turn budget.
+struct OneRequest;
+#[async_trait]
+impl RequestBudget for OneRequest {
+    async fn reserve(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
 #[derive(Clone)]
 pub(crate) struct NativeHarness {
     profile: PathBuf,
@@ -55,6 +65,9 @@ pub(crate) struct NativeHarness {
     extensions: Arc<zuse_harness_extensions::Registry>,
     scheduling: zuse_harness::settings::Scheduling,
 }
+/// A credit model was asked for but Zuse credits could not be reached.
+const CREDITS_UNREACHABLE: &str =
+    "Zuse credits could not be reached from this computer. Send the message again in a moment.";
 fn failure(error: impl std::fmt::Display) -> HarnessError {
     HarnessError::Protocol(error.to_string())
 }
@@ -108,8 +121,16 @@ impl NativeHarness {
                 .find(|model| !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")),
         }
         .ok_or_else(|| {
+            let credits = request
+                .model
+                .as_deref()
+                .is_some_and(|model| model.starts_with("managed/"));
             if request.model.is_none() && !inventory.is_empty() {
                 failure("Choose a model. Models billed to your Zuse cloud credits are never picked automatically.")
+            } else if credits && !inventory.iter().any(|model| model.id.starts_with("managed/")) {
+                // The credit catalog could not be read (it is fetched per
+                // turn), which is not the same as the model being withdrawn.
+                failure(CREDITS_UNREACHABLE)
             } else {
                 failure("This model is unavailable. Choose a model from the current catalog.")
             }
@@ -194,6 +215,66 @@ impl Harness for NativeHarness {
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         runtime::start(self.clone(), request, controls, None).await
+    }
+    /// One request to the chat's own model with no tools, so nothing in the
+    /// text it reads can act.
+    async fn run_isolated(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+        instructions: &'static str,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let cancel = controls.interrupt.child_token();
+        let options = self.options(&request, &cancel).await?;
+        // The least thinking this model offers; a level it does not know
+        // fails the request.
+        let levels = self
+            .models
+            .inventory(false, &cancel)
+            .await
+            .map_err(failure)?
+            .into_iter()
+            .find(|model| model.id == options.model)
+            .and_then(|model| model.reasoning_levels)
+            .unwrap_or_else(|| REASONING.to_vec());
+        let reasoning = levels
+            .into_iter()
+            .min()
+            .and_then(|level| serde_json::to_value(level).ok())
+            .and_then(|level| level.as_str().map(str::to_owned));
+        let root = format!("isolated:{}", uuid::Uuid::new_v4());
+        let output = self
+            .models
+            .request(ModelInput {
+                root_id: root.clone(),
+                agent_id: root.clone(),
+                model: options.model,
+                reasoning,
+                messages: Arc::new(vec![
+                    Message::text(Role::System, instructions),
+                    Message::text(Role::User, request.prompt),
+                ]),
+                tools: Arc::new(Default::default()),
+                purpose: RequestPurpose::Summary,
+                retry_index: 0,
+                cancel,
+                text: Arc::new(|_| {}),
+                thinking: Arc::new(|_| {}),
+                budget: Arc::new(OneRequest),
+                report: Arc::new(|_| {}),
+            })
+            .await;
+        self.models.remove_root(&root);
+        let text = output.map_err(failure)?.text;
+        Ok(Box::pin(futures::stream::iter([
+            Ok(AgentEvent::TextDelta { text }),
+            Ok(AgentEvent::Done {
+                status: zuse_protocol::DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            }),
+        ])))
     }
     async fn run_delivery(
         &self,

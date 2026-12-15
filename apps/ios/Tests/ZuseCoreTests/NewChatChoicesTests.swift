@@ -98,13 +98,13 @@ private func catalog() throws -> [ModelProvider] {
   #expect(empty.initialMessage(sessionID: "chat") == nil)
 }
 
-@Test func cloudTakesKnownFilesAndAnyText() {
-  func type(_ name: String, _ data: Data = Data("text".utf8)) -> String? {
+@Test func cloudTakesAnyFile() {
+  func type(_ name: String, _ data: Data = Data("text".utf8)) -> String {
     CloudLaunchFiles.mimeType(name: name, data: data)
   }
   #expect(type("Photo.JPG") == "image/jpeg")
   #expect(type("main.swift") == "text/plain")
-  #expect(type("app.bin", Data([0, 1, 2])) == nil)
+  #expect(type("app.bin", Data([0, 1, 2])) == "application/octet-stream")
   #expect(CloudLaunchFiles.encode(Data([0xfb, 0xff])) == "-_8")
 }
 
@@ -115,4 +115,31 @@ private func catalog() throws -> [ModelProvider] {
   request.attachments = [.object(["assetId": .string("asset_1")])]
   let restored = try #require(CloudWorkspaceCreateRequest(body: request.body))
   #expect(restored == request)
+}
+
+@Test func modelCatalogSkipsMalformedProviderWhenOthersSucceed() throws {
+  let json = """
+    {"providers": {
+      "broken": {"displayName": "Broken", "models": "not-an-array"},
+      "codex": {"displayName": "Codex", "models": [{"id": "gpt-6.2", "label": "GPT 6.2"}]}
+    }}
+    """
+  let providers = try ModelProvider.parse(JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
+  #expect(providers.map(\.id) == ["codex"])
+  #expect(providers[0].models.map(\.id) == ["gpt-6.2"])
+}
+
+@Test func connectedComputerPicksReachableRouteAndAccountEnvironment() {
+  let payload = Data(#"{"v":1,"id":"inv","token":"tok"}"#.utf8).base64EncodedString()
+    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
+  let computer = ConnectedComputer(
+    id: "remote-1", label: "Build Box", deviceId: "dev-2",
+    routes: [
+      .init(kind: "paired", link: "https://127.0.0.1:7777/#pair=\(payload)"),
+      .init(kind: "paired", link: "https://100.64.0.5:7777/#pair=\(payload)"),
+      .init(kind: "account", environmentId: "env-2", label: "Build Box"),
+    ])
+  #expect(computer.reachablePairingLink?.contains("100.64.0.5") == true)
+  #expect(computer.accountEnvironmentID == "env-2")
 }

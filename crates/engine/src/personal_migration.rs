@@ -206,7 +206,11 @@ pub(crate) fn spawn(account: Account, data_dir: &Path) {
     let account_dir = data_dir.join("account");
     let origin = crate::api_origins::from_env().cloud;
     tokio::spawn(async move {
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let mut changes = account.watch();
         let mut delay = FIRST_RETRY;
         // A disabled or blocked move waits for the next launch, unless

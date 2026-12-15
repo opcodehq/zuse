@@ -184,7 +184,7 @@ pub struct RuntimeControl {
     /// their own few writers instead of queueing behind transcript writes.
     asset_writes: Arc<tokio::sync::Semaphore>,
     pub(crate) automations: Option<Arc<automations::Settings>>,
-    pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<()>,
+    pub(crate) mailbox_changes: tokio::sync::broadcast::Sender<Arc<str>>,
     /// Set once database NOTIFY forwards mailbox changes from other processes.
     mailbox_push: std::sync::atomic::AtomicBool,
     /// A computer request changed (made, decided, claimed, finished or
@@ -593,13 +593,13 @@ impl RuntimeControl {
                 let Some(control) = weak.upgrade() else { break };
                 match work {
                     Ok(Work::Mailbox) => {
-                        let _ = control.mailbox_changes.send(());
+                        let _ = control.mailbox_changes.send(Arc::from(""));
                     }
                     Ok(Work::Bridge) => {
                         let _ = control.bridge_changes.send(());
                     }
                     Ok(Work::All) | Err(RecvError::Lagged(_)) => {
-                        let _ = control.mailbox_changes.send(());
+                        let _ = control.mailbox_changes.send(Arc::from(""));
                         let _ = control.bridge_changes.send(());
                     }
                     Ok(_) => {}
@@ -925,6 +925,9 @@ impl RuntimeControl {
         }
         if let Some(intent) = intent {
             response["launchIntent"] = intent;
+        }
+        for (key, value) in sealed_launch_fields(&config) {
+            response[key] = value;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
             response["rustTaskHistoryPrefixDedup"] = json!(true);
@@ -2311,4 +2314,48 @@ async fn active_chat_senders(
     .bind(session)
     .fetch_all(conn)
     .await?)
+}
+
+/// The sealed launch a computer starts from: its Launch choice and, on a
+/// Zapper computer, the Zapper it creates. Sent to every runtime, not only to
+/// one that advertises reading them: a new computer boots the runtime baked
+/// into its base, updates in place, and the updated runtime keeps the
+/// bootstrap its first runtime fetched (the boot token is spent once that
+/// bootstrap is acknowledged). A runtime without the capability never reads
+/// these keys; the one it updates to finds them.
+fn sealed_launch_fields(config: &Value) -> Vec<(&'static str, Value)> {
+    [
+        zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
+        zuse_protocol::zappers::LAUNCH_KEY,
+    ]
+    .into_iter()
+    .filter(|key| config[*key].is_object())
+    .map(|key| (key, config[key].clone()))
+    .collect()
+}
+
+#[cfg(test)]
+mod sealed_launch_tests {
+    use super::*;
+
+    #[test]
+    fn the_sealed_launch_reaches_every_runtime_so_an_update_keeps_it() {
+        let config = json!({
+            "launchChoice": {"harness": "codex", "model": "gpt-6.1-sol"},
+            "zapperLaunch": {"zapperId": "captain", "action": {"type": "create"}},
+            "title": "not part of the launch",
+        });
+        let fields = sealed_launch_fields(&config);
+        let keys: Vec<_> = fields.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            keys,
+            [
+                zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY,
+                zuse_protocol::zappers::LAUNCH_KEY
+            ]
+        );
+        assert_eq!(fields[1].1["zapperId"], "captain");
+        // A plain chat carries neither.
+        assert!(sealed_launch_fields(&json!({"title": "chat"})).is_empty());
+    }
 }

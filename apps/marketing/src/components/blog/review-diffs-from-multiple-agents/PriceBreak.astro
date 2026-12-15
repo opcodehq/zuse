@@ -1,0 +1,93 @@
+---
+import { Brand } from "@/components/demos/brands";
+
+/** The mug example: two changes that each work, and the wrong price they make together. */
+---
+
+<figure>
+	<div class="sum">
+		<div class="part">
+			<Brand name="claude" size={26} />
+			<span class="big">1200</span>
+			<span>Price in cents</span>
+			<span class="state">✓ Tests pass</span>
+		</div>
+		<span class="sign">+</span>
+		<div class="part">
+			<Brand name="codex" size={26} />
+			<span class="big">$</span>
+			<span>Adds a dollar sign</span>
+			<span class="state">✓ Tests pass</span>
+		</div>
+		<span class="sign">=</span>
+		<div class="part" data-bad>
+			<span class="mug">$12 mug</span>
+			<span class="big">$1200</span>
+			<span>On the receipt</span>
+			<span class="state">✕ Tests fail</span>
+		</div>
+	</div>
+</figure>
+
+<style>
+	.sum {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+		align-items: center;
+		gap: 12px;
+		line-height: 1.35;
+		text-align: center;
+	}
+	.part {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		padding: 22px 8px;
+		border-radius: 20px;
+		background: var(--tile);
+		font-size: 15px;
+	}
+	.part[data-bad] {
+		background: var(--ink);
+		color: var(--bg);
+	}
+	.mug {
+		height: 26px;
+	}
+	.big {
+		margin: 14px 0 4px;
+		color: var(--ink);
+		font-size: 38px;
+		font-weight: 500;
+		letter-spacing: -0.04em;
+		line-height: 1.1;
+	}
+	.state {
+		margin-top: 14px;
+		color: var(--ink);
+		font-size: 14px;
+		font-weight: 500;
+	}
+	[data-bad] :is(.big, .state) {
+		color: inherit;
+	}
+	.sign {
+		color: var(--muted);
+		font-size: 26px;
+	}
+	@media (max-width: 560px) {
+		.sum {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 4px;
+		}
+		.part {
+			padding: 16px;
+		}
+		.big {
+			margin-top: 8px;
+		}
+		.state {
+			margin-top: 6px;
+		}
+	}
+</style>

@@ -70,6 +70,7 @@ use gpui::{
 };
 
 use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
+use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::{
     ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef, SandboxLevel, Space,
 };
@@ -745,7 +746,7 @@ enum SettingScope {
 /// Models served through the Zuse cloud and charged to the account's shared
 /// credits, as opposed to a subscription or the user's own key.
 pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
-    model.starts_with("managed/")
+    zuse_protocol::cloud_launch::is_credit_model(model)
 }
 
 pub(crate) use zuse_protocol::model_maker::ModelMaker;
@@ -804,7 +805,8 @@ pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui:
             crate::icons::CLAUDE_MARK,
             Some(crate::icons::claude_brand()),
         ),
-        ModelMaker::OpenAi => (crate::icons::MODEL_CODE_MARK, None),
+        // OpenAI's models wear the Codex app's own gradient mark.
+        ModelMaker::OpenAi => (crate::icons::CODEX_MARK, None),
         ModelMaker::Grok => (crate::icons::GROK_MARK, None),
         ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
         ModelMaker::DeepSeek => (
@@ -1460,8 +1462,23 @@ impl Pickers {
             tracing::warn!(%error, "composer-defaults unreadable; keeping the last read");
             return false;
         }
+        self.adopt_aliased_memory();
         self.catalog_rev += 1;
         true
+    }
+
+    /// Favorites and remembered settings saved under a family alias
+    /// ("opus") belong to the catalog row it names.
+    fn adopt_aliased_memory(&mut self) {
+        for (&harness, loaded) in &self.models {
+            if let Loadable::Ready(models) = loaded
+                && !self.stale_models.contains(&harness)
+            {
+                self.defaults.adopt_model_ids(harness, |id| {
+                    resolve_model(harness, models, id).map(|model| model.id.clone())
+                });
+            }
+        }
     }
 
     fn persist_defaults(&self) {
@@ -2281,6 +2298,7 @@ impl Pickers {
             }
         }
         self.models.insert(harness, loaded);
+        self.adopt_aliased_memory();
         self.catalog_rev += 1;
         self.restore_model_highlight(previous, cx);
         self.refresh_compact_placeholder(cx);
@@ -2685,7 +2703,7 @@ impl Pickers {
         let model = config
             .model
             .as_deref()
-            .and_then(|id| models.iter().find(|m| m.id == id));
+            .and_then(|id| resolve_model(harness, models, id));
         let mut ladder = model
             .map(|m| m.reasoning_levels.clone())
             .unwrap_or_default();
@@ -7177,14 +7195,18 @@ fn attach_overlay_end(
     kind: PickerKind,
     id: &'static str,
     closing: (Option<std::time::Instant>, bool),
+    self_frosted: bool,
 ) -> gpui::Stateful<gpui::Div> {
     if overlay.as_ref().is_some_and(|(k, _)| *k == kind)
         && let Some((_, element)) = overlay.take()
     {
-        return chip.relative().child(if closing.1 {
-            popover::anchored_menu_below_end(id, element, closing.0)
-        } else {
-            popover::anchored_menu_above_end(id, element, closing.0)
+        // The reference menu frosts its list and detail cards one by one, so
+        // the empty corner beside the shorter card stays clear.
+        return chip.relative().child(match (closing.1, self_frosted) {
+            (true, false) => popover::anchored_menu_below_end(id, element, closing.0),
+            (false, false) => popover::anchored_menu_above_end(id, element, closing.0),
+            (true, true) => popover::anchored_menu_below_end_bare(id, element, closing.0),
+            (false, true) => popover::anchored_menu_above_end_bare(id, element, closing.0),
         });
     }
     chip
@@ -7354,6 +7376,7 @@ impl Render for Pickers {
         // chips. Branch/Checkout render in the new-session context tray (see
         // `render_new_thread_git_selectors`), not here.
         let closing = (self.open.closing_since(), self.menu_geometry().below);
+        let self_frosted = self.compact_model_picker(cx);
         let mut overlay: Option<(PickerKind, AnyElement)> = match self.mounted_kind() {
             // Context-tray pickers — their popovers mount up there.
             Some(PickerKind::Branch)
@@ -7507,6 +7530,7 @@ impl Render for Pickers {
             PickerKind::HarnessModel,
             "model-popover",
             closing,
+            self_frosted,
         );
         div()
             .flex()

@@ -40,7 +40,7 @@ it("sends only resolution metadata and reuses the browser identity", async () =>
 	await captureDownloadResolution({
 		request: request(),
 		key,
-		host: "https://us.i.posthog.com/",
+		host: "https://j.zuse.sh/",
 		target: "macos",
 		outcome: "installer",
 	});
@@ -61,7 +61,7 @@ it("never sends without a cookie and swallows delivery failure", async () => {
 	await captureDownloadResolution({
 		request: request({ cookie: "" }),
 		key,
-		host: "https://us.i.posthog.com",
+		host: "https://j.zuse.sh",
 		target: "macos",
 		outcome: "installer",
 	});
@@ -70,9 +70,39 @@ it("never sends without a cookie and swallows delivery failure", async () => {
 		captureDownloadResolution({
 			request: request(),
 			key,
-			host: "https://us.i.posthog.com",
+			host: "https://j.zuse.sh",
 			target: "macos",
 			outcome: "installer",
 		}),
 	).resolves.toBeUndefined();
+});
+
+it("adds the blog articles the visitor read to the server download event", async () => {
+	const fetcher = vi.fn().mockResolvedValue(new Response());
+	vi.stubGlobal("fetch", fetcher);
+	const cookie =
+		"ph_" +
+		key +
+		"_posthog=" +
+		encodeURIComponent(
+			JSON.stringify({
+				distinct_id: identity,
+				first_blog_article: "parallel-code-vs-zuse",
+				last_blog_article: "paradev-vs-zuse",
+				blog_articles_seen: "parallel-code-vs-zuse,paradev-vs-zuse",
+			}),
+		);
+	await captureDownloadResolution({
+		request: request({ cookie }),
+		key,
+		host: "https://j.zuse.sh",
+		target: "macos",
+		outcome: "installer",
+	});
+	const payload = JSON.parse(fetcher.mock.calls[0][1].body);
+	expect(payload.properties).toMatchObject({
+		source_article: "paradev-vs-zuse",
+		first_blog_article: "parallel-code-vs-zuse",
+		blog_articles_seen: "parallel-code-vs-zuse,paradev-vs-zuse",
+	});
 });

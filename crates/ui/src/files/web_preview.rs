@@ -952,6 +952,7 @@ mod tests {
                 checkout_path: None,
             },
             target_device_id: Some("asset-deadline-host".into()),
+            remote_host: false,
             cwd: "/remote".into(),
             checkout_id: Some("checkout".into()),
         };

@@ -111,7 +111,7 @@ impl RuntimeControl {
             .bind(id).bind(&command.command_id).bind(sequence).bind(revision).bind(format!("session:{}",command.session_id)).bind(&command.fingerprint).bind(envelope).bind(size).bind(now).execute(&mut *tx).await?;
         enqueue_wake(&mut tx, id, generation, &command.command_id, now).await?;
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         Ok(
             json!({"commandId":command.command_id,"workspaceSequence":sequence,"revision":revision,"acceptedAt":now,"state":"accepted"}),
         )
@@ -149,7 +149,7 @@ impl RuntimeControl {
         let status = status_row(&mut tx, id, command).await?;
         tx.commit().await?;
         if cancel {
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
         }
         Ok(status)
     }
@@ -494,7 +494,7 @@ impl RuntimeControl {
             .bind(id).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         if !leases.is_empty() || completed_swap {
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
         }
         Ok(LeasePage {
             swap_retry_after_ms: swap_until.map(|until| ((until - now) as u64).min(1000)),
@@ -569,7 +569,7 @@ impl RuntimeControl {
         if super::task_commands::command_mode(&row) {
             self.notify_task_drain();
         } else {
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
         }
         Ok(result)
     }

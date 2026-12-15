@@ -63,8 +63,49 @@ and are applied by the worker host on subsequent turns.
 Pause prevents new automatic dispatch. Stop cancels pending delivery and records
 worker interruption intents. Archive also archives worker conversations. Fresh
 coordinator conversations preserve worker membership, files and decisions and
-retain links to previous coordinator history. Home transfer, schedules and
-external-event wake-ups are outside this version.
+retain links to previous coordinator history. Home transfer is outside this
+version.
+
+## Automations
+
+A Zapper owns automations: project automations (`automations.md`) whose
+`projectId` is `zapper:<id>` instead of a project, stored and scheduled by its
+home engine. They need no repository and are removed with the Zapper.
+`ZapperAutomations` (`automation::ZapperAutomationAction`) lists, saves,
+switches, runs and deletes them. Clients call it for the owner. The
+`zapper_automation` tool calls it through the control gate, which marks the
+caller as the Zapper itself:
+
+- What a Zapper saves is off with `needsApproval` until the owner turns it on.
+  Changing the prompt, triggers or `onlyWhenNew` of a running one turns it off
+  again. A Zapper can pause its own, never turn one on.
+- It can't change project automations that send to it. It can list them.
+
+A run handed to a Zapper stays Running until the coordinator turn that carries
+its event ends, and records that turn's reply or error. Acknowledging the event
+also finishes it. A run unfinished after 24 hours fails, unless the Zapper was
+paused meanwhile: then the run is done as delivered and the event waits for the
+Zapper. A handed-over run doesn't hold back the automation's next one, so a burst
+of events can share a turn. Only a Zapper's own schedule is skipped while its last
+run is unfinished.
+
+After three failed scheduled runs in a row the automation is turned off with
+`pausedReason`, shown on its row, and a Zapper gets one event saying so. This
+applies to every scheduled automation, not only a Zapper's.
+
+### Check-ins
+
+`onlyWhenNew` on a schedule makes it a check-in. Before waking the Zapper the
+engine reads its linked Slack channel and its open issues for changes since the
+last look (24 hours for the first). What Zuse posted and what the Zapper changed
+itself don't count. With nothing new the run is Skipped without
+a model call. Otherwise the event carries the changes as untrusted evidence. If
+Slack can't be read the run fails instead of passing for quiet. A check-in's
+reply is not mirrored into a linked Slack thread, so check-ins never share a turn
+with other updates. Reading Slack happens beside the automation loop and doesn't
+hold up other automations.
+
+See `slack-app.md` for what a Zapper can do in its channel.
 
 ## Public control surface
 
@@ -292,8 +333,8 @@ they can't be deleted, moved or replaced by a folder:
 | `WORKERS.md` | People only | Every worker prompt, unchanged |
 | `DIGEST.md` | The coordinator | Nobody's prompt; the user reads it |
 | `SOUL.md` | People only | Identity in the coordinator brief |
-| `USER.md` | The coordinator and people | Explicit preferences, refreshed when changed |
-| `MEMORY.md` | The coordinator and people | Short index of knowledge and skill paths |
+| `USER.md` | The coordinator, automatic memory and people | Explicit preferences, refreshed when changed |
+| `MEMORY.md` | The coordinator, automatic memory and people | Short index of knowledge and skill paths |
 
 New Zappers start with all eight plus empty `handoffs/` and `reports/`
 folders. Zappers created earlier keep their files exactly as they were. They
@@ -459,6 +500,31 @@ FTS5 index tracks live Markdown versions and returns up to eight excerpts.
 Search hits cannot change role or permissions. Store verified procedures in
 `skills/<name>/SKILL.md` and link their triggers from `MEMORY.md`.
 
+Three parts of memory work without the Zapper choosing to use them:
+
+- **Saving** (`zappers/capture.rs`). When the conversation has been quiet for
+  90 seconds, one tool-less request reads the owner's new messages and returns
+  lasting facts. It goes to the provider the Zapper already uses: the cheapest
+  model on Claude Code and Codex, the Zapper's own model on the built-in
+  harness, and not at all on other agents. Replies, worker reports and files are never
+  sent. Each fact must quote the owner and carry no credential. Facts become
+  dated lines in `USER.md` (about the owner) or `MEMORY.md` (about the work).
+  Only lines written this way are ever replaced, or moved to
+  `memory/archive.md` once a file passes 4 KB. "Automatic memory" under
+  Advanced turns it off (`autoMemory`, on by default).
+- **Recall** (`Zappers::recall`). An owner message brings along up to three
+  excerpts of notes that share at least two meaningful words with it. Each
+  version of a note is sent once per conversation. Drive-backed notes use the
+  index as it stands and refresh it behind the turn.
+- **After a summary.** An agent that summarizes its conversation may drop what
+  it was sent. A clear fall in the reported context size marks the chat, and
+  its next turn repeats `USER.md`, `MEMORY.md`, `NOTES.md` and, where the brief
+  is not a system prompt, the brief.
+
+The built-in harness also summarizes ahead: once a Zapper's reply is out and
+its conversation is past three quarters of the compaction limit, it writes the
+summary in the background. A message that arrives meanwhile starts at once.
+
 Under Advanced, weekly memory review queues one event per UTC week when the
 Zapper is active and idle. Enabling it can trigger the current week's review
 immediately. It uses model credits. Collaborators must be enabled on both
@@ -466,6 +532,14 @@ Zappers on the same home device. Use `zapper_files` with `peer` for shared
 Markdown, or `consult` before acknowledging the request for one question and
 one reply per peer. A reply cannot trigger another consultation. Both features
 default off.
+
+The chat shows a reply's first three progress messages. Later short ones fold
+into one row that opens; long ones and the last message always stay.
+
+Enter in a Zapper's chat reaches it mid-turn, at its next step, whatever the
+"Direct steer" setting says; Alt+Enter queues instead. Agents that cannot take
+a message mid-turn, and messages with attachments, wait for the turn to end.
+Slack requests always queue, so one person never redirects another's reply.
 
 ## Cloud Zapper files
 
@@ -601,7 +675,7 @@ them.
 
 ## Desktop cloud creation
 
-Enable **Settings → Experimental → Zappers**, then use **New Zapper → Run on →
+Enable **Settings → Experimental → Zappers**, then use **New Zapper → Runs on →
 Cloud** and choose a configured Cloud project. A connected Cloud agent is required.
 The account engine creates a default-size computer with `purpose: "zapper"`, then
 creates the Zapper on that computer's engine. Stable computer and command IDs

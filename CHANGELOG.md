@@ -5,10 +5,15 @@
 ### Changed
 
 - Use Standard (4 vCPU) or Large (8 vCPU) computers on any Cloud plan, including the trial. New periods include 160 vCPU-hours on Cloud, 400 on Cloud Max, 800 on Cloud Max 2x ($100/month), 1,600 on Cloud Max 4x ($200/month), or 8 for the first-week trial. Current periods keep their existing allowances and rates until renewal.
+- Zuse uses less battery while idle. Open chats no longer run Git every 15 seconds when nothing in the repository has changed.
 
 ### Fixed
 
+- Claude sub-agent chats show their opening message once instead of twice.
+- Clicking any blank part of the desktop composer focuses it, so you can start typing. Transcript text scrolled behind the composer no longer takes focus back.
 - Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.
+- Attach any type of file, in Zuse agent and cloud chats and from the web composer's file picker. Files other than images no longer stop the turn with "Unsupported image attachment", and the Zuse agent can read PDF text and view individual pages.
+- Favorite models in older Claude chats show their reasoning options again and are no longer listed twice. The model picker has one Claude tab instead of two identical ones.
 
 ## 0.28.0-preview.8 - 2026-12-14
 

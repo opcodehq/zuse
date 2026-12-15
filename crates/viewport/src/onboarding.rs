@@ -11,7 +11,7 @@
 //! browser sign-in, switch a local agent, pick a folder, connect Linear.
 mod art;
 mod flow;
-pub(crate) mod look;
+pub mod look;
 mod view;
 
 pub use flow::{Facts, Flow, Path, Step};

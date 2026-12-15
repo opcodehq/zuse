@@ -15,6 +15,10 @@ import ZuseCore
   var archivedSessions: [SessionRow] = []
   /// Sessions added to the chats here, oldest first.
   var addedSessions: [SessionRow] = []
+  /// Models offered by this computer, warmed once connected so New Chat opens ready.
+  var modelCatalog: [ModelProvider] = []
+  /// Other computers/environments this computer is connected to.
+  var connectedComputers: [ConnectedComputer] = []
   var listProblem: String?
   private(set) var rpc: RPCClient?
   private(set) var loading = false
@@ -42,6 +46,8 @@ import ZuseCore
   @ObservationIgnored private var attempt = UUID()
   @ObservationIgnored private var attemptTask: Task<Void, Never>?
   @ObservationIgnored private var listsTask: Task<Void, Never>?
+  @ObservationIgnored private var catalogTask: Task<Void, Never>?
+  @ObservationIgnored private var peersTask: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
   @ObservationIgnored private var issueTask: Task<Void, Never>?
@@ -80,6 +86,13 @@ import ZuseCore
   var remote: RemoteConnection? {
     if case .remote(let connection) = source { return connection }
     return nil
+  }
+  var deviceID: String? {
+    switch source {
+    case .remote(let connection): return connection.environmentID
+    case .environment(let id): return id
+    case .cloud: return nil
+    }
   }
   var displayName: String { name ?? "Computer" }
   /// Its name for tight places.
@@ -220,6 +233,8 @@ import ZuseCore
     sessions = []
     archivedSessions = []
     addedSessions = []
+    modelCatalog = []
+    connectedComputers = []
     listProblem = nil
     if let archive { Task { await archive.releaseMemory() } }
     archive = nil
@@ -238,6 +253,8 @@ import ZuseCore
     attemptTask?.cancel()
     checkTask?.cancel()
     listsTask?.cancel()
+    catalogTask?.cancel()
+    peersTask?.cancel()
     pullRequests.disconnected()
     if let rpc { Task { await rpc.close() } }
     rpc = nil
@@ -293,7 +310,11 @@ import ZuseCore
         guard rpc === client, !Task.isCancelled else { return }
         state = "Connected"
         loading = false
-        if await client.canonical { followLists(of: client) }
+        warmModelCatalog(of: client)
+        if await client.canonical {
+          if !source.isCloud { refreshConnectedComputers(of: client) }
+          followLists(of: client)
+        }
         ZuseTrace.log(
           "connect",
           "\(traceName): \(projects.count) projects, \(sessions.count) chats at \(ZuseTrace.ms(since: started))ms"
@@ -509,6 +530,30 @@ import ZuseCore
   }
 
   // MARK: Lists
+
+  private func warmModelCatalog(of client: RPCClient) {
+    catalogTask?.cancel()
+    catalogTask = Task { [weak self] in
+      guard let loaded = try? await ModelProvider.load(client), !loaded.isEmpty else { return }
+      guard !Task.isCancelled, let self, self.rpc === client else { return }
+      self.modelCatalog = loaded
+    }
+  }
+  private func refreshConnectedComputers(of client: RPCClient) {
+    peersTask?.cancel()
+    peersTask = Task { [weak self] in
+      let peers = await CanonicalWorkspace(client).connectedComputers()
+      guard !Task.isCancelled, let self, self.rpc === client else { return }
+      if self.connectedComputers != peers { self.connectedComputers = peers }
+    }
+  }
+  func loadModelCatalog(force: Bool = false) async throws -> [ModelProvider] {
+    if !force, !modelCatalog.isEmpty { return modelCatalog }
+    guard let client = rpc else { throw ClientError("Connect to a computer first.") }
+    let loaded = try await ModelProvider.load(client)
+    if rpc === client, !loaded.isEmpty { modelCatalog = loaded }
+    return loaded
+  }
 
   /// Reads the projects and chats as the computer has them now.
   func refreshLists() async throws {

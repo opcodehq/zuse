@@ -18,6 +18,9 @@ pub(super) struct ZapperUi {
     /// New Zapper or Zapper settings. Outlives the route so Back returns to the draft.
     pub(super) page: Option<Form>,
     pub(super) dialog: Option<Form>,
+    /// The New Zapper dropdown that is open, and its highlighted row.
+    pub(super) form_menu: popover::Popup<super::zapper_forms::FormMenu>,
+    pub(super) form_menu_active: usize,
     /// Only the coordinator whose details the user opened owns a pane.
     pub(super) panel_chat: Option<String>,
     panel_width: Option<f32>,
@@ -29,8 +32,10 @@ pub(super) struct ZapperUi {
     overflow: popover::Popup<()>,
     /// Scroll of the open tabs, so a newly shown tab is brought into view.
     open_scroll: gpui::ScrollHandle,
-    /// Parsed Drive documents by path, with the version they were parsed at.
-    documents: std::collections::HashMap<String, (u32, std::sync::Arc<crate::markdown::BlockTree>)>,
+    /// Parsed Drive documents by path, with the version and LRU tick they were parsed/used at.
+    documents:
+        std::collections::HashMap<String, (u32, u64, std::sync::Arc<crate::markdown::BlockTree>)>,
+    documents_tick: u64,
     pub(super) issues: Option<Entity<zuse_viewport::zapper_issues::IssuePanel>>,
     /// The issue surface's selection when it last notified. Only a change
     /// in it is the surface opening an issue; its other notifications (a
@@ -68,6 +73,7 @@ pub(super) struct ZapperUi {
     pub(super) submenu: super::slack_link::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
+    pub(super) automations: super::automations::zapper::ZapperAutomations,
     pub(super) loaded: Option<(String, u32, u32)>,
     events: Vec<ZapperEvent>,
     loading: bool,
@@ -2046,7 +2052,18 @@ impl Shell {
             ZapperPage::Section(ZapperTab::Overview) => {
                 let header = self.zapper_overview(&zapper, &theme, cx);
                 let work = self.zapper_issue_surface(&zapper, true, cx);
-                let repositories = self.zapper_repositories(&zapper, &theme, cx);
+                // A task being written has the page to itself.
+                let creating = self
+                    .zapper_ui
+                    .issues
+                    .as_ref()
+                    .is_some_and(|panel| panel.read(cx).creating());
+                let repositories = (!creating)
+                    .then(|| self.zapper_repositories(&zapper, &theme, cx))
+                    .flatten();
+                let snapshot = self.zapper_ui.snapshot;
+                let automations = (!creating)
+                    .then(|| self.zapper_automations_section(&zapper, snapshot, &theme, cx));
                 div()
                     .flex()
                     .flex_col()
@@ -2054,6 +2071,7 @@ impl Shell {
                     .child(header)
                     .children(repositories)
                     .child(work)
+                    .children(automations)
                     .into_any_element()
             }
             ZapperPage::Section(ZapperTab::Issues) | ZapperPage::Issue(_) => {
@@ -2283,6 +2301,7 @@ impl Shell {
             .iter()
             .filter(|w| self.zapper_thread_status(&w.chat_id, cx) == Some(S::Working))
             .count();
+        let computer = self.state.read(cx).cloud_zapper_computer_status(&zapper.id);
         let (status_color, status) = match zapper.status {
             ZapperStatus::Active if working > 0 => (
                 theme.success,
@@ -2298,8 +2317,22 @@ impl Shell {
             ZapperStatus::Archived => (theme.text_faint, "Archived".to_owned()),
         };
         // Active is the normal state, so only work in progress and a stopped
-        // Zapper get a status line.
+        // Zapper get a status line. A cloud Zapper's computer always shows
+        // whether it is starting, running, asleep or failed.
         let idle = zapper.status == ZapperStatus::Active && working == 0;
+        let (status_color, status) = match computer {
+            Some(computer) if idle => (
+                if computer == zuse_protocol::zappers::ComputerStatus::Failed {
+                    theme.danger
+                } else {
+                    status_color
+                },
+                computer.label().to_owned(),
+            ),
+            Some(computer) => (status_color, format!("{status} · {}", computer.label())),
+            None => (status_color, status),
+        };
+        let idle = idle && computer.is_none();
         let tracked = zapper
             .issues
             .iter()
@@ -2481,10 +2514,19 @@ impl Shell {
             ));
         }
         let z = zapper.clone();
+        let cloud = self
+            .state
+            .read(cx)
+            .cloud_zapper_workspaces
+            .contains_key(&zapper.id);
         if self.zapper_ui.confirm_delete {
             manage = manage
                 .child(muted(
-                    "Delete this Zapper? Its threads and documents are kept.",
+                    if cloud {
+                        "Delete this Zapper? Its cloud computer is deleted with it."
+                    } else {
+                        "Delete this Zapper? Its threads and documents are kept."
+                    },
                     theme,
                 ))
                 .child(list_row(
@@ -3204,13 +3246,32 @@ impl Shell {
                 ))
                 .into_any_element();
         };
-        let tree = match self.zapper_ui.documents.get(path) {
-            Some((version, tree)) if *version == file.version => tree.clone(),
+        const MAX_ZAPPER_DOCUMENTS: usize = 64;
+        self.zapper_ui.documents_tick = self.zapper_ui.documents_tick.wrapping_add(1);
+        let tick = self.zapper_ui.documents_tick;
+        let tree = match self.zapper_ui.documents.get_mut(path) {
+            Some((version, last_used, tree)) if *version == file.version => {
+                *last_used = tick;
+                tree.clone()
+            }
             _ => {
                 let tree = std::sync::Arc::new(crate::markdown::parse_full(&file.content));
+                if !self.zapper_ui.documents.contains_key(path)
+                    && self.zapper_ui.documents.len() >= MAX_ZAPPER_DOCUMENTS
+                {
+                    if let Some(oldest) = self
+                        .zapper_ui
+                        .documents
+                        .iter()
+                        .min_by_key(|(_, (_, last_used, _))| *last_used)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.zapper_ui.documents.remove(&oldest);
+                    }
+                }
                 self.zapper_ui
                     .documents
-                    .insert(path.to_owned(), (file.version, tree.clone()));
+                    .insert(path.to_owned(), (file.version, tick, tree.clone()));
                 tree
             }
         };
@@ -3716,8 +3777,13 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
             return true;
         };
+        // The Zapper's own computer is no chat in the sidebar; a worker's
+        // task computer may be.
         let row = state
-            .cloud_sidebar_workspace(&workspace, cx)
+            .cloud_zapper_computers
+            .values()
+            .find(|row| row["workspaceId"] == workspace.as_str())
+            .or_else(|| state.cloud_sidebar_workspace(&workspace, cx))
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
         let target = crate::state::CloudTarget {

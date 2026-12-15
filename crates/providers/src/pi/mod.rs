@@ -150,7 +150,10 @@ impl PiHarness {
         let scratch = mcp
             .map(|config| self::mcp::configure(&mut cmd, config))
             .transpose()?;
-        let mut child = Child::new(cmd.spawn()?);
+        let mut child = Child::new(
+            cmd.spawn()
+                .map_err(|e| crate::executable::spawn_error(e, &exe, Some(cwd)))?,
+        );
         let tail = crate::StderrTail::default();
         let mut lines = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
         let stderr = tail.clone();

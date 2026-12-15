@@ -10,4 +10,5 @@ export const ATTACHMENT_MEDIA_TYPES = [
 	"text/markdown",
 	"application/json",
 	"application/zip",
+	"application/octet-stream",
 ] as const;

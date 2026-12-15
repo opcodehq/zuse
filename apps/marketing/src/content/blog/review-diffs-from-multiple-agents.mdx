@@ -1,0 +1,400 @@
+---
+title: "How to review what several coding agents changed before you merge"
+seoTitle: "How to review diffs from several coding agents"
+description: "Give each agent its own branch, find files two agents both touched, test merges before you make them, then review each pull request with its checks."
+date: "2026-12-15"
+updated: "2026-12-15"
+category: "Guide"
+related: ["parallel-agents-without-collisions", "review-the-evidence", "git-worktrees-for-every-chat"]
+timeToRead: "15 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Git", hex: "#84CC16" },
+    { name: "Workflow", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "Do worktrees stop agents' changes from conflicting?"
+    a: "No. A worktree gives each agent its own folder while it works, but the branches can still conflict when you merge them. Run git merge-tree on each pair of branches first, then run the full test suite on the combined result."
+  - q: "Does git merge-tree change my checkout or create commits?"
+    a: "No. With --write-tree, it works out the merge without making a commit or touching your files or staged changes. It exits with 0 for a clean merge and 1 when there are conflicts. You need Git 2.38 or later."
+  - q: "Should the agent that wrote a change also review it?"
+    a: "It's better to use a different one. Claude Code's /code-review takes a pull request number or a branch. For Codex, run codex review --base main inside the other agent's worktree. Either one can review the other's work, and you should still read the diff yourself."
+  - q: "Can I see every agent's pull request in one list?"
+    a: "Yes, for one repository. gh pr list shows its open pull requests, 30 by default, and --limit raises that. Add --json to include size and check results, or --author or --app to narrow the list. For agents that run on GitHub, the agents panel tracks their sessions across your repositories."
+---
+
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+import PriceBreak from "@/components/blog/review-diffs-from-multiple-agents/PriceBreak.astro";
+import BranchOverlap from "@/components/blog/review-diffs-from-multiple-agents/BranchOverlap.astro";
+
+Put each agent on its own branch. Before you read any code, let Git tell you which files two agents both changed and which branches conflict. Then review one pull request at a time, and run your full test suite on everything combined.
+
+You can do all of it with plain Git and the GitHub CLI (`gh`), whichever agents you use. We make Zuse, one of the apps compared near the end, but you don't need it for this.
+
+<StepFlow
+	label="The five steps"
+	steps={[
+		{ icon: "layers", title: "Overlap", text: "Who changed what" },
+		{ icon: "branch", title: "Test merge", text: "Any conflicts?" },
+		{ icon: "agents", title: "Agent review", text: "Catch easy bugs" },
+		{ icon: "review", title: "Your review", text: "Read the diff" },
+		{ icon: "spark", title: "Combine", text: "Merge and test", lit: true },
+	]}
+/>
+
+## Why several agents are harder to review than one
+
+With one agent, you read one diff: the list of lines it added and removed. With three, you have three diffs, and none of them mentions the other two.
+
+Each agent should work on its own **branch**, a separate line of commits that starts from your main code. Usually each branch also gets its own **worktree**, which is an extra folder where that branch is checked out. That stops agents from overwriting each other's files while they work.
+
+It doesn't stop their changes from clashing later, when you **merge** them, which means bringing a branch's commits back into `main`.
+
+<BranchOverlap />
+
+There are two ways changes can clash:
+
+- **Merge conflict.** Two branches changed the same lines, so Git stops and asks you to choose. It's annoying, but you can't miss it.
+- **Logical conflict.** Git merges both branches without complaint, but the code no longer works. Nothing warns you unless a test or a person catches it.
+
+### A clean merge that still breaks
+
+<PriceBreak />
+
+Here's a small example of the second kind. A shop has a `getPrice` function that returns dollars, and two agents start from the same code.
+
+The first agent changes it to return cents and updates its test:
+
+```js
+// src/price.js on agent/claude
+export function getPrice(item) {
+  return item.price * 100;
+}
+```
+
+The second agent adds a receipt in a new file. On its branch, `getPrice` still returns dollars:
+
+```js
+// src/receipt.js on agent/codex
+export function receiptLine(item) {
+  return `${item.name}: $${getPrice(item)}`;
+}
+```
+
+We built this in a throwaway repository. Each branch passed its own tests, and the two branches had no files in common. Git merged them cleanly. Then we ran the tests on the combined code:
+
+```
+not ok 2 - receipt line shows dollars
+  error: "'Mug: $1200' == 'Mug: $12'"
+```
+
+A $12 mug now costs $1200 on the receipt. Neither diff looks wrong by itself, which is why the last step tests everything together.
+
+## Before you start: one branch and one note per agent
+
+**Give each agent its own branch and worktree.** Claude Code can do it for you with `claude --worktree <name>`, as long as the repository has at least one commit. With any other agent, you can create one yourself:
+
+```
+git worktree add -b agent/codex ../my-app-codex main
+```
+
+Then start the agent inside that new folder. If two agents already shared one folder and branch, their changes are mixed together and these steps can't separate them. [Running parallel agents without collisions](/blog/parallel-agents-without-collisions) covers how to split the work.
+
+**Name branches after the agent**, such as `agent/claude`. Every command below then shows whose work you're looking at.
+
+**Ask each agent for a return note.** It's a short summary you can check the diff against. Paste this at the end of a task:
+
+```
+When you finish, commit your work to this branch and reply with:
+1. Files you changed, and why each one needed to change
+2. Checks you ran, and the result of each
+3. Anything you assumed or weren't sure about
+4. Whether everything is committed and pushed
+5. Anything I need to do before merging
+Say so if you skipped a check or left something unfinished.
+```
+
+<Callout title="Make sure the work is committed">
+Comparing branches only shows commits. Run `git status --short` in each agent's folder first. If it prints anything, that work isn't in the branch yet, and the steps below won't see it.
+</Callout>
+
+## Step 1: See what each agent changed, and where they overlap
+
+Start with a summary of one branch:
+
+```
+git diff --stat main...agent/claude
+```
+
+The three dots mean "what this branch changed since it split from `main`". `--stat` gives you a list of files instead of the full diff.
+
+Run it for each branch, then list the files that more than one branch touched. Here's all of it on a small test repository, with three branches standing in for three agents' work (paths shortened):
+
+```
+$ git worktree list
+.../demo            76e7e51 [main]
+.../demo-wt-claude  93e5093 [agent/claude]
+.../demo-wt-codex   308031f [agent/codex]
+.../demo-wt-cursor  7474451 [agent/cursor]
+
+$ git diff --stat main...agent/claude
+ src/parse.js      | 1 +
+ src/parse.test.js | 1 +
+ 2 files changed, 2 insertions(+)
+
+$ git diff --stat main...agent/codex
+ src/config.js | 2 +-
+ src/parse.js  | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+$ git diff --stat main...agent/cursor
+ README.md | 2 ++
+ 1 file changed, 2 insertions(+)
+
+$ for a in claude codex cursor; do git diff --name-only main...agent/$a; done \
+    | sort | uniq -d
+src/parse.js
+```
+
+How to read it:
+
+- **`git worktree list`** shows each folder, its latest commit and its branch.
+- **`2 files changed, 2 insertions(+)`** is the size of the change. A big number for a small task is worth a question.
+- **The last command** prints the files that appear on more than one branch. Here it's `src/parse.js`, which both Claude and Codex edited. If it prints nothing, no file is shared.
+
+The last command is a Bash loop, so on Windows run it in Git Bash. If an agent pushed its work from a cloud machine, run `git fetch` and use `origin/<branch>` in place of the branch name.
+
+### What to look at first
+
+You don't have to read every file with the same care. Use the file list to decide where to start:
+
+| Look for | Why it matters |
+| --- | --- |
+| Files two agents changed | One change can undo the other |
+| Files outside the task | The agent may have gone too far |
+| Shared functions and types | Other branches may rely on the old behaviour |
+| Database migrations | Order matters, and they can be hard to undo |
+| Lockfiles and configuration | A small edit can affect the whole project |
+| Changed or deleted tests | A passing check may now prove less |
+
+Generated files deserve a look too. For help with reading a single change, see [review the evidence, not the confidence](/blog/review-the-evidence).
+
+## Step 2: Test the merges before you make them
+
+[`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree) is a practice merge. It works out what would happen without making a commit or touching your files. It needs Git 2.38 or later, which you can check with `git --version`.
+
+Give it two branches. `--name-only` keeps the list of conflicts short, and `echo` prints the exit code, the number a command returns to say how it went. On the same test repository:
+
+```
+$ git merge-tree --write-tree --name-only agent/claude agent/codex; echo "exit=$?"
+077f478bf664c3ba0d7c14868468f61e038e18cd
+src/parse.js
+
+Auto-merging src/parse.js
+CONFLICT (content): Merge conflict in src/parse.js
+exit=1
+
+$ git merge-tree --write-tree --name-only agent/claude agent/cursor; echo "exit=$?"
+3644dbd6a5fb1167d55eb60230b8d0c2d6c12980
+exit=0
+```
+
+| What you see | What it means |
+| --- | --- |
+| `exit=0` | Clean merge |
+| `exit=1` and file names | Those files conflict |
+| `CONFLICT (content)` | Both branches changed the same part of a file |
+| `not something we can merge` | A branch name is wrong |
+| The long ID on the first line | Git's internal result; ignore it |
+
+So Claude and Codex conflict in `src/parse.js`, while Claude and Cursor merge cleanly. Run it for every pair: three branches make three pairs, and four make six.
+
+You now have a merge order. Branches that are clean against all the others go first. For each pair that conflicts, decide which one goes in first and which agent will update its work afterwards.
+
+In the test repository, that works out like this:
+
+1. Merge Cursor first. It only changed the README, and no other branch touched that file.
+2. Merge Claude or Codex next. A good choice is the one whose change is bigger or harder to redo.
+3. Ask the other agent to update its branch from the new `main`, then review that branch again.
+
+## Step 3: Let a different agent do the first review
+
+Use an agent that didn't write the change, so it's less likely to repeat the same wrong assumption. It can catch plain bugs before you spend time reading.
+
+- **Claude Code:** run [`/code-review`](https://code.claude.com/docs/en/commands) with a pull request number or a branch. It looks for bugs in that change. Add `--comment` to post the findings on the pull request, or `--fix` to apply them.
+- **Codex CLI:** open the other agent's folder and run [`codex review --base main`](https://developers.openai.com/codex/cli/slash-commands). It reviews that branch against `main`. Inside a session, `/review` covers changes you haven't committed yet.
+- **Codex Code Review plugin:** it shows a pull request's description, files, comments and checks, with an inbox across your repositories. GitHub support is generally available, and GitLab is in preview.
+
+Give the reviewer the original task and the return note along with the diff. Without the task, it can't tell you that something is missing:
+
+```
+Review this branch against main. You didn't write it.
+Task it was given: <paste the task>
+The author's note: <paste the return note>
+List real bugs first, with file and line. Then list anything the
+task asked for that is missing, and any change it didn't ask for.
+Don't edit files.
+```
+
+Treat what comes back as leads to check. A review with no findings doesn't prove the change is right.
+
+## Step 4: Read each pull request with its checks
+
+A **pull request** is a request to merge a branch, with the diff, the discussion and the automatic checks on one page. From here on you need the repository on GitHub and `gh` signed in.
+
+Start with the list of open pull requests, then look at the checks for one of them:
+
+```
+gh pr list
+gh pr checks <number> --watch --required
+```
+
+[`gh pr list`](https://cli.github.com/manual/gh_pr_list) shows each pull request's number, title and branch. The second command waits until the checks finish, and shows only the ones your repository requires. If any of those are red or still running, don't approve yet. If it says there are no required checks, run it again without `--required`.
+
+Then open it with `gh pr view <number> --web` and read:
+
+1. Compare the description with the task you gave the agent.
+2. Read the files from your "look at first" list.
+3. Go through the rest, and mark each file **Viewed** as you finish. GitHub counts your progress at the top.
+4. Leave comments on lines. Only you can see them until you submit the review.
+
+If Copilot opened the pull request, it responds once you submit your comments. Claude and Codex agents running on GitHub also make changes when you comment. For an agent on your own computer, paste the comments into its chat.
+
+### Optional: size and checks for every pull request at once
+
+With a lot of pull requests open, this longer version prints one line for each, up to 100:
+
+```
+gh pr list --limit 100 --json number,headRefName,additions,deletions,changedFiles,statusCheckRollup \
+  --jq '.[] | "#\(.number) \(.headRefName) +\(.additions)/-\(.deletions) files=\(.changedFiles) checks=\([.statusCheckRollup[]? | (.conclusion // .state)] | group_by(.) | map("\(.[0])x\(length)") | join(","))"'
+```
+
+We ran it against the public GitHub CLI repository, adding `-R cli/cli` and lowering the limit to 5. These are three of the five lines, with one long branch name shortened:
+
+```
+#15357 pr-list-smaller-pages-for-expensive-fields +95/-2 files=3 checks=SKIPPEDx6,SUCCESSx1
+#15356 dependabot/go_modules/github.com/zalando/go-keyring-0.2.9 +3/-3 files=2 checks=SKIPPEDx30,SUCCESSx12
+#15349 copilot/task-59704711-... +121/-2 files=3 checks=SKIPPEDx19,SUCCESSx12
+```
+
+Take the middle line. Pull request 15356 adds 3 lines and removes 3 across 2 files. Twelve checks passed and 30 were skipped. A `FAILURE` in that last part means a check failed.
+
+The branch name tells you who did the work: `dependabot/` is a bot, and `copilot/` marks a branch Copilot co-authored. To narrow the list, add `--author`, `--app` or `--head <branch>`.
+
+## Step 5: Merge in order, then test everything together
+
+If `main` has to stay working, try the combination in a temporary folder first:
+
+```
+git worktree add --detach ../try-all main
+cd ../try-all
+git merge --no-edit agent/claude
+git merge --no-edit agent/cursor
+# install dependencies, then run your full test suite here
+```
+
+`--detach` means this folder isn't on any branch, so `main` stays as it was. When you're done, go back to your project and run `git worktree remove ../try-all`.
+
+Then merge for real:
+
+1. Merge the branches that were clean against every other branch.
+2. After each merge, run `git pull` on `main` and repeat Step 2 for each remaining branch against `main`.
+3. If a branch now conflicts, ask its agent to update it from `main` and rerun its checks. Look at the changed parts again.
+4. After the last merge, run the full test suite on `main`.
+
+<Callout title="Green pull requests aren't the finish line">
+Passing checks on separate branches don't prove the branches work together. In the price example, both were green.
+</Callout>
+
+### If something goes wrong
+
+- **Two branches conflict.** Merge one. Send the other agent the conflict, and ask it to fix its branch with the prompt below.
+- **Every pull request passed, but the combined tests fail.** That's a logical conflict. If it's already on `main`, revert the last merge. Give one agent the failure and both return notes.
+- **One branch has work from two agents.** They shared a folder. Stop and move each agent's work onto its own branch before you go on.
+
+This prompt works for the agent whose branch has to change:
+
+```
+Another branch was merged into main and yours now conflicts with it.
+Update your branch from the latest main and resolve the conflicts in:
+<files from git merge-tree>
+Keep the behaviour main has now as well as what your task asked for.
+If both can't be true, stop and tell me instead of picking one.
+Then rerun the full test suite and tell me what you changed.
+```
+
+### Final merge checklist
+
+- Every agent's work is committed on its own branch.
+- You've read the files that more than one agent changed.
+- `git merge-tree` exits with 0 for the branch against the latest `main`.
+- A different agent reviewed the change, and you checked its findings.
+- You read the diff yourself, including any edited tests.
+- All required checks are green.
+- The full test suite passes on the combined code.
+
+## Which tool fits how you work
+
+Any setup can use the steps above. An app mostly saves you from switching windows in Steps 3 and 4.
+
+<AnswerTiles
+	label="Which tool fits"
+	tiles={[
+		{ icon: "code", when: "Agents in your terminals", pick: "Git and gh" },
+		{ brand: "github", when: "Agents that run on GitHub", pick: "GitHub" },
+		{ icon: "table", when: "One window on a Mac", pick: "Paradev" },
+		{ brand: "zuse", when: "One app on Mac, Windows or Linux", pick: "Zuse" },
+	]}
+/>
+
+Here are the details that differ:
+
+| | GitHub agents panel | Paradev | Zuse |
+| --- | --- | --- | --- |
+| Agents run | On GitHub | Locally or in the cloud | Your computer or Zuse's cloud |
+| Agents | Copilot; Claude and Codex in preview | Claude Code, Codex and any agent | Claude Code, Codex, Cursor and others |
+| Separate work | One pull request per agent | One worktree and branch per agent | One worktree and branch per **Worktree** chat |
+| Agent review | Copilot code review | Built in | Zuse Review |
+| Price | From $10 a month; Claude and Codex from $39 | Free; Pro $20 per user a month | Local is free during beta |
+
+**GitHub.** You can start a task from a repository's **Agents** tab, assign an issue to an agent, or mention one on a pull request. Claude and Codex there are in public preview, and you can't steer them while they work. Agents also have to be turned on in your account or organization settings. Copilot Pro at $10 covers Copilot's own agent and code review, while the plan table lists Claude and Codex from Pro+ at $39. See [third-party agents](https://docs.github.com/en/copilot/concepts/agents/about-third-party-agents) and [Copilot plans](https://github.com/features/copilot/plans).
+
+**[Paradev](https://paradev.com)** (formerly Superset) is open source under the MIT license. macOS is its supported desktop platform. A Linux x64 build ships with each release, but its [FAQ](https://docs.paradev.com/faq) calls that build experimental and untested, and Windows is planned with no date. The same page says worktrees don't prevent merge conflicts, so you still need Steps 2 and 5. Pro drops to $16 a month billed yearly. Cloud workspaces start on Team, at $60 per user a month or $54 billed yearly ([pricing](https://paradev.com/pricing)).
+
+## How this works in Zuse
+
+Zuse is a desktop app that runs Claude Code, Codex, Cursor and [other agents](https://docs.zuse.sh/composer/parallel-agents) side by side.
+
+1. **Start each task as a Worktree chat.** It gets its own worktree and branch. A cloud chat gets a fresh branch on its cloud computer. When a chat you don't have open finishes, its sidebar row shows **Done**.
+2. **Type `/diff` to review that chat's branch.** Choose **Branch changes** to compare it with the base branch, or **Latest turn** to see only what the agent just did.
+3. **Click + beside a line to comment.** Your comments go to the agent with your next message.
+4. **Follow the pull request card.** It appears when the agent runs `gh pr create`, and it tracks checks and conflicts. The next step is a button, such as **Fix checks** or **Merge**.
+5. **Run [Zuse Review](/use-cases/code-review) for an agent review.** It runs on your device with your own Codex or Claude plan. Findings open at the flagged lines, and the Zuse GitHub App posts the finished review to the pull request.
+
+**Auto-fix CI and reviews** is on by default for pull requests the chat opens. The agent follows up on failed checks and review feedback up to five times per pull request. It never force-pushes or merges, and you can turn it off.
+
+Where Zuse stops: each chat only reviews its own branch. Checking overlap and conflicts between agents is still Steps 1 and 2 in a terminal. Pull request features also need a GitHub repository, with `gh` signed in on the computer that runs the chat.
+
+Zuse never charges for model tokens ([pricing](https://www.zuse.sh/pricing)). The full walkthrough is in [Changes and pull requests](https://docs.zuse.sh/workspace/changes-pull-requests).
+
+## Who should not pick Zuse for this
+
+- **Your agents all run on GitHub.** The agents panel and pull request pages already cover it, with nothing to install.
+- **You want one diff with every agent's changes in it.** Zuse keeps a separate review for each chat.
+- **Your pull requests are on GitLab or Bitbucket.** Worktrees and **Diff** work with any Git repository, but the pull request card and Zuse Review need GitHub. Claude Code's `/code-review --comment` can post to a GitLab merge request.
+- **You run one agent at a time.** Claude Code's `/diff` and `/code-review`, or Codex's `/diff` and `/review`, are enough.
+
+## Try it on two branches
+
+Pick your two newest agent branches and run this:
+
+```
+git merge-tree --write-tree --name-only <branch-a> <branch-b>; echo "exit=$?"
+```
+
+If you see `exit=1` and a file name, you know which file to sort out before you merge anything. With `exit=0`, go ahead and review, but still test the two together.

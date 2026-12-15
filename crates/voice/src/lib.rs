@@ -149,7 +149,8 @@ impl Capture {
         let config = device.default_input_config()?;
         let rate = config.sample_rate();
         let channels = config.channels() as usize;
-        let audio = Arc::new(Audio::with_capacity(rate as usize * MAX_SECONDS));
+        let limit = rate as usize * MAX_SECONDS;
+        let audio = Arc::new(Audio::with_capacity(limit));
         let a = audio.clone();
         let e = audio.clone();
         let err = move |_| e.failed.store(true, Ordering::Release);
@@ -199,10 +200,13 @@ impl Capture {
     pub fn cut(&self) -> Vec<f32> {
         let limit = self.rate as usize * MAX_SECONDS;
         let recorded = self.audio.recorded.load(Ordering::Acquire);
-        // Allocate outside the lock; untouched capacity costs no memory.
+        // Preallocate the remaining capacity outside the lock so the real-time
+        // audio callback never reallocates while holding the mutex.
         let mut next = Vec::with_capacity(limit.saturating_sub(recorded));
         let mut samples = self.audio.samples.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::swap(&mut *samples, &mut next);
+        drop(samples);
+        next.shrink_to_fit();
         next
     }
     pub fn finish(mut self) -> Result<(Vec<f32>, u32)> {
@@ -211,7 +215,10 @@ impl Capture {
             bail!("Microphone disconnected. Your draft is safe.")
         }
         let mut samples = self.audio.samples.lock().unwrap_or_else(|e| e.into_inner());
-        Ok((std::mem::take(&mut *samples), self.rate))
+        let mut taken = std::mem::take(&mut *samples);
+        drop(samples);
+        taken.shrink_to_fit();
+        Ok((taken, self.rate))
     }
 }
 
@@ -402,19 +409,60 @@ fn run_job<C: Recording>(
         let (done, results) = std::sync::mpsc::channel::<(usize, Result<String>)>();
         let mut delivery = Delivery::default();
         let mut recorded = 0;
-        // Each phrase uploads on its own thread while recording goes on.
-        let mut send = |samples: Vec<f32>, heard_speech: bool, delivery: &mut Delivery| {
+        const MAX_CONCURRENT_TRANSCRIPTIONS: usize = 4;
+        let worker_slots = Arc::new((Mutex::new(0usize), std::sync::Condvar::new()));
+        struct WorkerPermit(Arc<(Mutex<usize>, std::sync::Condvar)>);
+        impl Drop for WorkerPermit {
+            fn drop(&mut self) {
+                let mut active = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+                *active = active.saturating_sub(1);
+                self.0.1.notify_one();
+            }
+        }
+        let try_acquire_transcription_slot = || -> Option<WorkerPermit> {
+            let mut active = worker_slots.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *active >= MAX_CONCURRENT_TRANSCRIPTIONS {
+                return None;
+            }
+            *active += 1;
+            Some(WorkerPermit(Arc::clone(&worker_slots)))
+        };
+        let acquire_transcription_slot = || -> Option<WorkerPermit> {
+            let mut active = worker_slots.0.lock().unwrap_or_else(|e| e.into_inner());
+            while *active >= MAX_CONCURRENT_TRANSCRIPTIONS {
+                if job.cancel.load(Ordering::Acquire) {
+                    return None;
+                }
+                let (guard, _) = worker_slots
+                    .1
+                    .wait_timeout(active, Duration::from_millis(10))
+                    .unwrap_or_else(|e| e.into_inner());
+                active = guard;
+            }
+            *active += 1;
+            Some(WorkerPermit(Arc::clone(&worker_slots)))
+        };
+        // Each phrase uploads on its own thread while recording goes on, capped to avoid unbounded threads.
+        let mut send = |mut samples: Vec<f32>,
+                        heard_speech: bool,
+                        permit: Option<WorkerPermit>,
+                        delivery: &mut Delivery| {
             recorded += samples.len();
             let first = delivery.sent == 0;
             if !worth_sending(&samples, rate, first, heard_speech) {
                 return Ok(());
             }
+            samples.shrink_to_fit();
+            let Some(permit) = permit.or_else(acquire_transcription_slot) else {
+                return Ok(());
+            };
             let index = delivery.reserve();
             let done = done.clone();
             let transcribe = &transcribe;
             std::thread::Builder::new()
                 .name("dictation-phrase".into())
                 .spawn_scoped(scope, move || {
+                    let _permit = permit;
                     let _ = done.send((index, transcribe(samples, rate)));
                 })
                 .map(|_| ())
@@ -437,6 +485,7 @@ fn run_job<C: Recording>(
         let started = Instant::now();
         let mut cutter = PhraseCutter::new(started);
         let mut polled = started;
+        let mut uncut_speech = false;
         while !job.stop.load(Ordering::Acquire)
             && !job.cancel.load(Ordering::Acquire)
             && !capture.ended()
@@ -447,7 +496,14 @@ fn run_job<C: Recording>(
             if now.duration_since(polled) >= PAUSE_POLL {
                 polled = now;
                 if cutter.poll(now, capture.take_level()) {
-                    send(capture.cut(), true, &mut delivery)?;
+                    if let Some(permit) = try_acquire_transcription_slot() {
+                        uncut_speech = false;
+                        send(capture.cut(), true, Some(permit), &mut delivery)?;
+                    } else {
+                        // All upload slots are busy; keep recording so phrases merge
+                        // naturally and Stop closes the mic without blocking.
+                        uncut_speech = true;
+                    }
                 }
             }
             deliver(&mut delivery, None)?;
@@ -456,10 +512,10 @@ fn run_job<C: Recording>(
             return Ok(None);
         }
         // Fold in speech since the last poll so a short tail is not skipped.
-        let tail_heard = cutter.heard_speech || capture.take_level() >= SPEECH_RMS;
+        let tail_heard = uncut_speech || cutter.heard_speech || capture.take_level() >= SPEECH_RMS;
         let tail = capture.finish()?; // Close the microphone before the last upload.
         let _ = job.events.try_send(Event::Finalizing);
-        send(tail, tail_heard, &mut delivery)?;
+        send(tail, tail_heard, None, &mut delivery)?;
         // Stop waits only for phrases still in flight.
         while delivery.pending() {
             if job.cancel.load(Ordering::Acquire) {

@@ -311,7 +311,9 @@ mod tests {
             "zapper_remote_reports",
             "zapper_pending_repairs",
             "zapper_introductions",
+            "zapper_memory_capture",
             "zapper_reactions",
+            "zapper_event_turns",
         ];
         assert_eq!(
             tables

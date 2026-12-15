@@ -176,9 +176,12 @@ async fn worker(
     } else {
         "ws"
     };
+    let Some(colon) = origin.find(':') else {
+        return;
+    };
     let url = format!(
         "{scheme}{}/api/paired-host/{}",
-        &origin[origin.find(':').unwrap()..],
+        &origin[colon..],
         credentials.id().as_str()
     );
     let mut delay = Duration::from_millis(250);

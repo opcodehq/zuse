@@ -94,6 +94,11 @@ private struct CloudLaunch {
     get { focused?.archivedSessions ?? [] }
     set { focused?.archivedSessions = newValue }
   }
+  var modelCatalog: [ModelProvider] { focused?.modelCatalog ?? [] }
+  func loadModelCatalog(force: Bool = false) async throws -> [ModelProvider] {
+    guard let focused else { throw ClientError("Connect to a computer first.") }
+    return try await focused.loadModelCatalog(force: force)
+  }
   /// Chats with a restore request in flight.
   var restoringChats = Set<String>()
   var selectedProject: ProjectRow?
@@ -240,10 +245,14 @@ private struct CloudLaunch {
   }
   /// Starts new chats on a computer that works when the one in focus doesn't.
   func preferReachableComputer() {
-    guard source?.isCloud != true, rpc == nil,
-      let other = listed.first(where: { $0 !== focused && $0.connected })
-    else { return }
-    focus(on: other.source)
+    guard source?.isCloud != true, rpc == nil else { return }
+    if let other = listed.first(where: { $0 !== focused && $0.connected }) {
+      focus(on: other.source)
+    } else if focused == nil, savedConnections.isEmpty,
+      let environment = environments.first(where: \.canonicalAccount) ?? environments.first
+    {
+      openEnvironment(environment)
+    }
   }
   /// Picks the project for a new chat, on the computer that has it.
   func chooseProject(_ id: String) -> Bool {
@@ -259,13 +268,59 @@ private struct CloudLaunch {
       place: operationScope ?? "")
     return true
   }
+  /// An environment that one of the user's connected primary computers is connected to.
+  struct PrimaryEnvironment: Identifiable, Equatable {
+    let hostName: String
+    let computer: ConnectedComputer
+    var id: String { computer.deviceId ?? computer.id }
+    var name: String { computer.label.isEmpty ? "Computer" : computer.label }
+  }
+  /// Environments connected on the user's primary computer(s) that aren't already listed in
+  /// Paired or Zuse account.
+  var primaryConnectedComputers: [PrimaryEnvironment] {
+    let knownDeviceIDs = Set(
+      savedConnections.compactMap(\.environmentID)
+        + environments.map(\.id)
+        + listed.compactMap(\.deviceID))
+    let knownLinks = Set(savedConnections.compactMap(\.pairingLink))
+    var seen = Set<String>()
+    var results: [PrimaryEnvironment] = []
+    for host in listed where !host.source.isCloud {
+      for peer in host.connectedComputers {
+        if let deviceID = peer.deviceId, knownDeviceIDs.contains(deviceID) { continue }
+        if let envID = peer.accountEnvironmentID, knownDeviceIDs.contains(envID) { continue }
+        if let link = peer.reachablePairingLink, knownLinks.contains(link) { continue }
+        let dedupKey = peer.deviceId ?? peer.accountEnvironmentID ?? peer.id
+        guard seen.insert(dedupKey).inserted else { continue }
+        results.append(PrimaryEnvironment(hostName: host.displayName, computer: peer))
+      }
+    }
+    return results
+  }
+  /// Connects directly to an environment discovered from the primary device.
+  func openPrimaryEnvironment(_ item: PrimaryEnvironment) {
+    if let link = item.computer.reachablePairingLink {
+      Task {
+        do {
+          try await pair(link, label: item.name)
+        } catch {
+          self.error = error.localizedDescription
+        }
+      }
+    } else if let envID = item.computer.accountEnvironmentID, account.signedIn {
+      focus(on: .environment(envID))
+    } else {
+      error =
+        "\(item.name) is only reachable from \(item.hostName). Turn on remote access or Zuse account linking on it to connect from this device."
+    }
+  }
   /// The computers whose chats the list shows: the one in focus first, then every saved one.
   private var listed: [ComputerConnection] {
     var seen = Set<ObjectIdentifier>()
     let saved = savedConnections.map { places[Source.remote($0).key] }
-    return ([home, source?.isCloud == true ? nil : focused] + saved).compactMap { $0 }.filter {
-      seen.insert(ObjectIdentifier($0)).inserted
-    }
+    let envPlaces = environments.map { places[Source.environment($0.id).key] }
+    return ([home, source?.isCloud == true ? nil : focused] + saved + envPlaces).compactMap { $0 }
+      .filter { seen.insert(ObjectIdentifier($0)).inserted }
   }
   private func merged<Row: Identifiable>(_ rows: KeyPath<ComputerConnection, [Row]>) -> [Row]
   where Row.ID == String {
@@ -1024,7 +1079,7 @@ private struct CloudLaunch {
   /// `allowLoopback` is for pairing the computer this app runs on.
   func pair(
     _ value: String, certificatePin: String? = nil, ssh: SSHAccess? = nil,
-    allowLoopback: Bool = false
+    allowLoopback: Bool = false, label: String? = nil
   ) async throws {
     let current = selection
     var value = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1045,8 +1100,8 @@ private struct CloudLaunch {
       defer { _ = try? bridge.request(["op": .string("close"), "handle": start["handle"]]) }
       guard let address = start["url"].string else { throw ClientError("Missing paired endpoint.") }
       let connection = RemoteConnection(
-        address: address, token: "", label: ssh?.target.host ?? "Computer", pairingLink: value,
-        ssh: ssh)
+        address: address, token: "", label: label ?? ssh?.target.host ?? "Computer",
+        pairingLink: value, ssh: ssh)
       openRemote(connection)
       return
     }

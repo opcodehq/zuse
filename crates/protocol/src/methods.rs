@@ -183,6 +183,8 @@ pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";
 pub const LIST_FOLDERS: &str = "ListFolders";
+/// Whether a folder is empty or a Git checkout, and of which repository.
+pub const INSPECT_FOLDER: &str = "InspectFolder";
 pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
 pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
 /// The device's browse roots: home plus mounted drives/volumes.
@@ -213,6 +215,8 @@ pub const WRITE_WORKSPACE_FILE: &str = "WriteWorkspaceFile";
 pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
 pub const CREATE_WORKTREE: &str = "CreateWorktree";
 pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+pub const CHECK_CHAT_DIRECTORY: &str = "CheckChatDirectory";
+pub const RESTORE_CHAT_DIRECTORY: &str = "RestoreChatDirectory";
 // Project Actions are private state on the device that owns the project.
 pub const LIST_PROJECT_ACTIONS: &str = "ListProjectActions";
 pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
@@ -302,6 +306,8 @@ pub const FORGET_ACCOUNT_ROUTE: &str = "ForgetAccountRoute";
 pub const REMOVE_ACCOUNT_COMPUTER: &str = "RemoveAccountComputer";
 pub const BOOTSTRAP_ACCOUNT_CONNECTION: &str = "BootstrapAccountConnection";
 pub const LIST_ACCOUNT_ENVIRONMENTS: &str = "ListAccountEnvironments";
+/// Other computers/environments this device is connected to (saved routes).
+pub const LIST_CONNECTED_COMPUTERS: &str = "ListConnectedComputers";
 pub const MANAGED_HOST_STATUS: &str = "ManagedHostStatus";
 pub const WATCH_MANAGED_HOST: &str = "WatchManagedHost";
 pub const LINK_MANAGED_HOST: &str = "LinkManagedHost";
@@ -371,6 +377,12 @@ pub const CLOUD_WORKSPACE_RENAME: &str = "CloudWorkspaceRename";
 /// Read-only copies of the Zappers living on one cloud computer, readable
 /// while it sleeps (`{workspaceId}` → `[ZapperSnapshot]`).
 pub const CLOUD_ZAPPERS: &str = "CloudZappers";
+/// The caller's Zapper computers, one per Zapper and never chats
+/// (`{}` → `{zapperComputers: [{zapperId, workspace, launch}]}`).
+pub const CLOUD_ZAPPER_COMPUTERS: &str = "CloudZapperComputers";
+/// Delete a cloud Zapper with the computer it lives on (`{zapperId}`).
+/// Repeats succeed once the computer is gone.
+pub const CLOUD_ZAPPER_COMPUTER_DELETE: &str = "CloudZapperComputerDelete";
 /// The account's cloud computers: list, pending and finished tasks.
 pub const CLOUD_COMPUTER_CONTROL: &str = "CloudComputerControl";
 pub const CLOUD_ACCOUNT_STATUS: &str = "CloudAccountStatus";

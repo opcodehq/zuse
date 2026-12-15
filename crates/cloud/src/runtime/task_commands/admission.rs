@@ -803,6 +803,19 @@ impl RuntimeControl {
                 );
                 return Err(error("cloud_task_model_option_invalid"));
             }
+            // A turn whose launch path changed in a newer runtime waits for
+            // that runtime instead of failing on the computer's older code
+            // (typically the first message, on a runtime baked into an older
+            // base). Without a release to update to, it runs as before.
+            if let Some(capability) = zuse_protocol::cloud_launch::Billing::of(*harness, &model.id)
+                .and_then(zuse_protocol::cloud_launch::Billing::turn_capability)
+                && !super::super::runtime_capable(row, capability)
+            {
+                let waiting = self.demand_runtime_update(tx, row, capability, now).await;
+                if waiting.code != updates::RUNTIME_UPDATE_UNAVAILABLE {
+                    return Err(waiting);
+                }
+            }
             // An older guest runtime fails on a run carrying computer file
             // paths, leaving the command's outcome unknown and the chat
             // locked; refuse it here, before anything is enqueued, and
@@ -867,21 +880,13 @@ impl RuntimeControl {
                 self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
                     .await?;
             }
-            let requested = if *harness == zuse_protocol::HarnessId::Zuse {
-                zuse_protocol::cloud_catalog::native_provider(
-                    request.model.as_deref().unwrap_or(""),
-                )
-                .or_else(|| {
-                    zuse_protocol::cloud_catalog::is_managed_inference(
-                        "zuse",
-                        request.model.as_deref().unwrap_or(""),
-                    )
-                    .then_some("zuse")
-                })
-                .ok_or_else(|| error("cloud_task_agent_not_installed"))?
-            } else {
-                agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?
-            };
+            let billing = zuse_protocol::cloud_launch::Billing::of(
+                *harness,
+                request.model.as_deref().unwrap_or(""),
+            )
+            .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
+            let requested = agents::payer_agent(billing)
+                .ok_or_else(|| error("cloud_task_agent_not_installed"))?;
             let initial = if policy.agent == "claude-code" {
                 "claude"
             } else {
@@ -889,7 +894,7 @@ impl RuntimeControl {
             };
             if requested == "zuse" {
                 self.require_managed_inference_tx(tx, owner, now).await?;
-            } else if *harness == zuse_protocol::HarnessId::Zuse {
+            } else if billing.harness() == zuse_protocol::HarnessId::Zuse {
                 let binding = self
                     .bind_task_agent_tx(tx, row, requested)
                     .await?
@@ -1109,27 +1114,16 @@ impl RuntimeControl {
                         .or_else(|| policy.catalog_for(&selection.harness).ok())
                 });
                 let selected = evidence.as_ref().map(|(_, selection, _)| selection);
-                if shared_edit
-                    && !selected.as_ref().is_some_and(|selection| {
-                        selection.harness == zuse_protocol::HarnessId::Zuse
-                            && zuse_protocol::cloud_catalog::is_managed_inference(
-                                "zuse",
-                                &selection.model,
-                            )
-                    })
-                {
+                let billing = selected.as_ref().and_then(|selection| {
+                    zuse_protocol::cloud_launch::Billing::of(selection.harness, &selection.model)
+                });
+                if shared_edit && !billing.is_some_and(|billing| billing.is_credits()) {
                     let missing = || {
                         ApiError::forbidden("workspace_model_connection_required_for_shared_edit")
                     };
-                    let agent = selected
-                        .as_ref()
-                        .and_then(|selection| {
-                            if selection.harness == zuse_protocol::HarnessId::Zuse {
-                                zuse_protocol::cloud_catalog::native_provider(&selection.model)
-                            } else {
-                                agents::agent(&selection.harness)
-                            }
-                        })
+                    let agent = billing
+                        .and_then(|billing| billing.agent())
+                        .and_then(|agent| agents::agent(&agent))
                         .ok_or_else(missing)?;
                     let binding = super::super::grants::agents::selected(
                         &row["request_config"],

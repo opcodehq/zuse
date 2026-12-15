@@ -18,12 +18,16 @@ pub struct CloudAgentModels {
 }
 
 pub const MANAGED_INFERENCE_CAPABILITY: &str = "rust-managed-inference-v1";
+/// Stream error code when the credits provider refused payment for a
+/// request (upstream 402). No generation ran and nothing was charged.
+pub const INFERENCE_PAYMENT_REQUIRED: &str = "inference_upstream_payment_required";
+/// What a chat shows for [`INFERENCE_PAYMENT_REQUIRED`]: never the
+/// provider's billing details.
+pub const CREDITS_UNAVAILABLE_MESSAGE: &str =
+    "Zuse credits are temporarily unavailable. Try again shortly.";
 
 pub fn is_managed_inference(agent: &str, model: &str) -> bool {
-    agent == "zuse"
-        && model
-            .strip_prefix("managed/")
-            .is_some_and(|slug| !slug.is_empty())
+    agent == "zuse" && crate::cloud_launch::is_credit_model(model)
 }
 
 impl CloudAgentModels {
@@ -50,19 +54,24 @@ impl CloudAgentModels {
     }
 
     pub fn resolve_model(&self, id: &str) -> Option<&Model> {
-        self.models.iter().find(|model| model.id == id).or_else(|| {
-            let family = match (self.id, id) {
-                (HarnessId::ClaudeCode, "sonnet") => "claude-sonnet-",
-                (HarnessId::ClaudeCode, "opus") => "claude-opus-",
-                (HarnessId::ClaudeCode, "haiku") => "claude-haiku-",
-                (HarnessId::ClaudeCode, "fable") => "claude-fable-",
-                _ => return None,
-            };
-            self.models
-                .iter()
-                .find(|model| model.id.starts_with(family))
-        })
+        resolve_model(self.id, &self.models, id)
     }
+}
+
+/// The catalog row for a model id. Claude Code also accepts bare family
+/// aliases, which older chats and favorites still carry: those name the
+/// family's first row.
+pub fn resolve_model<'a>(harness: HarnessId, models: &'a [Model], id: &str) -> Option<&'a Model> {
+    models.iter().find(|model| model.id == id).or_else(|| {
+        let family = match (harness, id) {
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "sonnet") => "claude-sonnet-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "opus") => "claude-opus-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "haiku") => "claude-haiku-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "fable") => "claude-fable-",
+            _ => return None,
+        };
+        models.iter().find(|model| model.id.starts_with(family))
+    })
 }
 
 /// The execution harness is native, while the grant remains provider-scoped.

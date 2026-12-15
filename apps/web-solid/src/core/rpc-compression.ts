@@ -56,7 +56,7 @@ export function createRpcStreamDecoder({ timeoutMs = 15_000 } = {}): RpcStreamDe
       const activeWriter = writer;
       // Drain while writing: native TransformStream backpressure otherwise
       // deadlocks on large snapshots. Calls are serialized by the receiver.
-      const write = activeWriter.write(bytes.slice(6));
+      const write = activeWriter.write(bytes.subarray(6) as BufferSource);
       write.catch(() => {});
       const decoder = new TextDecoder("utf-8", { fatal: true });
       const chunks: string[] = [];

@@ -40,7 +40,7 @@ fn embedded_mime(path: &str) -> &'static str {
 
 fn preview_read_error(error: super::client::FilesClientError) -> String {
     use super::client::FilesClientError;
-    tracing::debug!(%error, "media preview read failed");
+    tracing::warn!(%error, "media preview read failed");
     match error {
         FilesClientError::Transport(_) => "Lost contact with the computer. Reconnect and retry.",
         FilesClientError::Unsupported(_) => {

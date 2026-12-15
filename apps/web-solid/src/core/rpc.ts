@@ -29,8 +29,12 @@ const EXTRA_READS = new Set([
 ]);
 export const isRead = (method: string, params: unknown) => retryableRead(method, params) || READ_NAME.test(method) || EXTRA_READS.has(method);
 
+export interface CallOptions {
+  timeoutMs?: number;
+}
+
 type Pending =
-  | { kind: "call"; method: string; params: unknown; resolve: (value: unknown) => void; reject: (error: RpcError) => void }
+  | { kind: "call"; method: string; params: unknown; resolve: (value: unknown) => void; reject: (error: RpcError) => void; timer?: ReturnType<typeof setTimeout> }
   | { kind: "stream"; method: string; params: unknown; onItem: (value: unknown) => void; onEnd: (error?: RpcError) => void };
 
 export interface Subscription {
@@ -42,6 +46,11 @@ export class RpcClient {
   private readonly pending = new Map<number, Pending>();
   private transport: Transport | null = null;
   private profileBinding: string | undefined;
+  private readonly defaultTimeoutMs: number | undefined;
+
+  constructor(options?: { timeoutMs?: number }) {
+    this.defaultTimeoutMs = options?.timeoutMs;
+  }
 
   /** Attach a freshly opened transport. Earlier work is failed, never replayed. */
   attach(transport: Transport) {
@@ -71,6 +80,7 @@ export class RpcClient {
     this.pending.clear();
     let uncertainCount = 0;
     for (const entry of pending) {
+      if (entry.kind === "call" && entry.timer !== undefined) clearTimeout(entry.timer);
       const uncertain = !isRead(entry.method, entry.params);
       if (uncertain) uncertainCount++;
       const error = new RpcError(
@@ -87,11 +97,31 @@ export class RpcClient {
     return this.transport !== null;
   }
 
-  call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+  call<T = unknown>(method: string, params: unknown = {}, options?: CallOptions): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = this.send(method, params, reject);
       if (id === null) return;
-      this.pending.set(id, { kind: "call", method, params, resolve: resolve as (value: unknown) => void, reject });
+      const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
+      const entry: Extract<Pending, { kind: "call" }> = {
+        kind: "call",
+        method,
+        params,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      };
+      if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        entry.timer = setTimeout(() => {
+          if (!this.pending.delete(id)) return;
+          const uncertain = !isRead(method, params);
+          reject(new RpcError(
+            uncertain
+              ? "Request timed out. The action may have completed; check before trying again."
+              : "Request timed out.",
+            uncertain,
+          ));
+        }, timeoutMs);
+      }
+      this.pending.set(id, entry);
     });
   }
 
@@ -148,13 +178,16 @@ export class RpcClient {
       if (entry.kind === "call") {
         if (frame.err !== undefined) {
           this.pending.delete(frame.id);
+          if (entry.timer !== undefined) clearTimeout(entry.timer);
           entry.reject(new RpcError(frame.err));
         } else if ("ok" in frame) {
           this.pending.delete(frame.id);
+          if (entry.timer !== undefined) clearTimeout(entry.timer);
           entry.resolve(frame.ok);
         } else if ("item" in frame) {
           // A stream answered a unary call: its first item is the reply.
           this.pending.delete(frame.id);
+          if (entry.timer !== undefined) clearTimeout(entry.timer);
           this.transport?.send(JSON.stringify({ id: frame.id, cancel: true }));
           entry.resolve(frame.item);
         }

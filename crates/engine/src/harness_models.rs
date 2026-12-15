@@ -392,7 +392,14 @@ impl HarnessModels {
         cancel: &CancellationToken,
     ) -> Result<Vec<HarnessModel>, Error> {
         if let Some(hosted) = self.transport.hosted.get() {
-            return Box::pin(hosted.models(force, cancel)).await;
+            // Credit models sit beside the hosted subscription models: a
+            // computer can run both, and `request` routes each to its own
+            // transport, so the list must offer both.
+            let mut models = Box::pin(hosted.models(force, cancel)).await?;
+            if let Some(managed) = self.transport.managed.get() {
+                models.extend(managed.models(force).await);
+            }
+            return Ok(models);
         }
         self.transport.accounts.before_turn().await?;
         if force {

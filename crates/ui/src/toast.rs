@@ -811,7 +811,7 @@ pub fn render_toaster_at(
             .aria_label(title.map_or_else(|| message.clone(), SharedString::from))
             .when(title.is_some(), |view| view.aria_description(message))
             .absolute()
-            .left(px(inset + (width - fit) + swipe.max(0.0)))
+            .w(px((fit - 2.0 * inset).max(0.0)))
             .right(px(inset - swipe.max(0.0)))
             .top(px(y))
             .h(px(clip_height.max(0.0)))
@@ -867,12 +867,19 @@ pub fn render_toaster_at(
     }
     schedule_wake(window, cx);
 
-    let left = f32::from(viewport.width) - anchor_right - width;
+    // The stack spans only its (shared) card width, so the space left of
+    // short pills neither blocks clicks nor holds the countdowns on hover.
+    let stack_width = if stack_fit > 0.0 { stack_fit } else { width };
+    let left = f32::from(viewport.width) - anchor_right - stack_width;
+    // Room under the anchor. A stack taller than this scrolls in place:
+    // anchored() would otherwise flip it above the anchor, over the
+    // agent-updates card.
+    let room = (f32::from(viewport.height) - anchor_top - OFFSET).max(0.0);
     let stack = div()
         .id("toaster")
         .debug_selector(|| "toaster".into())
         .relative()
-        .w(px(width))
+        .w(px(stack_width))
         .h(px(stack_height))
         // The stack, not each toast, blocks what's beneath: an occluding
         // toast would stop the hit test before the stack and its hover —
@@ -880,6 +887,15 @@ pub fn render_toaster_at(
         .occlude()
         .on_hover(|hovered, _, cx| set_hovered(*hovered, cx))
         .children(children);
+    // Always the same parent, so `toaster` keeps its hover state when the
+    // stack starts or stops overflowing; only the height and scroll change.
+    let overflows = stack_height > room;
+    let stack = div()
+        .id("toaster-scroll")
+        .w(px(stack_width))
+        .h(px(stack_height.min(room)))
+        .when(overflows, |el| el.overflow_y_scroll())
+        .child(stack);
     Some(
         gpui::deferred(
             gpui::anchored()
@@ -893,8 +909,15 @@ pub fn render_toaster_at(
     )
 }
 
-/// Rendered width of a pill notice's one-line message.
+/// Rendered width of a pill notice's message: its widest line, since
+/// `shape_line` panics on text that contains a newline.
 fn text_width(text: &str, window: &Window, theme: &Theme) -> f32 {
+    text.lines()
+        .map(|line| line_width(line, window, theme))
+        .fold(0.0, f32::max)
+}
+
+fn line_width(text: &str, window: &Window, theme: &Theme) -> f32 {
     let mut font = gpui::font(theme.font_sans.clone());
     font.weight = gpui::FontWeight::MEDIUM;
     let line = window.text_system().shape_line(

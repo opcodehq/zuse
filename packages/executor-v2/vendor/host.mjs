@@ -18018,16 +18018,70 @@ var key = Buffer.from(encryptionKey, "base64url");
 var nativeFetch = globalThis.fetch;
 var budget = new AsyncLocalStorage();
 var MAX_BYTES = 8 * 1024 * 1024;
+var readWithAbort = async (reader, signal) => {
+  if (signal.aborted) {
+    void reader.cancel().catch(() => {
+    });
+    throw signal.reason ?? new Error("Aborted");
+  }
+  let onAbort;
+  try {
+    return await new Promise(
+      (resolve, reject) => {
+        onAbort = () => {
+          void reader.cancel().catch(() => {
+          });
+          reject(signal.reason ?? new Error("Aborted"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        reader.read().then(resolve, reject);
+      }
+    );
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+};
 globalThis.fetch = (async (input, init) => {
   const state2 = budget.getStore();
   if (!state2 || !state2.open || ++state2.requests > 1100)
     throw new Error("Executor network budget exceeded");
   const request = new Request(input, init);
   const headers = [...request.headers.entries()];
-  const body = request.body ? Buffer.from(await request.arrayBuffer()).toString("base64") : null;
+  const signal = request.method === "DELETE" && request.headers.has("mcp-session-id") ? AbortSignal.timeout(1e3) : AbortSignal.any([request.signal, state2.signal]);
+  let body = null;
+  if (request.body) {
+    const reqReader = request.body.getReader();
+    const chunks = [];
+    let length = 0;
+    try {
+      for (; ; ) {
+        const next = await readWithAbort(reqReader, signal);
+        if (next.done) break;
+        if (!(next.value instanceof Uint8Array)) {
+          void reqReader.cancel().catch(() => {
+          });
+          throw new Error("Executor request body must be bytes");
+        }
+        length += next.value.byteLength;
+        state2.bytes += next.value.byteLength;
+        if (state2.bytes > MAX_BYTES) {
+          void reqReader.cancel().catch(() => {
+          });
+          throw new Error("Executor request budget exceeded");
+        }
+        chunks.push(next.value);
+      }
+    } finally {
+      try {
+        reqReader.releaseLock();
+      } catch {
+      }
+    }
+    body = Buffer.concat(chunks, length).toString("base64");
+  }
   const response = await nativeFetch(proxy, {
     method: "POST",
-    signal: request.method === "DELETE" && request.headers.has("mcp-session-id") ? AbortSignal.timeout(1e3) : AbortSignal.any([request.signal, state2.signal]),
+    signal,
     headers: {
       authorization: `Bearer ${token}`,
       "content-type": "application/json"
@@ -18045,14 +18099,23 @@ globalThis.fetch = (async (input, init) => {
   const stream = reader ? new ReadableStream({
     async pull(controller) {
       try {
-        const next = await reader.read();
+        const next = await readWithAbort(reader, signal);
         if (next.done) {
           controller.close();
           return;
         }
+        if (!(next.value instanceof Uint8Array)) {
+          void reader.cancel().catch(() => {
+          });
+          controller.error(
+            new Error("Executor response body must be bytes")
+          );
+          return;
+        }
         state2.bytes += next.value.byteLength;
         if (state2.bytes > MAX_BYTES) {
-          await reader.cancel();
+          void reader.cancel().catch(() => {
+          });
           controller.error(new Error("Executor response budget exceeded"));
           return;
         }

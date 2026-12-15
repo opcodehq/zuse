@@ -1,4 +1,5 @@
 //! Authenticated initial creation. Existing identities, billing rows and ciphertext remain authoritative.
+use super::task_commands::agents;
 use super::*;
 use crate::{access::Access, store::Workspace};
 use zuse_protocol::cloud::CloudRuntimeMode;
@@ -245,10 +246,11 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
         let mut body = body;
-        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+        if let Some(native) = zuse_protocol::cloud_launch::native_agent(&body.model) {
             if !crate::model_catalog::native_models_available(&self.pool).await? {
                 return Err(ApiError::conflict("native_models_runtime_required"));
             }
+            let provider = agents::agent(&native).unwrap_or_default();
             if body.agent == "zuse" {
                 body.agent = provider.into();
             }
@@ -257,7 +259,13 @@ impl RuntimeControl {
             }
         }
         validate(&body)?;
-        let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
+        // Decided once, by the shared rule; everything below reads it.
+        let billing = agent_id(&body.agent)
+            .and_then(|agent| zuse_protocol::cloud_launch::Billing::of(agent, &body.model));
+        let native = billing.filter(|billing| {
+            !billing.is_credits() && billing.harness() == zuse_protocol::HarnessId::Zuse
+        });
+        let credits = billing.is_some_and(|billing| billing.is_credits());
         if body.agent == "zuse"
             && (!credits
                 || body.agent_connection_id.is_some()
@@ -267,8 +275,21 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("managed_inference_launch_unavailable"));
         }
+        let launch_choice = launch_choice(&body, credits)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        // A Zapper computer's launch carries its Zapper: checked once here,
+        // sealed with the computer, created by the computer when it starts.
+        let zapper_launch = zapper_launch(&body, zapper)?;
+        if zapper_launch.is_some()
+            && !crate::model_catalog::runtime_capability_available(
+                &self.pool,
+                zuse_protocol::zappers::LAUNCH_CAPABILITY,
+            )
+            .await?
+        {
+            return Err(ApiError::conflict("zapper_launch_runtime_required"));
+        }
         let staged_checkpoint =
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
         let checkpoint_import =
@@ -543,8 +564,8 @@ impl RuntimeControl {
             ) {
                 return Err(crate::connections::not_usable(agent));
             }
-            if zuse_protocol::cloud_catalog::native_provider(&body.model).is_some() {
-                super::task_commands::agents::require_native_model_policy(
+            if native.is_some() {
+                agents::require_native_model_policy(
                     &mut tx,
                     owner,
                     &selected,
@@ -1157,6 +1178,9 @@ impl RuntimeControl {
         if zapper {
             config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
         }
+        if let Some(command) = zapper_launch {
+            config[zuse_protocol::zappers::LAUNCH_KEY] = command;
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
@@ -1267,8 +1291,18 @@ impl RuntimeControl {
         if let Some(hit) = &user_image {
             config["rustMachineImage"] = hit.config();
         }
-        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+        if let Some(provider) = native
+            .and_then(|billing| billing.agent())
+            .and_then(|agent| agents::agent(&agent))
+        {
             config["nativeModelProvider"] = json!(provider);
+        }
+        // The Launch choice, decided above, kept with the chat so every later
+        // reader (bootstrap after restarts, the picker, admission) reads it
+        // instead of re-deriving it. `model` stays for older readers.
+        config["model"] = json!(body.model);
+        if let Some(choice) = &launch_choice {
+            config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY] = json!(choice);
         }
         if let Some(connection) = &body.agent_connection_id {
             if !brokered {
@@ -1549,3 +1583,60 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
 #[cfg(test)]
 #[path = "creation_purpose_tests.rs"]
 mod purpose_tests;
+
+/// The sealed Launch choice of an admitted create request. `None` only for
+/// legacy-image launches, which carry no connection and no credits.
+/// The Zapper a Zapper computer's launch carries, as sealed in its config.
+/// Only a Zapper computer carries one, and only a new Zapper whose
+/// coordinator runs on the computer's own launch model.
+fn zapper_launch(body: &CreateWorkspace, zapper: bool) -> Result<Option<Value>, ApiError> {
+    let Some(command) = &body.zapper else {
+        return Ok(None);
+    };
+    if !zapper {
+        return Err(ApiError::bad_request(
+            "zapper_launch_requires_zapper_computer",
+        ));
+    }
+    let agent = agent_id(&body.agent)
+        .ok_or_else(|| ApiError::bad_request("cloud_task_agent_not_installed"))?;
+    let options = body.model_options.clone().into_iter().collect();
+    let coordinator = zuse_protocol::zappers::ZapperModel::for_launch(agent, &body.model, &options);
+    if let Some(code) = zuse_protocol::zappers::launch_refusal(command, &coordinator) {
+        return Err(ApiError::bad_request(code));
+    }
+    Ok(Some(json!(command)))
+}
+
+/// The harness a request's agent key names (`claude` is Claude Code).
+fn agent_id(agent: &str) -> Option<zuse_protocol::HarnessId> {
+    let agent = if agent == "claude" {
+        "claude-code"
+    } else {
+        agent
+    };
+    zuse_protocol::HarnessId::try_from(agent.to_owned()).ok()
+}
+
+fn launch_choice(
+    body: &CreateWorkspace,
+    credits: bool,
+) -> Result<Option<zuse_protocol::cloud_launch::LaunchChoice>, ApiError> {
+    use zuse_protocol::cloud_launch::{LaunchChoice, Payer};
+    let payer = match (&body.agent_connection_id, credits) {
+        (Some(connection_id), false) => Payer::Connection {
+            connection_id: connection_id.clone(),
+        },
+        (None, true) => Payer::Credits,
+        _ => return Ok(None),
+    };
+    let agent = agent_id(&body.agent)
+        .ok_or_else(|| ApiError::bad_request("cloud_task_agent_not_installed"))?;
+    Ok(Some(LaunchChoice {
+        agent,
+        model: body.model.clone(),
+        payer,
+        reasoning: body.reasoning,
+        model_options: body.model_options.clone().into_iter().collect(),
+    }))
+}

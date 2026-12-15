@@ -94,6 +94,78 @@ pub struct AutomationConfig {
     pub notifications: Vec<AutomationNotification>,
     #[serde(default)]
     pub cloud_machine: Option<AutomationCloudMachine>,
+    /// A scheduled Zapper check-in first looks for anything new (messages in
+    /// its Slack channel, changed open issues) and is skipped without a model
+    /// call when there is nothing. Omitted when false (see `worktree`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_when_new: bool,
+}
+/// The scope of an automation that belongs to a Zapper instead of one of its
+/// projects, stored as the automation's `projectId`.
+pub fn zapper_scope(zapper_id: &str) -> String {
+    format!("zapper:{zapper_id}")
+}
+/// The Zapper a [`zapper_scope`] names.
+pub fn scoped_zapper(project_id: &str) -> Option<&str> {
+    project_id.strip_prefix("zapper:")
+}
+
+/// What `ZapperAutomations` does, beside the `zapperId` it does it for. The
+/// owner's clients and the Zapper itself share it; the engine refuses to turn
+/// on what a Zapper wrote until the owner does.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ZapperAutomationAction {
+    List,
+    Save {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<u64>,
+        automation: ZapperAutomationDraft,
+    },
+    SetEnabled {
+        id: String,
+        expected_revision: u64,
+        enabled: bool,
+    },
+    Delete {
+        id: String,
+    },
+    Run {
+        id: String,
+        request_id: String,
+    },
+    Runs {
+        id: String,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ZapperAutomationDraft {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub description: String,
+    pub triggers: Vec<AutomationTrigger>,
+    #[serde(default)]
+    pub only_when_new: bool,
+    /// Only the owner's clients may set this.
+    #[serde(default)]
+    pub enabled: bool,
+}
+/// One of a Zapper's automations with its latest run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperAutomation {
+    #[serde(flatten)]
+    pub automation: Automation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<AutomationRun>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -132,6 +204,12 @@ pub struct Automation {
     pub created_at: i64,
     pub updated_at: i64,
     pub next_run_at: Option<i64>,
+    /// Written by its Zapper and off until the owner turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_approval: bool,
+    /// Why the engine turned it off by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

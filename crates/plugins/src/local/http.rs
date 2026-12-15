@@ -187,13 +187,10 @@ impl StreamableHttpClient for Http {
         auth: Option<String>,
         headers: Headers,
     ) -> Result<(), Failure> {
-        Self::response(self.request(
-            reqwest::Method::DELETE,
-            &uri,
-            Some(session),
-            auth,
-            headers,
-        )?)
+        Self::response(
+            self.request(reqwest::Method::DELETE, &uri, Some(session), auth, headers)?
+                .timeout(std::time::Duration::from_secs(15)),
+        )
         .await?;
         Ok(())
     }

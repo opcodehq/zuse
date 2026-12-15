@@ -587,6 +587,7 @@ impl WorkspaceView {
                         max_followups: 3,
                         avatar: None,
                         weekly_review: false,
+                        auto_memory: true,
                         collaborators: vec![],
                         avatar_image: None,
                     },

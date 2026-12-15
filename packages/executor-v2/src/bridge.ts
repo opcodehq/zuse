@@ -130,8 +130,9 @@ const decodeState = (text: string): unknown =>
 	JSON.parse(text, (_key, value) =>
 		value &&
 		typeof value === "object" &&
-		Object.keys(value).length === 1 &&
-		typeof value.__executorBytes === "string"
+		"__executorBytes" in value &&
+		typeof value.__executorBytes === "string" &&
+		Object.keys(value).length === 1
 			? new Uint8Array(Buffer.from(value.__executorBytes, "base64"))
 			: value,
 	);

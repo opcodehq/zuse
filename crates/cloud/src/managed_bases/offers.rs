@@ -1,0 +1,337 @@
+//! Offers: what each payer makes available for each agent, per provider.
+//! Built from the same verified releases, connections and credit catalog as
+//! the legacy catalogs, but never merges one payer's models into another's.
+use std::collections::BTreeMap;
+use zuse_protocol::cloud_catalog::{CloudAgentModels, native_catalog};
+use zuse_protocol::cloud_computers::AgentId;
+use zuse_protocol::cloud_connections::{AgentConnection, ConnectionOwner, ConnectionState};
+use zuse_protocol::cloud_launch::{Offer, OfferPayer, Offers};
+use zuse_protocol::{HarnessId, Model};
+
+/// What one provider's newest verified releases can run for this owner.
+#[derive(Default)]
+pub(crate) struct Source {
+    /// First certified catalog per agent, connected or not.
+    pub harnesses: Vec<(AgentId, CloudAgentModels)>,
+    /// The credit catalog, when the owner may spend credits there.
+    pub credits: Option<CloudAgentModels>,
+}
+
+pub(crate) fn build(
+    sources: BTreeMap<String, Source>,
+    connections: &[AgentConnection],
+    live: &BTreeMap<&'static str, Vec<Model>>,
+    native: bool,
+) -> BTreeMap<String, Offers> {
+    sources
+        .into_iter()
+        .map(|(provider, source)| (provider, offers(source, connections, live, native)))
+        .collect()
+}
+
+/// Offers for an existing chat: what its computer has installed (its sealed
+/// catalogs), paid by the member's connections in the chat's workspace or by
+/// credits. The same rules as a new chat, narrowed to that computer.
+pub(crate) fn for_chat(
+    installed: &zuse_protocol::cloud_catalog::CloudAgentCatalog,
+    connections: &[AgentConnection],
+) -> Offers {
+    let mut source = Source::default();
+    let mut add = |agent: AgentId, catalog: CloudAgentModels| match source
+        .harnesses
+        .iter_mut()
+        .find(|(a, _)| *a == agent)
+    {
+        Some((_, existing)) => {
+            for model in catalog.models {
+                if !existing.models.iter().any(|m| m.id == model.id) {
+                    existing.models.push(model);
+                }
+            }
+        }
+        None => source.harnesses.push((agent, catalog)),
+    };
+    for catalog in &installed.providers {
+        if catalog.id != HarnessId::Zuse {
+            if let Some(agent) = agent_of(catalog.id) {
+                add(agent, catalog.clone());
+            }
+            continue;
+        }
+        // A Zuse catalog mixes credit models with native subscription
+        // models; each goes to the payer that pays for it.
+        for (agent, prefix, harness) in [
+            (AgentId::Codex, "chatgpt/", HarnessId::Codex),
+            (AgentId::Grok, "supergrok/", HarnessId::Grok),
+        ] {
+            let models: Vec<_> = catalog
+                .models
+                .iter()
+                .filter(|m| m.id.starts_with(prefix))
+                .cloned()
+                .collect();
+            if let Some(first) = models.first() {
+                let default_model = if catalog.default_model.starts_with(prefix) {
+                    catalog.default_model.clone()
+                } else {
+                    first.id.clone()
+                };
+                add(
+                    agent,
+                    CloudAgentModels {
+                        id: harness,
+                        name: catalog.name.clone(),
+                        default_model,
+                        models,
+                    },
+                );
+            }
+        }
+        let credits: Vec<_> = catalog
+            .models
+            .iter()
+            .filter(|m| zuse_protocol::cloud_catalog::is_managed_inference("zuse", &m.id))
+            .cloned()
+            .collect();
+        if !credits.is_empty() {
+            source.credits = Some(CloudAgentModels {
+                id: HarnessId::Zuse,
+                name: catalog.name.clone(),
+                default_model: String::new(),
+                models: credits,
+            });
+        }
+    }
+    offers(source, connections, &BTreeMap::new(), false)
+}
+
+fn agent_of(harness: HarnessId) -> Option<AgentId> {
+    match harness {
+        HarnessId::ClaudeCode | HarnessId::ClaudeProxy => Some(AgentId::Claude),
+        HarnessId::Codex => Some(AgentId::Codex),
+        HarnessId::Grok => Some(AgentId::Grok),
+        HarnessId::Antigravity => Some(AgentId::Antigravity),
+        _ => None,
+    }
+}
+
+fn offers(
+    source: Source,
+    connections: &[AgentConnection],
+    live: &BTreeMap<&'static str, Vec<Model>>,
+    native: bool,
+) -> Offers {
+    let mut offers = Vec::new();
+    for (agent, mut catalog) in source.harnesses {
+        let harness = catalog.id;
+        if let Some(models) = live.get(agent.as_str()) {
+            catalog.merge_live(models.clone());
+        }
+        if native && matches!(agent, AgentId::Codex | AgentId::Grok) {
+            // Subscription models run in Zuse's own harness but stay paid
+            // by this agent's connection.
+            catalog = native_catalog(catalog, agent.as_str());
+        }
+        let default_model = catalog
+            .resolve_model(&catalog.default_model)
+            .map(|model| model.id.clone());
+        let mut connected: Vec<_> = connections
+            .iter()
+            .filter(|c| c.agent == agent && c.state == ConnectionState::Connected)
+            .collect();
+        // The member's own connection first, then shared ones.
+        connected.sort_by_key(|c| {
+            (
+                c.owner == Some(ConnectionOwner::Shared),
+                c.connection_id.clone(),
+            )
+        });
+        if connected.is_empty() {
+            offers.push(Offer {
+                id: format!("{}:connect", agent.as_str()),
+                agent: harness,
+                name: catalog.name.clone(),
+                payer: OfferPayer::ConnectRequired,
+                models: vec![],
+                default_model: None,
+            });
+            continue;
+        }
+        for connection in connected {
+            offers.push(Offer {
+                id: format!("{}:{}", agent.as_str(), connection.connection_id),
+                agent: harness,
+                name: catalog.name.clone(),
+                payer: OfferPayer::Connection {
+                    connection_id: connection.connection_id.clone(),
+                    owner: connection.owner.unwrap_or(ConnectionOwner::Member),
+                    label: connection.account_label.clone(),
+                },
+                models: catalog.models.clone(),
+                default_model: default_model.clone(),
+            });
+        }
+    }
+    if let Some(credits) = source.credits {
+        offers.push(Offer {
+            id: "zuse:credits".into(),
+            agent: HarnessId::Zuse,
+            name: credits.name,
+            payer: OfferPayer::Credits,
+            models: credits.models,
+            default_model: None,
+        });
+    }
+    Offers { offers }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(id: &str) -> Model {
+        Model {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        }
+    }
+    fn catalog(id: HarnessId, models: &[&str]) -> CloudAgentModels {
+        CloudAgentModels {
+            id,
+            name: format!("{id:?}"),
+            default_model: models[0].into(),
+            models: models.iter().map(|m| model(m)).collect(),
+        }
+    }
+    fn connection(agent: AgentId, id: &str, owner: ConnectionOwner) -> AgentConnection {
+        serde_json::from_value(serde_json::json!({
+            "ownerScope": if owner == ConnectionOwner::Shared { "workspace" } else { "personal" },
+            "connectionId": id, "agent": agent.as_str(), "method": "device-code",
+            "state": "connected", "accountLabel": null, "expiresAt": null,
+            "version": 1, "errorCode": null
+        }))
+        .unwrap()
+    }
+    fn team_source() -> Source {
+        Source {
+            harnesses: vec![
+                (
+                    AgentId::Claude,
+                    catalog(HarnessId::ClaudeCode, &["claude-sonnet-5-5"]),
+                ),
+                (
+                    AgentId::Codex,
+                    catalog(HarnessId::Codex, &["gpt-5.5", "gpt-5.4"]),
+                ),
+            ],
+            credits: Some(CloudAgentModels {
+                default_model: String::new(),
+                ..catalog(HarnessId::Zuse, &["managed/moonshotai/kimi-k2.6"])
+            }),
+        }
+    }
+
+    #[test]
+    fn credits_never_absorb_subscription_models() {
+        let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
+        let offers = offers(team_source(), &conns, &BTreeMap::new(), true);
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
+        assert_eq!(codex.default_model.as_deref(), Some("chatgpt/gpt-5.5"));
+        assert!(codex.models.iter().all(|m| m.id.starts_with("chatgpt/")));
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
+        assert!(credits.models.iter().all(|m| m.id.starts_with("managed/")));
+        assert_eq!(credits.default_model, None);
+    }
+
+    #[test]
+    fn unconnected_agents_are_listed_as_needing_a_connection() {
+        let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
+        let offers = offers(team_source(), &conns, &BTreeMap::new(), false);
+        let claude = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::ClaudeCode)
+            .unwrap();
+        assert_eq!(claude.payer, OfferPayer::ConnectRequired);
+        assert!(!claude.usable());
+    }
+
+    #[test]
+    fn member_connection_comes_before_shared_and_both_are_offered() {
+        let conns = [
+            connection(AgentId::Codex, "shared", ConnectionOwner::Shared),
+            connection(AgentId::Codex, "mine", ConnectionOwner::Member),
+        ];
+        let offers = offers(team_source(), &conns, &BTreeMap::new(), false);
+        let ids: Vec<_> = offers
+            .offers
+            .iter()
+            .filter(|o| o.agent == HarnessId::Codex)
+            .map(|o| o.id.as_str())
+            .collect();
+        assert_eq!(ids, ["codex:mine", "codex:shared"]);
+    }
+
+    #[test]
+    fn an_existing_credit_chat_still_offers_connected_subscriptions() {
+        let installed = zuse_protocol::cloud_catalog::CloudAgentCatalog {
+            providers: vec![
+                catalog(HarnessId::Codex, &["gpt-5.5"]),
+                CloudAgentModels {
+                    default_model: String::new(),
+                    ..catalog(
+                        HarnessId::Zuse,
+                        &["managed/z-ai/glm-5.3", "chatgpt/gpt-5.5"],
+                    )
+                },
+            ],
+        };
+        let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
+        let offers = for_chat(&installed, &conns);
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
+        let ids: Vec<_> = codex.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gpt-5.5", "chatgpt/gpt-5.5"]);
+        assert_eq!(codex.default_model.as_deref(), Some("gpt-5.5"));
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
+        let ids: Vec<_> = credits.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["managed/z-ai/glm-5.3"]);
+    }
+
+    #[test]
+    fn live_models_join_their_own_agent_only() {
+        let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
+        let live = BTreeMap::from([("codex", vec![model("gpt-6")])]);
+        let offers = offers(team_source(), &conns, &live, false);
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
+        assert!(codex.models.iter().any(|m| m.id == "gpt-6"));
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
+        assert!(credits.models.iter().all(|m| m.id != "gpt-6"));
+    }
+}

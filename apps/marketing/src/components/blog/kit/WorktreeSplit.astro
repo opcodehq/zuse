@@ -1,0 +1,131 @@
+---
+import { Brand } from "@/components/demos/brands";
+
+/** Why worktrees: two agents sharing one folder, next to a folder each. */
+---
+
+<figure class="split">
+	<div class="side">
+		<div class="art" aria-hidden="true">
+			<span class="agents"><Brand name="claude" size={30} /><Brand name="codex" size={30} /></span>
+			<span class="line"></span>
+			<span class="folder" data-state="clash"></span>
+		</div>
+		<p class="title">One shared folder</p>
+		<p>Edits overwrite each other</p>
+	</div>
+	<div class="side">
+		<div class="art rows" aria-hidden="true">
+			<span class="row"><Brand name="claude" size={30} /><span class="line"></span><span class="folder"></span></span>
+			<span class="row"><Brand name="codex" size={30} /><span class="line"></span><span class="folder"></span></span>
+		</div>
+		<p class="title">A worktree each</p>
+		<p>Edits stay apart</p>
+	</div>
+</figure>
+
+<style>
+	.split {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 12px;
+		line-height: 1.4;
+		text-align: center;
+	}
+	.side {
+		padding: 24px 12px 22px;
+		border-radius: 20px;
+		background: var(--tile);
+		font-size: 15px;
+	}
+	.art {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 12px;
+		height: 132px;
+		margin-bottom: 14px;
+		color: var(--ink);
+	}
+	.agents,
+	.rows {
+		flex-direction: column;
+	}
+	.agents {
+		display: flex;
+		gap: 26px;
+	}
+	.rows {
+		gap: 20px;
+	}
+	.row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.line {
+		width: 36px;
+		height: 2px;
+		background: var(--line-strong);
+	}
+	.folder {
+		position: relative;
+		width: 64px;
+		height: 44px;
+		margin-top: 6px;
+		border-radius: 3px 8px 8px 8px;
+		background: var(--accent);
+	}
+	.folder::before {
+		position: absolute;
+		bottom: 100%;
+		left: 0;
+		width: 28px;
+		height: 7px;
+		border-radius: 5px 5px 0 0;
+		background: inherit;
+		content: "";
+	}
+	.folder[data-state="clash"] {
+		width: 88px;
+		height: 62px;
+		background: var(--faint);
+	}
+	.folder[data-state="clash"]::after {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		color: var(--bg);
+		font-size: 30px;
+		font-weight: 600;
+		content: "!";
+	}
+	.title {
+		color: var(--ink);
+		font-size: 18px;
+		font-weight: 500;
+	}
+	@media (max-width: 480px) {
+		.split {
+			gap: 8px;
+		}
+		.line {
+			width: 14px;
+		}
+		.folder[data-state="clash"] {
+			width: 64px;
+			height: 48px;
+		}
+		.folder {
+			width: 52px;
+			height: 38px;
+		}
+		.side {
+			font-size: 14px;
+		}
+		.title {
+			font-size: 16px;
+		}
+	}
+</style>

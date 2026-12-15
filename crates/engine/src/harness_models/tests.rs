@@ -418,3 +418,52 @@ fn api_inventory_only_lists_chat_models() {
         ["chatgpt/gpt-future", "chatgpt/o3"]
     );
 }
+#[tokio::test]
+async fn credit_models_are_listed_beside_hosted_subscription_models() {
+    let router = Router::new().route(
+        "/v1/inference/models",
+        get(|| async {
+            Json(json!({"data":[{"id":"kimi-k2.6","label":"Kimi K2.6","contextWindowTokens":100000,"maxOutputTokens":100,"reasoning":[],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = || {
+        Arc::new(Source {
+            rows: Mutex::new(vec![]),
+            mismatch: AtomicBool::new(false),
+            lifetime: CancellationToken::new(),
+        })
+    };
+    let models = HarnessModels::configured(
+        source(),
+        Arc::new(NativeTransport::new().unwrap()),
+        [String::new(), String::new()],
+    )
+    .unwrap();
+    // A computer with subscription brokers (native models) that also
+    // runs credit models.
+    models.install_hosted(source()).unwrap();
+    models
+        .set_hosted_managed_inference(
+            "computer".into(),
+            origin,
+            Arc::new(crate::harness_managed::FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
+    let listed = models
+        .models(false, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        listed.iter().any(|m| m.id == "managed/kimi-k2.6"),
+        "credit models missing: {:?}",
+        listed.iter().map(|m| &m.id).collect::<Vec<_>>()
+    );
+    models.shutdown().await;
+    server.abort();
+}

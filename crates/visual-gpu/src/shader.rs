@@ -40,6 +40,38 @@ pub struct ShaderState {
     staging: Option<wgpu::Buffer>,
 }
 
+const MAX_CACHED_PASSES: usize = 64;
+
+#[derive(Default)]
+struct PassCache {
+    tick: u64,
+    entries: HashMap<String, (u64, Result<Arc<wgpu::RenderPipeline>, String>)>,
+}
+
+impl PassCache {
+    fn get(&mut self, program: &str) -> Option<Result<Arc<wgpu::RenderPipeline>, String>> {
+        let entry = self.entries.get_mut(program)?;
+        self.tick = self.tick.wrapping_add(1);
+        entry.0 = self.tick;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, program: String, value: Result<Arc<wgpu::RenderPipeline>, String>) {
+        self.tick = self.tick.wrapping_add(1);
+        if !self.entries.contains_key(&program) && self.entries.len() >= MAX_CACHED_PASSES {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(program, (self.tick, value));
+    }
+}
+
 pub(crate) struct Pipelines {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -52,7 +84,7 @@ pub(crate) struct Pipelines {
     repeat: wgpu::Sampler,
     noise: wgpu::Texture,
     empty: wgpu::Texture,
-    passes: Mutex<HashMap<String, Result<Arc<wgpu::RenderPipeline>, String>>>,
+    passes: Mutex<PassCache>,
 }
 
 const FULLSCREEN: &str =
@@ -297,7 +329,7 @@ impl Pipelines {
             repeat: sampler(wgpu::AddressMode::Repeat),
             noise,
             empty,
-            passes: Mutex::new(HashMap::new()),
+            passes: Mutex::new(PassCache::default()),
         }
     }
 
@@ -309,7 +341,7 @@ impl Pipelines {
     ) -> Result<Arc<wgpu::RenderPipeline>, String> {
         let mut passes = self.passes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = passes.get(program) {
-            return cached.clone();
+            return cached;
         }
         let compiled = crate::guarded(device, || {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -349,10 +381,7 @@ impl Pipelines {
         let result = compiled
             .map(Arc::new)
             .map_err(|error| format!("shader: {error}"));
-        // Keep the cache bounded; a session rarely holds more than a few.
-        if passes.len() > 64 {
-            passes.clear();
-        }
+        // Keep the cache bounded with LRU eviction so active shaders stay warm.
         passes.insert(program.to_owned(), result.clone());
         result
     }

@@ -152,7 +152,9 @@ impl RuntimeControl {
             "Runtime repair gave up; computer settled to sleep"
         );
         super::super::lifecycle::wakeup::send();
-        let _ = self.mailbox_changes.send(());
+        let _ = self
+            .mailbox_changes
+            .send(Arc::from(job.resource_id.as_str()));
         Ok(())
     }
     async fn repair_locked(
@@ -325,7 +327,9 @@ impl RuntimeControl {
             return Err(fenced());
         }
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self
+            .mailbox_changes
+            .send(Arc::from(job.resource_id.as_str()));
         Ok(())
     }
     async fn repair_step(

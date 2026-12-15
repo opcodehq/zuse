@@ -3,6 +3,10 @@
 use super::{InstallKind, Manifest};
 use anyhow::{Context, ensure};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) fn detect(exe: &Path, home: Option<&Path>) -> Option<InstallKind> {
     let package = exe.parent()?.parent()?;
@@ -59,6 +63,24 @@ fn python() -> anyhow::Result<&'static str> {
     anyhow::bail!("Python 3.11 or newer is required to update this Linux installation")
 }
 
+async fn python_async() -> anyhow::Result<&'static str> {
+    for candidate in ["python3", "python3.13", "python3.12", "python3.11"] {
+        let probe = tokio::process::Command::new(candidate)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 11))"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        if let Ok(Ok(status)) = tokio::time::timeout(PYTHON_PROBE_TIMEOUT, probe).await
+            && status.success()
+        {
+            return Ok(candidate);
+        }
+    }
+    anyhow::bail!("Python 3.11 or newer is required to update this Linux installation")
+}
+
 // Reject archive links and paths outside the versioned root before extraction.
 // This runs only after checking the release archive's mandatory SHA-256.
 const EXTRACT: &str = r#"
@@ -101,15 +123,21 @@ pub(super) async fn stage(
     let temporary = tempfile::tempdir_in(&root)?;
     let archive = temporary.path().join(&file);
     super::download_release_file(edge_url, manifest, &file, &archive).await?;
-    let output = tokio::process::Command::new(python()?)
-        .args(["-c", EXTRACT])
-        .arg(&archive)
-        .arg(temporary.path())
-        .arg(&name)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("extracting Linux update")?;
+    let py = python_async().await?;
+    let output = tokio::time::timeout(
+        SUBPROCESS_TIMEOUT,
+        tokio::process::Command::new(py)
+            .args(["-c", EXTRACT])
+            .arg(&archive)
+            .arg(temporary.path())
+            .arg(&name)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("extracting Linux update timed out")?
+    .context("extracting Linux update")?;
     ensure!(
         output.status.success(),
         "extracting Linux update: {}",
@@ -125,17 +153,22 @@ pub(super) async fn stage(
             && metadata["arch"] == std::env::consts::ARCH,
         "Linux package identity does not match the offered release"
     );
-    let output = tokio::process::Command::new(python()?)
-        .args([
-            "-c",
-            include_str!("../../../scripts/install-linux.py"),
-            "--verify-only",
-            "--package",
-        ])
-        .arg(&package)
-        .kill_on_drop(true)
-        .output()
-        .await?;
+    let output = tokio::time::timeout(
+        SUBPROCESS_TIMEOUT,
+        tokio::process::Command::new(py)
+            .args([
+                "-c",
+                include_str!("../../../scripts/install-linux.py"),
+                "--verify-only",
+                "--package",
+            ])
+            .arg(&package)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("verifying Linux package timed out")??;
     ensure!(
         output.status.success(),
         "verifying Linux package: {}",

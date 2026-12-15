@@ -685,7 +685,7 @@ fn background_luminance(path: &Path, cx: &mut gpui::App) -> Option<Arc<Backgroun
             })
             .await;
         cx.update(|cx| {
-            *pending.lock().unwrap() = source;
+            *pending.lock().unwrap_or_else(|e| e.into_inner()) = source;
             cx.refresh_windows();
         });
     })

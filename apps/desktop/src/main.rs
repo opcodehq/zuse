@@ -44,7 +44,7 @@ struct AppArgs {
 
 /// mimalloc, macOS only: libmalloc never returns the streaming churn's
 /// high-water pages, so transient allocation became permanent RSS
-/// (docs/memory-plan.md §1). Pinned to mimalloc v2 in the workspace manifest —
+/// (internal-docs/performance-baseline.md). Pinned to mimalloc v2 in the workspace manifest —
 /// the crate's default v3 has the same pathology (churn retained as permanent
 /// RSS, ~6x glibc's growth on identical workloads, no idle recovery). Linux
 /// measured flat on glibc, so it keeps the system allocator.

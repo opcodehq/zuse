@@ -197,11 +197,11 @@ class CloudLaunchTests {
     }
 
     @Test
-    fun `cloud takes known files and any text`() {
+    fun `cloud takes any file`() {
         fun type(name: String, data: ByteArray = "text".toByteArray()) = CloudLaunchFiles.mimeType(name, data)
         assertEquals("image/jpeg", type("Photo.JPG"))
         assertEquals("text/plain", type("main.swift"))
-        assertNull(type("app.bin", byteArrayOf(0, 1, 2)))
+        assertEquals("application/octet-stream", type("app.bin", byteArrayOf(0, 1, 2)))
         assertEquals("-_8", CloudLaunchFiles.encode(byteArrayOf(0xfb.toByte(), 0xff.toByte())))
     }
 }

@@ -589,10 +589,16 @@ async fn run() -> Result<()> {
     }
     let lock = InstanceLock::acquire(&directory)?;
     let ipc = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, args.ipc_port)).await?;
-    let selected_agent = bootstrap
-        .launch_intent
+    let choice = launch_choice(&bootstrap);
+    let selected_agent = choice
         .as_ref()
-        .map(|intent| intent.agent.as_str())
+        .map(|choice| agent_key(choice.agent))
+        .or_else(|| {
+            bootstrap
+                .launch_intent
+                .as_ref()
+                .map(|intent| intent.agent.as_str())
+        })
         .or_else(|| {
             bootstrap
                 .extra
@@ -608,20 +614,15 @@ async fn run() -> Result<()> {
                 "claude"
             }
         });
-    let native_execution = bootstrap
-        .extra
-        .get("managedAgentCatalogs")
-        .and_then(|c| c.get("zuse"))
-        .is_some_and(|c| {
-            c["models"].as_array().is_some_and(|models| {
-                models.iter().any(|m| {
-                    m["id"]
-                        .as_str()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
-                        .is_some()
-                })
-            })
-        });
+    let native_execution = match &choice {
+        // Native execution means subscription models run in Zuse's own
+        // harness; credits use the managed transport, not hosted brokers.
+        Some(choice) => {
+            choice.harness() == HarnessId::Zuse
+                && choice.payer != zuse_protocol::cloud_launch::Payer::Credits
+        }
+        None => legacy_native_execution(&bootstrap),
+    };
     // Agent CLIs installed from harness bundles, adopted independently of
     // the image. Staged bundles still need a fresh offer before adoption.
     #[cfg(unix)]
@@ -761,7 +762,8 @@ async fn run() -> Result<()> {
         ));
         // Only install conversation identity. No initial command, assets or
         // model handshake is admitted until project preparation completes.
-        adopt(&core, &bootstrap, &checkout, args.test_harness, &command_key, &authority, true).await?;
+        let adopted = adopt(&core, &bootstrap, &checkout, args.test_harness, &command_key, &authority, true).await;
+        report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
         let ingress = if bootstrap.extra.get("preparationIngressVersion") == Some(&serde_json::json!(1)) {
             serde_json::json!({"diagnosticsReady":true,"agentReady":false,"credentialPreparationVersion":1})
         } else if !bootstrap.extra.contains_key("rustAllocationOperationId") {
@@ -1466,7 +1468,7 @@ async fn run() -> Result<()> {
             None
         };
         let prepared_bootstrap = updates.borrow().clone();
-        adopt(
+        let adopted = adopt(
             &core,
             &prepared_bootstrap,
             &checkout,
@@ -1475,7 +1477,8 @@ async fn run() -> Result<()> {
             &authority,
             false,
         )
-        .await?;
+        .await;
+        report_adoption(adopted, &authority, &updates, &cancel, &directory).await?;
         if !core.chat_runtime.preparation_ready() { core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?; }
         core.chat_runtime.kick();
         early_ingress::complete(&directory, &bootstrap, &enrollment)?;
@@ -1557,6 +1560,10 @@ async fn run() -> Result<()> {
             } else {
                 None
             };
+        core.zappers.set_slack(Arc::new(zuse_cloud_runtime::zappers::ChannelSlack::new(
+            authority.clone(),
+            updates.clone(),
+        )));
         // Zapper files live on the scope Drive when the server offers it;
         // files from before move there once.
         if updates.borrow().extra.get("zapperFilesOnDrive") == Some(&serde_json::json!(true)) {
@@ -1607,6 +1614,22 @@ async fn run() -> Result<()> {
                 zuse_cloud_runtime::zappers::run(core, authority, updates, cancel).await
             }))
         };
+        // A Zapper computer creates the Zapper its launch carries.
+        let launched_zapper = updates
+            .borrow()
+            .extra
+            .get(zuse_protocol::zappers::LAUNCH_KEY)
+            .filter(|command| command.is_object())
+            .cloned();
+        let _launched_zapper = launched_zapper.map(|command| {
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                zuse_cloud_runtime::zappers::keep_creating_launched(
+                    core.clone(),
+                    command,
+                    cancel.clone(),
+                ),
+            ))
+        });
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]
@@ -1706,6 +1729,35 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     result
+}
+/// A conversation the runtime cannot adopt fails the agent step, so the chat
+/// shows why instead of sitting in setup after this process exits. The report
+/// is best effort: a server that predates the agent step refuses it.
+async fn report_adoption(
+    adopted: Result<()>,
+    authority: &Authority,
+    updates: &tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: &CancellationToken,
+    data: &std::path::Path,
+) -> Result<()> {
+    if let Err(error) = &adopted {
+        tracing::warn!(%error, "Cloud conversation adoption failed");
+        let failed = PreparationStepState::Failed;
+        if let Err(report) = report_preparation(
+            authority,
+            updates,
+            cancel,
+            data,
+            PreparationStage::Agent,
+            failed,
+            None,
+        )
+        .await
+        {
+            tracing::warn!(error = %report, "Agent startup failure was not reported");
+        }
+    }
+    adopted
 }
 /// Stage reports are durable and idempotent, and cannot admit a turn. Retained
 /// resume skips initial preparation reporting and keeps the original source pin.
@@ -1807,6 +1859,7 @@ async fn report_preparation_detail(
                 PreparationStage::Repository => "repository_preparation_failed",
                 PreparationStage::Environment => "environment_setup_failed",
                 PreparationStage::Credentials => "credential_preparation_failed",
+                PreparationStage::Agent => zuse_protocol::cloud_computers::AGENT_START_FAILED,
                 _ => anyhow::bail!("runtime_preparation_stage_invalid"),
             }
             .to_owned(),
@@ -1875,7 +1928,10 @@ async fn adopt(
         intent.permissions.is_empty(),
         "runtime_permission_import_required"
     );
-    let harness = if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
+    let choice = launch_choice(bootstrap);
+    let harness = if let Some(choice) = &choice {
+        choice.harness()
+    } else if zuse_protocol::cloud_launch::native_agent(&intent.model).is_some() {
         HarnessId::Zuse
     } else {
         HarnessId::try_from(if intent.agent == "claude" {
@@ -1889,6 +1945,11 @@ async fn adopt(
         harness != HarnessId::Mock || allow_test,
         "runtime_test_harness_disabled"
     );
+    // "Approve for me" runs on every harness, as on a device: the built-in
+    // harness has its own Auto mode (routine Zapper actions approved, the
+    // rest asked), and an agent without an automatic reviewer asks. Later
+    // messages already pass it through unchecked; refusing it only here
+    // stopped the computer at startup with the chat stuck in setup.
     let (sandbox, auto) = match intent.runtime_mode.as_ref() {
         Some(CloudRuntimeMode::FullAccess) => (SandboxLevel::DangerFullAccess, true),
         Some(CloudRuntimeMode::Auto) => (SandboxLevel::Auto, false),
@@ -1897,12 +1958,8 @@ async fn adopt(
         }
         _ => (SandboxLevel::WorkspaceWrite, false),
     };
-    if sandbox == SandboxLevel::Auto {
-        SandboxLevel::automatic_review_support(&harness)
-            .map_err(|_| anyhow::anyhow!("runtime_permission_mode_requires_port"))?;
-    }
     let service = core.rpc_service();
-    service.handle(methods::MUTATE,serde_json::json!({"op":"createChat","chatId":bootstrap.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":{"harness":harness,"model":intent.model,"reasoning":intent.reasoning,"modelOptions":intent.model_options,"sandbox":sandbox}})).await?;
+    service.handle(methods::MUTATE,serde_json::json!({"op":"createChat","chatId":bootstrap.chat_id,"deviceId":core.device_id,"cwd":checkout,"config":{"harness":harness,"model":choice.as_ref().map_or(&intent.model,|c|&c.model),"reasoning":choice.as_ref().map_or(intent.reasoning,|c|c.reasoning),"modelOptions":choice.as_ref().map_or(serde_json::json!(intent.model_options),|c|serde_json::json!(c.model_options)),"sandbox":sandbox}})).await?;
     if bootstrap.initial_session_id != bootstrap.chat_id {
         service.handle(methods::CREATE_THREAD_SESSION,serde_json::json!({"chatId":bootstrap.initial_session_id,"threadId":bootstrap.chat_id})).await?;
     }
@@ -2022,4 +2079,45 @@ fn harness_source(
 ) -> Option<zuse_providers::ExecutableSource> {
     let harnesses = harnesses?.clone();
     Some(Arc::new(move || harnesses.executable(agent)))
+}
+
+/// The sealed Launch choice, when the server sent one (runtimes that
+/// advertise [`zuse_protocol::cloud_launch::LAUNCH_CHOICE_CAPABILITY`]).
+fn launch_choice(
+    bootstrap: &CloudRuntimeBootstrap,
+) -> Option<zuse_protocol::cloud_launch::LaunchChoice> {
+    bootstrap
+        .extra
+        .get(zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+/// The bootstrap's agent key for a chosen agent.
+fn agent_key(agent: HarnessId) -> &'static str {
+    match agent {
+        HarnessId::Zuse => "zuse",
+        HarnessId::Codex => "codex",
+        HarnessId::Grok => "grok",
+        HarnessId::Antigravity => "antigravity",
+        _ => "claude",
+    }
+}
+
+/// Servers without the Launch choice: infer native execution from the
+/// sealed Zuse catalog.
+fn legacy_native_execution(bootstrap: &CloudRuntimeBootstrap) -> bool {
+    bootstrap
+        .extra
+        .get("managedAgentCatalogs")
+        .and_then(|c| c.get("zuse"))
+        .is_some_and(|c| {
+            c["models"].as_array().is_some_and(|models| {
+                models.iter().any(|m| {
+                    m["id"]
+                        .as_str()
+                        .and_then(zuse_protocol::cloud_launch::native_agent)
+                        .is_some()
+                })
+            })
+        })
 }

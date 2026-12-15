@@ -25,8 +25,8 @@
 	--tile-fill: rgb(13 13 14 / 0.05);
 	--tile-fill-strong: rgb(13 13 14 / 0.08);
 	--tile-raised: #ffffff;
-	--tile-lit: rgb(132 204 22 / 0.18);
-	--tile-lit-ink: #3f6212;
+	--tile-lit: rgb(230 244 81 / 0.34);
+	--tile-lit-ink: #535707;
 	--tile-ok: #16a34a;
 	--tile-wait: #b45309;
 	--tile-radius: 24px;
@@ -34,14 +34,14 @@
 	--tile-gap: 12px;
 }
 .dark {
-	--tile: #131413;
+	--tile: #161616;
 	--tile-fill: rgb(255 255 255 / 0.05);
 	--tile-fill-strong: rgb(255 255 255 / 0.08);
-	--tile-raised: #1f201f;
-	--tile-lit: rgb(163 230 53 / 0.14);
-	--tile-lit-ink: #d9f99d;
-	--tile-ok: #4ade80;
-	--tile-wait: #fbbf24;
+	--tile-raised: #262626;
+	--tile-lit: rgb(230 244 81 / 0.14);
+	--tile-lit-ink: #e6f451;
+	--tile-ok: #34d399;
+	--tile-wait: #facc15;
 }
 
 /* ---------- The grid ---------- */

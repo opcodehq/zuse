@@ -355,7 +355,8 @@ struct Store {
 impl Store {
     fn open(path: &Path) -> Result<Self, EngineError> {
         let db = rusqlite::Connection::open(path).map_err(other)?;
-        db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pr_watch_defaults (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(other)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pr_watch_defaults (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
         let saved = db.query_row("SELECT state FROM pr_watches WHERE id=1", [], |row| {
             row.get::<_, String>(0)
         });
@@ -1034,7 +1035,11 @@ impl PrWatches {
                 &current.cwd,
                 &current.status.branch,
                 &detail.head_ref_oid,
-                &detail.head_repository.as_ref().unwrap().name_with_owner,
+                &detail
+                    .head_repository
+                    .as_ref()
+                    .ok_or_else(|| other("PR source repository unavailable"))?
+                    .name_with_owner,
             )
             .await
         {

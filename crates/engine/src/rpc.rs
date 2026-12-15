@@ -275,6 +275,12 @@ struct ListFoldersParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct InspectFolderParams {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateFolderParams {
     parent: String,
     name: String,
@@ -847,7 +853,7 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());
-        let code_reviews = crate::code_reviews::CodeReviews::new(repos.data_dir());
+        let code_reviews = crate::code_reviews::CodeReviews::shared(repos.data_dir());
         Self {
             website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,
@@ -3156,8 +3162,17 @@ impl EngineRpc {
                             | zuse_protocol::control::ZAPPER_EVENTS
                             | zuse_protocol::control::ZAPPER_ISSUE
                             | zuse_protocol::control::ACK_ZAPPER_EVENTS
+                            | zuse_protocol::control::ZAPPER_AUTOMATIONS
+                            | zuse_protocol::control::ZAPPER_SLACK
                     ) {
                         return Err(denied());
+                    } else if matches!(
+                        operation,
+                        zuse_protocol::control::ZAPPER_AUTOMATIONS
+                            | zuse_protocol::control::ZAPPER_SLACK
+                    ) {
+                        operation_params["_zapperActor"] =
+                            serde_json::json!(zapper.coordinator_chat_id);
                     }
                 } else {
                     let (zapper, home) = zappers
@@ -3196,6 +3211,7 @@ impl EngineRpc {
                 | zuse_protocol::control::ZAPPER_FILES
                 | zuse_protocol::control::ZAPPER_EVENTS
                 | zuse_protocol::control::ZAPPER_ISSUE
+                | zuse_protocol::control::ZAPPER_AUTOMATIONS
         ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
         {
             return self.cloud_zapper(method, params).await;
@@ -3649,6 +3665,8 @@ impl EngineRpc {
                 RpcReply::value(&true)
             }
             zuse_protocol::control::ZAPPER_COMMAND => self.zapper_command(params).await,
+            zuse_protocol::control::ZAPPER_AUTOMATIONS => self.zapper_automations(params).await,
+            zuse_protocol::control::ZAPPER_SLACK => self.zapper_slack(params).await,
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS
             | zuse_protocol::control::ZAPPER_ISSUE
@@ -3882,6 +3900,11 @@ impl EngineRpc {
                         RpcReply::value(&serde_json::json!({"ok":true}))
                     }
                 }
+            }
+            methods::LIST_CONNECTED_COMPUTERS => {
+                let computers =
+                    read_connected_computers(self.repos.data_dir(), self.doc_host.device_id());
+                RpcReply::value(&serde_json::json!({ "computers": computers }))
             }
             methods::LIST_ACCOUNT_ROUTES
             | methods::REMEMBER_ACCOUNT_ROUTE
@@ -6460,6 +6483,15 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&listing)
             }
+            methods::INSPECT_FOLDER => {
+                let p: InspectFolderParams = parse_params(params)?;
+                let inspection = self
+                    .repos
+                    .inspect_folder(&p.path)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&inspection)
+            }
             methods::SEARCH_HOME_FOLDERS => {
                 let request: zuse_protocol::SearchHomeFoldersRequest = parse_params(params)?;
                 if request.query.chars().count() > 256 {
@@ -6775,6 +6807,98 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::CHECK_CHAT_DIRECTORY => {
+                let p: ChatParams = parse_params(params)?;
+                let Some(chat) = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                else {
+                    return RpcReply::value(&serde_json::json!({
+                        "exists": true,
+                        "cwd": serde_json::Value::Null,
+                        "restorable": false,
+                    }));
+                };
+                if chat.device_id != self.doc_host.device_id() {
+                    return RpcReply::value(&serde_json::json!({
+                        "exists": true,
+                        "cwd": chat.cwd,
+                        "restorable": false,
+                    }));
+                }
+                let cwd = chat.cwd.filter(|c| !c.trim().is_empty());
+                let exists = cwd
+                    .as_deref()
+                    .is_none_or(|dir| std::path::Path::new(dir).is_dir());
+                RpcReply::value(&serde_json::json!({
+                    "exists": exists,
+                    "cwd": cwd,
+                    "restorable": !exists,
+                }))
+            }
+            methods::RESTORE_CHAT_DIRECTORY => {
+                let p: ChatParams = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed("Chat is unavailable on this computer".into())
+                    })?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::Failed(
+                        "Chat is hosted on another computer".into(),
+                    ));
+                }
+                let cwd_str = chat
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .ok_or_else(|| RpcError::Failed("Chat has no working directory".into()))?;
+                let cwd = std::path::Path::new(cwd_str);
+                if !cwd.is_dir() {
+                    if let Some(mut record) = self
+                        .archives
+                        .record(cwd)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                    {
+                        self.archives
+                            .restore(&mut record)
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    } else {
+                        let space = chat
+                            .space_id
+                            .as_deref()
+                            .map(|id| self.workspace.space(id))
+                            .transpose()
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .flatten();
+                        let restored_worktree = if let Some(space) = space {
+                            let repo = std::path::Path::new(&space.path);
+                            if repo.is_dir() && repo != cwd && self.repos.is_repo(repo).await {
+                                self.repos
+                                    .restore_worktree(repo, cwd, chat.branch.as_deref())
+                                    .await
+                                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !restored_worktree {
+                            std::fs::create_dir_all(cwd)
+                                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        }
+                    }
+                    self.source_control_refresh.invalidate("worktree:");
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true, "cwd": cwd_str }))
             }
             methods::LIST_PROJECT_ACTIONS => {
                 let p: ListProjectActionsParams = parse_params(params)?;
@@ -7536,6 +7660,109 @@ mod tests {
     }
 }
 
+/// Reads the desktop's saved remote computers (`computer-connections.json`) so paired clients
+/// (such as mobile) can discover and reach every environment the primary device is connected to.
+fn read_connected_computers(
+    data_dir: &std::path::Path,
+    self_device_id: &str,
+) -> Vec<serde_json::Value> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let path = data_dir.join("computer-connections.json");
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return Vec::new();
+    };
+    if meta.len() > MAX_BYTES {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    let Some(entries) = root.get("computers").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(key) = entry
+            .get("key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let label = entry
+            .get("label")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Computer");
+        let raw_routes: Vec<&serde_json::Value> = entry
+            .get("routes")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+            .map(|a| a.iter().collect())
+            .or_else(|| entry.get("recipe").map(|r| vec![r]))
+            .unwrap_or_default();
+        let mut routes = Vec::new();
+        let mut account_env: Option<&str> = None;
+        for recipe in raw_routes {
+            match recipe.get("kind").and_then(|v| v.as_str()) {
+                Some("paired") => {
+                    if let Some(link) = recipe
+                        .get("link")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        routes.push(serde_json::json!({
+                            "kind": "paired",
+                            "link": link,
+                        }));
+                    }
+                }
+                Some("account") => {
+                    if let Some(environment) = recipe
+                        .get("environment")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        account_env = account_env.or(Some(environment));
+                        let route_label = recipe
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty());
+                        routes.push(serde_json::json!({
+                            "kind": "account",
+                            "environmentId": environment,
+                            "label": route_label,
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if routes.is_empty() {
+            continue;
+        }
+        let device_id = entry
+            .get("snapshot")
+            .and_then(|s| s.get("device"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or(account_env);
+        if device_id == Some(self_device_id) {
+            continue;
+        }
+        out.push(serde_json::json!({
+            "id": key,
+            "label": label,
+            "deviceId": device_id,
+            "routes": routes,
+        }));
+    }
+    out
+}
+
 impl EngineRpc {
     /// The harness catalog with each login-bound agent's sign-in state, so
     /// the composer can leave out agents that would only fail.
@@ -7818,5 +8045,54 @@ impl EngineRpc {
         }
         mark_archived()?;
         self.archives.remove(&mut record).await.map_err(failed)
+    }
+}
+
+#[cfg(test)]
+mod connected_computers_tests {
+    use super::read_connected_computers;
+
+    #[test]
+    fn reads_saved_paired_and_account_routes_excluding_self() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(read_connected_computers(dir.path(), "dev-self").is_empty());
+
+        let payload = serde_json::json!({
+            "version": 1,
+            "computers": [
+                {
+                    "key": "self-key",
+                    "label": "This Mac",
+                    "recipe": { "kind": "paired", "link": "zuse://pair?host=10.0.0.1&port=7777" },
+                    "snapshot": { "device": "dev-self" }
+                },
+                {
+                    "key": "build-box",
+                    "label": "Build Box",
+                    "recipe": { "kind": "paired", "link": "zuse://pair?host=100.64.0.5&port=7777" },
+                    "routes": [
+                        { "kind": "paired", "link": "zuse://pair?host=100.64.0.5&port=7777" },
+                        { "kind": "account", "subject": "u1", "environment": "env-build", "label": "Build Box", "controller": "c1" }
+                    ],
+                    "snapshot": { "device": "dev-build" }
+                }
+            ]
+        });
+        std::fs::write(
+            dir.path().join("computer-connections.json"),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let computers = read_connected_computers(dir.path(), "dev-self");
+        assert_eq!(computers.len(), 1);
+        assert_eq!(computers[0]["id"], "build-box");
+        assert_eq!(computers[0]["label"], "Build Box");
+        assert_eq!(computers[0]["deviceId"], "dev-build");
+        let routes = computers[0]["routes"].as_array().unwrap();
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0]["kind"], "paired");
+        assert_eq!(routes[1]["kind"], "account");
+        assert_eq!(routes[1]["environmentId"], "env-build");
     }
 }

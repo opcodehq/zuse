@@ -1224,7 +1224,10 @@ impl ImageCache {
         if generated {
             self.generated_bytes = self.generated_bytes.saturating_add(bytes);
         }
-        let shielded = protected().lock().unwrap().clone();
+        let shielded = protected()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         // Separate budgets prevent protected legacy attachments from repeatedly
         // evicting visible generated previews, or vice versa.
         while (if generated {
@@ -1278,7 +1281,7 @@ fn protected() -> &'static Mutex<std::collections::HashSet<(String, String)>> {
 
 /// Replace the eviction shield with the given keys (see [`protected`]).
 pub fn protect_attachments(keys: std::collections::HashSet<(String, String)>) {
-    *protected().lock().unwrap() = keys;
+    *protected().lock().unwrap_or_else(|e| e.into_inner()) = keys;
 }
 
 fn key(device_id: &str, path: &str) -> AttachmentKey {
@@ -1291,7 +1294,7 @@ pub fn attachment_snapshot(device_id: &str, path: &str) -> AttachmentSnapshot {
 
 pub(crate) fn attachment_snapshot_for(source: &AttachmentKey) -> AttachmentSnapshot {
     let (device_id, path) = (source.device.as_str(), source.path.as_str());
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     let tick = {
         cache.tick += 1;
         cache.tick
@@ -1363,7 +1366,12 @@ pub fn seed_attachment_alias(device_id: &str, upload_id: &str, name: &str, image
 /// calling from a render path, since that window is detached from
 /// `App::windows` during its own update. Cheap when nothing was evicted.
 pub fn flush_evicted(mut window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
-    let evicted = std::mem::take(&mut cache().lock().unwrap().pending_free);
+    let evicted = std::mem::take(
+        &mut cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_free,
+    );
     for image in evicted {
         gpui::ImageSource::Image(image).evict(window.as_deref_mut(), cx);
     }
@@ -1377,7 +1385,7 @@ pub fn begin_load(device_id: &str, path: &str) -> bool {
 }
 
 pub(crate) fn begin_load_for(source: &AttachmentKey) -> bool {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     let entry = cache.map.entry(source.clone());
     match entry {
         std::collections::hash_map::Entry::Vacant(v) => {
@@ -1403,7 +1411,7 @@ pub(crate) struct AttachmentLoadGuard(pub AttachmentKey);
 
 impl Drop for AttachmentLoadGuard {
     fn drop(&mut self) {
-        let mut cache = cache().lock().unwrap();
+        let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry @ CacheEntry::Loading { .. }) = cache.map.get_mut(&self.0) {
             let CacheEntry::Loading { attempts } = entry else {
                 unreachable!()
@@ -1423,7 +1431,7 @@ pub fn store_loaded(device_id: &str, path: &str, name: SharedString, image: Arc<
 pub(crate) fn store_loaded_for(source: &AttachmentKey, name: SharedString, image: Arc<Image>) {
     cache()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert_loaded(source.clone(), CachedAttachmentImage { name, image });
 }
 
@@ -1432,7 +1440,7 @@ pub fn store_error(device_id: &str, path: &str) {
 }
 
 pub(crate) fn store_error_for(source: &AttachmentKey) {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     let attempts = match cache.map.get(source) {
         Some(CacheEntry::Loading { attempts }) => attempts + 1,
         Some(CacheEntry::Error { attempts, .. }) => *attempts,

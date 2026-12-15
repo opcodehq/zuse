@@ -27,10 +27,10 @@
 	--elevated: var(--bg-elevated);
 	--heading: var(--foreground);
 	/* Desktop shell: a frosted sidebar around an inset main panel. */
-	--demo-sidebar: hsl(105 14% 93%);
+	--demo-sidebar: #f4f4f4;
 	--demo-main: var(--app-light-card);
-	--demo-main-border: hsl(110 13% 86%);
-	--demo-composer-border: hsl(110 12% 86%);
+	--demo-main-border: #e5e5e5;
+	--demo-composer-border: #e5e5e5;
 }
 [data-zuse-demo][data-theme="dark"] {
 	color-scheme: dark;
@@ -59,10 +59,10 @@
 	--elevated: var(--bg-elevated);
 	--heading: var(--foreground);
 	/* Desktop shell: a frosted sidebar around an inset main panel. */
-	--demo-sidebar: hsl(132 3% 13%);
-	--demo-main: hsl(132 3% 8%);
-	--demo-main-border: hsl(132 3% 17%);
-	--demo-composer-border: hsl(132 3% 19%);
+	--demo-sidebar: #161616;
+	--demo-main: #101010;
+	--demo-main-border: #282828;
+	--demo-composer-border: #2e2e2e;
 }
 
 [data-zuse-demo] .zuse-attached-toolbar {

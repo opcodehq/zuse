@@ -14,6 +14,14 @@ static CHANNELS: OnceLock<Mutex<HashMap<String, mpsc::Sender<Pending>>>> = OnceL
 fn channels() -> &'static Mutex<HashMap<String, mpsc::Sender<Pending>>> {
     CHANNELS.get_or_init(Default::default)
 }
+/// Bumped whenever a runtime socket attaches, so a request made before the
+/// socket is up (a new computer's first turn arrives by long-poll) waits for it.
+fn attached() -> &'static tokio::sync::watch::Sender<u64> {
+    static ATTACHED: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    ATTACHED.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+/// How long a request waits for the runtime socket to attach or reattach.
+const ATTACH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub(crate) struct Connection {
     workspace: String,
     sender: mpsc::Sender<Pending>,
@@ -24,6 +32,7 @@ pub(crate) fn connect(workspace: &str) -> (Connection, mpsc::Receiver<Pending>) 
         .lock()
         .unwrap()
         .insert(workspace.into(), tx.clone());
+    attached().send_modify(|count| *count += 1);
     (
         Connection {
             workspace: workspace.into(),
@@ -43,16 +52,30 @@ impl Drop for Connection {
         }
     }
 }
+/// Sends one inference request over this workspace's runtime socket. When
+/// the socket is not attached yet (or is reattaching), waits up to
+/// [`ATTACH_WAIT`] for it instead of failing the turn at once.
 pub async fn request(
     workspace: &str,
     request: InferenceRequest,
 ) -> Result<mpsc::Receiver<InferenceReply>, RpcError> {
-    let tx = channels()
-        .lock()
-        .unwrap()
-        .get(workspace)
-        .cloned()
-        .ok_or(RpcError::Closed)?;
+    let mut changes = attached().subscribe();
+    let deadline = tokio::time::Instant::now() + ATTACH_WAIT;
+    let tx = loop {
+        let open = channels()
+            .lock()
+            .unwrap()
+            .get(workspace)
+            .filter(|tx| !tx.is_closed())
+            .cloned();
+        if let Some(tx) = open {
+            break tx;
+        }
+        match tokio::time::timeout_at(deadline, changes.changed()).await {
+            Ok(Ok(())) => continue,
+            _ => return Err(RpcError::Closed),
+        }
+    };
     let (replies, rx) = mpsc::channel(8);
     tx.try_send(Pending { request, replies })
         .map_err(|_| RpcError::Closed)?;
@@ -70,7 +93,7 @@ mod tests {
             body: serde_json::Value::Null,
         }
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn relay_is_scoped_bounded_and_does_not_replay_on_reconnect() {
         assert!(request("missing", message()).await.is_err());
         let (old, mut old_requests) = connect("relay-test");
@@ -98,5 +121,14 @@ mod tests {
         assert!(request("relay-test", message()).await.is_err());
         let (_new, mut requests) = connect("relay-test");
         assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_the_runtime_socket_to_attach() {
+        let waiting = tokio::spawn(request("late-socket", message()));
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let (_socket, mut requests) = connect("late-socket");
+        let _replies = waiting.await.unwrap().unwrap();
+        assert_eq!(requests.recv().await.unwrap().request.operation, "models");
     }
 }

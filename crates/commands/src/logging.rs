@@ -90,7 +90,7 @@ pub fn init_logging(logging: Logging) {
 /// releases the free pages inside every arena, so long-running modes call it
 /// once a minute. Capping arenas instead (`M_ARENA_MAX=2`) reclaimed less and
 /// cost ~6x the engine's CPU in arena-lock contention while chats streamed
-/// (docs/memory-plan.md).
+/// (internal-docs/performance-baseline.md).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn spawn_malloc_trimmer() {
     const PERIOD: std::time::Duration = std::time::Duration::from_secs(60);

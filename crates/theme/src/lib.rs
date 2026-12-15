@@ -32,9 +32,7 @@ fn custom_families() -> &'static RwLock<Vec<ThemeFamily>> {
 /// returned registry remains source-neutral: renderers still see only resolved
 /// families and variants.
 pub fn replace_custom_families(families: Vec<ThemeFamily>) {
-    *custom_families()
-        .write()
-        .expect("custom theme registry lock was poisoned") = families;
+    *custom_families().write().unwrap_or_else(|e| e.into_inner()) = families;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -652,7 +650,7 @@ impl ThemeRegistry {
         families.extend(
             custom_families()
                 .read()
-                .expect("custom theme registry lock was poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .cloned(),
         );

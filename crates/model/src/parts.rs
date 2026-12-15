@@ -354,15 +354,31 @@ impl MessagePart {
     }
 
     pub fn byte_len(&self) -> usize {
-        match self {
-            MessagePart::MessageSource { source, .. } => {
-                serde_json::to_vec(source).map_or(0, |v| v.len())
+        struct CountingWriter(usize);
+
+        impl std::io::Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
             }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn json_byte_len<T: Serialize + ?Sized>(value: &T) -> usize {
+            let mut writer = CountingWriter(0);
+            serde_json::to_writer(&mut writer, value).map_or(0, |()| writer.0)
+        }
+
+        match self {
+            MessagePart::MessageSource { source, .. } => json_byte_len(source),
             MessagePart::AgentContext {
                 agent,
                 previous_agent,
                 ..
-            } => serde_json::to_vec(&(agent, previous_agent)).map_or(0, |value| value.len()),
+            } => json_byte_len(&(agent, previous_agent)),
             MessagePart::Text { text, .. } | MessagePart::Reasoning { text, .. } => text.len(),
             MessagePart::Tool {
                 call,
@@ -371,18 +387,12 @@ impl MessagePart {
                 diff_stats,
                 ..
             } => {
-                serde_json::to_vec(call).map_or(0, |v| v.len())
+                json_byte_len(call)
                     + output.as_ref().map_or(0, String::len)
-                    + diff
-                        .as_ref()
-                        .map_or(0, |d| serde_json::to_vec(d).map_or(0, |v| v.len()))
-                    + diff_stats
-                        .as_ref()
-                        .map_or(0, |s| serde_json::to_vec(s).map_or(0, |v| v.len()))
+                    + diff.as_ref().map_or(0, json_byte_len)
+                    + diff_stats.as_ref().map_or(0, json_byte_len)
             }
-            MessagePart::Input { questions, .. } => {
-                serde_json::to_vec(questions).map_or(0, |v| v.len())
-            }
+            MessagePart::Input { questions, .. } => json_byte_len(questions),
             MessagePart::Image {
                 id,
                 path,
@@ -546,6 +556,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     *computer_label = output
                         .as_deref()
                         .and_then(|output| computer_result_label(call, output));
+                    if let Some(output) = output.as_deref() {
+                        merge_child_chat_result(call, output);
+                    }
                     *out_slot = None;
                     *output_bytes = None;
                     *diff_slot = None;
@@ -783,6 +796,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             tool: tool.clone(),
             input: zapper_badge(call)
                 .or_else(|| computer_badge(call))
+                .or_else(|| child_chat_badge(call))
                 .or_else(|| spawn_badge(call)),
         },
         ToolCall::Unknown { name, .. } if call.is_workflow_run() => ToolCall::Unknown {
@@ -791,7 +805,9 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         },
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
             name: name.clone(),
-            input: computer_badge(call).or_else(|| spawn_badge(call)),
+            input: computer_badge(call)
+                .or_else(|| child_chat_badge(call))
+                .or_else(|| spawn_badge(call)),
         },
         other => other.clone(),
     }
@@ -827,6 +843,23 @@ fn zapper_badge(call: &ToolCall) -> Option<serde_json::Value> {
     }
 }
 
+/// Decode a JSON payload from a tool result, unwrapping optional markdown
+/// code fences and MCP `content[0].text` / `[0].text` envelopes.
+fn decode_mcp_json_output(output: &str) -> Option<serde_json::Value> {
+    let output = output.trim();
+    let output = if let Some(fenced) = output.strip_prefix("```") {
+        fenced.split_once('\n')?.1.strip_suffix("```")?.trim()
+    } else {
+        output
+    };
+    let envelope: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = envelope["content"][0]["text"]
+        .as_str()
+        .or_else(|| envelope[0]["text"].as_str())
+        .and_then(|text| serde_json::from_str(text).ok());
+    Some(decoded.unwrap_or(envelope))
+}
+
 /// Read a bounded display label from a bridge result, including MCP-wrapped
 /// results. Do not retain the command or its output in the transcript part.
 pub fn computer_result_label(call: &ToolCall, output: &str) -> Option<String> {
@@ -841,18 +874,7 @@ pub fn computer_result_label(call: &ToolCall, output: &str) -> Option<String> {
     ) {
         return None;
     }
-    let output = output.trim();
-    let output = if let Some(fenced) = output.strip_prefix("```") {
-        fenced.split_once('\n')?.1.strip_suffix("```")?.trim()
-    } else {
-        output
-    };
-    let envelope: serde_json::Value = serde_json::from_str(output).ok()?;
-    let decoded = envelope["content"][0]["text"]
-        .as_str()
-        .or_else(|| envelope[0]["text"].as_str())
-        .and_then(|text| serde_json::from_str(text).ok());
-    let result = decoded.as_ref().unwrap_or(&envelope);
+    let result = decode_mcp_json_output(output)?;
     result["requestId"].as_str()?;
     let label = |field: &str| {
         let value = result[field].as_str()?.trim();
@@ -860,6 +882,158 @@ pub fn computer_result_label(call: &ToolCall, output: &str) -> Option<String> {
             .then_some(value)
     };
     Some(format!("{}'s {}", label("owner")?, label("computer")?))
+}
+
+fn zuse_create_chat_kind(call: &ToolCall) -> Option<(&'static str, Option<&serde_json::Value>)> {
+    match call {
+        ToolCall::Mcp {
+            server,
+            tool,
+            input,
+        } if server == "zuse" => match tool.rsplit("__").next()? {
+            "create_chat" => Some(("create_chat", input.as_ref())),
+            "create_chats" => Some(("create_chats", input.as_ref())),
+            _ => None,
+        },
+        ToolCall::Unknown { name, input } => match name.as_str() {
+            "mcp__zuse__create_chat" | "zuse_create_chat" => Some(("create_chat", input.as_ref())),
+            "mcp__zuse__create_chats" | "zuse_create_chats" => {
+                Some(("create_chats", input.as_ref()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn sanitize_child_chat_entry(
+    value: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut kept = serde_json::Map::new();
+    for (key, max_len) in [
+        ("chatId", 256usize),
+        ("title", 256),
+        ("harness", 64),
+        ("model", 128),
+    ] {
+        if let Some(raw) = value.get(key).and_then(serde_json::Value::as_str) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && trimmed.len() <= max_len
+                && !trimmed.chars().any(char::is_control)
+            {
+                kept.insert(key.to_owned(), serde_json::Value::from(trimmed));
+            }
+        }
+    }
+    if let Some(kind) = value
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .filter(|kind| matches!(*kind, "side" | "chat"))
+    {
+        kept.insert("kind".to_owned(), serde_json::Value::from(kind));
+    }
+    if value.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
+        kept.insert("isError".to_owned(), serde_json::Value::Bool(true));
+    }
+    kept
+}
+
+/// Keep only the short display identifiers (`chatId`, `title`, `harness`,
+/// `model`, `kind`, `isError`) for Zuse MCP `create_chat` / `create_chats`
+/// calls so the transcript can render them as subagent chips without retaining
+/// prompts or workspace paths. Idempotent.
+fn child_chat_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    let (kind, input) = zuse_create_chat_kind(call)?;
+    let input = input?;
+    match kind {
+        "create_chat" => {
+            let kept = sanitize_child_chat_entry(input);
+            (!kept.is_empty()).then(|| serde_json::Value::Object(kept))
+        }
+        "create_chats" => {
+            let requests = input.get("requests")?.as_array()?;
+            if requests.is_empty() {
+                return None;
+            }
+            let sanitized: Vec<serde_json::Value> = requests
+                .iter()
+                .take(32)
+                .map(|entry| serde_json::Value::Object(sanitize_child_chat_entry(entry)))
+                .collect();
+            Some(serde_json::json!({ "requests": sanitized }))
+        }
+        _ => None,
+    }
+}
+
+/// Stamp the created child chat id(s) and display metadata from a Zuse MCP
+/// `create_chat` / `create_chats` result onto the tool call's sanitized badge.
+fn merge_child_chat_result(call: &mut ToolCall, output: &str) {
+    let Some((kind, existing_input)) = zuse_create_chat_kind(call) else {
+        return;
+    };
+    let existing_input = existing_input.cloned();
+    let Some(result) = decode_mcp_json_output(output) else {
+        return;
+    };
+    let next = match kind {
+        "create_chat" => {
+            let mut merged = existing_input
+                .as_ref()
+                .map(sanitize_child_chat_entry)
+                .unwrap_or_default();
+            for (k, v) in sanitize_child_chat_entry(&result) {
+                merged.insert(k, v);
+            }
+            (!merged.is_empty()).then(|| serde_json::Value::Object(merged))
+        }
+        "create_chats" => {
+            let Some(results) = result.get("results").and_then(serde_json::Value::as_array) else {
+                return;
+            };
+            if results.is_empty() {
+                return;
+            }
+            let existing_requests = existing_input
+                .as_ref()
+                .and_then(|v| v.get("requests"))
+                .and_then(serde_json::Value::as_array);
+            let merged: Vec<serde_json::Value> = results
+                .iter()
+                .take(32)
+                .enumerate()
+                .map(|(ix, item)| {
+                    let index = item
+                        .get("index")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize)
+                        .unwrap_or(ix);
+                    let mut entry = existing_requests
+                        .and_then(|reqs| reqs.get(index))
+                        .map(sanitize_child_chat_entry)
+                        .unwrap_or_default();
+                    if let Some(res) = item.get("result") {
+                        for (k, v) in sanitize_child_chat_entry(res) {
+                            entry.insert(k, v);
+                        }
+                    }
+                    if item.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
+                        entry.insert("isError".to_owned(), serde_json::Value::Bool(true));
+                    }
+                    serde_json::Value::Object(entry)
+                })
+                .collect();
+            Some(serde_json::json!({ "requests": merged }))
+        }
+        _ => None,
+    };
+    if let Some(next) = next {
+        match call {
+            ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. } => *input = Some(next),
+            _ => {}
+        }
+    }
 }
 
 /// Keep only the computer selector for transcript labels, never the command
@@ -1160,6 +1334,83 @@ mod tests {
                 ToolCall::Mcp { input: None, .. }
             ));
         }
+    }
+
+    #[test]
+    fn child_chat_badge_keeps_display_fields_and_merges_result() {
+        let call = ToolCall::Mcp {
+            server: "zuse".into(),
+            tool: "create_chat".into(),
+            input: Some(serde_json::json!({
+                "title": "Council 1",
+                "harness": "codex",
+                "model": "gpt-5.3",
+                "prompt": "secret prompt",
+                "cwd": "/private/path"
+            })),
+        };
+        let clean = sanitize_tool_call(&call);
+        assert_eq!(sanitize_tool_call(&clean), clean);
+        assert!(matches!(
+            &clean,
+            ToolCall::Mcp { input: Some(v), .. }
+                if v == &serde_json::json!({
+                    "title": "Council 1",
+                    "harness": "codex",
+                    "model": "gpt-5.3"
+                })
+        ));
+
+        let mut parts = Vec::new();
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolCall {
+                id: "t1".into(),
+                call: ToolCall::Mcp {
+                    server: "zuse".into(),
+                    tool: "create_chats".into(),
+                    input: Some(serde_json::json!({
+                        "requests": [
+                            { "title": "Council 1", "harness": "codex", "model": "gpt-5.3", "prompt": "secret" },
+                            { "title": "Council 2", "harness": "claude", "model": "claude-sonnet-4-6", "prompt": "secret" }
+                        ]
+                    })),
+                },
+            },
+        );
+        let result_payload = serde_json::json!({
+            "results": [
+                { "index": 0, "isError": false, "result": { "chatId": "c-1", "kind": "side", "title": "Council 1", "harness": "codex", "model": "gpt-5.3" } },
+                { "index": 1, "isError": true, "error": "boom" }
+            ]
+        });
+        let wrapped = serde_json::json!({
+            "content": [{ "type": "text", "text": result_payload.to_string() }]
+        });
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                is_error: false,
+                output: Some(wrapped.to_string()),
+                diff: None,
+            },
+        );
+        let MessagePart::Tool { call, .. } = &parts[0] else {
+            panic!("expected tool part");
+        };
+        let sanitized = sanitize_tool_call(call);
+        assert_eq!(sanitize_tool_call(&sanitized), sanitized);
+        assert!(matches!(
+            sanitized,
+            ToolCall::Mcp { input: Some(v), .. }
+                if v == serde_json::json!({
+                    "requests": [
+                        { "chatId": "c-1", "kind": "side", "title": "Council 1", "harness": "codex", "model": "gpt-5.3" },
+                        { "title": "Council 2", "harness": "claude", "model": "claude-sonnet-4-6", "isError": true }
+                    ]
+                })
+        ));
     }
 
     #[test]

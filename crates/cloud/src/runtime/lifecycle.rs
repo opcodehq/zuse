@@ -191,6 +191,10 @@ async fn settle_setup_for_archive(
         .bind(id).bind(super::allocation::JOB_KIND).bind(now).execute(&mut **tx).await?;
     backstop::settle_lost_turns_tx(tx, row, now).await
 }
+/// Archive is for chats; a Zapper's computer goes with its Zapper instead.
+fn archive_refused(row: &Value) -> bool {
+    crate::store::Workspace::zapper_computer(row)
+}
 pub(super) fn deleted(row: &Value) -> bool {
     row["desired_state"] == "deleted"
         || matches!(row["state"].as_str(), Some("deleting" | "deleted"))
@@ -385,6 +389,11 @@ impl RuntimeControl {
         // archiving a shared chat stays with its creator.
         if !administrative && matches!(action, Action::Archive | Action::Unarchive) {
             access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
+        }
+        // A Zapper's computer lives and goes with its Zapper: it sleeps and
+        // wakes, and deleting the Zapper deletes it, but it is no chat to archive.
+        if !administrative && action == Action::Archive && archive_refused(&row) {
+            return Err(ApiError::conflict("zapper_computer_not_archivable"));
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
@@ -714,7 +723,7 @@ impl RuntimeControl {
                 .memory_recovery_report_tx(&mut tx, &row, &op, &d, operation_id, code, now)
                 .await?;
             tx.commit().await?;
-            let _ = self.mailbox_changes.send(());
+            let _ = self.mailbox_changes.send(Arc::from(id));
             return Ok(result);
         }
         if let Some(recovery) = memory_recovery_for(&row, &op) {
@@ -733,7 +742,7 @@ impl RuntimeControl {
                 .await?
             {
                 tx.commit().await?;
-                let _ = self.mailbox_changes.send(());
+                let _ = self.mailbox_changes.send(Arc::from(id));
                 return Ok(result);
             }
         }
@@ -1120,6 +1129,15 @@ fn resume_overdue(action: &str, code: &str, created_at: i64, now: i64) -> bool {
 #[cfg(test)]
 mod resume_failure_tests {
     use super::*;
+    #[test]
+    fn a_zapper_computer_is_not_archived_like_a_chat() {
+        let launched = json!({"request_config": {"computerPurpose": "zapper",
+            "zapperLaunch": {"zapperId": "captain"}}, "idempotency_key": "zapper:captain"});
+        let older = json!({"request_config": {}, "idempotency_key": "zapper:captain"});
+        let chat = json!({"request_config": {}, "idempotency_key": "chat-1"});
+        assert!(archive_refused(&launched) && archive_refused(&older));
+        assert!(!archive_refused(&chat));
+    }
     #[test]
     fn a_failing_resume_stops_at_its_deadline_and_a_timed_out_one_at_once() {
         let deadline = RESUME_FAILURE_DEADLINE_MS;

@@ -37,7 +37,10 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    # Pushes release main. A dispatch may build any branch so a fix can be
+    # tested on staging before merge; production promotion (promote.py)
+    # accepts only builds that ran on main, and ship_id stays main-only.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # Production uses only the separate approved promotion workflow.
     environment: staging

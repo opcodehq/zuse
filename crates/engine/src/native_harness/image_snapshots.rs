@@ -15,7 +15,15 @@ pub(super) const MAX_ENTRIES: usize = 64;
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 // Encoded bytes plus bounded path/JSON overhead.
 const MAX_FILE_BYTES: u64 = (MAX_BYTES + 1024 * 1024) as u64;
+/// File readers inspect the bytes themselves, so no type is claimed here.
+pub(super) const FILE_TYPE: &str = "application/octet-stream";
 pub(super) type Entries = VecDeque<(String, Image)>;
+/// Images keep their own registry so older versions can still restore it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Image,
+    File,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -52,9 +60,9 @@ fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_seq(Bounded)
 }
 fn invalid() -> Error {
-    Error::paused("The saved image attachment registry is invalid. Restore it before resuming.")
+    Error::paused("The saved attachment registry is invalid. Restore it before resuming.")
 }
-fn valid(entries: &Entries) -> bool {
+fn valid(kind: Kind, entries: &Entries) -> bool {
     let mut keys = HashSet::new();
     entries.len() <= MAX_ENTRIES
         && entries
@@ -66,14 +74,17 @@ fn valid(entries: &Entries) -> bool {
             !path.is_empty()
                 && path.len() <= 4096
                 && keys.insert(path)
-                && matches!(
-                    image.media_type.as_str(),
-                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                )
+                && match kind {
+                    Kind::Image => matches!(
+                        image.media_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    ),
+                    Kind::File => image.media_type == FILE_TYPE,
+                }
                 && STANDARD.decode(&image.data).is_ok()
         })
 }
-pub(super) fn load(path: &Path) -> Result<Entries, Error> {
+pub(super) fn load(kind: Kind, path: &Path) -> Result<Entries, Error> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -98,13 +109,13 @@ pub(super) fn load(path: &Path) -> Result<Entries, Error> {
         return Err(invalid());
     }
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    if manifest.version != 1 || !valid(&manifest.entries) {
+    if manifest.version != 1 || !valid(kind, &manifest.entries) {
         return Err(invalid());
     }
     Ok(manifest.entries)
 }
-pub(super) fn save(path: &Path, entries: &Entries) -> Result<(), Error> {
-    if !valid(entries) {
+pub(super) fn save(kind: Kind, path: &Path, entries: &Entries) -> Result<(), Error> {
+    if !valid(kind, entries) {
         return Err(invalid());
     }
     let parent = path.parent().ok_or(Error::Storage)?;
@@ -149,7 +160,7 @@ mod tests {
     fn image_registry_restore_is_bounded_private_and_fails_closed() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("image-attachments.json");
-        assert!(load(&path).unwrap().is_empty());
+        assert!(load(Kind::Image, &path).unwrap().is_empty());
         let entries = Entries::from([(
             "/uploads/a.png".into(),
             Image {
@@ -157,8 +168,11 @@ mod tests {
                 data: STANDARD.encode(b"original bytes"),
             },
         )]);
-        save(&path, &entries).unwrap();
-        assert_eq!(load(&path).unwrap()[0].1.data, entries[0].1.data);
+        save(Kind::Image, &path, &entries).unwrap();
+        assert_eq!(
+            load(Kind::Image, &path).unwrap()[0].1.data,
+            entries[0].1.data
+        );
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -168,18 +182,18 @@ mod tests {
             entries: Entries::from(vec![entries[0].clone(); 65]),
         };
         std::fs::write(&path, serde_json::to_vec(&excessive).unwrap()).unwrap();
-        assert!(load(&path).is_err());
+        assert!(load(Kind::Image, &path).is_err());
         std::fs::write(&path, b"not a registry").unwrap();
-        assert!(load(&path).is_err());
+        assert!(load(Kind::Image, &path).is_err());
         std::fs::write(&path, br#"{"version":2,"entries":[]}"#).unwrap();
-        assert!(load(&path).is_err());
+        assert!(load(Kind::Image, &path).is_err());
         let file = OpenOptions::new().write(true).open(&path).unwrap();
         file.set_len(MAX_FILE_BYTES + 1).unwrap();
-        assert!(load(&path).is_err());
+        assert!(load(Kind::Image, &path).is_err());
         std::fs::remove_file(&path).unwrap();
         let outside = root.path().join("unrelated");
         std::fs::write(&outside, b"secret").unwrap();
         std::os::unix::fs::symlink(&outside, &path).unwrap();
-        assert!(load(&path).is_err());
+        assert!(load(Kind::Image, &path).is_err());
     }
 }

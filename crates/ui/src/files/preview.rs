@@ -507,7 +507,7 @@ pub(super) struct FileEditorTooltip {
 /// Where a file's name and actions go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeaderPlacement {
-    /// A row above text, which nothing should cover.
+    /// A row of capsules above text, which nothing should cover.
     Text,
     /// A row above a native page, which cannot sit beneath capsules.
     Page,
@@ -2501,15 +2501,16 @@ impl FilesSurface {
 
     /// Where the system's default app can open `path`. Only a workspace on
     /// this device shares the viewport's filesystem; remote spaces live on
-    /// another device, so they get no path. A cloud computer's chat names
-    /// its engine's own device, yet its files are still on that computer.
+    /// another device, so they get no path. A cloud or paired remote computer's
+    /// chat names its engine's own device, yet its files are still on that
+    /// computer.
     pub(super) fn system_open_path(&self, path: &str, cx: &App) -> Option<std::path::PathBuf> {
-        if self.state.read(cx).hosted_on_cloud_computer {
+        if self.state.read(cx).is_remote_host() {
             return None;
         }
         self.request_context
             .as_ref()
-            .filter(|context| context.target_device_id.is_none())
+            .filter(|context| !context.remote_host && context.target_device_id.is_none())
             .map(|context| std::path::Path::new(&context.cwd).join(path))
     }
 
@@ -2692,8 +2693,8 @@ impl FilesSurface {
             .truncate()
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_sm())
-            .text_color(if text { theme.text_muted } else { theme.text })
-            .child(if text { path } else { name }.to_string())
+            .text_color(theme.text)
+            .child(name.to_string())
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| FileEditorTooltip {
                     text: tooltip_path.clone(),
@@ -2780,7 +2781,7 @@ impl FilesSurface {
                             .items_center()
                             .border_1()
                             .border_color(theme.border)
-                            .rounded(px(5.0))
+                            .rounded_full()
                             .children(
                                 [
                                     (true, "Diff", "files-show-diff"),
@@ -2873,9 +2874,9 @@ impl FilesSurface {
                 element.child(
                     div()
                         .id("files-save-status")
-                        .h(px(crate::surface_chrome::CONTROL_SIZE))
-                        .px(px(6.0))
-                        .rounded(px(crate::surface_chrome::CONTROL_RADIUS))
+                        .h(px(chrome::BUTTON))
+                        .px(px(8.0))
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .flex_none()
@@ -2948,16 +2949,6 @@ impl FilesSurface {
                 )
             });
         let row = div().w_full().flex().items_center().gap(px(8.0));
-        if text {
-            return row
-                .h(px(34.0))
-                .flex_none()
-                .pl(px(12.0))
-                .pr(px(8.0))
-                .child(crumbs.flex_1())
-                .child(actions)
-                .into_any_element();
-        }
         let shown = if placement == HeaderPlacement::Media && !menu_open && !saving {
             crate::motion::hover_t(&self.chrome_hover_key())
         } else {
@@ -2989,7 +2980,7 @@ impl FilesSurface {
                     .flex_none()
                     .child(chrome::capsule(theme, shown, actions)),
             );
-        if placement == HeaderPlacement::Page {
+        if !placement.floats() {
             row.flex_none().p(px(8.0)).into_any_element()
         } else {
             row.absolute()
@@ -4151,18 +4142,21 @@ mod markdown_buffer_tests {
             cx.set_global(Theme::dark());
         });
         let path = "sandbox-guide/index.html";
-        for cloud in [true, false] {
+        for (cloud, remote) in [(true, false), (false, true), (false, false)] {
+            let is_remote = cloud || remote;
             let surface = cx.new(|cx| {
                 let state = cx.new(|_| {
                     let mut state = crate::state::AppState::new();
                     state.hosted_on_cloud_computer = cloud;
+                    state.hosted_on_remote_computer = remote;
                     state
                 });
                 FilesSurface::new(state, "chat".into(), false, 1000, 13.0, false, false, cx)
             });
             surface.update(cx, |surface, cx| {
-                // A cloud computer's chat names its engine's own device, so
-                // the request context looks local; its files still are not.
+                // A cloud or paired remote computer's chat names its engine's
+                // own device, so target_device_id is None; its files still are
+                // not on this disk.
                 surface.request_context = Some(FilesRequestContext {
                     profile_id: None,
                     target: zuse_protocol::WorkspaceTarget {
@@ -4171,6 +4165,7 @@ mod markdown_buffer_tests {
                         checkout_path: None,
                     },
                     target_device_id: None,
+                    remote_host: is_remote,
                     cwd: "/home/zuse/project".into(),
                     checkout_id: Some("checkout".into()),
                 });
@@ -4182,7 +4177,7 @@ mod markdown_buffer_tests {
                 assert!(surface.web_preview_available(path, cx));
                 // Still loading: the tab shows its loading state, not a page.
                 assert_eq!(surface.remote_entry(path, cx), None);
-                if !cloud {
+                if !is_remote {
                     // A local chat keeps serving the page from this disk.
                     assert_eq!(
                         surface.system_open_path(path, cx),
@@ -4247,6 +4242,7 @@ mod markdown_buffer_tests {
                         checkout_path: None,
                     },
                     target_device_id: None,
+                    remote_host: false,
                     cwd: "/workspace".into(),
                     checkout_id: Some("checkout".into()),
                 });

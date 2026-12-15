@@ -41,7 +41,7 @@ impl EngineRpc {
                     "Cloud creation requires a new Zapper".into(),
                 ));
             }
-            create = cloud_create_request(&params, create)?;
+            create = cloud_create_request(&mut params, create)?;
             let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                 .await
                 .map_err(failed)?;
@@ -51,6 +51,29 @@ impl EngineRpc {
         } else {
             workspace.unwrap_or_default()
         };
+        // A cloud Zapper lives on its own computer: deleting the Zapper
+        // deletes that computer, without waking it first.
+        if computer.is_none()
+            && method == zuse_protocol::control::ZAPPER_COMMAND
+            && let Some(command) = zuse_protocol::zappers::parse_command(params.clone())
+                .ok()
+                .filter(|command| matches!(command.action, ZapperAction::Delete))
+        {
+            crate::cloud::handle(
+                &auth,
+                methods::CLOUD_ZAPPER_COMPUTER_DELETE,
+                serde_json::json!({
+                    "zapperId": command.zapper_id,
+                    "expectedAccountId": account,
+                    "expectedOrganizationId": organization,
+                }),
+            )
+            .await
+            .map_err(failed)?;
+            return RpcReply::value(
+                &serde_json::json!({ "cloudZapperDeleted": command.zapper_id }),
+            );
+        }
         let workspace = workspace
             .as_str()
             .filter(|id| !id.is_empty())
@@ -72,6 +95,62 @@ impl EngineRpc {
             }
         }
         RpcReply::value(&value)
+    }
+
+    /// A Zapper's automations, for the owner or (with `_zapperActor`, which
+    /// only the control gate sets) the Zapper itself.
+    pub(super) async fn zapper_automations(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let service = self
+            .automations
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Automations are unavailable on this engine".into()))?;
+        let zapper = params["zapperId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?
+            .to_owned();
+        let by_zapper = params.get("_zapperActor").is_some();
+        let action =
+            serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
+        RpcReply::value(
+            &service
+                .for_zapper(&zapper, by_zapper, action)
+                .await
+                .map_err(RpcError::Failed)?,
+        )
+    }
+
+    pub(super) async fn zapper_slack(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let zappers = self
+            .zappers
+            .as_ref()
+            .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+        let zapper = params["zapperId"]
+            .as_str()
+            .ok_or_else(|| RpcError::BadParams("zapperId is required".into()))?;
+        let zapper = zappers.get(zapper).map_err(failed)?;
+        let chat = zapper.coordinator_chat_id.clone();
+        // The message being answered says whether a person asked for this.
+        let turn = self
+            .doc_host
+            .open_local(&chat)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .and_then(|entries| zappers.post_turn(&chat, &entries));
+        let action =
+            serde_json::from_value(params).map_err(|e| RpcError::BadParams(e.to_string()))?;
+        RpcReply::value(
+            &zappers
+                .slack_call(&zapper, action, turn)
+                .await
+                .map_err(failed)?,
+        )
     }
 
     pub fn set_website_connector(
@@ -469,27 +548,64 @@ impl EngineRpc {
     }
 }
 
+/// The Zapper computer's launch, carrying the Zapper itself: the server
+/// seals the command and the computer creates the Zapper when it starts.
+/// `command` becomes that sealed command, so the request sent to the computer
+/// once it is up is the same one and returns the same Zapper.
 fn cloud_create_request(
-    command: &serde_json::Value,
+    command: &mut serde_json::Value,
     mut create: serde_json::Value,
 ) -> Result<serde_json::Value, RpcError> {
-    let command =
+    let mut sealed =
         zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::BadParams)?;
-    if command.zapper_id.is_empty()
-        || !matches!(command.action, ZapperAction::Create { .. })
+    if sealed.zapper_id.is_empty()
+        || !matches!(sealed.action, ZapperAction::Create { .. })
         || !create.is_object()
     {
         return Err(RpcError::BadParams(
             "Cloud creation requires a new Zapper".into(),
         ));
     }
+    let agent = match create["agent"].as_str() {
+        Some("claude") => HarnessId::ClaudeCode,
+        _ => serde_json::from_value(create["agent"].clone())
+            .map_err(|_| RpcError::BadParams("Choose an agent for this Zapper".into()))?,
+    };
+    let model = create["model"]
+        .as_str()
+        .filter(|model| !model.is_empty())
+        .ok_or_else(|| RpcError::BadParams("Choose a model for this Zapper".into()))?
+        .to_owned();
+    let options = create["modelOptions"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let ZapperAction::Create { config } = &mut sealed.action {
+        config.coordinator_model =
+            zuse_protocol::zappers::ZapperModel::for_launch(agent, &model, &options);
+    }
+    // One computer per Zapper, created once: retries carry the same command.
+    sealed.command_id = format!("zapper-launch-{}", sealed.zapper_id);
+    sealed.expected_revision = None;
+    let sealed = serde_json::to_value(&sealed).map_err(|e| RpcError::BadParams(e.to_string()))?;
+    if let (Some(target), Some(fields)) = (command.as_object_mut(), sealed.as_object()) {
+        for (key, value) in fields {
+            target.insert(key.clone(), value.clone());
+        }
+        target.remove("expectedRevision");
+    }
     create["purpose"] = serde_json::json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+    create[zuse_protocol::zappers::LAUNCH_FIELD] = sealed;
     create["firstMessage"] = serde_json::Value::Null;
     create["sizeId"] = serde_json::Value::Null;
     create["forkSource"] = serde_json::Value::Null;
     create["attachments"] = serde_json::json!([]);
     create["pendingAttachments"] = serde_json::json!([]);
-    create["idempotencyKey"] = serde_json::json!(format!("zapper:{}", command.zapper_id));
+    create["idempotencyKey"] = serde_json::json!(zuse_protocol::zappers::computer_key(
+        create[zuse_protocol::zappers::LAUNCH_FIELD]["zapperId"]
+            .as_str()
+            .unwrap_or_default()
+    ));
     Ok(create)
 }
 
@@ -533,11 +649,12 @@ mod tests {
             },
         ))
         .unwrap();
-        let launch = serde_json::json!({"projectId":"repo", "agent":"mock", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
-        let first = cloud_create_request(&command, launch.clone()).unwrap();
+        let launch = serde_json::json!({"projectId":"repo", "agent":"codex", "model":"chatgpt/gpt-6.1-sol", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
+        let mut sent = command.clone();
+        let first = cloud_create_request(&mut sent, launch.clone()).unwrap();
         let mut retry = command.clone();
         retry["commandId"] = serde_json::json!("attempt-two");
-        let second = cloud_create_request(&retry, launch).unwrap();
+        let second = cloud_create_request(&mut retry, launch.clone()).unwrap();
         assert_eq!(first, second);
         assert_eq!(first["purpose"], "zapper");
         assert_eq!(first["idempotencyKey"], "zapper:captain");
@@ -545,8 +662,23 @@ mod tests {
         assert!(first["sizeId"].is_null());
         assert!(first["forkSource"].is_null());
         assert_eq!(first["attachments"], serde_json::json!([]));
-        retry["action"] = serde_json::json!({"type":"delete"});
-        assert!(cloud_create_request(&retry, serde_json::json!({})).is_err());
+        // The launch carries the Zapper, coordinated on the launch's model
+        // (a native GPT model runs on Zuse's own harness, paid by Codex).
+        let sealed = &first[LAUNCH_FIELD];
+        assert_eq!(sealed["commandId"], "zapper-launch-captain");
+        assert_eq!(
+            sealed["action"]["config"]["coordinatorModel"],
+            serde_json::json!({"harness":"zuse","model":"chatgpt/gpt-6.1-sol"})
+        );
+        // What the app sends the computer afterwards is that same command.
+        assert_eq!(
+            parse_command(sent.clone()).unwrap().command_id,
+            "zapper-launch-captain"
+        );
+        assert_eq!(sent["action"], sealed["action"]);
+        let mut delete = command.clone();
+        delete["action"] = serde_json::json!({"type":"delete"});
+        assert!(cloud_create_request(&mut delete, launch).is_err());
     }
 
     #[tokio::test]
@@ -1022,6 +1154,125 @@ mod tests {
         )
         .await;
         assert_eq!(via_call, files);
+        core.shutdown().await;
+    }
+
+    /// What a Zapper reaches with its own turn's credential, through the gate
+    /// its tools use.
+    #[tokio::test]
+    async fn a_zapper_acts_as_itself_on_its_automations_and_channel() {
+        use zuse_protocol::{
+            automation,
+            control::{CALL, ZAPPER_AUTOMATIONS, ZAPPER_SLACK},
+            slack::ZapperSlackRequest,
+        };
+        #[derive(Default, Clone)]
+        struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<ZapperSlackRequest>>>);
+        impl crate::zappers::RemoteSlack for Recorder {
+            fn call(
+                &self,
+                _: &Zapper,
+                request: ZapperSlackRequest,
+            ) -> futures::future::BoxFuture<'static, anyhow::Result<serde_json::Value>>
+            {
+                self.0.lock().unwrap().push(request);
+                Box::pin(async { Ok(serde_json::json!({"linked":true})) })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (sent, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        registry.register(std::sync::Arc::new(crate::rpc::mcp_access::tests::HeldRun(
+            sent,
+            HarnessId::Mock,
+            false,
+        )));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        for id in ["release", "other"] {
+            value(&service, "ZapperCommand", serde_json::json!({"commandId":format!("create-{id}"),"zapperId":id,"expectedRevision":null,"action":{"type":"create","config":{"name":id,"purpose":"Coordinate","homeDeviceId":core.device_id,"repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":core.device_id,"maxConcurrentWorkers":1,"maxFollowups":3}}})).await;
+        }
+        // Not linked to a channel on this computer: an answer, not an error.
+        let zapper = core.zappers.get("release").unwrap();
+        let unlinked = core
+            .zappers
+            .slack_call(
+                &zapper,
+                zuse_protocol::slack::ZapperSlackAction::Read { since: None },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlinked["linked"], false);
+        let slack = Recorder::default();
+        core.zappers.set_slack(std::sync::Arc::new(slack.clone()));
+
+        let token = core.zappers.grant(&zapper.coordinator_chat_id);
+        let ask = |method: &str, params: serde_json::Value| {
+            let call = serde_json::json!({"token":token,"method":method,"params":params});
+            let service = &service;
+            async move {
+                match service.handle(CALL, call).await? {
+                    RpcReply::Value(value) => Ok::<_, RpcError>(value),
+                    _ => panic!("expected a unary reply"),
+                }
+            }
+        };
+        let list = serde_json::json!({"zapperId":"release","action":"list"});
+        // The credential is only good during its turn.
+        assert!(ask(ZAPPER_AUTOMATIONS, list.clone()).await.is_err());
+        core.zappers
+            .deliver_automation("release", "zapper:release", "automation-one", "Look")
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), running.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            ask(ZAPPER_AUTOMATIONS, list).await.unwrap(),
+            serde_json::json!([])
+        );
+        let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"save","automation":{"name":"Morning","prompt":"Look","enabled":true,"triggers":[{"_tag":"schedule","cron":"0 9 * * *","timezone":"UTC"}]}})).await.unwrap();
+        assert_eq!(made["config"]["enabled"], false);
+        assert_eq!(made["needsApproval"], true);
+        let on = serde_json::json!({"zapperId":"release","action":"setEnabled","id":made["id"],"expectedRevision":made["revision"],"enabled":true});
+        assert!(ask(ZAPPER_AUTOMATIONS, on.clone()).await.is_err());
+        // Nor by going round its own method, or for another Zapper.
+        let mut config = made["config"].clone();
+        config["enabled"] = true.into();
+        assert!(ask(automation::SAVE, serde_json::json!({"zapperId":"release","id":made["id"],"expectedRevision":made["revision"],"config":config})).await.is_err());
+        assert!(
+            ask(
+                ZAPPER_AUTOMATIONS,
+                serde_json::json!({"zapperId":"other","action":"list"})
+            )
+            .await
+            .is_err()
+        );
+        // The owner can.
+        assert_eq!(
+            value(&service, ZAPPER_AUTOMATIONS, on).await["config"]["enabled"],
+            true
+        );
+
+        // An automation woke it, so what it posts is nobody's request.
+        ask(
+            ZAPPER_SLACK,
+            serde_json::json!({"zapperId":"release","action":"post","text":"hi","unprompted":false}),
+        )
+        .await
+        .unwrap();
+        let posts = slack.0.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].unprompted && !posts[0].message_id.is_empty());
+        let _ = core.sessions.interrupt(&zapper.coordinator_chat_id).await;
         core.shutdown().await;
     }
 

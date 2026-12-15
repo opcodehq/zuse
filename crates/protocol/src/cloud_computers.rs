@@ -149,6 +149,11 @@ pub struct RuntimePreparationUpdate {
 /// permissions that are fine.
 pub const REPOSITORY_NETWORK_UNAVAILABLE: &str = "repository_network_unavailable";
 
+/// The runtime could not start the chat's conversation on its coding agent
+/// (the agent step). Reported once, only as a failure; the chat then shows
+/// the failure instead of waiting in setup.
+pub const AGENT_START_FAILED: &str = "agent_start_failed";
+
 /// Whether git's (scrubbed) stderr describes a transient network failure
 /// rather than an access, ref or repository problem. Access and missing-ref
 /// answers always win: a 403 followed by a dropped connection is still a 403.

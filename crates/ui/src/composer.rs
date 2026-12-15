@@ -1736,8 +1736,8 @@ fn message_input_context(wizard_active: bool) -> &'static str {
 }
 
 /// Which submit gesture sent the draft. Only matters while the agent runs:
-/// Enter queues (or steers with direct steer on), the force-submit chord
-/// steers, and the queue chord always queues.
+/// Enter queues (or steers in a Zapper's chat and with direct steer on), the
+/// force-submit chord steers, and the queue chord always queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubmitIntent {
     Enter,
@@ -2235,7 +2235,8 @@ pub struct ComposerInput {
     last_width: f32,
     /// Raw Markdown → chip display projection from the last layout pass.
     projection: TextProjection,
-    syntax_source: String,
+    syntax_source: std::sync::Arc<str>,
+    syntax_completed_source: Option<std::sync::Arc<str>>,
     syntax_spans: Vec<zuse_syntax::HighlightSpan>,
     syntax_task: Option<Task<()>>,
     /// Inline completion preview: painted in faint ink after the text while
@@ -2359,7 +2360,8 @@ impl ComposerInput {
             max_line_width: 0.0,
             last_width: 0.0,
             projection: TextProjection::default(),
-            syntax_source: String::new(),
+            syntax_source: std::sync::Arc::from(""),
+            syntax_completed_source: None,
             syntax_spans: Vec::new(),
             syntax_task: None,
             ghost: None,
@@ -4789,15 +4791,21 @@ impl ComposerInput {
         } else {
             Vec::new()
         };
-        let syntax: Vec<_> = if self.mentions_enabled && self.syntax_source == self.content {
+        let syntax: Vec<_> = if self.mentions_enabled && !self.syntax_spans.is_empty() {
+            let raw_len = self.content.len();
+            let display_len = display.len();
             self.syntax_spans
                 .iter()
-                .map(|span| {
-                    (
-                        self.projection.raw_to_display(span.range.start)
-                            ..self.projection.raw_to_display(span.range.end),
-                        span.kind,
-                    )
+                .filter_map(|span| {
+                    let raw_start = self
+                        .content
+                        .floor_char_boundary(span.range.start.min(raw_len));
+                    let raw_end = self
+                        .content
+                        .floor_char_boundary(span.range.end.min(raw_len));
+                    let start = self.projection.raw_to_display(raw_start).min(display_len);
+                    let end = self.projection.raw_to_display(raw_end).min(display_len);
+                    (start < end).then_some((start..end, span.kind))
                 })
                 .collect()
         } else {
@@ -5851,18 +5859,27 @@ impl Render for ComposerInput {
         if self.mentions_enabled {
             if !self.content.contains("```") && !self.content.contains("~~~") {
                 self.syntax_task = None;
-                self.syntax_source.clear();
+                self.syntax_source = std::sync::Arc::from("");
+                self.syntax_completed_source = None;
                 if !self.syntax_spans.is_empty() {
                     self.syntax_spans.clear();
                     self.needs_measure = true;
                 }
-            } else if self.syntax_source != self.content {
-                self.syntax_source = self.content.clone();
-                self.syntax_spans.clear();
-                let source = self.syntax_source.clone();
-                // Keep grammar loading and parsing off the input/paint thread. A
-                // dropped task and source check prevent stale edits recoloring text.
+            } else if self.syntax_source.as_ref() != self.content.as_str()
+                || (self.syntax_task.is_none()
+                    && self.syntax_completed_source.as_deref() != Some(self.content.as_str()))
+            {
+                let source: std::sync::Arc<str> = std::sync::Arc::from(self.content.as_str());
+                let debounce = !self.syntax_spans.is_empty();
+                self.syntax_source = std::sync::Arc::clone(&source);
+                // Keep stale syntax spans visible while re-highlighting on the
+                // background thread so typing doesn't flicker unhighlighted text.
                 self.syntax_task = Some(cx.spawn(async move |input, cx| {
+                    if debounce {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(60))
+                            .await;
+                    }
                     let (source, spans) = cx
                         .background_executor()
                         .spawn(async move {
@@ -5872,10 +5889,18 @@ impl Render for ComposerInput {
                         .await;
                     input
                         .update(cx, |input, cx| {
-                            if input.content == source && input.syntax_spans != spans {
-                                input.syntax_spans = spans;
-                                input.needs_measure = true;
-                                cx.notify();
+                            if input.syntax_source.as_ref() == source.as_ref() {
+                                input.syntax_task = None;
+                            }
+                            if input.content.as_str() == source.as_ref() {
+                                input.syntax_completed_source = Some(source);
+                                if input.syntax_spans != spans {
+                                    input.syntax_spans = spans;
+                                    input.needs_measure = true;
+                                    cx.notify();
+                                }
+                            } else if input.syntax_source.as_ref() == source.as_ref() {
+                                input.syntax_source = std::sync::Arc::from("");
                             }
                         })
                         .ok();
@@ -11119,11 +11144,18 @@ impl Composer {
             // Busy: keep the message queued until the current turn ends, or
             // steer it into the live turn when this submit asks for that.
             SendButtonMode::Queue => {
-                let steer = submit_steers(intent, crate::settings::direct_steer_enabled(cx));
+                let steer = submit_steers(intent, self.enter_steers(cx));
                 self.send(text, true, steer, false, cx);
                 self.focus_pending = true;
             }
         }
+    }
+
+    /// Whether Enter reaches a running agent instead of waiting behind its
+    /// turn. Always in a Zapper's chat, which reads like texting someone.
+    fn enter_steers(&self, cx: &App) -> bool {
+        self.state.read(cx).selected_chat_is_zapper_coordinator()
+            || crate::settings::direct_steer_enabled(cx)
     }
 
     /// Cmd/Ctrl+Enter remains an ordinary submit while the composer carries
@@ -14002,8 +14034,10 @@ impl Composer {
                     })
                     .tip(
                         if mode == SendButtonMode::Queue
-                            && crate::settings::direct_steer_enabled(cx)
+                            && self.state.read(cx).selected_chat_is_zapper_coordinator()
                         {
+                            "Send message".into()
+                        } else if mode == SendButtonMode::Queue && self.enter_steers(cx) {
                             tr(cx, msg::native::steer_message)
                         } else if mode == SendButtonMode::Queue {
                             "Queue message".into()
@@ -14781,6 +14815,13 @@ impl Render for Composer {
                         window.focus(&this.input.focus_handle(cx), cx);
                         window.prevent_default();
                     }
+                    // The transcript scrolls underneath the card. A press that
+                    // fell through would start selecting its hidden text,
+                    // which takes focus straight back from the input.
+                    cx.stop_propagation();
+                    if crate::markdown::selection::clear_settled() {
+                        window.refresh();
+                    }
                 }),
             )
             .rounded(px(surface_radius))
@@ -15256,6 +15297,95 @@ mod tests {
         (dir, window)
     }
 
+    /// A composer floating over selectable text, as it does over a transcript.
+    struct OverTranscript {
+        composer: Entity<Composer>,
+        transcript_focus: FocusHandle,
+    }
+
+    impl Render for OverTranscript {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let text = SharedString::from("hidden transcript text ".repeat(400));
+            let run = gpui::TextStyle::default().to_run(text.len());
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .track_focus(&self.transcript_focus)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                if crate::markdown::selection::is_dragging() {
+                                    window.focus(&this.transcript_focus, cx);
+                                }
+                            }),
+                        )
+                        .child(crate::markdown::render::selectable_text_element(
+                            "hidden".into(),
+                            text,
+                            vec![run],
+                            gpui::red(),
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .child(self.composer.clone()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_blank_composer_space_over_a_transcript_accepts_typing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, _) = composer_focus_window(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            OverTranscript {
+                composer: cx.new(|cx| Composer::new(state, cx)),
+                transcript_focus: cx.focus_handle(),
+            }
+        });
+        cx.run_until_parked();
+        let composer = view.read_with(cx, |view, _| view.composer.clone());
+        let (surface, input) = composer.read_with(cx, |composer, cx| {
+            (
+                composer.surface_bounds.get().unwrap(),
+                composer.input.read(cx).last_bounds.unwrap(),
+            )
+        });
+        // Right of the placeholder on its row, then the blank card below it.
+        for position in [
+            point(input.right() - px(20.), input.center().y),
+            point(surface.center().x, input.bottom() + px(6.)),
+        ] {
+            assert!(surface.contains(&position));
+            // Leave the composer the way a transcript click does, with a
+            // settled selection that the composer click should clear.
+            crate::markdown::selection::begin_with_span("hidden", "hidden", 0..6);
+            crate::markdown::selection::end_active_drag();
+            view.update_in(cx, |view, window, cx| {
+                view.composer
+                    .update(cx, |c, cx| c.input.update(cx, |i, cx| i.set_text("", cx)));
+                window.focus(&view.transcript_focus, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_click(position, gpui::Modifiers::default());
+            cx.simulate_input("hello");
+            composer.read_with(cx, |composer, cx| {
+                assert_eq!(composer.input.read(cx).text(), "hello", "at {position:?}");
+            });
+            assert!(crate::markdown::selection::selected_text().is_none());
+        }
+    }
+
     fn setup_zapper(composer: &mut Composer, cx: &mut Context<Composer>) {
         composer.state.update(cx, |state, _| {
                 state.zappers = vec![serde_json::from_value(serde_json::json!({
@@ -15268,6 +15398,24 @@ mod tests {
                 state.local_device_id = Some("local".into());
                 state.selected_chat = Some("c".into());
             });
+    }
+
+    #[gpui::test]
+    fn enter_reaches_a_busy_zapper_but_queues_elsewhere(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |c, _, cx| {
+                assert!(!c.enter_steers(cx));
+                setup_zapper(c, cx);
+                assert!(c.enter_steers(cx));
+                assert!(submit_steers(SubmitIntent::Enter, c.enter_steers(cx)));
+                assert!(!submit_steers(SubmitIntent::Queue, c.enter_steers(cx)));
+                c.state.update(cx, |state, _| {
+                    state.selected_chat = Some("ordinary".into());
+                });
+                assert!(!c.enter_steers(cx));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

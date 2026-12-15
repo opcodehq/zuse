@@ -418,11 +418,40 @@ fn omp_brand_image() -> &'static Arc<gpui::Image> {
     })
 }
 
+/// Antigravity's arch in Google's colours, drawn as an image for the same
+/// reason as the Codex mark: an SVG element paints in one text colour.
+fn antigravity_brand_image() -> &'static Arc<gpui::Image> {
+    static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            include_bytes!("../assets/icons/antigravity-brand.svg").to_vec(),
+        ))
+    })
+}
+
+/// A brand mark in one flat `color`, for quiet places (group headings) where
+/// the full-colour marks [`brand_icon`] paints would shout.
+pub fn mono_brand_icon(path: &'static str, size: f32, color: Hsla) -> gpui::AnyElement {
+    use gpui::IntoElement as _;
+    let path = if path == CODEX_MARK {
+        MODEL_CODE_MARK
+    } else {
+        path
+    };
+    icon(path)
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
+}
+
 pub fn brand_icon(path: &'static str, size: f32, color: Hsla) -> gpui::AnyElement {
     use gpui::IntoElement as _;
     let image = match path {
         CODEX_MARK => Some(codex_brand_image()),
         OMP_MARK => Some(omp_brand_image()),
+        ANTIGRAVITY_MARK => Some(antigravity_brand_image()),
         _ => None,
     };
     if let Some(image) = image {

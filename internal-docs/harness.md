@@ -12,7 +12,7 @@ Steering deliveries share a host admission epoch with Stop. New deliveries wait 
 
 A tool's signed input identity and `started` receipt are persisted before execution. Its completed output is persisted before the tool-result message enters model history. Recovery reuses committed outputs; a started receipt with no outcome pauses execution. A trusted user control surface can call `resolve_unknown` with an inspected outcome or explicit retry approval. Approval is saved before continuation and rolled back in memory if storage fails. Approval itself never launches work. The application exposes this through user-only recovery RPCs and native/browser review controls; live UI acceptance remains separate.
 
-Compaction retains the full journal, system instructions, original task and complete recent exchanges. Summaries create a durable boundary rather than deleting history. A summary that fails to reduce context pauses the run. Context sizes are estimates, not provider-reported billing measurements.
+Compaction retains the full journal, system instructions, original task and complete recent exchanges. Summaries create a durable boundary rather than deleting history. A summary that fails to reduce context pauses the run. Context sizes are estimates, not provider-reported billing measurements. An idle Zapper conversation is summarized ahead at three quarters of the limit (see `zappers.md`).
 
 ## Model transport
 

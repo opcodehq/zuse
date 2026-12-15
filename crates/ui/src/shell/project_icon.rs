@@ -569,6 +569,7 @@ impl ProjectIcons {
             },
             target_device_id: (state.local_device_id.as_deref() != Some(&space.device_id))
                 .then(|| space.device_id.clone()),
+            remote_host: state.is_remote_host(),
             cwd: space.path.clone(),
             checkout_id: space.checkout_id.clone(),
         });

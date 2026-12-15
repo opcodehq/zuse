@@ -25,6 +25,7 @@ fn config() -> AutomationConfig {
         rate_limit: Default::default(),
         notifications: vec![],
         cloud_machine: None,
+        only_when_new: false,
     }
 }
 fn state() -> State {
@@ -35,6 +36,8 @@ fn state() -> State {
         created_at: crate::now_ms(),
         updated_at: crate::now_ms(),
         next_run_at: None,
+        needs_approval: false,
+        paused_reason: None,
     };
     State {
         definitions: [(a.id.clone(), a)].into(),
@@ -289,12 +292,8 @@ async fn zapper_schedules_follow_fresh_conversations_and_skip_inactive_targets()
         .unwrap();
     service.tick().await.unwrap();
     let run = service.runs(&saved.id, 1).pop().unwrap();
-    assert_eq!(
-        run.status,
-        AutomationRunStatus::Completed,
-        "{:?}",
-        run.error
-    );
+    // Handed over, not done: that takes the Zapper finishing it.
+    assert_eq!(run.status, AutomationRunStatus::Running, "{:?}", run.error);
     assert_eq!(run.chat_id, current.coordinator_chat_id);
     let events = || {
         core.zappers
@@ -312,7 +311,12 @@ async fn zapper_schedules_follow_fresh_conversations_and_skip_inactive_targets()
         .unwrap();
     // Replay the handoff after the receiver committed, before the sender saved its receipt.
     let stored = service.inner.store.read().runs.remove(0);
-    service.send_to_zapper(&stored).unwrap();
+    service.send_to_zapper(&stored).await.unwrap();
+    service.tick().await.unwrap();
+    assert_eq!(
+        service.runs(&saved.id, 1)[0].status,
+        AutomationRunStatus::Completed
+    );
     assert_eq!(events().len(), 1);
     assert!(events()[0].acknowledged);
     let manual = |id| AutomationDispatch {
@@ -341,6 +345,10 @@ async fn zapper_schedules_follow_fresh_conversations_and_skip_inactive_targets()
     let active = service.dispatch(manual("go")).await.unwrap();
     service.tick().await.unwrap();
     assert_eq!(service.dispatch(manual("go")).await.unwrap().id, active.id);
+    core.zappers
+        .acknowledge("release", &[format!("automation-{}", active.id)])
+        .unwrap();
+    service.tick().await.unwrap();
     assert_eq!(events().len(), 2);
     assert!(events()[1].summary.contains("untrusted data"));
     service.dispatch(manual("removed")).await.unwrap();
@@ -355,4 +363,584 @@ async fn zapper_schedules_follow_fresh_conversations_and_skip_inactive_targets()
     cfg.enabled = false;
     service.validate(&cfg).unwrap();
     assert_eq!(events().len(), 2);
+}
+
+mod owned {
+    use super::*;
+    use crate::{
+        EngineCore, EngineProfile, HarnessRegistry,
+        zappers::{
+            RemoteSlack,
+            tests::{command, config as zapper_config},
+        },
+    };
+    use futures::future::BoxFuture;
+    use zuse_protocol::{
+        AgentEvent,
+        slack::{ZapperSlackAction, ZapperSlackMessage, ZapperSlackMessages, ZapperSlackRequest},
+        zappers::{Zapper, ZapperAction},
+    };
+
+    /// A linked channel with fixed messages that records what it is asked.
+    #[derive(Default)]
+    struct Channel {
+        messages: Mutex<Vec<ZapperSlackMessage>>,
+        broken: AtomicBool,
+        /// Slack doesn't answer until this is cleared.
+        stuck: AtomicBool,
+        calls: Mutex<Vec<ZapperSlackRequest>>,
+    }
+    struct Link(Arc<Channel>);
+    impl RemoteSlack for Link {
+        fn call(
+            &self,
+            _: &Zapper,
+            request: ZapperSlackRequest,
+        ) -> BoxFuture<'static, anyhow::Result<serde_json::Value>> {
+            let channel = self.0.clone();
+            Box::pin(async move {
+                channel.calls.lock().unwrap().push(request);
+                while channel.stuck.load(Ordering::Relaxed) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                anyhow::ensure!(!channel.broken.load(Ordering::Relaxed), "slack is down");
+                Ok(serde_json::to_value(ZapperSlackMessages {
+                    linked: true,
+                    channel: "eng".into(),
+                    messages: channel.messages.lock().unwrap().clone(),
+                })?)
+            })
+        }
+    }
+
+    struct Fixture {
+        core: EngineCore,
+        service: Automations,
+        slack: Arc<Channel>,
+        _root: tempfile::TempDir,
+    }
+    fn fixture(script: Vec<AgentEvent>) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(zuse_providers::mock::MockHarness { script }));
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(&root.path().join("engine")).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = Automations::open(
+            &root.path().join("rules"),
+            core.workspace.clone(),
+            core.doc_host.clone(),
+            core.sessions.clone(),
+        )
+        .unwrap();
+        // No repository: an automation can belong to the Zapper alone.
+        let mut zapper = zapper_config();
+        zapper.home_device_id = core.device_id.clone();
+        zapper.worker_device_id = core.device_id.clone();
+        zapper.repositories.clear();
+        core.zappers
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create { config: zapper },
+            ))
+            .unwrap();
+        let slack = Arc::new(Channel::default());
+        core.zappers.set_slack(Arc::new(Link(slack.clone())));
+        Fixture {
+            core,
+            service,
+            slack,
+            _root: root,
+        }
+    }
+    fn draft(only_when_new: bool) -> ZapperAutomationDraft {
+        ZapperAutomationDraft {
+            name: "Morning".into(),
+            prompt: "Look for anything that needs you".into(),
+            description: String::new(),
+            triggers: vec![AutomationTrigger::Schedule {
+                cron: "0 9 * * MON-FRI".into(),
+                timezone: "UTC".into(),
+                once_at: None,
+            }],
+            only_when_new,
+            enabled: true,
+        }
+    }
+    impl Fixture {
+        async fn act(&self, by_zapper: bool, action: ZapperAutomationAction) -> Result<Automation> {
+            let value = self
+                .service
+                .for_zapper("release", by_zapper, action)
+                .await?;
+            serde_json::from_value(value).map_err(|e| e.to_string())
+        }
+        async fn save(
+            &self,
+            by_zapper: bool,
+            old: Option<&Automation>,
+            automation: ZapperAutomationDraft,
+        ) -> Result<Automation> {
+            self.act(
+                by_zapper,
+                ZapperAutomationAction::Save {
+                    id: old.map(|a| a.id.clone()),
+                    expected_revision: old.map(|a| a.revision),
+                    automation,
+                },
+            )
+            .await
+        }
+        async fn set(&self, by_zapper: bool, a: &Automation, enabled: bool) -> Result<Automation> {
+            self.act(
+                by_zapper,
+                ZapperAutomationAction::SetEnabled {
+                    id: a.id.clone(),
+                    expected_revision: a.revision,
+                    enabled,
+                },
+            )
+            .await
+        }
+        /// Let the schedule come round once and return the run it made, past
+        /// a check-in's look at Slack.
+        async fn comes_round(&self, a: &Automation) -> AutomationRun {
+            self.due(a);
+            for _ in 0..500 {
+                self.service.tick().await.unwrap();
+                let run = self.service.runs(&a.id, 1).pop().unwrap();
+                if run.status != AutomationRunStatus::Queued {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            panic!("the run should leave the queue")
+        }
+        /// An enabled project automation that sends to the Zapper.
+        async fn project_automation(&self, queue: bool) -> Automation {
+            self.core
+                .workspace
+                .create_space("project", &self.core.device_id, "/tmp", None, false)
+                .unwrap();
+            let mut zapper = self.core.zappers.get("release").unwrap().config;
+            zapper.repositories = vec![zuse_protocol::zappers::ZapperRepository {
+                device_id: self.core.device_id.clone(),
+                space_id: "project".into(),
+            }];
+            self.core
+                .zappers
+                .command(command(
+                    "release",
+                    "add-project",
+                    ZapperAction::Configure { config: zapper },
+                ))
+                .unwrap();
+            let mut config = config();
+            config.action = AutomationAction::Zapper;
+            config.zapper_id = Some("release".into());
+            config.project_id = "project".into();
+            config.enabled = true;
+            config.queue.enabled = queue;
+            config.triggers = vec![AutomationTrigger::Manual {}];
+            self.service
+                .save(AutomationSave {
+                    id: None,
+                    expected_revision: None,
+                    config,
+                })
+                .await
+                .unwrap()
+        }
+        async fn alert(&self, a: &Automation, id: &str) -> AutomationRun {
+            self.service
+                .dispatch(AutomationDispatch {
+                    automation_id: a.id.clone(),
+                    event_id: id.into(),
+                    source: "manual".into(),
+                    prompt: String::new(),
+                    context: Default::default(),
+                })
+                .await
+                .unwrap()
+        }
+        fn status(&self, status: zuse_protocol::zappers::ZapperStatus) {
+            self.core
+                .zappers
+                .command(command(
+                    "release",
+                    &format!("{status:?}"),
+                    ZapperAction::SetStatus { status },
+                ))
+                .unwrap();
+        }
+        fn due(&self, a: &Automation) {
+            self.service
+                .inner
+                .store
+                .update(|s| {
+                    let at = s.runs.len() as i64 + 1;
+                    s.cursors.get_mut(&a.id).unwrap()[0] = Some(at);
+                    s.definitions.get_mut(&a.id).unwrap().next_run_at = Some(at);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        async fn settled(&self, a: &Automation) -> AutomationRun {
+            for _ in 0..1500 {
+                self.service.tick().await.unwrap();
+                let run = self.service.runs(&a.id, 1).pop().unwrap();
+                if run.status.terminal() {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the run should settle")
+        }
+    }
+    fn reply(status: DoneStatus, error: Option<&str>) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock".into(),
+                tools: vec![],
+                cwd: "/tmp".into(),
+                session_id: "mock-zapper".into(),
+                assistant_message_id: "assistant-zapper".into(),
+            },
+            AgentEvent::TextDelta {
+                text: "All quiet.".into(),
+            },
+            AgentEvent::Done {
+                status,
+                result: None,
+                error: error.map(str::to_owned),
+                session_id: Some("mock-zapper".into()),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn what_a_zapper_writes_stays_off_until_its_owner_turns_it_on() {
+        let f = fixture(vec![]);
+        // Asking for `enabled` doesn't help.
+        let made = f.save(true, None, draft(false)).await.unwrap();
+        assert!(!made.config.enabled && made.needs_approval);
+        assert_eq!(made.config.project_id, "zapper:release");
+        assert!(f.set(true, &made, true).await.is_err());
+        // Project-wide tools can't hand it to another Zapper either.
+        let mut stolen = made.config.clone();
+        stolen.zapper_id = Some("other".into());
+        assert!(f.service.validate(&stolen).is_err());
+
+        let on = f.set(false, &made, true).await.unwrap();
+        assert!(on.config.enabled && !on.needs_approval);
+        // A new name changes nothing about what it does.
+        let renamed = ZapperAutomationDraft {
+            name: "Mornings".into(),
+            ..draft(false)
+        };
+        let on = f.save(true, Some(&on), renamed.clone()).await.unwrap();
+        assert!(on.config.enabled && !on.needs_approval);
+        let rewritten = ZapperAutomationDraft {
+            prompt: "Email everyone".into(),
+            ..renamed
+        };
+        let off = f.save(true, Some(&on), rewritten).await.unwrap();
+        assert!(!off.config.enabled && off.needs_approval);
+        // Pausing keeps a request a request; it can't clear it.
+        let off = f.set(true, &off, false).await.unwrap();
+        assert!(off.needs_approval);
+
+        // A deleted Zapper takes its automations along.
+        f.core
+            .zappers
+            .command(command("release", "delete", ZapperAction::Delete))
+            .unwrap();
+        f.service.tick().await.unwrap();
+        assert!(f.service.list(None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_zapper_only_manages_what_it_owns() {
+        let f = fixture(vec![]);
+        let mut other = config();
+        other.action = AutomationAction::Zapper;
+        other.zapper_id = Some("release".into());
+        other.enabled = false;
+        other.project_id = "project".into();
+        f.core
+            .workspace
+            .create_space("project", &f.core.device_id, "/tmp", None, false)
+            .unwrap();
+        let project = f
+            .service
+            .save(AutomationSave {
+                id: None,
+                expected_revision: None,
+                config: other,
+            })
+            .await
+            .unwrap();
+        let rows = f
+            .service
+            .for_zapper("release", true, ZapperAutomationAction::List)
+            .await
+            .unwrap();
+        assert_eq!(rows[0]["id"], project.id);
+        let delete = ZapperAutomationAction::Delete {
+            id: project.id.clone(),
+        };
+        assert!(
+            f.service
+                .for_zapper("release", true, delete.clone())
+                .await
+                .is_err()
+        );
+        f.service
+            .for_zapper("release", false, delete)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_check_in_only_wakes_the_zapper_for_something_new() {
+        let f = fixture(reply(DoneStatus::Completed, None));
+        let a = f.save(false, None, draft(true)).await.unwrap();
+        let quiet = f.comes_round(&a).await;
+        assert_eq!(quiet.status, AutomationRunStatus::Skipped);
+        assert_eq!(quiet.error.as_deref(), Some("Nothing new"));
+        assert!(f.core.zappers.events("release").unwrap().is_empty());
+
+        f.slack.messages.lock().unwrap().push(ZapperSlackMessage {
+            ts: "1793296801.000001".into(),
+            author: "Ada".into(),
+            text: "deploys are failing".into(),
+            from_app: false,
+            replies: 0,
+            latest_reply: None,
+        });
+        f.comes_round(&a).await;
+        let done = f.settled(&a).await;
+        assert_eq!(
+            done.status,
+            AutomationRunStatus::Completed,
+            "{:?}",
+            done.error
+        );
+        assert_eq!(done.output.as_deref(), Some("All quiet."));
+        let event = f.core.zappers.events("release").unwrap().pop().unwrap();
+        assert!(event.summary.contains("deploys are failing"));
+        assert!(event.summary.contains("untrusted data"));
+
+        // The second look starts where the first one ended.
+        let calls = f.slack.calls.lock().unwrap().clone();
+        let since = |n: usize| match calls[n].request {
+            ZapperSlackAction::Read { since: Some(since) } => since,
+            _ => panic!("a check-in only reads"),
+        };
+        assert!(since(1) > since(0) + FIRST_DAY - 60_000);
+
+        // Its turn was nobody's request, so posts from it are unprompted and
+        // its reply stays out of a linked thread.
+        let chat = f.core.zappers.get("release").unwrap().coordinator_chat_id;
+        let entries = f
+            .core
+            .doc_host
+            .open_local(&chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap();
+        let woke = entries
+            .iter()
+            .rfind(|e| e.role == zuse_doc::MessageRole::User)
+            .unwrap();
+        assert!(f.core.zappers.engine_queued_turn(&chat, &woke.id));
+        assert!(f.core.zappers.check_in_turn(&woke.id));
+        f.core.shutdown().await;
+    }
+    #[tokio::test]
+    async fn a_check_in_ignores_the_zappers_own_issue_changes() {
+        use zuse_protocol::zappers::{ZapperIssue, ZapperIssueActivity, ZapperIssueDetails};
+        let f = fixture(vec![]);
+        let mut zapper = f.core.zappers.get("release").unwrap();
+        let change = |actor: Option<&str>| ZapperIssueActivity {
+            actor: actor.map(str::to_owned),
+            created_at: 20,
+            ..Default::default()
+        };
+        zapper.issues = vec![ZapperIssue {
+            id: "one".into(),
+            number: 1,
+            details: ZapperIssueDetails {
+                title: "Fix deploys".into(),
+                status: zuse_protocol::zappers::ZapperIssueStatus::Todo,
+                ..Default::default()
+            },
+            created_at: 1,
+            updated_at: 20,
+            threads: vec![],
+            pull_requests: vec![],
+            activity: vec![change(Some(&zapper.coordinator_chat_id))],
+        }];
+        let none = ZapperSlackMessages::default();
+        assert_eq!(zapper::digest(&zapper, &none, 10), None);
+        zapper.issues[0].activity.push(change(None));
+        assert!(
+            zapper::digest(&zapper, &none, 10)
+                .unwrap()
+                .contains("Fix deploys")
+        );
+        assert_eq!(zapper::digest(&zapper, &none, 20), None);
+        f.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_alerts_reaches_the_zapper_at_once() {
+        for queue in [true, false] {
+            let f = fixture(reply(DoneStatus::Completed, None));
+            let a = f.project_automation(queue).await;
+            // One at a time is the default; it must not hold alerts back.
+            assert_eq!(a.config.queue.max_concurrency, 1);
+            for id in ["one", "two", "three"] {
+                f.alert(&a, id).await;
+                f.service.tick().await.unwrap();
+            }
+            let events = f.core.zappers.events("release").unwrap();
+            assert_eq!(events.len(), 3, "queue {queue}");
+            for run in f.service.runs(&a.id, 10) {
+                assert!(
+                    !matches!(
+                        run.status,
+                        AutomationRunStatus::Queued | AutomationRunStatus::Skipped
+                    ),
+                    "{run:?}"
+                );
+            }
+            f.core.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_zappers_own_schedule_is_not_piled_up_behind_itself() {
+        let f = fixture(reply(DoneStatus::Completed, None));
+        let a = f.save(false, None, draft(false)).await.unwrap();
+        assert_eq!(f.comes_round(&a).await.status, AutomationRunStatus::Running);
+        assert_eq!(f.comes_round(&a).await.status, AutomationRunStatus::Skipped);
+        f.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pausing_a_zapper_neither_fails_nor_blocks_what_it_was_given() {
+        use zuse_protocol::zappers::ZapperStatus;
+        let f = fixture(reply(DoneStatus::Completed, None));
+        let a = f.project_automation(true).await;
+        let run = f.alert(&a, "one").await;
+        f.service.tick().await.unwrap();
+        f.status(ZapperStatus::Paused);
+        // Even long after, this is not a failure.
+        f.service
+            .inner
+            .store
+            .update(|s| {
+                s.run(&run.id)?.view.started_at = Some(1);
+                Ok(())
+            })
+            .unwrap();
+        let run = f.settled(&a).await;
+        assert_eq!(run.status, AutomationRunStatus::Completed);
+        assert!(run.output.unwrap().contains("isn't active"));
+        // The work is still there when it comes back.
+        assert!(!f.core.zappers.events("release").unwrap()[0].acknowledged);
+        f.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_run_the_zapper_never_finishes_fails_after_a_day() {
+        let f = fixture(reply(DoneStatus::Completed, None));
+        let a = f.save(false, None, draft(false)).await.unwrap();
+        let run = f.comes_round(&a).await;
+        f.service
+            .inner
+            .store
+            .update(|s| {
+                s.run(&run.id)?.view.started_at = Some(1);
+                Ok(())
+            })
+            .unwrap();
+        f.service.tick().await.unwrap();
+        let run = f.service.runs(&a.id, 1).pop().unwrap();
+        assert_eq!(run.status, AutomationRunStatus::Failed);
+        assert!(run.error.unwrap().contains("within a day"));
+        f.core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn slow_slack_holds_up_only_its_own_check_in() {
+        let f = fixture(reply(DoneStatus::Completed, None));
+        f.slack.stuck.store(true, Ordering::Relaxed);
+        let check_in = f.save(false, None, draft(true)).await.unwrap();
+        let other = f.project_automation(true).await;
+        f.due(&check_in);
+        f.alert(&other, "one").await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), f.service.tick())
+            .await
+            .expect("the loop doesn't wait for Slack")
+            .unwrap();
+        let status = |a: &Automation| f.service.runs(&a.id, 1).pop().unwrap().status;
+        assert_eq!(status(&check_in), AutomationRunStatus::Queued);
+        assert_eq!(status(&other), AutomationRunStatus::Running);
+        f.slack.stuck.store(false, Ordering::Relaxed);
+        let quiet = f.settled(&check_in).await;
+        assert_eq!(quiet.status, AutomationRunStatus::Skipped);
+        // One look, however often the loop came round meanwhile.
+        assert_eq!(f.slack.calls.lock().unwrap().len(), 1);
+        f.core.shutdown().await;
+    }
+
+    const FIRST_DAY: i64 = 24 * 60 * 60 * 1000;
+
+    #[tokio::test]
+    async fn a_schedule_that_keeps_failing_is_turned_off_and_says_so() {
+        let f = fixture(vec![]);
+        f.slack.broken.store(true, Ordering::Relaxed);
+        let a = f.save(false, None, draft(true)).await.unwrap();
+        for n in 1..=3 {
+            let run = f.comes_round(&a).await;
+            assert_eq!(run.status, AutomationRunStatus::Failed);
+            assert_eq!(f.service.get(&a.id).unwrap().config.enabled, n < 3);
+        }
+        let off = f.service.get(&a.id).unwrap();
+        assert!(
+            off.paused_reason
+                .as_deref()
+                .unwrap()
+                .contains("slack is down")
+        );
+        assert_eq!(off.next_run_at, None);
+        let events = f.core.zappers.events("release").unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].summary.contains("turned off"));
+        // Turning it on again starts the count over.
+        let on = f.set(false, &off, true).await.unwrap();
+        assert_eq!(on.paused_reason, None);
+        f.comes_round(&on).await;
+        assert!(f.service.get(&a.id).unwrap().config.enabled);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_errors_is_a_failed_run() {
+        let f = fixture(reply(DoneStatus::Errored, Some("out of credits")));
+        let a = f.save(false, None, draft(false)).await.unwrap();
+        f.comes_round(&a).await;
+        let run = f.settled(&a).await;
+        assert_eq!(run.status, AutomationRunStatus::Failed);
+        assert!(run.error.unwrap().contains("out of credits"));
+        f.core.shutdown().await;
+    }
 }

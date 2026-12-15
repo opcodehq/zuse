@@ -37,6 +37,20 @@ impl Policy {
                 .collect(),
         }
     }
+    /// Everything this computer can run, for offers. Unlike the legacy
+    /// picker catalog, a credit chat keeps its subscription agents.
+    fn offer_catalog(&self, support: &CliSupport) -> CloudAgentCatalog {
+        CloudAgentCatalog {
+            providers: self
+                .installed_catalogs()
+                .into_values()
+                .filter_map(|mut catalog| {
+                    support.filter(&mut catalog);
+                    (!catalog.models.is_empty()).then_some(catalog)
+                })
+                .collect(),
+        }
+    }
     fn extend_models(&mut self, provider: &str, models: Vec<Model>, support: &CliSupport) -> bool {
         let mut changed = false;
         for catalog in std::iter::once(&mut self.catalog).chain(self.catalogs.values_mut()) {
@@ -149,7 +163,7 @@ impl RuntimeControl {
         }
         if discovered.is_empty() {
             return Ok(
-                json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support)}),
+                json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support),"offerCatalog":policy.offer_catalog(&support)}),
             );
         }
         // Serialize with command admission and recheck permission after provider I/O.
@@ -194,7 +208,7 @@ impl RuntimeControl {
         }
         tx.commit().await?;
         Ok(
-            json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support)}),
+            json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog(&support),"offerCatalog":policy.offer_catalog(&support)}),
         )
     }
 }

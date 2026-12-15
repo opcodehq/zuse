@@ -287,6 +287,21 @@ impl TeamCard {
         cx.notify();
     }
 
+    /// The workspace menu's "Invite people": Settings → Workspace with the
+    /// invite dialog open. The sidebar's setup checklist reuses it.
+    pub fn invite_people(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_request(cx);
+        self.open_invite(cx);
+    }
+
+    /// Someone besides this person is in the workspace, or was invited.
+    pub fn has_invited_anyone(&self) -> bool {
+        self.members().len() > 1
+            || self.data["invitations"]
+                .as_array()
+                .is_some_and(|invitations| !invitations.is_empty())
+    }
+
     pub(super) fn open_invite(&mut self, cx: &mut Context<Self>) {
         self.switcher_open = false;
         self.menu = None;

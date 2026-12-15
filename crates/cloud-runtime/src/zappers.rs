@@ -53,6 +53,58 @@ pub async fn run(
     sessions.and(copies)
 }
 
+/// A Zapper computer's launch carries its Zapper
+/// ([`zuse_protocol::zappers::LAUNCH_KEY`]): create it here, through the same
+/// command the app used to send once the computer was up. The command id
+/// makes a restart, or that app request arriving later, return this Zapper
+/// instead of making another.
+pub async fn create_launched(
+    core: &EngineCore,
+    command: &serde_json::Value,
+) -> Result<zuse_protocol::zappers::Zapper> {
+    use zuse_rpc::RpcService as _;
+    let mut params = command.clone();
+    params["cloudInitialize"] = json!(true);
+    params["introduce"] = json!(true);
+    let reply = core
+        .rpc_service()
+        .handle(zuse_protocol::control::ZAPPER_COMMAND, params)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let value = match reply {
+        zuse_rpc::RpcReply::Value(value) => value,
+        _ => anyhow::bail!("Zapper creation returned no Zapper"),
+    };
+    serde_json::from_value::<Option<zuse_protocol::zappers::Zapper>>(value)?
+        .context("Zapper creation returned no Zapper")
+}
+
+/// [`create_launched`] until it lands: a failure is retried with the same
+/// command, so the computer never stays without its Zapper.
+pub async fn keep_creating_launched(
+    core: Arc<EngineCore>,
+    command: serde_json::Value,
+    cancel: CancellationToken,
+) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        match create_launched(&core, &command).await {
+            Ok(zapper) => {
+                tracing::info!(zapper = %zapper.id, "Launched Zapper is on this computer");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Launched Zapper not created yet; retrying");
+            }
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+}
+
 /// Every Zapper here, with its small text files and unhandled events.
 fn copies(core: &EngineCore) -> Result<Vec<ZapperSnapshot>> {
     core.zappers
@@ -241,6 +293,43 @@ impl DriveFiles {
             "zapper_file_not_found" => anyhow::anyhow!("no Zapper file at {}", body["path"].as_str().unwrap_or_default()),
             "drive_name_taken" => anyhow::anyhow!("{} already exists", body["to"].as_str().or(body["path"].as_str()).unwrap_or_default()),
             _ => error,
+        })
+    }
+}
+
+/// The Slack channels this computer's Zappers are linked to
+/// (`runtime/slack`). The server decides which channel, and as whom.
+pub struct ChannelSlack {
+    authority: Authority,
+    credentials: watch::Receiver<CloudRuntimeBootstrap>,
+}
+impl ChannelSlack {
+    pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
+        Self {
+            authority,
+            credentials,
+        }
+    }
+}
+impl zuse_engine::zappers::RemoteSlack for ChannelSlack {
+    fn call(
+        &self,
+        zapper: &zuse_protocol::zappers::Zapper,
+        mut request: zuse_protocol::slack::ZapperSlackRequest,
+    ) -> futures::future::BoxFuture<'static, Result<serde_json::Value>> {
+        request.zapper_id = Some(zapper.id.clone());
+        let authority = self.authority.clone();
+        let boot = self.credentials.borrow().clone();
+        Box::pin(async move {
+            authority
+                .post(
+                    &boot.workspace_id,
+                    &["runtime", "slack"],
+                    &boot.runtime_credential,
+                    &serde_json::to_value(request)?,
+                )
+                .await
+                .context("Slack isn't reachable from this computer right now")
         })
     }
 }
@@ -456,6 +545,55 @@ impl RemoteFiles for DriveFiles {
 mod tests {
     use super::*;
     use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+
+    /// The sealed Zapper is created once, on this computer, with this
+    /// computer's repositories; a restart (or the app's own later request)
+    /// returns the same Zapper.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launched_zapper_is_created_here_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            EngineCore::assemble_with_profile(
+                zuse_engine::EngineProfile::local(dir.path()).unwrap(),
+                Arc::new(zuse_engine::registry::HarnessRegistry::new()),
+                zuse_protocol::HarnessId::Mock,
+                None,
+            )
+            .unwrap(),
+        );
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("session");
+        let command = json!({
+            "commandId": "create-captain",
+            "zapperId": "captain",
+            "action": {"type": "create", "config": {
+                "name": "Captain",
+                "purpose": "Ship it",
+                "homeDeviceId": "the-app",
+                "workerDeviceId": "the-app",
+                "repositories": [],
+                "coordinatorModel": {"harness": "mock", "model": "fixture"},
+                "maxConcurrentWorkers": 4,
+                "maxFollowups": 3
+            }}
+        });
+        let first = create_launched(&core, &command).await.unwrap();
+        let again = create_launched(&core, &command).await.unwrap();
+        assert_eq!(first.id, "captain");
+        assert_eq!(again.coordinator_chat_id, first.coordinator_chat_id);
+        assert_eq!(first.config.home_device_id, core.device_id);
+        assert_eq!(core.zappers.list().unwrap().len(), 1);
+        // The app's own request for the same command finds it too.
+        let mut app = command.clone();
+        app["cloudInitialize"] = json!(true);
+        app["introduce"] = json!(true);
+        use zuse_rpc::RpcService as _;
+        core.rpc_service()
+            .handle(zuse_protocol::control::ZAPPER_COMMAND, app)
+            .await
+            .unwrap();
+        assert_eq!(core.zappers.list().unwrap().len(), 1);
+    }
 
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"}})).unwrap()

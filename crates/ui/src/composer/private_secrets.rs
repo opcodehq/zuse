@@ -119,6 +119,12 @@ impl Composer {
         });
     }
 
+    /// Finish the first question, then pick an option on the second.
+    pub fn fixture_question_pick(&mut self, cx: &mut Context<Self>) {
+        self.wizard_advance(cx);
+        self.wizard_select(0, cx);
+    }
+
     /// Populate the real password editor with a synthetic value for visual QA.
     pub fn fixture_private_secret_token(&mut self, cx: &mut Context<Self>) {
         if let Some((_, input)) = &self.private_input {

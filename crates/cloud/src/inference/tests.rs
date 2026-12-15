@@ -921,3 +921,107 @@ pub(crate) async fn policy_withdrawal_during_reservation(store: Store, pool: &sq
     let states: (String,String) = sqlx::query_as("SELECT i.state,b.state FROM zuse_inference_requests i JOIN zuse_brokeboy_model_requests b ON b.account_id=i.account_id AND b.request_id='inference:'||i.request_id WHERE i.request_id='withdrawn'").fetch_one(pool).await.unwrap();
     assert_eq!(states, ("released".into(), "released".into()));
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn organization_credits_require_the_organization_paid_plan() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("localhost" | "127.0.0.1" | "::1")
+    ));
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("team_credits_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut scoped = reqwest::Url::parse(&url).unwrap();
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+    subscription_fixture(&pool).await;
+    let now = 1_000_000;
+    fixture_subscription(&pool, "member", "cloud", now).await;
+    let mut db = pool.acquire().await.unwrap();
+    require_paid_subscription(&mut db, "member", now)
+        .await
+        .unwrap();
+    assert_eq!(
+        require_paid_subscription(&mut db, "organization:team", now)
+            .await
+            .unwrap_err()
+            .code,
+        "managed_inference_subscription_required"
+    );
+    fixture_subscription(&pool, "organization:team", "cloud-trial", now).await;
+    assert!(
+        require_paid_subscription(&mut db, "organization:team", now)
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        "UPDATE api_cloud_billing_periods SET plan_id='cloud' WHERE account_id='organization:team'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    require_paid_subscription(&mut db, "organization:team", now)
+        .await
+        .unwrap();
+    assert!(
+        require_paid_subscription(&mut db, "organization:team", now + 3_600_000)
+            .await
+            .is_err()
+    );
+    drop(db);
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn upstream_payment_refusal_releases_hold_with_its_own_code() {
+    let (inference, _, task) = fixture(
+        StatusCode::PAYMENT_REQUIRED,
+        "card_required: add a card at provider",
+    )
+    .await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED));
+    assert!(!text.contains("card"));
+    // Released like any other rejection: nothing was generated or charged.
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![None]);
+    task.abort();
+}
+#[test]
+fn only_refusals_that_admitted_nothing_are_rejections() {
+    assert_eq!(
+        super::rejection_code(402),
+        Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED)
+    );
+    assert_eq!(
+        super::rejection_code(429),
+        Some("inference_upstream_rejected")
+    );
+    assert_eq!(super::rejection_code(500), None);
+    assert_eq!(super::rejection_code(503), None);
+}

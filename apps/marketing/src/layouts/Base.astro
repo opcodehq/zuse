@@ -19,7 +19,7 @@ interface Props {
 const { seo, lang = "en", structuredData = [] } = Astro.props;
 const robots = seo.noIndex ? "noindex, nofollow" : "index, follow";
 const posthogKey = import.meta.env.NEXT_PUBLIC_POSTHOG_KEY?.trim() ?? "";
-const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com";
+const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.sh";
 ---
 
 <!doctype html>
@@ -74,15 +74,24 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.po
 		<meta name="twitter:image" content={seo.image} />
 
 		<meta name="theme-color" content="#f2f2ef" media="(prefers-color-scheme: light)" />
-		<meta name="theme-color" content="#0b0b0c" media="(prefers-color-scheme: dark)" />
+		<meta name="theme-color" content="#101010" media="(prefers-color-scheme: dark)" />
 		{structuredData.map((data) => <script is:inline type="application/ld+json" set:html={jsonLd(data)} />)}
 		<script is:inline>
 			if (localStorage.getItem("theme") === "dark") document.documentElement.classList.add("dark");
-			// The visitor's desktop OS, so download buttons show the right icon and label from the first paint
+			// The visitor's OS (desktop or mobile), so download buttons show the right icon and label from the first paint
 			(function () {
 				var ua = navigator.userAgent;
-				if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return;
-				var os = /macintosh|mac os x/i.test(ua) ? "macos" : /windows|win32|win64/i.test(ua) ? "windows" : /linux|x11/i.test(ua) ? "linux" : "";
+				var os = /android/i.test(ua)
+					? "android"
+					: /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)
+						? "ios"
+						: /macintosh|mac os x/i.test(ua)
+							? "macos"
+							: /windows|win32|win64/i.test(ua)
+								? "windows"
+								: /linux|x11/i.test(ua)
+									? "linux"
+									: "";
 				if (os) document.documentElement.dataset.os = os;
 			})();
 		</script>
@@ -98,7 +107,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.po
 			// The same PostHog setup as the previous site: production only, and
 			// off when the browser sends Do Not Track or Global Privacy Control.
 			const key = document.body.dataset.posthogKey;
-			const host = document.body.dataset.posthogHost ?? "https://us.i.posthog.com";
+			const host = document.body.dataset.posthogHost ?? "https://j.zuse.sh";
 			const privacySignal =
 				navigator.doNotTrack === "1" ||
 				(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;

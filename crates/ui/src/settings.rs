@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -575,33 +576,62 @@ pub fn compact_model_picker(cx: &App) -> bool {
         .is_some_and(|store| store.current.compact_model_picker)
 }
 
-/// Copy a selected image into Zuse's device-local data directory and make it
-/// the new-thread canvas background. A unique file name avoids stale image
-/// caches when the background is replaced.
-pub fn install_new_thread_composer_background(source: &Path, cx: &mut App) -> Result<(), String> {
-    let staged = crate::attachments::stage_file_verbatim(source)?;
-    // Do not persist the candidate or retire the old managed file until the
-    // renderer's decoder has accepted the exact bytes we are about to save.
-    let image = crate::new_thread_background_image::decode(staged.bytes()).map_err(|_| {
-        "This background image is unsupported or damaged. Choose a valid image such as PNG, JPEG, or GIF.".to_string()
-    })?;
-    let proxy = image.thumbnail(64, 64).to_rgba8();
-    let color = wallpaper_colors::extract(proxy.pixels().map(|pixel| pixel.0));
-    install_staged_background(source, staged, color, cx)
+static BACKGROUND_OP_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn next_background_op_generation() -> u64 {
+    BACKGROUND_OP_GENERATION.fetch_add(1, Ordering::AcqRel) + 1
 }
 
-fn install_staged_background(
-    source: &Path,
-    staged: crate::attachments::StagedAttachment,
-    color: Option<zuse_theme::Color>,
+pub(super) fn background_op_generation() -> u64 {
+    BACKGROUND_OP_GENERATION.load(Ordering::Acquire)
+}
+
+/// Copy a selected image into Zuse's device-local data directory and make it
+/// the new-thread canvas background. A unique file name avoids stale image
+/// caches when the background is replaced. Heavy file I/O, image decoding,
+/// thumbnail/color extraction, and atomic staging run on the background
+/// executor so the UI thread stays responsive.
+pub fn install_new_thread_composer_background(
+    source: PathBuf,
     cx: &mut App,
-) -> Result<(), String> {
-    let data_dir = cx
+) -> gpui::Task<Result<(), String>> {
+    let op_gen = next_background_op_generation();
+    let data_dir = match cx
         .try_global::<SettingsStore>()
         .map(|store| store.data_dir.clone())
-        .ok_or_else(|| "Unable to save the image. Restart Zuse and try again.".to_string())?;
-    let prepared = prepare_background_file(staged, &data_dir)?;
-    commit_background(source, prepared, color, cx)
+    {
+        Some(dir) => dir,
+        None => {
+            return gpui::Task::ready(Err(
+                "Unable to save the image. Restart Zuse and try again.".to_string()
+            ));
+        }
+    };
+    let source_for_worker = source.clone();
+    let worker = cx.background_executor().spawn(async move {
+        let staged = crate::attachments::stage_file_verbatim(&source_for_worker)?;
+        // Do not persist the candidate or retire the old managed file until the
+        // renderer's decoder has accepted the exact bytes we are about to save.
+        let image = crate::new_thread_background_image::decode(staged.bytes()).map_err(|_| {
+            "This background image is unsupported or damaged. Choose a valid image such as PNG, JPEG, or GIF.".to_string()
+        })?;
+        let proxy = image.thumbnail(64, 64).to_rgba8();
+        let color = wallpaper_colors::extract(proxy.pixels().map(|pixel| pixel.0));
+        let prepared = prepare_background_file(staged, &data_dir)?;
+        Ok::<_, String>((prepared, color))
+    });
+    cx.spawn(async move |cx| {
+        let result = worker.await;
+        cx.update(|cx| {
+            if background_op_generation() != op_gen {
+                // Superseded by a newer install, removal, or wallpaper shuffle;
+                // dropping `result` cleans up any prepared file.
+                return Ok(());
+            }
+            let (prepared, color) = result?;
+            commit_background(&source, prepared, color, cx)
+        })
+    })
 }
 
 /// Owns a prewritten managed file until it is committed; dropped queue entries
@@ -609,8 +639,10 @@ fn install_staged_background(
 pub(super) struct PreparedBackgroundFile(Option<NewThreadComposerBackground>);
 
 impl PreparedBackgroundFile {
-    fn path(&self) -> &Path {
-        Path::new(&self.0.as_ref().unwrap().path)
+    fn path(&self) -> Option<&Path> {
+        self.0
+            .as_ref()
+            .map(|background| Path::new(&background.path))
     }
 }
 
@@ -670,7 +702,11 @@ fn commit_background(
         .map(|store| store.data_dir.clone())
         .ok_or_else(|| "Unable to save the image. Restart Zuse and try again.".to_string())?;
     let backgrounds_dir = data_dir.join(NEW_THREAD_BACKGROUND_DIR);
-    let replacement = prepared.0.as_ref().unwrap().clone();
+    let Some(replacement) = prepared.0.as_ref().cloned() else {
+        return Err(
+            "Unable to save the image. Check folder permissions and try again.".to_string(),
+        );
+    };
     let mut next = current(cx);
     if let Some(previous) = &next.wallpaper_source {
         wallpaper::remember(&mut next.wallpaper_history, previous);
@@ -700,6 +736,7 @@ fn commit_background(
 }
 
 pub fn remove_new_thread_composer_background(cx: &mut App) -> Result<(), String> {
+    let _ = next_background_op_generation();
     let data_dir = cx
         .try_global::<SettingsStore>()
         .map(|store| store.data_dir.clone())
@@ -1173,6 +1210,9 @@ pub struct UiSettings {
     pub language: zuse_i18n::LanguagePreference,
     /// Workspace profile keys: false while setting up, true after dismissal.
     pub setup_checklists: std::collections::BTreeMap<String, bool>,
+    /// Workspace profile keys whose sidebar "Get started" checklist is
+    /// folded to its header.
+    pub setup_checklists_collapsed: std::collections::BTreeSet<String>,
     pub desktop_import_dismissed: bool,
     /// The one-time "Reconnect your plugins" list was dismissed.
     pub plugins_moved_dismissed: bool,
@@ -1459,6 +1499,7 @@ impl Default for UiSettings {
             language: Default::default(),
             display_name: String::new(),
             setup_checklists: Default::default(),
+            setup_checklists_collapsed: Default::default(),
             desktop_import_dismissed: false,
             plugins_moved_dismissed: false,
             desktop_import_pending: None,
@@ -2392,6 +2433,7 @@ impl UiSettings {
         merge!(
             language,
             setup_checklists,
+            setup_checklists_collapsed,
             desktop_import_dismissed,
             plugins_moved_dismissed,
             desktop_import_pending,

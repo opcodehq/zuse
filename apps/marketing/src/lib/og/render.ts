@@ -1,5 +1,6 @@
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm?module";
+import type { ReactNode } from "react";
 import satori, { init as initSatori } from "satori/standalone";
 import yogaWasm from "satori/yoga.wasm?module";
 import { getPosts } from "@/lib/blog";
@@ -8,6 +9,7 @@ import geistMedium from "./fonts/Geist-Medium.ttf?inline";
 import geistRegular from "./fonts/Geist-Regular.ttf?inline";
 import geistSemiBold from "./fonts/Geist-SemiBold.ttf?inline";
 import { encodeOpaquePng } from "./png";
+import { SiteCard } from "./site-card";
 import { OG_SIZES, OgImage, type OgPost, type OgVariant } from "./template";
 
 // Runs while prerendering in workerd, which only runs WebAssembly imported as
@@ -34,10 +36,14 @@ const initResvg = () =>
 	});
 const initialize = () => (ready ??= Promise.all([initSatori(yogaWasm), initResvg()]));
 
-export async function renderOgPng(post: OgPost, variant: OgVariant = "og"): Promise<Uint8Array> {
+export const renderOgPng = (post: OgPost, variant: OgVariant = "og") => toPng(OgImage({ post, variant, icon }), OG_SIZES[variant]);
+
+/** The site-wide share card at /og.png. */
+export const renderSiteOgPng = () => toPng(SiteCard(), OG_SIZES.og);
+
+async function toPng(element: ReactNode, { width, height }: { width: number; height: number }): Promise<Uint8Array> {
 	await initialize();
-	const { width, height } = OG_SIZES[variant];
-	const svg = await satori(OgImage({ post, variant, icon }), { width, height, fonts: FONTS });
+	const svg = await satori(element, { width, height, fonts: FONTS });
 	const resvg = new Resvg(svg, { fitTo: { mode: "width", value: width } });
 	const image = resvg.render();
 	// The ground is opaque, so drop alpha and compress harder than resvg does.

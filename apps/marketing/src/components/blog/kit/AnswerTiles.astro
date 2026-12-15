@@ -1,0 +1,82 @@
+---
+import { Brand, type BrandName } from "@/components/demos/brands";
+import Icon from "@/components/pages/Icon.astro";
+import type { IconName } from "@/lib/pages";
+
+/** "If this is you, pick that", as big answers. 2 or 4 tiles; a few words each. */
+interface Props {
+	label: string;
+	tiles: { icon?: IconName; brand?: BrandName; when: string; pick: string; note?: string }[];
+}
+const { label, tiles } = Astro.props;
+---
+
+<ul class="answers" aria-label={label}>
+	{
+		tiles.map((tile) => (
+			<li>
+				<span class="mark">
+					{tile.brand ? <Brand name={tile.brand} size={32} /> : tile.icon && <Icon name={tile.icon} size={32} />}
+				</span>
+				<span class="when">{tile.when}</span>
+				<span class="pick">{tile.pick}</span>
+				{tile.note && <span class="note">{tile.note}</span>}
+			</li>
+		))
+	}
+</ul>
+
+<style>
+	.answers {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 12px;
+		margin-block: 2.4em;
+		padding: 0;
+		list-style: none;
+		line-height: 1.35;
+	}
+	li {
+		display: flex;
+		flex-direction: column;
+		margin: 0;
+		padding: 22px;
+		border-radius: 20px;
+		background: var(--tile);
+	}
+	.mark {
+		height: 32px;
+		margin-bottom: 28px;
+		color: var(--ink);
+	}
+	.when,
+	.note {
+		color: var(--muted);
+		font-size: 15px;
+	}
+	.pick {
+		margin-top: 2px;
+		color: var(--ink);
+		font-size: 24px;
+		font-weight: 500;
+		letter-spacing: -0.03em;
+	}
+	.note {
+		margin-top: 4px;
+		font-size: 14px;
+	}
+	@media (max-width: 480px) {
+		.answers {
+			gap: 8px;
+		}
+		li {
+			padding: 16px;
+		}
+		.mark {
+			margin-bottom: 18px;
+		}
+		.pick {
+			font-size: 19px;
+		}
+	}
+</style>

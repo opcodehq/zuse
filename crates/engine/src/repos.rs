@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use zuse_protocol::presentation::git_history::{compact_commits_to_visible, git_history_matches};
 use zuse_protocol::{
-    DriveEntry, FileSearchMatch, FolderEntry, FolderListing, GitHistoryCommit,
+    DriveEntry, FileSearchMatch, FolderEntry, FolderInspection, FolderListing, GitHistoryCommit,
     GitHistoryComparison, GitHistoryPage, GitHistoryRef, GitHistoryRefKind, HomeFolderMatch,
     HomeFolderSearchResult, Repo, RepoRef, Worktree,
 };
@@ -1630,6 +1630,125 @@ impl Repos {
             .await
     }
 
+    /// Restore a previously deleted worktree at its original `worktree_path`,
+    /// re-attaching `branch` when that branch still exists in `repo_path`.
+    pub async fn restore_worktree(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+        branch: Option<&str>,
+    ) -> Result<Worktree, EngineError> {
+        let dir_name = worktree_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "restored".to_string());
+        let path_str = worktree_path.to_string_lossy().to_string();
+        if worktree_path.is_dir() {
+            let checkout = self.checkout_identity(worktree_path).await.ok();
+            let current_branch = self
+                .git(&["rev-parse", "--abbrev-ref", "HEAD"], Some(worktree_path))
+                .await
+                .unwrap_or_else(|_| branch.unwrap_or("HEAD").to_string());
+            return Ok(Worktree {
+                repo_path: repo_path.to_string_lossy().to_string(),
+                path: path_str,
+                branch: current_branch,
+                name: dir_name,
+                checkout_id: checkout.map(|c| c.id),
+            });
+        }
+        // Clear any stale git administrative record for the deleted worktree so
+        // `git worktree add` can re-use the exact same path.
+        let _ = self.git(&["worktree", "prune"], Some(repo_path)).await;
+        if let Some(parent) = worktree_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let requested_branch = branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && *b != "HEAD" && !b.starts_with('-'));
+
+        let attached_branch = if let Some(b) = requested_branch {
+            let local_ref = format!("refs/heads/{b}");
+            if self.commit_of(repo_path, &local_ref).await.is_some() {
+                match self
+                    .git(&["worktree", "add", &path_str, b], Some(repo_path))
+                    .await
+                {
+                    Ok(_) => b.to_string(),
+                    Err(_) => {
+                        self.git(
+                            &["worktree", "add", "--detach", &path_str, &local_ref],
+                            Some(repo_path),
+                        )
+                        .await?;
+                        b.to_string()
+                    }
+                }
+            } else if self
+                .commit_of(repo_path, &format!("refs/remotes/origin/{b}"))
+                .await
+                .is_some()
+            {
+                let remote_ref = format!("refs/remotes/origin/{b}");
+                self.git(
+                    &["worktree", "add", "-b", b, &path_str, &remote_ref],
+                    Some(repo_path),
+                )
+                .await?;
+                b.to_string()
+            } else {
+                self.git(
+                    &["worktree", "add", "-b", b, &path_str, "HEAD"],
+                    Some(repo_path),
+                )
+                .await?;
+                b.to_string()
+            }
+        } else {
+            let fallback_branch = format!("zuse/{dir_name}");
+            let local_ref = format!("refs/heads/{fallback_branch}");
+            if self.commit_of(repo_path, &local_ref).await.is_some() {
+                match self
+                    .git(
+                        &["worktree", "add", &path_str, &fallback_branch],
+                        Some(repo_path),
+                    )
+                    .await
+                {
+                    Ok(_) => fallback_branch,
+                    Err(_) => {
+                        self.git(
+                            &["worktree", "add", "--detach", &path_str, &local_ref],
+                            Some(repo_path),
+                        )
+                        .await?;
+                        fallback_branch
+                    }
+                }
+            } else {
+                self.git(
+                    &["worktree", "add", "-b", &fallback_branch, &path_str, "HEAD"],
+                    Some(repo_path),
+                )
+                .await?;
+                fallback_branch
+            }
+        };
+
+        let checkout = self.checkout_identity(worktree_path).await.ok();
+        let _ = crate::archives::Archives::new(self.data_dir())
+            .register_managed(repo_path, worktree_path)
+            .await;
+        Ok(Worktree {
+            repo_path: repo_path.to_string_lossy().to_string(),
+            path: path_str,
+            branch: attached_branch,
+            name: dir_name,
+            checkout_id: checkout.map(|c| c.id),
+        })
+    }
+
     /// [`Self::create_worktree`], first bringing `branch` up to date with its
     /// remote (see [`Self::fresh_worktree_base`]) and reporting each phase.
     pub async fn create_worktree_with_progress(
@@ -2249,6 +2368,44 @@ impl Repos {
     pub async fn list_folders(&self, path: Option<String>) -> Result<FolderListing, EngineError> {
         self.list_folders_with(path, FOLDER_LIST_TIMEOUT, false)
             .await
+    }
+
+    /// What `path` holds: empty, or a checkout of which repository. Linking
+    /// a project to a folder or cloning into it starts here.
+    pub async fn inspect_folder(&self, path: &str) -> Result<FolderInspection, EngineError> {
+        let target = absolutize(Path::new(
+            &expand_home(path.trim()).map_err(|error| EngineError::Other(error.into()))?,
+        ));
+        let listing = target.clone();
+        let empty = tokio::task::spawn_blocking(move || {
+            for entry in std::fs::read_dir(&listing)? {
+                if entry?.file_name() != ".DS_Store" {
+                    return Ok(false);
+                }
+            }
+            Ok::<_, std::io::Error>(true)
+        })
+        .await
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .map_err(|e| EngineError::Other(format!("could not read that folder: {e}")))?;
+        let git_root = if empty {
+            None
+        } else {
+            self.git(&["rev-parse", "--show-toplevel"], Some(&target))
+                .await
+                .ok()
+                .filter(|root| !root.is_empty())
+        };
+        let remote_repository = match &git_root {
+            Some(_) => self.remote_repository(&target).await,
+            None => None,
+        };
+        Ok(FolderInspection {
+            path: folder_browser_path(&target),
+            empty,
+            git_root,
+            remote_repository,
+        })
     }
 
     // ── SearchHomeFolders ───────────────────────────────────────────────────

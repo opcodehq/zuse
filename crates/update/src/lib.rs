@@ -495,6 +495,37 @@ enum ReleaseSource {
     Feed(String),
 }
 
+fn is_loopback_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let stripped = host.trim_start_matches('[').trim_end_matches(']');
+    stripped
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_edge_url(value: &str) -> anyhow::Result<String> {
+    let url = reqwest::Url::parse(value.trim()).context("invalid update edge URL")?;
+    let scheme_ok = match url.scheme() {
+        "https" => url.host_str().is_some(),
+        "http" => is_loopback_host(url.host_str()),
+        _ => false,
+    };
+    anyhow::ensure!(scheme_ok, "update edge URL must use HTTPS");
+    anyhow::ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "update edge URL must be a base URL without credentials, query, or fragment"
+    );
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 fn release_source(edge_url: &str) -> anyhow::Result<ReleaseSource> {
     if let Ok(url) = std::env::var("ZUSE_RELEASES_URL")
         && !url.trim().is_empty()
@@ -509,6 +540,7 @@ fn release_source(edge_url: &str) -> anyhow::Result<ReleaseSource> {
     if edge_url == LOCAL_EDGE_URL {
         return Ok(ReleaseSource::GitHub);
     }
+    let edge_url = validate_edge_url(edge_url)?;
     Ok(ReleaseSource::Feed(format!("{edge_url}/releases")))
 }
 
@@ -838,6 +870,23 @@ tokio::task_local! {
     static DOWNLOAD_PROGRESS: watch::Sender<DownloadProgress>;
 }
 
+/// Upper bound on any single update artifact download (512 MiB).
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+struct PartialFileGuard(Option<PathBuf>);
+impl PartialFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for PartialFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Stream and verify an artifact, reporting bytes to a scoped desktop observer.
 pub async fn download_release_file(
     edge_url: &str,
@@ -846,20 +895,18 @@ pub async fn download_release_file(
     dest: &Path,
 ) -> anyhow::Result<()> {
     let url = release_file_url(edge_url, &manifest.version, file)?;
-    let expected = manifest.files.get(file).and_then(|m| m.sha256.as_deref());
-    if expected.is_none() {
-        // Only pre-manifest feeds publish no checksums at all. Once a release
-        // lists checksums, an unlisted artifact must not install unverified.
-        anyhow::ensure!(
-            manifest.files.is_empty(),
-            "release {} does not list {file} in its checksums",
-            manifest.version
-        );
-        tracing::warn!(
-            file,
-            "no checksum in release metadata; skipping verification"
-        );
-    }
+    let expected = manifest
+        .files
+        .get(file)
+        .and_then(|m| m.sha256.as_deref())
+        .map(str::trim)
+        .filter(|digest| !digest.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "release {} does not list {file} in its checksums",
+                manifest.version
+            )
+        })?;
     let partial = dest.with_extension("partial");
     let resp = http_client()?
         .get(&url)
@@ -868,12 +915,19 @@ pub async fn download_release_file(
         .with_context(|| format!("downloading {url}"))?
         .error_for_status()
         .with_context(|| format!("downloading {url}"))?;
+    if let Some(len) = resp.content_length() {
+        anyhow::ensure!(
+            len <= MAX_DOWNLOAD_BYTES,
+            "release artifact {file} exceeds maximum download size ({MAX_DOWNLOAD_BYTES} bytes)"
+        );
+    }
     let mut out = tokio::fs::File::create(&partial)
         .await
         .with_context(|| format!("creating {}", partial.display()))?;
+    let mut partial_guard = PartialFileGuard(Some(partial.clone()));
     let mut hasher = Sha256::new();
     let total = resp.content_length().filter(|total| *total > 0);
-    let mut downloaded = 0;
+    let mut downloaded: u64 = 0;
     let report = |downloaded| {
         let _ = DOWNLOAD_PROGRESS.try_with(|sender| {
             sender.send_replace(DownloadProgress { downloaded, total });
@@ -883,23 +937,25 @@ pub async fn download_release_file(
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.context("reading download stream")?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        anyhow::ensure!(
+            downloaded <= MAX_DOWNLOAD_BYTES,
+            "release artifact {file} exceeds maximum download size ({MAX_DOWNLOAD_BYTES} bytes)"
+        );
         hasher.update(&chunk);
         out.write_all(&chunk).await.context("writing download")?;
-        downloaded += chunk.len() as u64;
         report(downloaded);
     }
     out.flush().await.context("flushing download")?;
     drop(out);
-    if let Some(expected) = expected {
-        let actual = format!("{:x}", hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected.trim()) {
-            tokio::fs::remove_file(&partial).await.ok();
-            bail!("checksum mismatch for {file}: expected {expected}, got {actual}");
-        }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+        bail!("checksum mismatch for {file}: expected {expected}, got {actual}");
     }
     tokio::fs::rename(&partial, dest)
         .await
         .with_context(|| format!("moving {} into place", dest.display()))?;
+    partial_guard.disarm();
     Ok(())
 }
 
@@ -1975,15 +2031,38 @@ mod tests {
         );
         assert!(!dest.exists());
 
-        // Pre-manifest feeds publish no checksums and still download.
+        // Feeds that publish no checksums at all must also fail closed.
         let unlisted = Manifest {
             version: "9.9.9".into(),
             files: BTreeMap::new(),
         };
-        download_release_file(&base, &unlisted, "zuse-9.9.9-linux-aarch64.tar.gz", &dest)
-            .await
-            .unwrap();
+        let error =
+            download_release_file(&base, &unlisted, "zuse-9.9.9-linux-aarch64.tar.gz", &dest)
+                .await
+                .unwrap_err();
         server.abort();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"payload");
+        assert!(
+            format!("{error:#}").contains("does not list zuse-9.9.9-linux-aarch64.tar.gz"),
+            "unexpected error: {error:#}"
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn release_source_requires_https_for_non_loopback_edge_url() {
+        assert!(release_source("http://example.com").is_err());
+        assert!(release_source("http://192.168.1.5:8080").is_err());
+        assert_eq!(
+            release_source("https://edge.zuse.dev/").unwrap(),
+            ReleaseSource::Feed("https://edge.zuse.dev/releases".into())
+        );
+        assert_eq!(
+            release_source("http://127.0.0.1:9999").unwrap(),
+            ReleaseSource::Feed("http://127.0.0.1:9999/releases".into())
+        );
+        assert_eq!(
+            release_source(LOCAL_EDGE_URL).unwrap(),
+            ReleaseSource::GitHub
+        );
     }
 }

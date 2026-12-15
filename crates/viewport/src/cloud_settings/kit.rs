@@ -116,6 +116,23 @@ pub fn pill(label: impl Into<SharedString>, tone: Tone) -> Div {
         .child(label.into())
 }
 
+/// A quieter status than [`pill`]: a colored dot and a short muted label,
+/// for lists where every row has one.
+pub fn status(label: impl Into<SharedString>, tone: Tone) -> Div {
+    let (_, _, dot) = tone_colors(tone);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .whitespace_nowrap()
+        .text_size(px(11.))
+        .line_height(px(16.))
+        .text_color(palette::rgb(MUTED))
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+        .child(label.into())
+}
+
 /// A dithered meter `height` tall, `fraction` lit in the accent colour.
 pub fn meter(fraction: f32, height: f32) -> Div {
     meter_colored(fraction, height, accent())

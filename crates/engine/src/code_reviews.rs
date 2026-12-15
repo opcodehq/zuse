@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt},
@@ -106,8 +106,25 @@ fn bundled_reviewer(exe: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Live services by root. Opening a service recovers interrupted runs, so a root
+/// must never be opened again while a service in this process still owns it.
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = LazyLock::new(Default::default);
+
 impl CodeReviews {
-    pub fn new(data: &Path) -> Self {
+    /// The one service for `data`. Every request and every open workspace on this
+    /// device shares it; running reviews keep it alive.
+    pub fn shared(data: &Path) -> Self {
+        let key = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf());
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(inner) = open.get(&key).and_then(Weak::upgrade) {
+            return Self(inner);
+        }
+        open.retain(|_, inner| inner.strong_count() > 0);
+        let service = Self::open(data);
+        open.insert(key, Arc::downgrade(&service.0));
+        service
+    }
+    fn open(data: &Path) -> Self {
         let executable = std::env::var_os("ZUSE_REVIEW_EXECUTABLE")
             .map(PathBuf::from)
             .or_else(|| {
@@ -1202,6 +1219,59 @@ json.dump({'schema_version':1,'mode':'live','summary':'Checked','status':'comple
         assert_eq!(done.stage, ReviewStage::Complete);
         assert_eq!(done.posted_findings, None);
         assert_eq!(done.error, Some(NotPosted::NoPlan.to_string()));
+    }
+    /// Each request builds its own `EngineRpc`; that must not look like a restart.
+    #[tokio::test]
+    async fn requests_do_not_interrupt_a_running_review() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            temp.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let service = CodeReviews::shared(temp.path());
+        let run = ReviewRun {
+            id: id.clone(),
+            request: request(),
+            stage: ReviewStage::Reviewing,
+            created_at: now(),
+            updated_at: now(),
+            head: None,
+            summary: None,
+            findings: 0,
+            unresolved: 0,
+            error: None,
+            activity: vec![],
+            review_url: None,
+            posted_findings: None,
+        };
+        private_dir(&service.dir(&id).unwrap()).unwrap();
+        let file = service.dir(&id).unwrap().join("run.json");
+        save(&file, &run).unwrap();
+        service.0.runs.lock().unwrap().push(run);
+        drop(service);
+        for _ in 0..2 {
+            let reply = zuse_rpc::RpcService::handle(
+                core.rpc_service().as_ref(),
+                zuse_protocol::methods::LIST_CODE_REVIEWS,
+                json!({}),
+            )
+            .await
+            .unwrap();
+            let zuse_rpc::RpcReply::Value(runs) = reply else {
+                panic!("review list");
+            };
+            assert_eq!(runs[0]["stage"], "reviewing");
+        }
+        let saved: ReviewRun = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved.stage, ReviewStage::Reviewing);
+        // Only a real restart, with no owner left, recovers the run.
+        drop(core);
+        let restarted = CodeReviews::shared(temp.path());
+        assert_eq!(restarted.list()[0].stage, ReviewStage::Incomplete);
     }
     #[cfg(unix)]
     #[tokio::test]

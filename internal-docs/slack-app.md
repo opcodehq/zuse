@@ -228,7 +228,9 @@ workspace records, independent of the member who made them.
 Mentions in a bound channel and replies in its registered Zapper threads enter
 the existing durable Slack worker. Each sender's linked account and current
 workspace access are checked again before delivery. Requests include the
-Slack display name and team/channel/thread reference. The worker queues the
+Slack display name and team/channel/thread reference
+(`slack::ZapperRequest`); apps parse that line and show the channel beside the
+sender instead of the ids. The worker queues the
 coordinator message with `ExplicitResume`; no desktop inbox is involved.
 Unbound channels retain Slack task behavior. Existing task threads cannot be
 converted into Zapper conversations: start a new thread after linking.
@@ -251,3 +253,32 @@ The desktop release is required only for configuring links through the UI.
 No new Slack scopes are needed beyond the existing channel events/read scopes,
 `users:read`, and `chat:write.customize`. Verify the app's channel message event
 subscriptions for public/private thread replies and its reachable avatar URL.
+
+### A Zapper in its channel
+
+`zapper_slack` lets a Zapper read recent messages or one thread, and post. The
+channel always comes from its link. A cloud Zapper calls
+`POST /v1/cloud/workspaces/{id}/runtime/slack` with the runtime credential; a
+Zapper on a desktop calls `POST /v1/cloud/slack/channel` for the channel its
+conversation is linked to. Private channels are read only for someone whose
+linked Slack member is in them.
+
+The engine says whether a person asked for a post: it did not if the coordinator
+turn was one the engine queued (an automation, check-in or thread report), another
+agent's message or pull request activity. The server bounds those posts in `zuse_rust_slack_zapper_posts`:
+
+- one per turn, whatever the retry says;
+- after `slack::UNPROMPTED_POSTS` (3) that nobody answered, no more until a
+  person writes in one of their threads or mentions the app in the channel.
+  Unanswered posts stop counting after 30 days.
+
+A conversation a cloud Zapper starts is registered as its thread, so replies
+reach it without a mention. Replying in someone else's thread doesn't claim it.
+A desktop Zapper's posts go to its linked thread unless it names another.
+
+Apply **0106_slack_zapper_posts.sql** before deploying the server, which refuses
+to enable Slack without it. Then release the runtime/base and desktop. Slack
+limits `conversations.history` and `conversations.replies` strictly for some
+apps outside its marketplace; a limited read fails that check-in without holding
+back replies. Private channels use `conversations.members`, covered by
+`groups:read`.

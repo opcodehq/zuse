@@ -295,7 +295,7 @@ impl RuntimeControl {
         }
         tx.commit().await?;
         // A first turn waiting for this file may go to the computer now.
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(id));
         Ok(json!({"workspaceId":id,"asset":expected}))
     }
 

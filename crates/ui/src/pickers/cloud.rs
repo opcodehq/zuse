@@ -3,6 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 
 mod connections;
+pub(crate) mod launch;
 mod providers;
 use crate::cloud_destination::{self as availability, CloudOffer};
 
@@ -658,6 +659,15 @@ impl Pickers {
         provider: &str,
         cx: &mut App,
     ) -> Value {
+        // Servers that publish offers: the picker lists exactly what they
+        // offer, the same for new and existing chats.
+        if let Some(catalog) = launch::picker_catalog(&launch::offers_in(
+            value,
+            Some(provider).filter(|p| !p.is_empty()),
+            self.cloud.task_binding.as_ref(),
+        )) {
+            return json!(catalog);
+        }
         if let Some(binding) = &self.cloud.task_binding {
             let key = binding.catalog_key();
             if value["taskLegacyCatalog"] != true
@@ -824,16 +834,33 @@ impl Pickers {
             })
             .cloned()
             .ok_or_else(|| "Add this repository to Cloud to hand off this chat.".to_owned())?;
-        self.cloud_request_for_project(project, config, cx)
+        let preference = config
+            .map(|config| {
+                launch::preference(
+                    config.harness,
+                    config.model.as_deref(),
+                    config.reasoning,
+                    Some(config.model_options.clone()),
+                    None,
+                )
+            })
+            .unwrap_or_default();
+        let choice =
+            self.cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Handoff)?;
+        let mode = config.map(|config| config.sandbox);
+        self.cloud_request_for_project(project, &choice, mode, cx)
     }
 
     pub(crate) fn prepare_cloud_zapper(&mut self, cx: &mut Context<Self>) {
         self.ensure_cloud(cx);
     }
 
+    /// The create request of a cloud Zapper on `project`, running its
+    /// coordinator on `coordinator` (the Zapper form's pick).
     pub(crate) fn cloud_zapper_request(
         &mut self,
         project: &Value,
+        coordinator: &zuse_protocol::zappers::ZapperModel,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         self.ensure_cloud(cx);
@@ -844,13 +871,25 @@ impl Pickers {
             .find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)
             .cloned()
             .ok_or_else(|| "Choose an available Cloud project".to_owned())?;
-        self.cloud_request_for_project(project, None, cx)
+        let preference = match HarnessId::try_from(coordinator.harness.clone()) {
+            Ok(harness) => self.cloud_preference(
+                harness,
+                coordinator.model.as_deref(),
+                None,
+                coordinator.model_options.clone(),
+            ),
+            Err(_) => Default::default(),
+        };
+        let choice =
+            self.cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Zapper)?;
+        self.cloud_request_for_project(project, &choice, None, cx)
     }
 
     fn cloud_request_for_project(
         &self,
         project: Value,
-        config: Option<&ChatConfig>,
+        choice: &zuse_protocol::cloud_launch::LaunchChoice,
+        sandbox: Option<SandboxLevel>,
         cx: &App,
     ) -> Result<Value, String> {
         let provider = providers::select(&self.cloud.context).unwrap_or_else(|_| {
@@ -860,67 +899,28 @@ impl Pickers {
                 .to_owned()
         });
         if !self.cloud_v2_available(&provider) {
-            return Err("Cloud can't take a handoff from this provider yet.".into());
+            return Err("Cloud can't start this on that provider yet.".into());
         }
-        let catalog = self
-            .cloud
-            .catalog
-            .as_ref()
-            .ok_or_else(|| "Loading your cloud agents…".to_owned())?;
-        let same = config.and_then(|config| {
-            catalog
-                .providers
-                .iter()
-                .find(|provider| provider.id == config.harness)
-                .filter(|provider| {
-                    self.cloud_connection_for(provider.id).is_some()
-                        || (provider.id == HarnessId::Zuse
-                            && config
-                                .model
-                                .as_deref()
-                                .is_some_and(|model| provider.resolve_model(model).is_some()))
-                })
-        });
-        let agent = same
-            .or_else(|| {
-                catalog
-                    .providers
-                    .iter()
-                    .find(|provider| self.cloud_connection_for(provider.id).is_some())
-            })
-            .ok_or_else(|| "Connect an agent to Cloud to hand off this chat.".to_owned())?;
-        let picked = same
-            .zip(config)
-            .and_then(|(provider, config)| provider.resolve_model(config.model.as_deref()?));
-        let model = picked
-            .map(|model| model.id.clone())
-            .or_else(|| {
-                agent
-                    .resolve_model(&agent.default_model)
-                    .filter(|model| !super::is_billed_by_zuse(&model.id))
-                    .map(|model| model.id.clone())
-            })
-            .ok_or_else(|| "Choose a Cloud model before handing off this chat.".to_owned())?;
-        let connection = self.cloud_connection_for(agent.id);
         let size = self.cloud_launch_size(&provider, cx)?;
-        let runtime_mode = match config.map(|config| config.sandbox) {
+        let runtime_mode = match sandbox {
             Some(SandboxLevel::Auto) => "auto",
             Some(SandboxLevel::DangerFullAccess) => "full-access",
             _ => "approval-required",
         };
-        Ok(json!({
+        let mut request = json!({
             "runtimeMode": runtime_mode,
-            "agentConnectionId": connection,
             "projectId": project["projectId"],
             "providerId": provider,
             "sizeId": size,
             "baseRef": project["defaultBranch"].as_str().unwrap_or("main"),
-            "agent": agent.id,
-            "model": model,
-            "reasoning": picked.and(config.and_then(|config| config.reasoning)),
             "idempotencyKey": "",
             "initialMessageDelivery": "server-admitted-v2",
-        }))
+        });
+        request
+            .as_object_mut()
+            .expect("object")
+            .extend(launch::launch_fields(choice));
+        Ok(request)
     }
     fn cloud_credential_harness(&self, harness: HarnessId) -> HarnessId {
         match (
@@ -936,7 +936,10 @@ impl Pickers {
         }
     }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
-        let agent = self.cloud_credential_harness(agent);
+        self.cloud_connection_of(self.cloud_credential_harness(agent))
+    }
+    /// The connection `agent` (the agent whose credential pays) runs on.
+    pub(crate) fn cloud_connection_of(&self, agent: HarnessId) -> Option<String> {
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
             self.cloud.owner.as_deref()?,
@@ -998,15 +1001,9 @@ impl Pickers {
         connection: Option<&str>,
         model: &str,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
-        let harness = if harness == HarnessId::Zuse {
-            match zuse_protocol::cloud_catalog::native_provider(model) {
-                Some("grok") => HarnessId::Grok,
-                Some("codex") => HarnessId::Codex,
-                _ => harness,
-            }
-        } else {
-            harness
-        };
+        let harness = zuse_protocol::cloud_launch::Billing::of(harness, model)
+            .and_then(zuse_protocol::cloud_launch::Billing::agent)
+            .unwrap_or(harness);
         let connection_id = self.cloud_connection_in_use(harness, connection)?;
         let harness = self.cloud_credential_harness(harness);
         let agent = if harness == HarnessId::ClaudeCode {

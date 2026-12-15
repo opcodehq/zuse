@@ -439,6 +439,8 @@ pub struct TerminalPanel {
     /// than a permanently painted rail beside the panel: the terminal owns
     /// the cursor.
     bar: MenuScrollbarState,
+    /// Per-row shaped text cache bounded strictly to viewport height.
+    pub(super) row_shape_cache: super::view::RowShapeCache,
     _observe: Subscription,
 }
 
@@ -467,6 +469,7 @@ impl TerminalPanel {
             selection_scroll_task: None,
             rail_tab_key: None,
             bar: MenuScrollbarState::default(),
+            row_shape_cache: super::view::RowShapeCache::default(),
             _observe: observe,
         }
     }

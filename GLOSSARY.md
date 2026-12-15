@@ -83,3 +83,7 @@ _Avoid_: Personal connection
 **Settings scope**: The computer whose settings the Settings pages that live on a computer show and edit, chosen with "Settings for". "All computers" edits every connected computer at once and shows "Mixed" where their values differ.
 
 **Run on**: The composer's choice of computer for a new chat. It defaults to the computer last used for the project and never swaps an offline one for another silently.
+
+**Offer**: What one payer makes available for one agent in a workspace: a member's connection (or a shared one) with that agent's models, or the workspace's Zuse credits with the credit models. An agent the member has not connected there is listed as needing a connection. New and existing cloud chats see the same offers.
+
+**Launch choice**: The agent, model, reasoning and payer of a cloud chat, decided once from the offers, sealed by the server and read as given by the cloud computer. Credits are only chosen for a credit model the member picked.

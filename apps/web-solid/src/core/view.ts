@@ -146,6 +146,9 @@ createRoot(() => {
   });
 });
 
+/** A chat the user just created: the sidebar keeps its row centered until the user scrolls it or leaves the chat. */
+export const [revealChatId, setRevealChatId] = createSignal<string | null>(null);
+
 export function openChat(chatId: string | null) {
   if (hiddenZapperChat(chatId)) return;
   const owner = zapperForChat(chatId);

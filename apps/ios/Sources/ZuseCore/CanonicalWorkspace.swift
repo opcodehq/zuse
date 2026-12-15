@@ -217,18 +217,24 @@ public struct CanonicalWorkspace: Sendable {
       "GetCheckoutDiff", ["chatId": .string(chatID), "cwd": .string(cwd), "mode": .string(scope)])
   }
 
-  public func catalog() async throws -> JSONValue {
+  public func catalog(harnessTimeout: Duration = .seconds(8)) async throws -> JSONValue {
     let harnesses = try await rpc.call("ListHarnesses").array.filter {
-      $0["installed"] != .bool(false) && $0["enabled"] != .bool(false)
+      let id = $0["id"].string
+      let enabled = $0["enabled"]
+      return $0["installed"] != .bool(false)
+        && enabled != .bool(false)
+        && $0["signedIn"] != .bool(false)
+        && (id != "mock" || enabled == .bool(true))
     }
-    // One agent that can't list its models (signed out, missing a key) mustn't hide the rest.
+    // One agent that can't list its models (signed out, missing a key, or slow) mustn't hide the rest.
     var failure: Error?
+    let rpc = self.rpc
     let providers = await withTaskGroup(of: (String, Result<JSONValue, Error>).self) { group in
       for harness in harnesses {
         guard let id = harness["id"].string else { continue }
         group.addTask {
           do {
-            let models = try await rpc.call("ListModels", ["harness": .string(id)])
+            let models = try await Self.listModels(rpc, harness: id, timeout: harnessTimeout)
             return (id, .success(.object(["displayName": harness["name"], "models": models])))
           } catch {
             return (id, .failure(error))
@@ -246,6 +252,21 @@ public struct CanonicalWorkspace: Sendable {
     }
     if providers.isEmpty, let failure { throw failure }
     return .object(["providers": .object(providers)])
+  }
+
+  private static func listModels(
+    _ rpc: RPCClient, harness id: String, timeout: Duration
+  ) async throws -> JSONValue {
+    try await withThrowingTaskGroup(of: JSONValue.self) { group in
+      group.addTask { try await rpc.call("ListModels", ["harness": .string(id)]) }
+      group.addTask {
+        try await Task.sleep(for: timeout)
+        throw ClientError("Timed out loading models for \(id).", code: "timeout")
+      }
+      guard let first = try await group.next() else { throw CancellationError() }
+      group.cancelAll()
+      return first
+    }
   }
 
   /// A chat's config on another model, and another agent when that has it.
@@ -418,4 +439,55 @@ public struct CanonicalWorkspace: Sendable {
     try await queue(chatID: chatID, command: Self.interruptCommand)
   }
 
+  /// Other computers/environments that this computer is connected to. Returns empty on older
+  /// engines that do not implement `ListConnectedComputers`.
+  public func connectedComputers() async -> [ConnectedComputer] {
+    do {
+      let reply = try await rpc.call("ListConnectedComputers")
+      return try reply["computers"].decode([ConnectedComputer].self)
+    } catch {
+      return []
+    }
+  }
+}
+
+/// Another computer/environment that a connected primary device knows how to reach.
+public struct ConnectedComputer: Codable, Equatable, Identifiable, Sendable {
+  public struct Route: Codable, Equatable, Sendable {
+    public let kind: String
+    public let link: String?
+    public let environmentId: String?
+    public let label: String?
+    public init(
+      kind: String, link: String? = nil, environmentId: String? = nil, label: String? = nil
+    ) {
+      self.kind = kind
+      self.link = link
+      self.environmentId = environmentId
+      self.label = label
+    }
+  }
+  public let id: String
+  public let label: String
+  public let deviceId: String?
+  public let routes: [Route]
+  public init(id: String, label: String, deviceId: String? = nil, routes: [Route]) {
+    self.id = id
+    self.label = label
+    self.deviceId = deviceId
+    self.routes = routes
+  }
+  /// First paired invitation link reachable from another device (non-loopback).
+  public var reachablePairingLink: String? {
+    routes.first { route in
+      guard route.kind == "paired", let link = route.link,
+        let parsed = try? InvitationLink(link)
+      else { return false }
+      return !parsed.isLoopback
+    }?.link
+  }
+  /// First account-linked environment id, if any.
+  public var accountEnvironmentID: String? {
+    routes.first { $0.kind == "account" && !($0.environmentId ?? "").isEmpty }?.environmentId
+  }
 }

@@ -557,14 +557,21 @@ impl DocsStore {
         &self,
         rows: &[(String, i64)],
     ) -> Result<usize, StoreError> {
-        let mut inserted = 0;
-        let conn = self.conn();
-        for (command_id, processed_at) in rows {
-            inserted += conn.execute(
-                "INSERT OR IGNORE INTO processed_commands (command_id, processed_at) VALUES (?1, ?2)",
-                params![command_id, processed_at],
-            )?;
+        if rows.is_empty() {
+            return Ok(0);
         }
+        let mut inserted = 0;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO processed_commands (command_id, processed_at) VALUES (?1, ?2)",
+            )?;
+            for (command_id, processed_at) in rows {
+                inserted += stmt.execute(params![command_id, processed_at])?;
+            }
+        }
+        tx.commit()?;
         Ok(inserted)
     }
 

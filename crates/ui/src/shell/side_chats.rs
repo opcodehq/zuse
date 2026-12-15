@@ -677,10 +677,3 @@ impl Shell {
             .pull_request_is_selected_chats(action, cx)
     }
 }
-
-/// The window's calls into its chat area (see `Shell::with_chat`).
-impl Shell {
-    pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        self.with_chat(cx, |chat, cx| chat.open_child_chat_tab(chat_id, cx))
-    }
-}

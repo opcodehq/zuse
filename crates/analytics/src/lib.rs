@@ -73,7 +73,7 @@ impl Analytics {
             .ok()
             .or_else(|| option_env!("ZUSE_POSTHOG_HOST").map(str::to_owned))
             .filter(|host| !host.trim().is_empty())
-            .unwrap_or_else(|| "https://us.i.posthog.com".into());
+            .unwrap_or_else(|| "https://j.zuse.sh".into());
         let configured = !key.trim().is_empty()
             && (!cfg!(debug_assertions)
                 || std::env::var("ZUSE_POSTHOG_ENABLE_DEV").as_deref() == Ok("1"))

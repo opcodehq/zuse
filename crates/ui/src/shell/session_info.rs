@@ -132,19 +132,33 @@ fn fade_rule(theme: &Theme) -> gpui::Div {
         .child(half(ink, ink.opacity(0.0)))
 }
 
-/// A spawned subagent of this chat, from its spawn chip.
+/// What clicking an agent row in the environment summary opens in the right pane.
+enum SummaryAgentTarget {
+    Subagent { doc_id: String },
+    ChildChat { chat_id: String },
+}
+
+/// A spawned subagent or child chat of this conversation.
 struct SummaryAgent {
-    maker: Option<crate::pickers::ModelMaker>,
-    doc_id: String,
+    brand: Option<(&'static str, Option<gpui::Hsla>)>,
+    target: SummaryAgentTarget,
     title: SharedString,
     status: zuse_doc::SubagentStatus,
 }
 
-/// The chat's subagents in spawn order, one per subagent doc.
-fn chat_agents(entries: &[zuse_doc::SessionMessageEntry]) -> Vec<SummaryAgent> {
+/// The chat's native subagents (in spawn order, one per subagent doc) plus its
+/// non-archived child chats (Zuse MCP subagents and side chats, by creation).
+fn chat_agents(
+    state: &AppState,
+    chat: &zuse_protocol::Chat,
+    now: DateTime<Utc>,
+) -> Vec<SummaryAgent> {
     use zuse_doc::{MessagePart, SubagentStatus};
+    let parent_brand = chat.config.as_ref().map(|config| {
+        crate::pickers::agent_brand_icon(crate::pickers::chat_provider(config), None)
+    });
     let mut agents: Vec<SummaryAgent> = Vec::new();
-    for part in entries.iter().flat_map(|entry| &entry.parts) {
+    for part in state.transcript.iter().flat_map(|entry| &entry.parts) {
         let MessagePart::Tool {
             call,
             is_error,
@@ -167,17 +181,61 @@ fn chat_agents(entries: &[zuse_doc::SessionMessageEntry]) -> Vec<SummaryAgent> {
             SubagentStatus::Running
         });
         let agent = SummaryAgent {
-            maker: call
+            brand: call
                 .subagent_model()
-                .map(|model| crate::pickers::ModelMaker::of(model, model)),
-            doc_id: doc_id.clone(),
+                .map(|model| {
+                    crate::pickers::maker_brand_icon(crate::pickers::ModelMaker::of(model, model))
+                })
+                .or(parent_brand),
+            target: SummaryAgentTarget::Subagent {
+                doc_id: doc_id.clone(),
+            },
             title: crate::transcript::subagent_tab_title(call),
             status,
         };
-        match agents.iter_mut().find(|known| known.doc_id == agent.doc_id) {
+        match agents.iter_mut().find(|known| {
+            matches!(&known.target, SummaryAgentTarget::Subagent { doc_id: id } if id == doc_id)
+        }) {
             Some(known) => *known = agent,
             None => agents.push(agent),
         }
+    }
+    let mut children: Vec<&zuse_protocol::Chat> = state
+        .chats
+        .iter()
+        .filter(|child| {
+            child.parent_chat_id.as_deref() == Some(chat.id.as_str()) && !child.archived
+        })
+        .collect();
+    children.sort_by_key(|child| child.created_at);
+    for child in children {
+        let title: SharedString = child
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                child
+                    .last_message_preview
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+            })
+            .unwrap_or("Side chat")
+            .to_owned()
+            .into();
+        let brand = child.config.as_ref().map(|config| {
+            crate::pickers::agent_brand_icon(
+                crate::pickers::chat_provider(config),
+                config.model.as_deref(),
+            )
+        });
+        agents.push(SummaryAgent {
+            brand,
+            target: SummaryAgentTarget::ChildChat {
+                chat_id: child.id.clone(),
+            },
+            title,
+            status: crate::transcript::child_chat_status(state, child, now),
+        });
     }
     agents
 }
@@ -573,7 +631,7 @@ impl ChatSurface {
                 });
             let change_request = state.change_request_for_chat(&chat).cloned();
             let diff_stat = state.diff_stat_for_chat(&chat);
-            let agents = chat_agents(&state.transcript);
+            let agents = chat_agents(state, &chat, now);
             // Detached agents are listed with the other agents; this lists
             // processes (shells, dev servers, monitors).
             let background: Vec<zuse_protocol::BackgroundTask> =
@@ -1248,10 +1306,6 @@ impl ChatSurface {
         if !open {
             return rows;
         }
-        // Native subagents run inside the chat's own provider.
-        let brand = chat.config.as_ref().map(|config| {
-            crate::pickers::agent_brand_icon(crate::pickers::chat_provider(config), None)
-        });
         let show_all = self.chat.session_info_folded.contains("agents-all");
         let hidden = if show_all {
             0
@@ -1266,37 +1320,47 @@ impl ChatSurface {
                 SETTLED_PREVIEW
             }));
         for agent in visible {
-            let chat_id = chat.id.clone();
-            let doc_id = agent.doc_id.clone();
             let title = agent.title.clone();
             let settled = agent.status != SubagentStatus::Running;
-            rows.push(
-                action_row(
+            let row = match agent.target {
+                SummaryAgentTarget::Subagent { doc_id } => {
+                    let chat_id = chat.id.clone();
+                    let title = title.clone();
+                    action_row(
+                        theme,
+                        SharedString::from(format!("session-info-agent-{doc_id}")),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_session_info_overlay(cx);
+                        this.add_subagent_surface(
+                            chat_id.clone(),
+                            doc_id.clone(),
+                            title.to_string(),
+                            settled,
+                            cx,
+                        );
+                    }))
+                }
+                SummaryAgentTarget::ChildChat { chat_id } => action_row(
                     theme,
-                    SharedString::from(format!("session-info-agent-{doc_id}")),
+                    SharedString::from(format!("session-info-child-chat-{chat_id}")),
                 )
-                .when(settled, |row| row.text_color(theme.text_muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_session_info_overlay(cx);
-                    this.add_subagent_surface(
-                        chat_id.clone(),
-                        doc_id.clone(),
-                        title.to_string(),
-                        settled,
-                        cx,
-                    );
-                }))
-                .child(popover::picker_icon_slot(
-                    match agent.maker.map(crate::pickers::maker_brand_icon).or(brand) {
+                    this.open_child_chat_tab(&chat_id, cx);
+                })),
+            };
+            rows.push(
+                row.when(settled, |row| row.text_color(theme.text_muted))
+                    .child(popover::picker_icon_slot(match agent.brand {
                         Some((path, tint)) => {
                             icons::brand_icon(path, 14.0, tint.unwrap_or(theme.text_muted))
                         }
                         None => row_glyph(icons::TOOL_AGENT, theme),
-                    },
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(agent.title))
-                .child(row_meta(theme).child(agent_status_glyph(agent.status, theme)))
-                .into_any_element(),
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(row_meta(theme).child(agent_status_glyph(agent.status, theme)))
+                    .into_any_element(),
             );
         }
         if hidden > 0 {

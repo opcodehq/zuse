@@ -24,6 +24,9 @@ pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
             return serde_json::from_value::<ZapperCommand>(input.clone())
                 .is_ok_and(|command| changes_the_zapper(&command.action));
         }
+        // Only the owner turns an automation on, and the channel is the one
+        // they linked.
+        "zapper_automation" | "zapper_slack" => return false,
         // Accounts and services outside this computer.
         "mcp_call" | "plugins_call" | "plugins_connect" => return true,
         _ => {}

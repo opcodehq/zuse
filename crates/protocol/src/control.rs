@@ -13,6 +13,10 @@ pub const ZAPPER_EVENTS: &str = "ZapperEvents";
 /// One issue in full, including activity the coordinator prompt leaves out.
 pub const ZAPPER_ISSUE: &str = "ZapperIssue";
 pub const ACK_ZAPPER_EVENTS: &str = "AckZapperEvents";
+/// A Zapper's own automations (see `automation::ZapperAutomationAction`).
+pub const ZAPPER_AUTOMATIONS: &str = "ZapperAutomations";
+/// The Slack channel a Zapper is linked to (see `slack::ZapperSlackAction`).
+pub const ZAPPER_SLACK: &str = "ZapperSlack";
 /// Engine-to-engine: place a worker on the device that hosts it.
 pub const BIND_ZAPPER_WORKER: &str = "BindZapperWorker";
 
@@ -25,6 +29,8 @@ pub const METHODS: &[&str] = &[
     ZAPPER_EVENTS,
     ZAPPER_ISSUE,
     ACK_ZAPPER_EVENTS,
+    ZAPPER_AUTOMATIONS,
+    ZAPPER_SLACK,
     "ControlUpdateStatus",
     "RetryControlUpdate",
     "EngineInfo",

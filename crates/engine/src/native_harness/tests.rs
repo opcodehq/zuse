@@ -19,6 +19,7 @@ struct Seen {
     root: String,
     agent: String,
     model: String,
+    reasoning: Option<String>,
     tools: Vec<String>,
     messages: zuse_harness::Messages,
 }
@@ -91,6 +92,7 @@ impl Models for ModelFixture {
             root: input.root_id.clone(),
             agent: input.agent_id.clone(),
             model: input.model.clone(),
+            reasoning: input.reasoning.clone(),
             tools: input.tools.keys().cloned().collect(),
             messages: input.messages.to_vec(),
         });
@@ -318,6 +320,112 @@ async fn native_uploaded_image_snapshots_are_readable_initially_and_after_steeri
     );
     drop(seen);
     resumed_interrupt.cancel();
+    while resumed.next().await.is_some() {}
+    retired(&fixture).await;
+}
+
+#[tokio::test]
+async fn native_file_attachments_do_not_fail_the_turn_and_stay_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let uploads = tempfile::tempdir().unwrap();
+    let image = uploads.path().join("shot.png");
+    let deck = uploads.path().join("deck.pdf");
+    let notes = uploads.path().join("notes.txt");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\nshot").unwrap();
+    // No cross-reference table: readers recover the objects by scanning.
+    std::fs::write(&deck, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 43 >>\nstream\nBT /F1 20 Tf 20 150 Td (Deck contents) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n").unwrap();
+    std::fs::write(&notes, "followup notes").unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(
+            "read deck",
+            vec![call("deck", "read_pdf", json!({"path":deck}))],
+        ),
+        output("deck done", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut request = request(root.path());
+    request.attachments = [&deck, &image]
+        .map(|path| path.to_string_lossy().into_owned())
+        .into();
+    let (controls, steering, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut stream = harness.run(request.clone(), controls).await.unwrap();
+    let events = turn(&mut stream).await;
+    let session = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read notes",
+            vec![call("notes", "read_file", json!({"path":notes}))],
+        ),
+        output("notes done", vec![]),
+    ]);
+    steering
+        .send(SteerMessage {
+            prompt: "Read these notes".into(),
+            message_id: Some("file-followup".into()),
+            attachments: vec![notes.to_string_lossy().into_owned()],
+            config: None,
+        })
+        .await
+        .unwrap();
+    turn(&mut stream).await;
+    interrupt.cancel();
+    while stream.next().await.is_some() {}
+    retired(&fixture).await;
+    drop(stream);
+    // A restarted conversation keeps the document after its upload is gone.
+    std::fs::remove_file(&deck).unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read saved deck",
+            vec![call("restored", "read_pdf", json!({"path":deck}))],
+        ),
+        output("restored done", vec![]),
+    ]);
+    request.resume = Some(session);
+    request.attachments.clear();
+    let (controls, _, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut resumed = harness.run(request, controls).await.unwrap();
+    turn(&mut resumed).await;
+    let seen = lock(&fixture.seen);
+    let parts = || {
+        seen.iter()
+            .flat_map(|input| input.messages.iter())
+            .filter_map(|message| message.content.as_array())
+            .flatten()
+    };
+    for (call_id, expected) in [
+        ("deck", "Deck contents"),
+        ("notes", "followup notes"),
+        ("restored", "Deck contents"),
+    ] {
+        let result = parts()
+            .find(|part| part["type"] == "tool-result" && part["toolCallId"] == call_id)
+            .unwrap_or_else(|| panic!("missing tool result for {call_id}"));
+        assert!(
+            result["output"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{result}"
+        );
+    }
+    // Only the real image is sent inline.
+    assert!(
+        parts()
+            .filter(|part| part["type"] == "image")
+            .all(|part| part["mediaType"] == "image/png")
+    );
+    assert!(parts().any(|part| part["type"] == "image"));
+    drop(seen);
+    interrupt.cancel();
     while resumed.next().await.is_some() {}
     retired(&fixture).await;
 }
@@ -1143,4 +1251,103 @@ async fn interrupted_zapper_command_reaches_authorization_after_native_restart()
     );
     drop(resumed);
     retired(&fixture).await;
+}
+
+fn zapper_request(root: &std::path::Path) -> RunRequest {
+    let mut req = request(root);
+    req.mcp = Some(McpServer {
+        name: "zuse".into(),
+        env: [
+            ("ZUSE_IPC_PORT".into(), "9".into()),
+            ("ZUSE_CHAT_ID".into(), "parent-chat".into()),
+            ("ZUSE_DEVICE_ID".into(), "device".into()),
+            ("ZUSE_ZAPPER_ID".into(), "board".into()),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    });
+    req
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_zapper_conversation_is_summarized_after_the_reply() {
+    for zapper in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = ModelFixture::new(
+            (0..5)
+                .map(|n| output(&format!("reply {n} {}", "word ".repeat(9_000)), vec![]))
+                .collect(),
+        );
+        let harness = harness(root.path(), fixture.clone());
+        let req = if zapper {
+            zapper_request(root.path())
+        } else {
+            request(root.path())
+        };
+        let (controls, steering, _) = run_controls();
+        let mut stream = harness.run(req, controls).await.unwrap();
+        turn(&mut stream).await;
+        for n in 1..5 {
+            steering
+                .send(SteerMessage::text(format!("Next {n}")))
+                .await
+                .unwrap();
+            turn(&mut stream).await;
+        }
+        let asked = lock(&fixture.seen).len();
+        // Nobody asks anything: only a Zapper's conversation gets smaller.
+        let update = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                match stream.next().await {
+                    Some(Ok(AgentEvent::ContextUsage { tokens, .. })) => return tokens.unwrap(),
+                    Some(Ok(AgentEvent::Usage { .. } | AgentEvent::RequestUsage { .. })) => {}
+                    other => panic!("a quiet summary shows nothing, got {other:?}"),
+                }
+            }
+        })
+        .await;
+        if zapper {
+            let tokens = update.unwrap();
+            assert!(tokens < 60_000, "{tokens}");
+            assert!(lock(&fixture.seen).len() > asked);
+        } else {
+            assert!(update.is_err(), "{update:?}");
+            assert_eq!(lock(&fixture.seen).len(), asked);
+        }
+        drop(stream);
+        retired(&fixture).await;
+    }
+}
+
+#[tokio::test]
+async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![output("{\"facts\":[]}", vec![])]);
+    let harness = harness(root.path(), fixture.clone());
+    let (controls, _steering, _) = run_controls();
+    let mut req = request(root.path());
+    req.reasoning = Some(ReasoningLevel::Minimal);
+    let mut stream = harness
+        .run_isolated(req, controls, "Only JSON.")
+        .await
+        .unwrap();
+    let events = turn(&mut stream).await;
+    assert!(
+        matches!(&events[0], AgentEvent::TextDelta { text } if text == "{\"facts\":[]}"),
+        "{events:?}"
+    );
+    let seen = lock(&fixture.seen);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].tools.is_empty());
+    // Codex and Claude models reject "minimal".
+    assert_eq!(seen[0].reasoning.as_deref(), Some("low"));
+    assert_eq!(seen[0].messages.len(), 2);
+    assert!(
+        seen[0].messages[0]
+            .content
+            .to_string()
+            .contains("Only JSON.")
+    );
+    assert!(!root.path().join("profile/harness").exists());
 }

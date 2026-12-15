@@ -164,6 +164,7 @@ pub(super) async fn events(
     let Some((generation, bot)) = installation else {
         return Ok(Json(json!({})));
     };
+    s.note_answer(&value, &bot).await?;
     // Replies in a linked chat's thread go to that chat, not a new Slack task.
     let zapper_event = s.zapper_event(&value, &bot).await?;
     if zapper_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
