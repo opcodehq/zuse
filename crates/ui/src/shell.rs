@@ -10139,11 +10139,11 @@ impl Shell {
                     | crate::computers::Health::Asleep
             );
         // A cloud task row opens its account conversation. Pending launches
-        // have no workspace yet, and organization tasks have no restore list.
+        // have no workspace yet, so they can't be archived.
         let row = RowId::parse(&id);
         let cloud = row.is_cloud();
         let pending_cloud = matches!(row, RowId::Launch(_));
-        let cloud_locked = cloud && (pending_cloud || state.cloud_organization_id().is_some());
+        let cloud_locked = pending_cloud;
         // The cloud mark is green only while the computer is up. Prefer
         // an open conversation's live state, then the state in the account list.
         // A setup chat can change the account's machine image: a quiet mark.

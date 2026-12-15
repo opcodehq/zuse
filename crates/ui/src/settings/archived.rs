@@ -18,23 +18,34 @@ use crate::state::AppState;
 use crate::theme::Theme;
 use zuse_viewport::cloud_archive_cards as cloud_cards;
 
-fn cloud_owner(state: &AppState) -> Option<String> {
+/// The signed-in account and the workspace it is in. Archived cloud chats
+/// are listed and restored per workspace: personal or a team.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CloudScope {
+    account: String,
+    organization: Option<String>,
+}
+
+fn cloud_owner(state: &AppState) -> Option<CloudScope> {
     if !zuse_viewport::cloud_gate::enabled() {
         return None;
     }
-    state
-        .cloud_account
-        .as_ref()
-        .filter(|account| account["orgId"].is_null())?;
-    state.cloud_user_id().map(str::to_owned)
+    Some(CloudScope {
+        account: state.cloud_user_id()?.to_owned(),
+        organization: state.cloud_organization_id().map(str::to_owned),
+    })
 }
-fn cloud_params(owner: &Option<String>, mut params: serde_json::Value) -> serde_json::Value {
-    params["expectedAccountId"] = serde_json::json!(owner);
-    params["expectedOrganizationId"] = serde_json::Value::Null;
+fn cloud_params(owner: &Option<CloudScope>, mut params: serde_json::Value) -> serde_json::Value {
+    params["expectedAccountId"] = serde_json::json!(owner.as_ref().map(|o| &o.account));
+    params["expectedOrganizationId"] =
+        serde_json::json!(owner.as_ref().and_then(|o| o.organization.as_ref()));
     params
 }
-fn cloud_bound(value: &serde_json::Value, owner: &Option<String>) -> bool {
-    owner.is_some() && value["accountId"].as_str() == owner.as_deref()
+fn cloud_bound(value: &serde_json::Value, owner: &Option<CloudScope>) -> bool {
+    owner.as_ref().is_some_and(|owner| {
+        value["accountId"].as_str() == Some(owner.account.as_str())
+            && value["organizationId"].as_str() == owner.organization.as_deref()
+    })
 }
 
 /// Archived rows in sidebar (recency) order. Pure. Side chats stay listed:
@@ -126,7 +137,7 @@ pub struct ArchivedPage {
     cloud_delete_return: Option<gpui::FocusHandle>,
     cloud_history: Option<Entity<crate::cloud_history::CloudHistory>>,
     cloud_history_sub: Option<Subscription>,
-    cloud_owner: Option<String>,
+    cloud_owner: Option<CloudScope>,
     cloud_epoch: u64,
     cloud_action: Option<cloud_cards::Action>,
     cloud_commands: std::collections::HashMap<String, String>,
@@ -356,14 +367,16 @@ impl ArchivedPage {
                         ) {
                             if row.workspace_id == request && page.cloud.receive(revision, head) {
                                 let head = page.cloud.head.clone().unwrap();
+                                let scope = owner.clone().unwrap();
                                 let view = cx.new(|cx| {
                                     crate::cloud_history::CloudHistory::new(
                                         engine.clone(),
                                         row,
                                         head,
-                                        owner.clone().unwrap(),
+                                        scope.account,
                                         cx,
                                     )
+                                    .with_scope(scope.organization, value.clone(), cx)
                                 });
                                 page.cloud_history_sub = Some(cx.subscribe(
                                     &view,
@@ -383,8 +396,8 @@ impl ArchivedPage {
                                                     crate::open_cloud_window(
                                                         crate::state::CloudTarget {
                                                             controller: engine,
-                                                            subject: owner.clone(),
-                                                            organization: None,
+                                                            subject: owner.account.clone(),
+                                                            organization: owner.organization.clone(),
                                                             workspace: head.workspace_id.clone(),
                                                             initial_session: session.clone(),
                                                         },
@@ -1430,7 +1443,7 @@ impl ArchivedPage {
                 } else if state.cloud_user_id().is_none() {
                     "Sign in through General settings to view cloud archives."
                 } else {
-                    "Switch to your personal account to view cloud archives."
+                    "Cloud isn't available for this account."
                 }
                 .into(),
             )
