@@ -1,0 +1,132 @@
+---
+title: "How to turn a Slack bug report into a pull request"
+seoTitle: "Turn Slack bug reports into pull requests with AI"
+description: "A simple way to go from a bug report in Slack to a reviewed fix: what to ask for, a message to copy, how to check the result and when to automate it."
+date: "2026-12-16"
+updated: "2026-12-16"
+category: "Guide"
+related: ["best-ai-coding-agents-for-slack", "review-diffs-from-multiple-agents", "review-the-evidence"]
+timeToRead: "4 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Workflow", hex: "#38BDF8" },
+    { name: "Agents", hex: "#84CC16" },
+  ]
+faq:
+  - q: "Can an AI agent turn Slack messages into pull requests automatically?"
+    a: "Yes. Some agents can start from a Slack message without being mentioned, such as Capy's automations. Start by mentioning the agent yourself, and only automate a channel once its fixes are usually good."
+  - q: "What should I put in a bug report for a coding agent?"
+    a: "Say what happened, what should have happened, how to reproduce it, and where the code lives. Then say what to send back: the cause, a test that fails without the fix, and a pull request."
+  - q: "Should the agent merge its own fix?"
+    a: "No. Let it open the pull request, then have a person read the change and check the tests before merging."
+  - q: "Can the agent read the whole Slack thread?"
+    a: "It depends on the agent. Zuse reads the thread's earlier text when you first mention it there, but it can't import attached files. If a screenshot matters, describe it in words."
+---
+
+import StepFlow from "@/components/blog/kit/StepFlow.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+Mention a coding agent in the thread, give it the steps to reproduce the bug, and ask for a pull request with a test. A person then reviews the change before it's merged.
+
+The hard part isn't starting the agent. It's giving it enough detail to fix the right thing.
+
+<StepFlow
+	label="From report to fix"
+	steps={[
+		{ icon: "bug", title: "Report", text: "Someone hits it" },
+		{ icon: "pen", title: "Fill gaps", text: "Steps and repo" },
+		{ icon: "agents", title: "Tag agent", text: "Ask for a test" },
+		{ icon: "review", title: "Review", text: "A person decides", lit: true },
+	]}
+/>
+
+## What you need first
+
+- **A coding agent connected to Slack.** If you don't have one, see [the options compared](/blog/best-ai-coding-agents-for-slack).
+- **Access to the repository.** Start with one repository.
+- **A way to run your tests.** Without it, the agent can only guess that its fix works.
+
+## Step 1: fill in what's missing
+
+Most bug reports are written by someone in a hurry:
+
+> checkout is broken again, customer is annoyed
+
+An agent can't do much with that. Before you tag it, find four things:
+
+| Ask | Example |
+| --- | --- |
+| What happened? | Blank page after "Pay" |
+| What should happen? | An "expired coupon" message |
+| How do you repeat it? | Use coupon `SPRING24` |
+| Where's the code? | `acme/web`, checkout page |
+
+If you can't repeat the bug, say so. Ask the agent to look for the cause and report back, not to change code.
+
+## Step 2: send one clear message
+
+Copy this and change the details. Swap `@agent` for the one you use:
+
+```text
+@agent Fix this bug in acme/web.
+
+What happens: paying with an expired coupon shows a blank page.
+Expected: keep the cart and show "This coupon has expired".
+Repeat it: add any item, enter SPRING24, click Pay.
+
+Please:
+1. Find the cause before changing anything.
+2. Add a test that fails without the fix.
+3. Keep the change to this bug only.
+4. Open a pull request with the cause and the test result.
+
+If you can't reproduce it, stop and tell me what you tried.
+```
+
+The last line is easy to skip and worth keeping. Without it, an agent may "fix" something that was never broken.
+
+<Callout title="Keep private data out">
+Remove customer names, emails, passwords and keys before you tag the agent. The thread becomes part of what it reads.
+</Callout>
+
+## Step 3: check the pull request
+
+Don't start with the code. Start with the cause the agent wrote down, because a wrong cause makes the rest pointless.
+
+1. **Does the cause explain the report?** "The coupon API returns no discount and the page reads it anyway" does. "Improved error handling" doesn't.
+2. **Does the test really catch the bug?** Undo the fix on the branch and run the test. It should fail.
+3. **Is anything unrelated in there?** Ask for it to be removed.
+4. **Did the normal checks pass?** Use your usual ones, not only the new test.
+
+Then try the steps from the original report yourself. Finally, reply in the Slack thread so the person who reported it knows.
+
+## Doing it with Zuse
+
+We make Zuse, so here's how it works there. Slack tasks are in Zuse's preview release, not the stable one yet. You need a [Zuse Cloud plan](/pricing), a GitHub repository and a Claude, Codex or Grok account.
+
+1. In the desktop app, open **Settings → Cloud** and find **Slack**. Pick the repository and agent that Slack tasks should use.
+2. Choose **Connect Slack**, pick your Slack workspace, then confirm the account back in Zuse.
+3. In a channel, mention `@Zuse` with your message. It starts a cloud chat and replies in the thread when it's done.
+4. To follow up, reply in the thread and mention `@Zuse` again.
+
+Each teammate connects their own Slack user, and only the person who started a task can continue it from Slack. If the agent asks a question or needs an approval, you answer in Zuse. The [full setup guide](https://docs.zuse.sh/how-to/slack-start-task) has the details and fixes for common errors. See [Zuse for teams](/teams) for what else a team can share.
+
+## When bug reports pile up
+
+It's tempting to send every message in `#bugs` to an agent. Try it by hand for a week or two first, and count how many pull requests you merge with no big changes.
+
+If most of them are good, you can automate. Some agents can start from a new Slack message, such as [Capy's automations](https://docs.capy.ai/automations). Set a daily limit, so a noisy day doesn't turn into a pile of pull requests nobody has time to review.
+
+Some reports should still go to a person first: anything about security, lost data, or a bug nobody can repeat.
+
+## Common mistakes
+
+- **Asking for three fixes at once.** Send one bug per message, so you can merge them separately.
+- **Only saying "fix this".** The agent has to guess what "fixed" means.
+- **Trusting the summary.** Read the change and run the test.
+- **Leaving the thread open.** Say when it's fixed, or someone will report it again.
+
+If several agents are fixing bugs at the same time, read [how to review all of their changes](/blog/review-diffs-from-multiple-agents) before you merge.

@@ -1,0 +1,126 @@
+---
+title: "How to share a coding agent with your whole team"
+seoTitle: "How to share one AI coding agent with your team"
+description: "Three ways a team can share coding agents, who each one acts as, who pays, and how to set limits so one person's account doesn't do everyone's work."
+date: "2026-12-16"
+updated: "2026-12-16"
+category: "Guide"
+related: ["best-ai-coding-agents-for-slack", "slack-bug-report-to-pull-request", "cloud-agent-secrets-and-network-controls"]
+timeToRead: "4 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Practice", hex: "#84CC16" },
+    { name: "Agents", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "Can a team share one Claude or ChatGPT login?"
+    a: "Don't share a personal login. Give each person their own account, or use a team plan or an API key that belongs to the company. Check your provider's terms, because personal plans are meant for one person."
+  - q: "Which cloud coding agents for teams don't charge per seat?"
+    a: "Capy, Devin Teams and Zuse charge for the organization instead of each member. Devin Teams covers up to 100 members. With Zuse, the price covers cloud computers, and the AI itself is paid for separately."
+  - q: "Can a teammate continue a coding agent's task?"
+    a: "Yes, if the tool supports shared tasks. In a Zuse team workspace, you share the chat with edit access and your teammate sends the next message. In Claude Tag and Capy, teammates can continue in the Slack thread."
+  - q: "How do I limit what each person spends?"
+    a: "Use a tool with limits for each member. Zuse lets you cap each member's cloud minutes. Claude Tag has limits for the organization and for each channel."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+import Callout from "@/components/blog/kit/Callout.astro";
+
+You can share the **task**, share the **setup**, or share the **agent** itself. Most teams should start with shared tasks: each person keeps their own account, and anyone with access can pick up the work.
+
+One agent for everyone sounds simpler, but you first have to decide whose access it uses and who pays.
+
+<AnswerTiles
+	label="What to share"
+	tiles={[
+		{ icon: "chat", when: "Work changes hands", pick: "Share the task" },
+		{ icon: "wrench", when: "Everyone repeats setup", pick: "Share the setup" },
+		{ icon: "agents", when: "The team asks one helper", pick: "Share the agent" },
+		{ icon: "review", when: "You only need review", pick: "Share the pull request" },
+	]}
+/>
+
+## Why people want to share one
+
+A coding agent usually lives on one person's laptop. The conversation, the half-finished change and the reason behind it stay there too.
+
+When that person goes offline, a teammate gets a branch with no explanation. They often start again with their own agent.
+
+## Option 1: share the task
+
+Everyone in the team can open the same conversation, read what happened, and send the next message.
+
+This suits most teams, because each person still acts as themselves. It's clear who asked for what.
+
+Look for two access levels: one for people who only need to read, and one for people who can tell the agent what to do.
+
+## Option 2: share the setup
+
+Here, people run their own tasks, but the agents all start from the same place. That includes:
+
+- **Instructions**, such as an `AGENTS.md` file in the repository
+- **Tools**, such as your issue tracker
+- **The computer**, with the right language versions and database
+- **Secrets**, such as a test API key
+
+Put the instructions in your repository first. It's free, and many agents can read them.
+
+## Option 3: share the agent
+
+One named agent sits in a Slack channel, and anyone can ask it for work. This is the closest to having another teammate.
+
+It's also where the awkward question comes up: when Jun asks, whose account does the work?
+
+| Who it acts as | Good | Watch out for |
+| --- | --- | --- |
+| The person asking | Clear who did what | Everyone needs an account |
+| The agent's owner | Easy to start | Others use the owner's access |
+| The company | Survives people leaving | Needs tight limits |
+
+Real products pick different answers. [Claude Tag](https://support.claude.com/en/articles/15594475) works under the organization's identity in channels. A [Capy Captain](https://docs.capy.ai/captains) always acts as its owner, whoever messages it. A Slack task in [Zuse](https://docs.zuse.sh/how-to/slack-start-task) belongs to the person who asked.
+
+<Callout title="Access travels with the agent">
+If a shared agent acts as you, a teammate who messages it can use your code access through it. Give it only the repositories that everyone in the channel may change.
+</Callout>
+
+## Who pays
+
+There are usually two bills: one for the AI model, and one for the cloud computer it works on.
+
+- **Per seat:** each person has a plan. It's easy to predict, but you pay for people who rarely use it.
+- **Per organization:** one plan covers the team. [Capy](https://capy.ai/pricing), [Devin Teams](https://devin.ai/pricing) and [Zuse](/pricing) work this way.
+- **By usage:** you pay for the work done, so set a limit before you invite everyone.
+
+Don't pass around one person's login. Use a team plan or a company API key, and check your provider's terms.
+
+## How it works in Zuse
+
+We make Zuse, so here's what you can and can't share today. Team workspaces are in [early access](/teams), and Slack tasks are only in the preview release.
+
+**You can:**
+
+- Share a cloud chat as view or edit. Chats are private until you do.
+- Share machine setup, secrets, plugins and instructions with the workspace.
+- Use one pool of cloud minutes, with a cap for each member.
+
+Each message is recorded as the person who sent it and uses their share of the minutes. There's no seat charge. For the AI itself, people connect their own Claude, Codex or Grok account, or an admin adds a shared API key for the workspace.
+
+**You can't yet:**
+
+- Share one Zapper with the team. Zappers are Zuse's agents that plan work and hand it to others, and a cloud Zapper is private to its creator.
+- Continue a teammate's task from Slack. Open the shared chat in Zuse instead.
+
+If the whole team needs to steer one agent from Slack today, Claude Tag or Capy is a better fit. We compare them in [coding agents for Slack](/blog/best-ai-coding-agents-for-slack).
+
+## A safe first week
+
+1. **Choose one repository** where a bad change is easy to undo.
+2. **Invite two people**, not the whole company.
+3. **Set a spending limit** before the first task.
+4. **Keep reviews as they are.** A person approves every pull request.
+5. **Hand over one real task** halfway through. If your teammate can continue without calling you, the setup works.
+
+After a week, look at what was merged and what it cost. Then decide who to add next.
