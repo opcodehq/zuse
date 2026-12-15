@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS api_cloud_model_usage (
  period_id text NOT NULL,
  chat_id text NOT NULL,
  model text NOT NULL,
+ -- Workspace member the spend counts against, for per-member limits.
+ membership_id text,
  estimate_micros bigint NOT NULL CHECK (estimate_micros > 0),
  held_micros bigint NOT NULL CHECK (held_micros >= estimate_micros),
  rate_basis_points bigint NOT NULL CHECK (rate_basis_points > 0),

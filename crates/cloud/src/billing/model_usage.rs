@@ -218,6 +218,8 @@ impl BillingControl {
             if row["chat_id"] != request.chat_id
                 || row["model"] != request.model
                 || row["estimate_micros"] != request.estimate_micros
+                || (owner.starts_with("organization:")
+                    && row["membership_id"].as_str() != request.member.as_deref())
             {
                 return Err(ApiError::conflict("billing_idempotency_conflict"));
             }
@@ -239,10 +241,13 @@ impl BillingControl {
             None,
         )
         .await?;
+        // A workspace member at their own monthly limit spends no more of
+        // the shared pool, on computers or on credit models.
+        super::require_member_capacity(&mut tx, owner, request.member.as_deref(), now).await?;
         let expires = now
             .checked_add(super::native::MODEL_HOLD_MS)
             .ok_or_else(|| ApiError::bad_request("invalid_model_reservation"))?;
-        sqlx::query("INSERT INTO api_cloud_model_usage(account_id,request_id,period_id,chat_id,model,estimate_micros,held_micros,rate_basis_points,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$6,$7,'held',$8,$9)")
+        sqlx::query("INSERT INTO api_cloud_model_usage(account_id,request_id,period_id,chat_id,model,estimate_micros,held_micros,rate_basis_points,state,created_at,expires_at,membership_id) VALUES($1,$2,$3,$4,$5,$6,$6,$7,'held',$8,$9,$10)")
             .bind(owner)
             .bind(&request.request_id)
             .bind(period["period_id"].as_str().ok_or_else(invalid)?)
@@ -252,6 +257,7 @@ impl BillingControl {
             .bind(rate)
             .bind(now)
             .bind(expires)
+            .bind(request.member.as_deref().filter(|_| owner.starts_with("organization:")))
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -451,6 +457,11 @@ async fn charge_period(
             .bind(now)
             .execute(&mut **tx)
             .await?;
+    }
+    if let Some(member) = row["membership_id"].as_str()
+        && super::member_limits::installed(&mut **tx).await?
+    {
+        super::member_limits::record(tx, id, owner, member, charge, now).await?;
     }
     if let Some(provider) = provider {
         super::settlement::export_overage(tx, period, owner, provider, now, now).await?;
