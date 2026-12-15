@@ -264,6 +264,9 @@ pub(crate) enum ChatOperation {
     WriteAsset,
     BillingView,
     AdminCleanup,
+    /// Change a Zapper (its settings, status, Slack channel) or delete it.
+    /// On a team Zapper only its owner may; teammates may message it.
+    ManageZapper,
 }
 
 /// A verified sharing revision. Include the full typed policy so legacy
@@ -329,7 +332,8 @@ impl<'a> WorkspaceChat<'a> {
     }
 
     /// A Zapper's computer in a team workspace. The whole team may talk to
-    /// it (see [`Self::permission`]), and it always works as its owner, the
+    /// it (see [`Self::permission`]); only its owner manages it
+    /// ([`ChatOperation::ManageZapper`]). It always works as its owner, the
     /// member who created it: their GitHub access, agent accounts and
     /// credits, whoever sent the message. The sender is only the author.
     /// A personal Zapper stays its owner's alone.
@@ -467,7 +471,10 @@ impl<'a> WorkspaceChat<'a> {
             return Ok(revision);
         };
         match operation {
-            ChatOperation::Share | ChatOperation::DeleteOrArchive | ChatOperation::Handoff => {
+            ChatOperation::Share
+            | ChatOperation::DeleteOrArchive
+            | ChatOperation::Handoff
+            | ChatOperation::ManageZapper => {
                 let membership = access
                     .personal_membership()?
                     .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
@@ -867,11 +874,12 @@ mod sharing_tests {
         ] {
             chat(&zapper).authorize(&bob, operation).unwrap();
         }
-        // Only its owner shares, deletes or hands it off.
+        // Only its owner changes, shares, deletes or hands it off.
         for operation in [
             ChatOperation::Share,
             ChatOperation::DeleteOrArchive,
             ChatOperation::Handoff,
+            ChatOperation::ManageZapper,
         ] {
             assert!(chat(&zapper).authorize(&bob, operation).is_err());
             chat(&zapper)
@@ -925,10 +933,15 @@ mod sharing_tests {
                 .is_err()
         );
         assert!(bob.workspace_permission("alice", &personal).is_err());
+        let personal_chat = WorkspaceChat::from_config("alice", &personal).unwrap();
+        assert!(!personal_chat.team_zapper());
+        personal_chat
+            .authorize(&alice, ChatOperation::ManageZapper)
+            .unwrap();
         assert!(
-            !WorkspaceChat::from_config("alice", &personal)
-                .unwrap()
-                .team_zapper()
+            personal_chat
+                .authorize(&bob_personal, ChatOperation::ManageZapper)
+                .is_err()
         );
     }
     /// Machine time and limits of a team Zapper's turns are its owner's.

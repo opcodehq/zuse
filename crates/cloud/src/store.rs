@@ -625,7 +625,8 @@ impl Store {
 }
 
 /// A listed Zapper computer, or `None` when the caller may not talk to it.
-/// `owned` says whether the caller is its owner, who alone may delete it.
+/// `owned` says whether the caller may manage it (change, link or delete
+/// it): its owner, never a teammate.
 pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value> {
     if row["account_id"].as_str() != Some(access.owner_id.as_str()) {
         return None;
@@ -633,7 +634,9 @@ pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value
     let zapper = Workspace::zapper_id(&row)?.to_owned();
     let chat = crate::access::WorkspaceChat::from_row(&row).ok()?;
     chat.permission(access).ok()?;
-    let owned = chat.creator(access).ok()?;
+    let owned = chat
+        .authorize(access, crate::access::ChatOperation::ManageZapper)
+        .is_ok();
     let launch = row["request_config"][zuse_protocol::zappers::LAUNCH_KEY].clone();
     let workspace = Workspace { row }.public();
     Some(json!({"zapperId": zapper, "workspace": workspace, "launch": launch, "owned": owned}))

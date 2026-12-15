@@ -498,7 +498,9 @@ impl Shell {
     }
 
     pub(super) fn open_zapper_editor(&mut self, zapper: Zapper, cx: &mut Context<Self>) {
-        if !self.state.read(cx).zappers_enabled(cx) {
+        // A teammate messages a team Zapper; only its owner changes it.
+        if !self.state.read(cx).zappers_enabled(cx) || !self.state.read(cx).owns_zapper(&zapper.id)
+        {
             return;
         }
         self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();

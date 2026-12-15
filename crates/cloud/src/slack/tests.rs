@@ -1517,6 +1517,51 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
         ("organization:org-team", "user-bob", "team-bot")
     );
     assert!(!posted("Connect your Slack account"));
+    // Bob may message the Zapper but not link or unlink its channel.
+    let as_bob = |method: &str, path: &str, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer bob")
+            .header("x-zuse-workspace", "organization:org-team");
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        builder
+            .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+            .unwrap()
+    };
+    let router = slack.clone().router();
+    let response = router
+        .clone()
+        .oneshot(as_bob(
+            "POST",
+            "/v1/cloud/slack/zappers",
+            Some(json!({"workspaceId":"ws-bob","zapperId":"team-bot","remove":true})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = router
+        .oneshot(as_bob(
+            "GET",
+            "/v1/cloud/slack/zappers?workspaceId=ws-bob&zapperId=team-bot",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(view["canManage"], false);
+    assert_eq!(view["link"]["channelId"], "C_TASKS");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_zappers")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
 
     // Eve left the team: refused, and not told to connect Slack.
     sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=$1")

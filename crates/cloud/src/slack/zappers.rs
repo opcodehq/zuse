@@ -47,6 +47,25 @@ impl Slack {
             .map(|s| s.zapper)
             .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
     }
+    /// Linking a Zapper's channel changes what runs under its owner's
+    /// accounts: only someone who may manage the Zapper does it.
+    async fn require_zapper_manager(
+        &self,
+        access: &Access,
+        workspace: &str,
+    ) -> Result<(), ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        )
+        .bind(workspace)
+        .bind(&access.owner_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        crate::access::WorkspaceChat::from_row(&row)?
+            .authorize(access, crate::access::ChatOperation::ManageZapper)
+            .map_err(|_| ApiError::forbidden("zapper_owner_required"))
+    }
     async fn binding_view(&self, access: &Access, q: &Binding) -> Result<Value, ApiError> {
         self.cloud_zapper(access, &q.workspace_id, &q.zapper_id)
             .await?;
@@ -63,7 +82,11 @@ impl Slack {
         });
         let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_members WHERE account_id=$1 AND actor_id=$2)")
             .bind(&access.owner_id).bind(&access.actor.account_id).fetch_one(&self.pool).await?;
-        Ok(json!({"link":link,"connected":connected}))
+        let can_manage = self
+            .require_zapper_manager(access, &q.workspace_id)
+            .await
+            .is_ok();
+        Ok(json!({"link":link,"connected":connected,"canManage":can_manage}))
     }
     /// Only mentions and replies in threads already owned by this Zapper route here.
     pub(super) async fn zapper_event(
@@ -276,6 +299,7 @@ pub(super) async fn change(
     let access = s.access(&headers).await?;
     s.cloud_zapper(&access, &q.workspace_id, &q.zapper_id)
         .await?;
+    s.require_zapper_manager(&access, &q.workspace_id).await?;
     if q.remove == Some(true) {
         sqlx::query("DELETE FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
             .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).execute(&s.pool).await?;
