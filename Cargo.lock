@@ -15075,6 +15075,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "futures",
+ "hayro",
  "libc",
  "reqwest 0.12.28",
  "serde",

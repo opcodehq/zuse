@@ -424,29 +424,6 @@ async fn read_direct(api: &CloudApi, value: &Value, offset: usize) -> Result<Val
         json!({"asset":asset,"name":asset.original_name,"mimeType":asset.mime_type,"data":STANDARD.encode(&plain[offset - start..]),"nextOffset":end,"done":end == size}),
     )
 }
-fn mime(name: &str) -> Result<&'static str> {
-    Ok(
-        match std::path::Path::new(name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "avif" => "image/avif",
-            "pdf" => "application/pdf",
-            "txt" => "text/plain",
-            "md" | "markdown" => "text/markdown",
-            "json" => "application/json",
-            "zip" => "application/zip",
-            _ => anyhow::bail!("This attachment type is unavailable for cloud tasks."),
-        },
-    )
-}
 pub(in crate::cloud) async fn forward(
     api: &CloudApi,
     auth: &Auth,
@@ -605,7 +582,7 @@ pub(in crate::cloud) async fn forward(
         .into_iter()
         .chain(commit)
         .collect();
-    let result=api.request_scoped(&token,&path,Some(json!({"idempotencyKey":format!("workspace:{workspace}"),"uploadId":upload,"mimeType":mime(&file_name)?,"originalName":file_name,"sizeBytes":bytes.len(),"sha256":URL_SAFE_NO_PAD.encode(Sha256::digest(bytes.as_slice()))})),organization,&[]).await?;
+    let result=api.request_scoped(&token,&path,Some(json!({"idempotencyKey":format!("workspace:{workspace}"),"uploadId":upload,"mimeType":zuse_protocol::cloud_assets::mime_for_name(&file_name),"originalName":file_name,"sizeBytes":bytes.len(),"sha256":URL_SAFE_NO_PAD.encode(Sha256::digest(bytes.as_slice()))})),organization,&[]).await?;
     scoped(auth, account, organization)?;
     let asset: Asset = serde_json::from_value(result["asset"].clone())?;
     ensure!(

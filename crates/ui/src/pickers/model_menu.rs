@@ -326,13 +326,24 @@ impl Pickers {
         };
         let mut favorites = vec![];
         let mut rows = vec![];
+        let shared_claude = self.claude_tab_is_shared(&providers, cx);
         for provider in providers {
-            if self
-                .model_scope
-                .is_some_and(|scope| scope != accounts::family(provider.id))
+            // The Claude tab also lists the Zuse agent's Claude models.
+            let shared = shared_claude
+                && provider.id == HarnessId::Zuse
+                && self.model_scope == Some(HarnessId::ClaudeCode);
+            if !shared
+                && self
+                    .model_scope
+                    .is_some_and(|scope| scope != accounts::family(provider.id))
             {
                 continue;
             }
+            let maker_filter = if shared {
+                Some(ModelMaker::Claude)
+            } else {
+                self.model_maker
+            };
             let Some(models) = self
                 .catalog(cx)
                 .models
@@ -362,7 +373,7 @@ impl Pickers {
             };
             if provider.id == HarnessId::Zuse {
                 for &(maker, index) in &self.zuse_makers(cx).ordered {
-                    if self.model_maker.is_none_or(|filter| filter == maker) {
+                    if maker_filter.is_none_or(|filter| filter == maker) {
                         add(&models[index]);
                     }
                 }
@@ -377,7 +388,7 @@ impl Pickers {
             {
                 let label = self.selection(cx).label().unwrap_or_else(|| id.into());
                 if matches(id, &label)
-                    && self.model_maker.is_none_or(|maker| {
+                    && maker_filter.is_none_or(|maker| {
                         provider.id != HarnessId::Zuse || ModelMaker::of(id, &label) == maker
                     })
                 {
@@ -435,6 +446,7 @@ impl Pickers {
             if index >= starred
                 && (index == starred
                     || rows[index - 1].account_id != row.account_id
+                    || rows[index - 1].harness != row.harness
                     || previous != Some(group))
             {
                 let family = accounts::family(row.harness);
@@ -447,7 +459,15 @@ impl Pickers {
                 items.push(Item::Header {
                     count: 0,
                     provider,
-                    name: group.name(&row.harness_name),
+                    // Claude Code and the Zuse agent both list Claude models.
+                    name: if row.harness == HarnessId::Zuse
+                        && group == super::ModelGroup::Maker(ModelMaker::Claude)
+                        && rows.iter().any(|r| r.harness == HarnessId::ClaudeCode)
+                    {
+                        "Claude · Zuse agent".into()
+                    } else {
+                        group.name(&row.harness_name)
+                    },
                     first: items.is_empty(),
                 });
             }
@@ -928,6 +948,16 @@ impl Pickers {
         self.scope_model_menu(scope, cx);
     }
 
+    /// Whether one rail tab covers both Claude Code's models and the Zuse
+    /// agent's Claude models: two tabs would wear the same mark. With several
+    /// accounts Claude Code's tabs are badged, so the plain one stays apart.
+    fn claude_tab_is_shared(&self, providers: &[HarnessDescriptor], cx: &App) -> bool {
+        let offers = |id| providers.iter().any(|p| p.id == id);
+        offers(HarnessId::ClaudeCode)
+            && offers(HarnessId::Zuse)
+            && self.ways(HarnessId::ClaudeCode, cx).is_empty()
+    }
+
     /// The makers of the models the Zuse agent offers, in picker order.
     fn zuse_makers(&self, cx: &App) -> Arc<MakerIndex> {
         let cloud = self.cloud_models_active(cx);
@@ -1186,11 +1216,15 @@ impl Pickers {
                 // has several (its saved accounts, CLIProxyAPI): the provider's
                 // mark with the account's initial on a colored badge.
                 let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
+                let shared_claude = self.claude_tab_is_shared(&providers, cx);
                 for (index, p) in providers.iter().enumerate() {
                     // The Zuse agent is not a choice users make: its models are
                     // offered under their makers' marks.
                     if p.id == HarnessId::Zuse {
                         for (n, maker) in self.zuse_makers(cx).tabs.iter().copied().enumerate() {
+                            if shared_claude && maker == ModelMaker::Claude {
+                                continue;
+                            }
                             rail = rail.child(self.maker_tab(n, maker, &theme, cx));
                         }
                         continue;
@@ -1566,6 +1600,83 @@ mod tests {
                 assert_eq!(picker.zuse_makers(cx).tabs, [ModelMaker::Claude]);
             })
             .unwrap();
+    }
+    /// A chat and a favorite saved as "opus" are the catalog's Opus row: it
+    /// is listed once, with its reasoning, and one Claude tab covers it.
+    #[gpui::test]
+    fn an_aliased_favorite_is_its_catalog_row_under_one_claude_tab(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![
+                descriptor(HarnessId::ClaudeCode, "Claude Code"),
+                descriptor(HarnessId::Zuse, "Zuse"),
+            ]);
+            picker.config.harness = Some(HarnessId::ClaudeCode);
+            picker.config.model = Some("opus".into());
+            picker
+                .defaults
+                .toggle_favorite(HarnessId::ClaudeCode, "opus");
+            picker
+        });
+        picker.update(cx, |picker, cx| {
+            let mut opus = bare_model("claude-opus-5-5", "Opus 5.5");
+            opus.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+            let claude = vec![bare_model("claude-fable-5-1", "Fable 5.1"), opus];
+            picker.apply_model_catalog(HarnessId::ClaudeCode, Loadable::Ready(claude), cx);
+            let zuse = vec![
+                bare_model("local/claude/claude-opus-5-5", "Opus 5.5 · claude (local)"),
+                bare_model("local/codex/gpt-6", "GPT-6 · codex (local)"),
+            ];
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(zuse), cx);
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        let ids = |picker: &Pickers, cx: &App| {
+            picker
+                .model_rows(cx)
+                .iter()
+                .map(|row| row.model.id.clone())
+                .collect::<Vec<_>>()
+        };
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(
+                ids(picker, cx),
+                [
+                    "claude-opus-5-5",
+                    "claude-fable-5-1",
+                    "local/claude/claude-opus-5-5",
+                    "local/codex/gpt-6"
+                ]
+            );
+            let detail = picker.model_detail(cx).expect("the favorite has a card");
+            assert!(detail.favorite);
+            assert_eq!(detail.row.model.id, "claude-opus-5-5");
+            assert_eq!(detail.effort.expect("reasoning").labels.len(), 2);
+        });
+        assert!(cx.debug_bounds("model-tab Claude Code").is_some());
+        assert!(cx.debug_bounds("model-tab OpenAI").is_some());
+        assert!(cx.debug_bounds("model-tab Claude").is_none());
+        picker.update(cx, |picker, cx| {
+            picker.scope_model_menu(Some(HarnessId::ClaudeCode), cx);
+            assert_eq!(
+                ids(picker, cx),
+                [
+                    "claude-opus-5-5",
+                    "claude-fable-5-1",
+                    "local/claude/claude-opus-5-5"
+                ]
+            );
+        });
     }
     #[gpui::test]
     fn large_model_menu_virtualizes_rows_and_keeps_its_place(cx: &mut gpui::TestAppContext) {

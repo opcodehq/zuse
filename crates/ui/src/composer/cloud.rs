@@ -1860,10 +1860,8 @@ impl Composer {
             // Files declared up front: the computer starts now and the
             // bytes upload beside it; the server holds the first turn until
             // they land.
-            if !staged.is_empty()
-                && self.pickers.read(cx).cloud_launch_attachment_hold(provider)
-                && let Some(pending) = launch_upload::pending_attachments(&staged)
-            {
+            if !staged.is_empty() && self.pickers.read(cx).cloud_launch_attachment_hold(provider) {
+                let pending = launch_upload::pending_attachments(&staged);
                 let request = self.cloud.request.as_mut().unwrap();
                 request["pendingAttachments"] = json!(pending);
                 request["attachmentTransfers"] = json!([]);
@@ -1907,9 +1905,8 @@ impl Composer {
                     .background_executor()
                     .spawn(async move { attachments::shrink_for_cloud(files) })
                     .await;
-                if let Some(pending) = launch_upload::pending_attachments(&staged) {
-                    request["pendingAttachments"] = json!(pending);
-                }
+                request["pendingAttachments"] =
+                    json!(launch_upload::pending_attachments(&staged));
                 let (files, declared) = (staged.clone(), request["pendingAttachments"].clone());
                 let _ = this.update(cx, |this, cx| {
                     this.on_launch(&key, cx, |this, _| {

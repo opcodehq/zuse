@@ -480,9 +480,7 @@ impl EngineRpc {
                 };
                 let asset = zuse_protocol::cloud_assets::Asset {
                     asset_id: format!("{handoff}:{}:{path}", message.queue_id),
-                    mime_type: zuse_protocol::cloud_assets::mime_for_name(&name)
-                        .unwrap_or("application/octet-stream")
-                        .into(),
+                    mime_type: zuse_protocol::cloud_assets::mime_for_name(&name).into(),
                     original_name: name.clone(),
                     size_bytes: bytes.len(),
                     sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD

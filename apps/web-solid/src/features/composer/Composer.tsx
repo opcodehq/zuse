@@ -348,7 +348,6 @@ function Live() {
         <input
           ref={fileInput}
           type="file"
-          accept="image/*"
           multiple
           hidden
           aria-hidden="true"

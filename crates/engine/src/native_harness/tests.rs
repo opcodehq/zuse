@@ -325,6 +325,112 @@ async fn native_uploaded_image_snapshots_are_readable_initially_and_after_steeri
 }
 
 #[tokio::test]
+async fn native_file_attachments_do_not_fail_the_turn_and_stay_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let uploads = tempfile::tempdir().unwrap();
+    let image = uploads.path().join("shot.png");
+    let deck = uploads.path().join("deck.pdf");
+    let notes = uploads.path().join("notes.txt");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\nshot").unwrap();
+    // No cross-reference table: readers recover the objects by scanning.
+    std::fs::write(&deck, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 43 >>\nstream\nBT /F1 20 Tf 20 150 Td (Deck contents) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n").unwrap();
+    std::fs::write(&notes, "followup notes").unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(
+            "read deck",
+            vec![call("deck", "read_pdf", json!({"path":deck}))],
+        ),
+        output("deck done", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut request = request(root.path());
+    request.attachments = [&deck, &image]
+        .map(|path| path.to_string_lossy().into_owned())
+        .into();
+    let (controls, steering, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut stream = harness.run(request.clone(), controls).await.unwrap();
+    let events = turn(&mut stream).await;
+    let session = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read notes",
+            vec![call("notes", "read_file", json!({"path":notes}))],
+        ),
+        output("notes done", vec![]),
+    ]);
+    steering
+        .send(SteerMessage {
+            prompt: "Read these notes".into(),
+            message_id: Some("file-followup".into()),
+            attachments: vec![notes.to_string_lossy().into_owned()],
+            config: None,
+        })
+        .await
+        .unwrap();
+    turn(&mut stream).await;
+    interrupt.cancel();
+    while stream.next().await.is_some() {}
+    retired(&fixture).await;
+    drop(stream);
+    // A restarted conversation keeps the document after its upload is gone.
+    std::fs::remove_file(&deck).unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read saved deck",
+            vec![call("restored", "read_pdf", json!({"path":deck}))],
+        ),
+        output("restored done", vec![]),
+    ]);
+    request.resume = Some(session);
+    request.attachments.clear();
+    let (controls, _, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut resumed = harness.run(request, controls).await.unwrap();
+    turn(&mut resumed).await;
+    let seen = lock(&fixture.seen);
+    let parts = || {
+        seen.iter()
+            .flat_map(|input| input.messages.iter())
+            .filter_map(|message| message.content.as_array())
+            .flatten()
+    };
+    for (call_id, expected) in [
+        ("deck", "Deck contents"),
+        ("notes", "followup notes"),
+        ("restored", "Deck contents"),
+    ] {
+        let result = parts()
+            .find(|part| part["type"] == "tool-result" && part["toolCallId"] == call_id)
+            .unwrap_or_else(|| panic!("missing tool result for {call_id}"));
+        assert!(
+            result["output"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{result}"
+        );
+    }
+    // Only the real image is sent inline.
+    assert!(
+        parts()
+            .filter(|part| part["type"] == "image")
+            .all(|part| part["mediaType"] == "image/png")
+    );
+    assert!(parts().any(|part| part["type"] == "image"));
+    drop(seen);
+    interrupt.cancel();
+    while resumed.next().await.is_some() {}
+    retired(&fixture).await;
+}
+
+#[tokio::test]
 async fn native_session_streams_real_file_tools_children_attachments_steering_and_resume() {
     use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();

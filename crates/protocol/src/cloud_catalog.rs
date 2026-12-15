@@ -50,19 +50,24 @@ impl CloudAgentModels {
     }
 
     pub fn resolve_model(&self, id: &str) -> Option<&Model> {
-        self.models.iter().find(|model| model.id == id).or_else(|| {
-            let family = match (self.id, id) {
-                (HarnessId::ClaudeCode, "sonnet") => "claude-sonnet-",
-                (HarnessId::ClaudeCode, "opus") => "claude-opus-",
-                (HarnessId::ClaudeCode, "haiku") => "claude-haiku-",
-                (HarnessId::ClaudeCode, "fable") => "claude-fable-",
-                _ => return None,
-            };
-            self.models
-                .iter()
-                .find(|model| model.id.starts_with(family))
-        })
+        resolve_model(self.id, &self.models, id)
     }
+}
+
+/// The catalog row for a model id. Claude Code also accepts bare family
+/// aliases, which older chats and favorites still carry: those name the
+/// family's first row.
+pub fn resolve_model<'a>(harness: HarnessId, models: &'a [Model], id: &str) -> Option<&'a Model> {
+    models.iter().find(|model| model.id == id).or_else(|| {
+        let family = match (harness, id) {
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "sonnet") => "claude-sonnet-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "opus") => "claude-opus-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "haiku") => "claude-haiku-",
+            (HarnessId::ClaudeCode | HarnessId::ClaudeProxy, "fable") => "claude-fable-",
+            _ => return None,
+        };
+        models.iter().find(|model| model.id.starts_with(family))
+    })
 }
 
 /// The execution harness is native, while the grant remains provider-scoped.

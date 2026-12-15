@@ -70,6 +70,7 @@ use gpui::{
 };
 
 use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
+use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::{
     ChatConfig, FolderListing, HarnessId, Model, ReasoningLevel, RepoRef, SandboxLevel, Space,
 };
@@ -1460,8 +1461,23 @@ impl Pickers {
             tracing::warn!(%error, "composer-defaults unreadable; keeping the last read");
             return false;
         }
+        self.adopt_aliased_memory();
         self.catalog_rev += 1;
         true
+    }
+
+    /// Favorites and remembered settings saved under a family alias
+    /// ("opus") belong to the catalog row it names.
+    fn adopt_aliased_memory(&mut self) {
+        for (&harness, loaded) in &self.models {
+            if let Loadable::Ready(models) = loaded
+                && !self.stale_models.contains(&harness)
+            {
+                self.defaults.adopt_model_ids(harness, |id| {
+                    resolve_model(harness, models, id).map(|model| model.id.clone())
+                });
+            }
+        }
     }
 
     fn persist_defaults(&self) {
@@ -2281,6 +2297,7 @@ impl Pickers {
             }
         }
         self.models.insert(harness, loaded);
+        self.adopt_aliased_memory();
         self.catalog_rev += 1;
         self.restore_model_highlight(previous, cx);
         self.refresh_compact_placeholder(cx);
@@ -2685,7 +2702,7 @@ impl Pickers {
         let model = config
             .model
             .as_deref()
-            .and_then(|id| models.iter().find(|m| m.id == id));
+            .and_then(|id| resolve_model(harness, models, id));
         let mut ladder = model
             .map(|m| m.reasoning_levels.clone())
             .unwrap_or_default();

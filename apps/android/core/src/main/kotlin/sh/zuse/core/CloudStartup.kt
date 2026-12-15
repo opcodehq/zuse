@@ -193,8 +193,8 @@ object CloudLaunchFiles {
     /** What an agent is asked when a chat starts with files and no words. */
     const val FILES_ONLY = "Please review the attached files."
 
-    /** The type cloud storage takes for a file, or null for one it doesn't. Other text is plain. */
-    fun mimeType(name: String, data: ByteArray): String? =
+    /** The type cloud storage takes for a file. Other text is plain, and anything else is bytes. */
+    fun mimeType(name: String, data: ByteArray): String =
         when (name.substringAfterLast('.', "").lowercase()) {
             "png" -> "image/png"
             "jpg",
@@ -207,7 +207,7 @@ object CloudLaunchFiles {
             "markdown" -> "text/markdown"
             "json" -> "application/json"
             "zip" -> "application/zip"
-            else -> if (data.none { it == 0.toByte() } && utf8(data)) "text/plain" else null
+            else -> if (data.none { it == 0.toByte() } && utf8(data)) "text/plain" else "application/octet-stream"
         }
 
     private fun utf8(data: ByteArray): Boolean =
@@ -235,9 +235,7 @@ suspend fun CloudClient.uploadLaunchFile(
     if (data.isEmpty()) throw ClientException("$name is empty.")
     if (data.size > CloudLaunchFiles.MAXIMUM_BYTES)
         throw ClientException("$name is too large. Cloud chats take files up to 20 MB.")
-    val mime =
-        CloudLaunchFiles.mimeType(name, data)
-            ?: throw ClientException("Cloud chats take images, PDFs, text and zip files. Remove $name.")
+    val mime = CloudLaunchFiles.mimeType(name, data)
     val identity = mapOf("idempotencyKey" to idempotencyKey.json(), "uploadId" to uploadId.json())
     var start = 0
     var sequence = 0

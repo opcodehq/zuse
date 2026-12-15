@@ -164,13 +164,6 @@ impl Composer {
                 .staged()
                 .iter()
                 .filter(|file| !self.cloud.pre_upload.entries.contains_key(&file.id))
-                // A type storage can't take is explained at Send.
-                .filter(|file| {
-                    zuse_protocol::cloud_assets::mime_for_name(
-                        zuse_protocol::cloud_assets::committed_name(&file.name),
-                    )
-                    .is_some()
-                })
                 .cloned()
                 .collect();
             for file in fresh {

@@ -98,13 +98,13 @@ private func catalog() throws -> [ModelProvider] {
   #expect(empty.initialMessage(sessionID: "chat") == nil)
 }
 
-@Test func cloudTakesKnownFilesAndAnyText() {
-  func type(_ name: String, _ data: Data = Data("text".utf8)) -> String? {
+@Test func cloudTakesAnyFile() {
+  func type(_ name: String, _ data: Data = Data("text".utf8)) -> String {
     CloudLaunchFiles.mimeType(name: name, data: data)
   }
   #expect(type("Photo.JPG") == "image/jpeg")
   #expect(type("main.swift") == "text/plain")
-  #expect(type("app.bin", Data([0, 1, 2])) == nil)
+  #expect(type("app.bin", Data([0, 1, 2])) == "application/octet-stream")
   #expect(CloudLaunchFiles.encode(Data([0xfb, 0xff])) == "-_8")
 }
 
