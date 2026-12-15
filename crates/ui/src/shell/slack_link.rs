@@ -503,12 +503,27 @@ impl Shell {
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let state = self
-            .slack_links
-            .computer
-            .as_deref()
-            .and_then(|key| self.row_computer(key, cx))
-            .map_or_else(|| self.state.clone(), |on| on.source.client(cx));
+        let mut params = params;
+        let cloud = self.zapper_ui.menu.as_open().and_then(|(_, zapper, _)| {
+            self.state
+                .read(cx)
+                .cloud_zapper_workspaces
+                .get(zapper)
+                .map(|workspace| (workspace.clone(), zapper.clone()))
+        });
+        if let Some((workspace, zapper)) = &cloud {
+            params["cloudWorkspaceId"] = serde_json::json!(workspace);
+            params["zapperId"] = serde_json::json!(zapper);
+        }
+        let state = if cloud.is_some() {
+            self.state.clone()
+        } else {
+            self.slack_links
+                .computer
+                .as_deref()
+                .and_then(|key| self.row_computer(key, cx))
+                .map_or_else(|| self.state.clone(), |on| on.source.client(cx))
+        };
         let engine = crate::computers::serving_engine(state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
         let job = engine.map(|engine| {
@@ -812,7 +827,7 @@ impl Shell {
                         );
                     }));
                 card.child(popover::menu_heading(theme, &heading))
-                    .child(toggle)
+                    .when(!link.thread_ts.is_empty(), |card| card.child(toggle))
                     .children(open_thread)
                     .child(unlink)
                     .child(popover::menu_separator())

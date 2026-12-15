@@ -150,6 +150,53 @@ impl MessageSource {
     }
 }
 
+/// A Slack request sent to a Zapper. The coordinator reads who asked and the
+/// ids it needs to answer in place; people see a Slack mark and the channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZapperRequest<'a> {
+    pub author: &'a str,
+    pub team: &'a str,
+    pub channel: &'a str,
+    /// Missing from requests sent before the name was included.
+    pub channel_name: Option<&'a str>,
+    pub thread: &'a str,
+    pub text: &'a str,
+}
+impl<'a> ZapperRequest<'a> {
+    /// Message ids the Slack worker gives its requests.
+    pub fn is_message_id(id: &str) -> bool {
+        id.starts_with("cloud-slack-")
+    }
+    pub fn prompt(&self) -> String {
+        let name = self
+            .channel_name
+            .map(|name| format!(", #{name}"))
+            .unwrap_or_default();
+        format!(
+            "{} in Slack (team {}, channel {}{name}, thread {}):\n\n{}",
+            self.author, self.team, self.channel, self.thread, self.text
+        )
+    }
+    pub fn parse(prompt: &'a str) -> Option<Self> {
+        let (header, text) = prompt.split_once("\n\n")?;
+        let (author, rest) = header.strip_suffix("):")?.rsplit_once(" in Slack (team ")?;
+        let (team, rest) = rest.split_once(", channel ")?;
+        let (channel, thread) = rest.rsplit_once(", thread ")?;
+        let (channel, channel_name) = match channel.split_once(", #") {
+            Some((id, name)) => (id, Some(name)),
+            None => (channel, None),
+        };
+        Some(Self {
+            author,
+            team,
+            channel,
+            channel_name,
+            thread,
+            text,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectRequest {
@@ -324,4 +371,30 @@ pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool 
             }) && choices.iter().any(|choice| choice["id"] == "personal")
                 && choices.iter().any(|choice| choice["id"] == expected)
         })
+}
+
+#[cfg(test)]
+mod zapper_request_tests {
+    use super::ZapperRequest;
+
+    #[test]
+    fn a_slack_request_round_trips_with_and_without_a_channel_name() {
+        for channel_name in [Some("web"), None] {
+            let request = ZapperRequest {
+                author: "Ada Park",
+                team: "T1",
+                channel: "C1",
+                channel_name,
+                thread: "1788900120.114209",
+                text: "is it up?\n\nasking for Sam",
+            };
+            assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
+        }
+        assert_eq!(
+            ZapperRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")
+                .map(|r| r.text),
+            Some("hi")
+        );
+        assert!(ZapperRequest::parse("We met in Slack (team call):\n\nnotes").is_none());
+    }
 }

@@ -504,6 +504,82 @@ async fn compaction_preserves_original_task_and_full_history_with_a_durable_boun
     assert_eq!(root.status, Status::Completed);
 }
 
+/// A root whose history nearly fills a 2,000 token window (it summarizes at
+/// 1,800, and ahead of time from 1,350).
+async fn nearly_full(f: &Arc<Fixture>) -> Engine {
+    let initial = engine(f.clone()).await;
+    let mut state = initial.snapshot().await;
+    let history = &mut state.agent_mut("root").unwrap().history;
+    history.push(Message::text(Role::User, "The original request.").into());
+    while prompt::estimate_context(history, None) < 1400 {
+        history.push(Message::text(Role::User, "old context ".repeat(15)).into());
+        history.push(Message::text(Role::Assistant, "prior outcome ".repeat(15)).into());
+    }
+    *lock(&f.store) = Some(state);
+    let mut options = Options::new("model");
+    options.window_tokens = 2000;
+    Engine::open("root", options, f.clone()).await.unwrap()
+}
+
+#[tokio::test]
+async fn summarizing_ahead_shrinks_the_context_before_the_next_turn_and_stays_quiet() {
+    let f = Fixture::new(vec![output("answered", vec![])]);
+    let e = nearly_full(&f).await;
+    assert!(e.compaction_due().await.unwrap());
+    f.mode.store(4, Ordering::Relaxed);
+    e.compact_ahead(&tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!e.compaction_due().await.unwrap());
+    assert!(
+        !lock(&f.events)
+            .iter()
+            .any(|e| matches!(e, Event::Compaction { .. }))
+    );
+    let asked = lock(&f.models).len();
+    e.send("Next question".into(), vec![]).await.unwrap();
+    assert_eq!(lock(&f.models).len(), asked + 1, "the turn only answers");
+    let state = e.snapshot().await;
+    let root = state.agent("root").unwrap();
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    for kept in ["The original request.", "Next question"] {
+        assert!(rendered.iter().any(|m| m.content == kept), "{kept}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_that_starts_while_summarizing_ahead_is_not_held_up_or_lost() {
+    let f = Fixture::new(vec![
+        output("Summary of the older work.", vec![]),
+        output("answered", vec![]),
+    ]);
+    let e = nearly_full(&f).await;
+    f.mode.store(3, Ordering::Relaxed);
+    let ahead = {
+        let e = e.clone();
+        tokio::spawn(async move {
+            e.compact_ahead(&tokio_util::sync::CancellationToken::new())
+                .await
+        })
+    };
+    f.blocked.notified().await;
+    let turn = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("Meanwhile".into(), vec![]).await })
+    };
+    // The turn reaches the model while the summary is still being written.
+    f.blocked.notified().await;
+    f.mode.store(0, Ordering::Relaxed);
+    f.release.notify_waiters();
+    ahead.await.unwrap().unwrap();
+    turn.await.unwrap().unwrap();
+    let state = e.snapshot().await;
+    let root = state.agent("root").unwrap();
+    assert!(root.checkpoint.is_some());
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    assert!(rendered.iter().any(|m| m.content == "Meanwhile"));
+}
+
 #[tokio::test]
 async fn failed_mail_commit_never_acknowledges_steering_and_recovery_delivers_it_once() {
     let f = Fixture::new(vec![output("initial", vec![]), output("recovered", vec![])]);

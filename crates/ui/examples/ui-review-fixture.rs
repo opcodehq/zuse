@@ -188,7 +188,7 @@ fn main() -> anyhow::Result<()> {
             for route in routes {
                 let _ = window.update(cx, |shell, window, cx| {
                     shell.fixture_review_route(&route, cx);
-                    if route.ends_with("model-picker") { shell.fixture_open_model_picker(window, cx); } else if route.ends_with("-menu") { shell.fixture_open_menu(&route, window, cx); } else if route.starts_with("panel/") || route.starts_with("main/") { shell.fixture_open_panel(&route, window, cx); } else if let Some(variant) = route.strip_prefix("pr-") { shell.fixture_open_pull_request(variant, window, cx); }
+                    if route.ends_with("model-picker-error") { shell.fixture_open_model_picker_error(window, cx); } else if route.ends_with("model-picker") { shell.fixture_open_model_picker(window, cx); } else if route.ends_with("-menu") { shell.fixture_open_menu(&route, window, cx); } else if route.starts_with("panel/") || route.starts_with("main/") { shell.fixture_open_panel(&route, window, cx); } else if let Some(variant) = route.strip_prefix("pr-") { shell.fixture_open_pull_request(variant, window, cx); }
                 });
                 // ZUSE_REVIEW_PAUSE_MS holds each route longer, for recordings.
                 let hold = std::env::var("ZUSE_REVIEW_PAUSE_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(700);

@@ -5332,7 +5332,10 @@ impl ChatSurface {
 
     fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
         let browser_profile = {
-            let state = self.source().read(cx);
+            // The browser cookie jar and pull request tabs belong to this
+            // window's workspace/account, not the computer whose chat happens
+            // to be in front.
+            let state = self.local_state.read(cx);
             if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
                 // Await the General account receipt before selecting any
                 // persistent cookie jar during foreground bootstrap.
@@ -18435,6 +18438,14 @@ impl ChatSurface {
 impl Shell {
     pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.with_chat(cx, |chat, cx| chat.fixture_open_model_picker(window, cx));
+    }
+
+    /// The model picker with a catalog that failed to load (review route
+    /// `main/model-picker-error`).
+    pub fn fixture_open_model_picker_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fixture_open_model_picker(window, cx);
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |pickers, cx| pickers.fixture_catalog_error(cx));
     }
 
     /// Opens a composer menu (review routes `<page>/access-menu`,

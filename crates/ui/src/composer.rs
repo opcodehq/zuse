@@ -1736,8 +1736,8 @@ fn message_input_context(wizard_active: bool) -> &'static str {
 }
 
 /// Which submit gesture sent the draft. Only matters while the agent runs:
-/// Enter queues (or steers with direct steer on), the force-submit chord
-/// steers, and the queue chord always queues.
+/// Enter queues (or steers in a Zapper's chat and with direct steer on), the
+/// force-submit chord steers, and the queue chord always queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubmitIntent {
     Enter,
@@ -11144,11 +11144,18 @@ impl Composer {
             // Busy: keep the message queued until the current turn ends, or
             // steer it into the live turn when this submit asks for that.
             SendButtonMode::Queue => {
-                let steer = submit_steers(intent, crate::settings::direct_steer_enabled(cx));
+                let steer = submit_steers(intent, self.enter_steers(cx));
                 self.send(text, true, steer, false, cx);
                 self.focus_pending = true;
             }
         }
+    }
+
+    /// Whether Enter reaches a running agent instead of waiting behind its
+    /// turn. Always in a Zapper's chat, which reads like texting someone.
+    fn enter_steers(&self, cx: &App) -> bool {
+        self.state.read(cx).selected_chat_is_zapper_coordinator()
+            || crate::settings::direct_steer_enabled(cx)
     }
 
     /// Cmd/Ctrl+Enter remains an ordinary submit while the composer carries
@@ -14027,8 +14034,10 @@ impl Composer {
                     })
                     .tip(
                         if mode == SendButtonMode::Queue
-                            && crate::settings::direct_steer_enabled(cx)
+                            && self.state.read(cx).selected_chat_is_zapper_coordinator()
                         {
+                            "Send message".into()
+                        } else if mode == SendButtonMode::Queue && self.enter_steers(cx) {
                             tr(cx, msg::native::steer_message)
                         } else if mode == SendButtonMode::Queue {
                             "Queue message".into()
@@ -15293,6 +15302,24 @@ mod tests {
                 state.local_device_id = Some("local".into());
                 state.selected_chat = Some("c".into());
             });
+    }
+
+    #[gpui::test]
+    fn enter_reaches_a_busy_zapper_but_queues_elsewhere(cx: &mut gpui::TestAppContext) {
+        let (_dir, handle) = composer_focus_window(cx);
+        handle
+            .update(cx, |c, _, cx| {
+                assert!(!c.enter_steers(cx));
+                setup_zapper(c, cx);
+                assert!(c.enter_steers(cx));
+                assert!(submit_steers(SubmitIntent::Enter, c.enter_steers(cx)));
+                assert!(!submit_steers(SubmitIntent::Queue, c.enter_steers(cx)));
+                c.state.update(cx, |state, _| {
+                    state.selected_chat = Some("ordinary".into());
+                });
+                assert!(!c.enter_steers(cx));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

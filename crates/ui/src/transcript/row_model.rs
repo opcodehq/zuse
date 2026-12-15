@@ -6,11 +6,87 @@
 
 use super::*;
 
+/// Progress messages a reply shows before the rest fold together.
+const PROGRESS_SHOWN: usize = 3;
+/// A longer message is worth reading in full wherever it came.
+const PROGRESS_MAX: usize = 500;
+
+/// Folds the short messages a Zapper wrote between steps, past the first few,
+/// into one row that opens. What it said last always stays.
+fn fold_progress(rows: &mut Vec<Row>) {
+    let Some(last_work) = rows
+        .iter()
+        .rposition(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
+    else {
+        return;
+    };
+    // One message is a run of blocks from the same part.
+    let mut messages: Vec<std::ops::Range<usize>> = vec![];
+    for (ix, row) in rows.iter().enumerate().filter(|(_, r)| r.is_reply_text()) {
+        match messages.last_mut() {
+            Some(run)
+                if run.end == ix && part_prefix(&rows[run.start].id) == part_prefix(&row.id) =>
+            {
+                run.end = ix + 1;
+            }
+            _ => messages.push(ix..ix + 1),
+        }
+    }
+    messages.pop();
+    let folded: Vec<_> = messages
+        .into_iter()
+        .filter(|run| run.start < last_work)
+        .skip(PROGRESS_SHOWN)
+        .filter_map(|run| {
+            let (RowKind::Markdown { tree, .. } | RowKind::LiveMarkdown { tree, .. }) =
+                &rows[run.start].kind
+            else {
+                return None;
+            };
+            let note = note_item(part_prefix(&rows[run.start].id), tree, false);
+            let Some(ToolDetail::Thought { lines, .. }) = note.detail.as_deref() else {
+                return None;
+            };
+            let bytes: usize = lines.iter().flatten().map(|run| run.text.len()).sum();
+            (bytes <= PROGRESS_MAX).then_some((run, note))
+        })
+        .collect();
+    // One folded message would take as much room as it saves.
+    if folded.len() < 2 {
+        return;
+    }
+    let (runs, tools): (Vec<_>, Vec<_>) = folded.into_iter().unzip();
+    let at = runs[0].start;
+    let mut group = rows[at].clone();
+    group.id = format!("{}#notes", group.entry_id).into();
+    group.version = tool_fingerprint(&tools, false);
+    group.timestamp = None;
+    group.copy_text = None;
+    group.kind = RowKind::ToolGroup {
+        summary: tool_group_summary(&tools, false),
+        tools: Arc::new(tools),
+        live: false,
+        worked_secs: None,
+        compact_shell: false,
+    };
+    for run in runs.into_iter().rev() {
+        rows.drain(run);
+    }
+    rows.insert(at, group);
+}
+
+/// Whether a group holds only a Zapper's folded messages.
+fn is_folded_progress(tools: &[ToolItem]) -> bool {
+    tools.iter().all(|tool| tool.kind == ToolItemKind::Note)
+}
+
 // Project only the desktop chat. The cached rows and stored transcript
 // remain complete for worker views and for the provider.
 fn coordinator_rows(rows: &mut Vec<Row>) {
     let footer = rows.last().map(|r| (r.timestamp, r.copy_text.clone()));
+    fold_progress(rows);
     rows.retain_mut(|row| match &mut row.kind {
+        RowKind::ToolGroup { tools, .. } if is_folded_progress(tools) => true,
         RowKind::ToolGroup { tools, .. } => {
             let Some(label) = zapper_outcome(tools) else {
                 return false;
@@ -957,6 +1033,60 @@ mod tests {
                 assert!(model.rows().iter().all(Row::is_reply_text));
             }
         }
+    }
+
+    #[test]
+    fn zapper_folds_only_short_progress_past_the_first_few() {
+        let mut parts = vec![];
+        for n in 1..=6 {
+            let text = if n == 5 {
+                format!("Finding five. {}", "It matters a lot. ".repeat(40))
+            } else {
+                format!("Step {n}.\n\nMore on {n}.")
+            };
+            parts.push(text_part(&format!("t{n}"), &text));
+            parts.push(tool_part(&format!("c{n}"), "pwd"));
+        }
+        let show = |parts: &[MessagePart]| {
+            let entries = [assistant("work", MessageStatus::Complete, parts.to_vec())];
+            let mut model = RowModel::default();
+            model.update(RowSource {
+                entries: &entries,
+                echoes: &[],
+                prepared: None,
+                baseline: None,
+                compact: true,
+                coordinator: true,
+                authoritative_empty: false,
+                last_elapsed: &HashMap::new(),
+                fold_open: &|_| false,
+                now: Instant::now(),
+            });
+            model.rows().to_vec()
+        };
+        let folded = |rows: &[Row]| {
+            rows.iter()
+                .find_map(|row| match &row.kind {
+                    RowKind::ToolGroup { tools, .. } => Some(tools.len()),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        // Nothing after the last step yet: what it said last stays in view,
+        // so only one message could fold.
+        assert_eq!(folded(&show(&parts)), 0);
+        parts.push(text_part("answer", "All done."));
+        let rows = show(&parts);
+        // Four and six fold where four was; the long fifth stays.
+        assert_eq!(folded(&rows), 2);
+        assert!(matches!(rows[6].kind, RowKind::ToolGroup { .. }));
+        assert_eq!(rows.len(), 6 + 1 + 1 + 1);
+        assert!(rows.last().unwrap().is_reply_text());
+        // A plain answer of many parts is not progress.
+        let answer: Vec<_> = (0..8)
+            .map(|n| text_part(&format!("a{n}"), "Part of the answer."))
+            .collect();
+        assert_eq!(folded(&show(&answer)), 0);
     }
 
     #[test]

@@ -667,7 +667,11 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
 async fn title_run_preserves_read_only_and_replaces_coding_instructions() {
     let (controls, _steer, token) = controls("Yes");
     let stream = harness()
-        .run_title(request("scenario:title"), controls)
+        .run_isolated(
+            request("scenario:title"),
+            controls,
+            zuse_providers::TITLE_INSTRUCTIONS,
+        )
         .await
         .unwrap();
     let events = tokio::time::timeout(Duration::from_secs(10), async {

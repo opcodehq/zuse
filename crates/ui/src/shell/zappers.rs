@@ -18,6 +18,9 @@ pub(super) struct ZapperUi {
     /// New Zapper or Zapper settings. Outlives the route so Back returns to the draft.
     pub(super) page: Option<Form>,
     pub(super) dialog: Option<Form>,
+    /// The New Zapper dropdown that is open, and its highlighted row.
+    pub(super) form_menu: popover::Popup<super::zapper_forms::FormMenu>,
+    pub(super) form_menu_active: usize,
     /// Only the coordinator whose details the user opened owns a pane.
     pub(super) panel_chat: Option<String>,
     panel_width: Option<f32>,

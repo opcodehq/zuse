@@ -64,6 +64,8 @@ struct Inner {
     stopping: AtomicBool,
     active: AtomicBool,
     closed: AtomicBool,
+    /// The root's summary in progress: a turn that needs one waits for it.
+    compacting: AsyncMutex<()>,
     // Drop history and runners before the native host's allocator cleanup. Rust
     // drops fields in declaration order; keep the host last.
     host: Arc<dyn Host>,
@@ -118,6 +120,10 @@ fn signature(value: &Value) -> String {
         "{:x}",
         Sha256::digest(serde_json::to_vec(&canonical(value)).unwrap_or_default())
     )
+}
+/// A conversation this full is summarized between turns.
+fn ahead_at(compact_at: u64) -> u64 {
+    compact_at / 4 * 3
 }
 fn check(cancel: &CancellationToken) -> Result<(), Error> {
     if cancel.is_cancelled() {
@@ -257,6 +263,7 @@ impl Engine {
             stopping: AtomicBool::new(recovered),
             active: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            compacting: AsyncMutex::new(()),
         })))
     }
     pub fn downgrade(&self) -> WeakEngine {
@@ -887,7 +894,7 @@ impl Engine {
                     });
                 }
             }
-            self.compact(agent_id, cancel).await?;
+            self.compact(agent_id, cancel, false).await?;
             let mut messages = {
                 let state = self.0.state.lock().await;
                 let agent = state.agent(agent_id)?;
@@ -1408,21 +1415,82 @@ impl Engine {
         let closed = self.0.host.close().await;
         interrupted.and(closed)
     }
-    async fn compact(&self, agent_id: &str, cancel: &CancellationToken) -> Result<(), Error> {
+    /// Whether the root's context is close enough to its limit that a turn
+    /// soon would have to summarize before it can answer.
+    pub async fn compaction_due(&self) -> Result<bool, Error> {
+        let state = self.0.state.lock().await;
+        let root = state.agent(&state.root_id)?;
+        Ok(self.context_size(root) >= ahead_at(self.limits().compact_at))
+    }
+    /// Summarize the root between turns, so the next one starts small. It
+    /// reports no compaction step: nobody is waiting on it. A turn may start
+    /// meanwhile, since history only grows past what the summary covers.
+    pub async fn compact_ahead(&self, cancel: &CancellationToken) -> Result<(), Error> {
+        let root = self.root_id().await;
+        self.compact(&root, cancel, true).await?;
+        let used = {
+            let state = self.0.state.lock().await;
+            self.context_size(state.agent(&root)?)
+        };
+        self.0.host.notify(Event::Context {
+            agent_id: root,
+            used_tokens: used,
+            window_tokens: self.limits().usable,
+        });
+        Ok(())
+    }
+    fn limits(&self) -> prompt::Limits {
+        let options = self.options();
+        prompt::limits(
+            options.window_tokens,
+            options.compact_tokens,
+            options.effective_window_percent,
+        )
+    }
+    fn context_size(&self, agent: &Agent) -> u64 {
+        prompt::estimate_policy_context(
+            &agent.history,
+            agent.checkpoint.as_ref(),
+            self.options().context_policy,
+            &agent.id,
+        )
+    }
+    async fn compact(
+        &self,
+        agent_id: &str,
+        cancel: &CancellationToken,
+        ahead: bool,
+    ) -> Result<(), Error> {
         let options = self.options();
         let estimate = |history: &[Message], checkpoint: Option<&Compaction>| {
             prompt::estimate_policy_context(history, checkpoint, options.context_policy, agent_id)
         };
-        let limits = prompt::limits(
-            options.window_tokens,
-            options.compact_tokens,
-            options.effective_window_percent,
-        );
+        let limits = self.limits();
+        let due = if ahead {
+            ahead_at(limits.compact_at)
+        } else {
+            limits.compact_at
+        };
+        let is_root = {
+            let state = self.0.state.lock().await;
+            if self.context_size(state.agent(agent_id)?) < due {
+                return Ok(());
+            }
+            state.root_id == agent_id
+        };
+        let _summarizing = if is_root {
+            Some(
+                tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Interrupted),guard=self.0.compacting.lock()=>guard},
+            )
+        } else {
+            None
+        };
         let (agent, before) = {
             let state = self.0.state.lock().await;
             let agent = state.agent(agent_id)?;
-            let before = estimate(&agent.history, agent.checkpoint.as_ref());
-            if before < limits.compact_at {
+            // The summary this turn waited for may have made room already.
+            let before = self.context_size(agent);
+            if before < due {
                 return Ok(());
             }
             (agent.clone(), before)
@@ -1461,6 +1529,9 @@ impl Engine {
         let item_id = id();
         let started_at = milliseconds();
         let notify = |status: &str, after| {
+            if ahead {
+                return;
+            }
             self.0.host.notify(Event::Compaction {
                 agent_id: agent_id.into(),
                 item_id: item_id.clone(),

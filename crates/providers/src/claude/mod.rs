@@ -711,13 +711,14 @@ impl Harness for ClaudeHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false).await
+        self.run_with_mode(request, controls, None).await
     }
 
-    async fn run_title(
+    async fn run_isolated(
         &self,
         mut request: RunRequest,
         controls: RunControls,
+        instructions: &'static str,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         request.resume = None;
         request.worktree = None;
@@ -725,7 +726,8 @@ impl Harness for ClaudeHarness {
         request.mcp = None;
         request.model_options = connection_options(&request.model_options);
         request.auto_approve = false;
-        self.run_with_mode(request, controls, true).await
+        self.run_with_mode(request, controls, Some(instructions))
+            .await
     }
 }
 
@@ -746,7 +748,7 @@ impl ClaudeHarness {
         &self,
         request: RunRequest,
         controls: RunControls,
-        title_only: bool,
+        isolated: Option<&'static str>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut cmd = self.build_command(&exe, &request);
@@ -771,10 +773,10 @@ impl ClaudeHarness {
         if controls.interrupt.is_cancelled() {
             return Ok(interrupted_start(request.resume.clone()));
         }
-        if title_only {
+        if let Some(instructions) = isolated {
             cmd.args([
                 "--system-prompt",
-                crate::TITLE_INSTRUCTIONS,
+                instructions,
                 "--tools",
                 "",
                 "--strict-mcp-config",
@@ -834,7 +836,7 @@ impl ClaudeHarness {
 
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<StdinMsg>();
         tokio::spawn(stdin_writer(stdin, stdin_rx));
-        if !title_only {
+        if isolated.is_none() {
             let _ = stdin_tx.send(StdinMsg::Line(wire::initialize_request_line(
                 "zuse_initialize",
             )));
@@ -859,7 +861,7 @@ impl ClaudeHarness {
         tokio::spawn(run_session(Session {
             live_credentials,
             normalizer,
-            title_only,
+            title_only: isolated.is_some(),
             child,
             stdout_lines: BufReader::new(stdout).lines(),
             first_command,

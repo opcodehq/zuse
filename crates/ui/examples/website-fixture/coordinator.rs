@@ -223,6 +223,7 @@ fn create_shop(core: &EngineCore, id: &str) -> anyhow::Result<Zapper> {
                     max_followups: 0,
                     avatar: None,
                     weekly_review: false,
+                    auto_memory: true,
                     collaborators: vec![],
                     avatar_image: None,
                 },

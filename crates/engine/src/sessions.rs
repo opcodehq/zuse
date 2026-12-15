@@ -3695,6 +3695,12 @@ impl Inner {
 
 // ── run task ────────────────────────────────────────────────────────────────
 
+/// A conversation only grows until its agent summarizes it, so a clear drop
+/// in its size means older messages are gone.
+fn was_compacted(before: u64, now: u64) -> bool {
+    now > 0 && now < before / 10 * 9
+}
+
 /// Which provider session a side chat's prompt goes to.
 #[derive(Clone, Copy)]
 enum ProviderSession<'a> {
@@ -4461,7 +4467,9 @@ fn sync_segment<'a>(
 }
 
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
-    if !doc.read_entries().ok().is_some_and(|entries| {
+    // Server-admitted Slack queue messages carry attribution in their text.
+    // Their completion receipts survive projection paging and computer sleeps.
+    if !message.starts_with("cloud-slack-") && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry.id == message
                 && entry
@@ -5762,6 +5770,13 @@ async fn drive_run(
         }
         // Capacity/occupancy can settle after Done; updating it must not reopen a turn.
         if let AgentEvent::ContextUsage { tokens, window } = &event {
+            let before = doc_ref.context_usage().and_then(|usage| usage.tokens);
+            if let (Some(before), Some(now), Some(zappers)) = (before, *tokens, inner.zappers.get())
+                && was_compacted(before, now)
+                && let Err(err) = zappers.context_compacted(&chat_id)
+            {
+                tracing::warn!(%chat_id, error = %err, "Zapper memory refresh not recorded");
+            }
             if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
             }
@@ -7777,6 +7792,48 @@ mod permission_display_secret_merge_tests {
 #[cfg(test)]
 mod slack_tests {
     use super::*;
+    #[test]
+    fn cloud_slack_queue_receipt_survives_without_a_source_part() {
+        let doc = SessionDoc::init("coordinator").unwrap();
+        let parts = vec![MessagePart::Text {
+            id: "reply".into(),
+            text: "Workers finished.".into(),
+        }];
+        record_slack_result(
+            &doc,
+            "cloud-slack-request-message",
+            &parts,
+            DoneStatus::Completed,
+        );
+        record_slack_result(&doc, "ordinary-message", &parts, DoneStatus::Completed);
+        let receipts = doc.slack_turn_results();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            receipts["cloud-slack-request-message"].text,
+            "Workers finished."
+        );
+        record_slack_result(
+            &doc,
+            "cloud-slack-request-message",
+            &[],
+            DoneStatus::Interrupted,
+        );
+        assert_eq!(
+            doc.slack_turn_results()["cloud-slack-request-message"].text,
+            "Workers finished."
+        );
+        record_slack_result(
+            &doc,
+            "zapper-report-worker-message",
+            &parts,
+            DoneStatus::Completed,
+        );
+        assert_eq!(
+            doc.slack_turn_results()["zapper-report-worker-message"].text,
+            "Workers finished."
+        );
+    }
+
     #[test]
     fn slack_terminal_result_is_correlated_and_excludes_reasoning_and_tools() {
         let doc = SessionDoc::init("slack-chat").unwrap();

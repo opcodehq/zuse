@@ -1595,17 +1595,56 @@ pub fn skeleton_menu_rows(
         .into_any_element()
 }
 
+const ERROR_ROW_ICON_SLOT: f32 = 16.0;
+const ERROR_ROW_GLYPH: f32 = 13.0;
+const ERROR_ROW_LINE: f32 = 16.0;
+
 /// Inline error row + Retry affordance (the caller attaches the listener to the
-/// returned id).
+/// returned id). Laid out on a menu row's grid — the triangle in the rows'
+/// 16px icon column, the message on their label line — so it reads as one
+/// more row of the menu. Whatever the caller adds (Retry) trails on the
+/// right at its own size, centered against the message.
 pub fn error_row(theme: &Theme, message: &str) -> gpui::Div {
     div()
+        .w_full()
+        .min_w_0()
         .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .p(px(Theme::SPACE_SM))
+        .items_center()
+        .gap(px(10.0))
+        .px(px(Theme::SPACE_SM))
+        .py(px(6.0))
         .text_size(crate::typography::text_xs())
-        .text_color(theme.danger)
-        .child(gpui::SharedString::from(message.to_string()))
+        .line_height(px(ERROR_ROW_LINE))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(ERROR_ROW_ICON_SLOT))
+                        // Level with the first line of the message.
+                        .mt(px((ERROR_ROW_LINE - ERROR_ROW_ICON_SLOT) / 2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::icons::icon(crate::icons::DANGER_TRIANGLE)
+                                .size(px(ERROR_ROW_GLYPH))
+                                .text_color(theme.danger),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.text_muted)
+                        .child(gpui::SharedString::from(message.to_string())),
+                ),
+        )
 }
 
 // ---------------------------------------------------------------------------

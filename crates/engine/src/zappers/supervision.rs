@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use zuse_doc::SessionCommandPayload;
 use zuse_protocol::{ChatConfig, SandboxLevel, SessionStatus, WorktreeSpec};
 
-pub struct ZapperSupervisor(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
+pub struct ZapperSupervisor([tokio::task::JoinHandle<()>; 3]);
 impl Drop for ZapperSupervisor {
     fn drop(&mut self) {
         self.stop();
@@ -14,8 +14,9 @@ impl Drop for ZapperSupervisor {
 }
 impl ZapperSupervisor {
     pub fn stop(&self) {
-        self.0.abort();
-        self.1.abort();
+        for task in &self.0 {
+            task.abort();
+        }
     }
     pub fn start(
         zappers: Zappers,
@@ -23,6 +24,7 @@ impl ZapperSupervisor {
         workspace: WorkspaceHost,
         docs: DocHost,
         chats: ChatRuntime,
+        registry: std::sync::Arc<crate::registry::HarnessRegistry>,
     ) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         let reports = zappers.clone();
@@ -34,7 +36,13 @@ impl ZapperSupervisor {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             }
         });
-        Some(Self(runtime.spawn(async move {
+        let learn = runtime.spawn(capture::run(
+            zappers.clone(),
+            sessions.clone(),
+            workspace.clone(),
+            registry,
+        ));
+        Some(Self([runtime.spawn(async move {
             let mut changed = zappers.watch();
             let mut statuses = sessions.watch_sessions();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(3));
@@ -49,7 +57,7 @@ impl ZapperSupervisor {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }
             }
-        }), recover))
+        }), recover, learn]))
     }
 }
 

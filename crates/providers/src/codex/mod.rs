@@ -926,7 +926,7 @@ impl Harness for CodexHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, false).await
+        self.run_with_mode(request, controls, None, false).await
     }
 
     async fn start_idle(
@@ -934,13 +934,14 @@ impl Harness for CodexHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, true).await
+        self.run_with_mode(request, controls, None, true).await
     }
 
-    async fn run_title(
+    async fn run_isolated(
         &self,
         mut request: RunRequest,
         controls: RunControls,
+        instructions: &'static str,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         request.resume = None;
         request.worktree = None;
@@ -948,7 +949,8 @@ impl Harness for CodexHarness {
         request.mcp = None;
         request.model_options.clear();
         request.auto_approve = false;
-        self.run_with_mode(request, controls, true, false).await
+        self.run_with_mode(request, controls, Some(instructions), false)
+            .await
     }
 }
 
@@ -957,7 +959,7 @@ impl CodexHarness {
         &self,
         mut request: RunRequest,
         controls: RunControls,
-        title_only: bool,
+        isolated: Option<&'static str>,
         idle: bool,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
@@ -982,7 +984,7 @@ impl CodexHarness {
                 .canonicalize()
                 .map_err(HarnessError::Io)?,
         );
-        if title_only {
+        if isolated.is_some() {
             request.plan = true;
         }
         let mut cmd = Command::new(&exe);
@@ -1050,7 +1052,7 @@ impl CodexHarness {
             startup_guard,
             internal_tool_observations: self.internal_tool_observations,
             credentials: self.credentials.clone(),
-            title_only,
+            isolated,
             idle,
             executable: exe,
             child,
@@ -1081,7 +1083,7 @@ struct Session {
     internal_tool_observations: bool,
     credentials: Option<Arc<dyn auth::CredentialResolver>>,
     executable: PathBuf,
-    title_only: bool,
+    isolated: Option<&'static str>,
     idle: bool,
     child: Child,
     client: RpcClient,
@@ -1389,7 +1391,7 @@ async fn run_session(session: Session) {
         internal_tool_observations,
         credentials,
         executable,
-        title_only,
+        isolated,
         idle,
         mut child,
         client,
@@ -1417,12 +1419,9 @@ async fn run_session(session: Session) {
 
     let start_params = {
         let mut p = serde_json::Map::new();
-        if title_only {
-            p.insert("baseInstructions".into(), crate::TITLE_INSTRUCTIONS.into());
-            p.insert(
-                "developerInstructions".into(),
-                crate::TITLE_INSTRUCTIONS.into(),
-            );
+        if let Some(instructions) = isolated {
+            p.insert("baseInstructions".into(), instructions.into());
+            p.insert("developerInstructions".into(), instructions.into());
             p.insert("ephemeral".into(), true.into());
             p.insert(
                 "config".into(),
@@ -1443,8 +1442,8 @@ async fn run_session(session: Session) {
                 }),
             );
         }
-        configure_internal_observations(&mut p, internal_tool_observations && !title_only);
-        if !title_only {
+        configure_internal_observations(&mut p, internal_tool_observations && isolated.is_none());
+        if isolated.is_none() {
             // Zuse runs every chat in Codex's Default collaboration mode, where
             // `request_user_input` is unavailable unless this flag is on.
             p.entry("config")
@@ -1457,7 +1456,7 @@ async fn run_session(session: Session) {
                 );
         }
         p.insert("cwd".into(), Value::String(request.cwd.clone()));
-        if let Some(mcp) = request.mcp.as_ref().filter(|_| !title_only) {
+        if let Some(mcp) = request.mcp.as_ref().filter(|_| isolated.is_none()) {
             // Zuse's own MCP server as dotted config overrides on top of the
             // user's `mcp_servers` table (the same layer the title run uses
             // to switch servers off).
@@ -1519,7 +1518,7 @@ async fn run_session(session: Session) {
         }
 
         let mut start_params = start_params.clone();
-        if title_only {
+        if isolated.is_some() {
             // Disable each configured MCP server explicitly: an empty table
             // would merge with user configuration and leave servers enabled.
             let config = client

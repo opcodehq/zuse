@@ -331,6 +331,7 @@ fn sample_zapper(device: &str) -> Zapper {
                 color: "violet".into(),
             }),
             weekly_review: false,
+            auto_memory: true,
             collaborators: vec![],
             avatar_image: None,
         },

@@ -871,7 +871,12 @@ impl WorkspaceView {
                         entry.parts.iter().filter_map(|part| match part {
                             zuse_model::MessagePart::Text { id, text } => {
                                 let text = if user {
-                                    source.and_then(|s| s.text()).unwrap_or(text.as_str())
+                                    let text = source.and_then(|s| s.text()).unwrap_or(text.as_str());
+                                    // The ids a Zapper gets with a Slack request are not for people.
+                                    zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
+                                        .then(|| zuse_protocol::slack::ZapperRequest::parse(text))
+                                        .flatten()
+                                        .map_or(text, |request| request.text)
                                 } else {
                                     text.as_str()
                                 };
