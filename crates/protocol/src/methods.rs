@@ -213,6 +213,8 @@ pub const WRITE_WORKSPACE_FILE: &str = "WriteWorkspaceFile";
 pub const WATCH_WORKSPACE_FILES: &str = "WatchWorkspaceFiles";
 pub const CREATE_WORKTREE: &str = "CreateWorktree";
 pub const DELETE_WORKTREE: &str = "DeleteWorktree";
+pub const CHECK_CHAT_DIRECTORY: &str = "CheckChatDirectory";
+pub const RESTORE_CHAT_DIRECTORY: &str = "RestoreChatDirectory";
 // Project Actions are private state on the device that owns the project.
 pub const LIST_PROJECT_ACTIONS: &str = "ListProjectActions";
 pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";

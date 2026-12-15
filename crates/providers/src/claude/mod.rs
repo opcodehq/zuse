@@ -806,11 +806,11 @@ impl ClaudeHarness {
             .and_then(Value::as_str)
             .is_some_and(|connection| connection.starts_with(PROXY_CONNECTION));
         let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
-            } else {
-                HarnessError::Io(e)
-            }
+            crate::executable::spawn_error(
+                e,
+                &exe,
+                (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd)),
+            )
         })?;
         controls.turn.adopt_agent(child.id()).await;
 

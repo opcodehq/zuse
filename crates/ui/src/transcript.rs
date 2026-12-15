@@ -12759,6 +12759,7 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
         ProviderErrorKind::SignIn => (crate::icons::LOGOUT_2, theme.danger),
         ProviderErrorKind::UsageLimit => (crate::icons::DASHBOARD_SPEED, theme.warning),
         ProviderErrorKind::Reconnecting => (crate::icons::REFRESH, theme.text_muted),
+        ProviderErrorKind::MissingWorkingDirectory => (crate::icons::ALERT_CIRCLE, theme.danger),
         ProviderErrorKind::Generic => (crate::icons::ALERT_CIRCLE, theme.danger),
     };
     let copy = message.clone();

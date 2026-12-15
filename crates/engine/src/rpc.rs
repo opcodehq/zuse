@@ -6776,6 +6776,98 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::CHECK_CHAT_DIRECTORY => {
+                let p: ChatParams = parse_params(params)?;
+                let Some(chat) = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                else {
+                    return RpcReply::value(&serde_json::json!({
+                        "exists": true,
+                        "cwd": serde_json::Value::Null,
+                        "restorable": false,
+                    }));
+                };
+                if chat.device_id != self.doc_host.device_id() {
+                    return RpcReply::value(&serde_json::json!({
+                        "exists": true,
+                        "cwd": chat.cwd,
+                        "restorable": false,
+                    }));
+                }
+                let cwd = chat.cwd.filter(|c| !c.trim().is_empty());
+                let exists = cwd
+                    .as_deref()
+                    .is_none_or(|dir| std::path::Path::new(dir).is_dir());
+                RpcReply::value(&serde_json::json!({
+                    "exists": exists,
+                    "cwd": cwd,
+                    "restorable": !exists,
+                }))
+            }
+            methods::RESTORE_CHAT_DIRECTORY => {
+                let p: ChatParams = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed("Chat is unavailable on this computer".into())
+                    })?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::Failed(
+                        "Chat is hosted on another computer".into(),
+                    ));
+                }
+                let cwd_str = chat
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .ok_or_else(|| RpcError::Failed("Chat has no working directory".into()))?;
+                let cwd = std::path::Path::new(cwd_str);
+                if !cwd.is_dir() {
+                    if let Some(mut record) = self
+                        .archives
+                        .record(cwd)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                    {
+                        self.archives
+                            .restore(&mut record)
+                            .await
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    } else {
+                        let space = chat
+                            .space_id
+                            .as_deref()
+                            .map(|id| self.workspace.space(id))
+                            .transpose()
+                            .map_err(|e| RpcError::Failed(e.to_string()))?
+                            .flatten();
+                        let restored_worktree = if let Some(space) = space {
+                            let repo = std::path::Path::new(&space.path);
+                            if repo.is_dir() && repo != cwd && self.repos.is_repo(repo).await {
+                                self.repos
+                                    .restore_worktree(repo, cwd, chat.branch.as_deref())
+                                    .await
+                                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !restored_worktree {
+                            std::fs::create_dir_all(cwd)
+                                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        }
+                    }
+                    self.source_control_refresh.invalidate("worktree:");
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true, "cwd": cwd_str }))
+            }
             methods::LIST_PROJECT_ACTIONS => {
                 let p: ListProjectActionsParams = parse_params(params)?;
                 let space = self.local_project_action_space(&p.space_id)?;

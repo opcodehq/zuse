@@ -147,6 +147,9 @@ impl Secrets {
     pub fn error(self: &Arc<Self>, error: HarnessError) -> HarnessError {
         match error {
             HarnessError::NotInstalled(message) => HarnessError::NotInstalled(self.mask(&message)),
+            HarnessError::MissingWorkingDirectory(message) => {
+                HarnessError::MissingWorkingDirectory(self.mask(&message))
+            }
             HarnessError::Protocol(message) => HarnessError::Protocol(self.mask(&message)),
             HarnessError::Install(message) => HarnessError::Install(self.mask(&message)),
             HarnessError::Discovery(mut failure) => {

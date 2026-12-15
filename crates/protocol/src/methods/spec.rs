@@ -602,6 +602,13 @@ pub const METHODS: &[Method] = &[
         .filesystem()
         .activity()
         .feature("worktree deleted"),
+    m(CHECK_CHAT_DIRECTORY).device().read(),
+    m(RESTORE_CHAT_DIRECTORY)
+        .device()
+        .filesystem()
+        .deadline(120)
+        .activity()
+        .feature("chat directory restored"),
     // Project actions live in the owning engine's private profile store.
     m(LIST_PROJECT_ACTIONS).device(),
     m(UPSERT_PROJECT_ACTION)

@@ -373,11 +373,11 @@ impl Harness for CursorHarness {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(exe.display().to_string())
-            } else {
-                HarnessError::Io(e)
-            }
+            crate::executable::spawn_error(
+                e,
+                &exe,
+                (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd)),
+            )
         })?;
         controls.turn.adopt_agent(child.id()).await;
 
