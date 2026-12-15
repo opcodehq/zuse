@@ -20,6 +20,7 @@ pub struct FilesRequestContext {
     pub profile_id: Option<String>,
     pub target: WorkspaceTarget,
     pub target_device_id: Option<String>,
+    pub remote_host: bool,
     pub cwd: String,
     pub checkout_id: Option<String>,
 }
@@ -44,6 +45,7 @@ impl FilesRequestContext {
                 checkout_path: None,
             },
             target_device_id,
+            remote_host: state.is_remote_host(),
             cwd,
             // A projectless tree is rooted at the chat's directory, even if
             // that directory happens to live inside a Git checkout.
@@ -320,14 +322,27 @@ impl WorkspaceFilesClient {
             .checkout_id
             .clone()
             .filter(|id| !absolute && !id.is_empty());
-        if self.context.target_device_id.is_none()
+        if !self.context.remote_host
+            && self.context.target_device_id.is_none()
             && let Some(id) = checkout.clone()
         {
             match self.read_image(path.clone(), id).await {
                 Err(FilesClientError::Unsupported(_) | FilesClientError::Transport(_)) => (),
+                Err(FilesClientError::Request(message))
+                    if message.contains("Workspace changed before image read") => {}
                 result => return result,
             }
         }
+        let normalize_mime = |mut mime: String| {
+            // TGA has no reliable magic bytes and older hosts return octet-stream.
+            if path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"))
+            {
+                mime = "image/x-tga".into();
+            }
+            mime
+        };
         match self
             .read_preview_bytes(
                 path.clone(),
@@ -336,15 +351,21 @@ impl WorkspaceFilesClient {
             )
             .await
         {
-            Ok((mut mime, bytes)) => {
-                // TGA has no reliable magic bytes and older hosts return octet-stream.
-                if path
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"))
-                {
-                    mime = "image/x-tga".into();
-                }
-                Ok((mime, bytes))
+            Ok((mime, bytes)) => Ok((normalize_mime(mime), bytes)),
+            // If the cached checkout identity on the chat is stale, let the
+            // owner establish the current checkout identity from the first chunk.
+            Err(FilesClientError::Request(message))
+                if checkout.is_some()
+                    && message.contains("Workspace changed; reopen the preview") =>
+            {
+                let (mime, bytes) = self
+                    .read_preview_bytes(
+                        path.clone(),
+                        None,
+                        zuse_protocol::MAX_WORKSPACE_IMAGE_BYTES,
+                    )
+                    .await?;
+                Ok((normalize_mime(mime), bytes))
             }
             // Archived workspaces and older hosts only support the image RPC.
             Err(FilesClientError::Unsupported(_)) => self.read_legacy_image(path, checkout).await,
@@ -364,7 +385,6 @@ impl WorkspaceFilesClient {
     ) -> Result<(String, Vec<u8>), FilesClientError> {
         let checkout = match checkout {
             Some(id) => id,
-            None if super::path_is_outside(&path) => String::new(),
             None => {
                 self.read_file(ReadWorkspaceFileRequest {
                     target: self.context.target.clone(),
@@ -374,7 +394,22 @@ impl WorkspaceFilesClient {
                 .checkout_id
             }
         };
-        self.read_image(path, checkout).await
+        match self.read_image(path.clone(), checkout.clone()).await {
+            Err(FilesClientError::Request(message))
+                if !checkout.is_empty()
+                    && message.contains("Workspace changed before image read") =>
+            {
+                let refreshed = self
+                    .read_file(ReadWorkspaceFileRequest {
+                        target: self.context.target.clone(),
+                        path: path.clone(),
+                    })
+                    .await?
+                    .checkout_id;
+                self.read_image(path, refreshed).await
+            }
+            result => result,
+        }
     }
 
     /// Wait for the computer's transfer turn and keep it until the returned
@@ -619,6 +654,7 @@ mod tests {
                 profile_id: None,
                 target: target(),
                 target_device_id: Some("host".into()),
+                remote_host: false,
                 cwd: "/remote".into(),
                 checkout_id: Some("checkout".into()),
             },
@@ -660,6 +696,7 @@ mod tests {
             profile_id: None,
             target: target(),
             target_device_id: None,
+            remote_host: false,
             cwd: "/workspace".into(),
             checkout_id: Some("checkout-1".into()),
         };
@@ -706,6 +743,7 @@ mod tests {
                 profile_id: None,
                 target: target(),
                 target_device_id: Some("host".into()),
+                remote_host: false,
                 cwd: "/remote".into(),
                 checkout_id: None,
             },
@@ -724,6 +762,96 @@ mod tests {
         assert!(calls[0].1["expectedCheckoutId"].is_null());
         assert_eq!(calls[1].1["expectedCheckoutId"], "checkout");
         assert_eq!(calls[1].1["expectedContentHash"], "hash");
+    }
+
+    #[tokio::test]
+    async fn remote_host_preview_image_uses_chunked_route_and_recovers_stale_checkout() {
+        let mut chunk = image_chunk(b"abcd", 4, true);
+        chunk["name"] = "v2.jpg".into();
+        chunk["checkoutId"] = "fresh-checkout".into();
+        let transport = Arc::new(DeterministicTransport {
+            scripted_responses: Mutex::new(
+                [
+                    Err(RpcError::Failed(
+                        "Workspace changed; reopen the preview".into(),
+                    )),
+                    Ok(chunk),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        });
+        let client = WorkspaceFilesClient::with_transport(
+            transport.clone(),
+            FilesRequestContext {
+                profile_id: None,
+                target: target(),
+                target_device_id: None,
+                remote_host: true,
+                cwd: "/remote/project".into(),
+                checkout_id: Some("stale-checkout".into()),
+            },
+        );
+        let (_, bytes) = client.read_preview_image("v2.jpg".into()).await.unwrap();
+        assert_eq!(bytes, b"abcd");
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, methods::READ_WORKSPACE_FILE_CHUNK);
+        assert_eq!(calls[0].1["expectedCheckoutId"], "stale-checkout");
+        assert_eq!(calls[1].0, methods::READ_WORKSPACE_FILE_CHUNK);
+        assert!(calls[1].1["expectedCheckoutId"].is_null());
+    }
+
+    #[tokio::test]
+    async fn legacy_preview_image_resolves_checkout_for_absolute_paths_inside_workspace() {
+        let probe = serde_json::to_value(WorkspaceFileText {
+            checkout_id: "checkout".into(),
+            path: "/remote/project/v2.jpg".into(),
+            text: None,
+            encoding: zuse_protocol::WorkspaceTextEncoding::Utf8,
+            line_ending: None,
+            content_hash: None,
+            modified_at: None,
+            size: 4,
+            truncated: false,
+            read_only_reason: Some(zuse_protocol::WorkspaceReadOnlyReason::Binary),
+        })
+        .unwrap();
+        let transport = Arc::new(DeterministicTransport {
+            scripted_responses: Mutex::new(
+                [
+                    Err(RpcError::UnknownMethod(
+                        methods::READ_WORKSPACE_FILE_CHUNK.into(),
+                    )),
+                    Ok(probe),
+                    Ok(image_chunk(b"abcd", 4, true)),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        });
+        let client = WorkspaceFilesClient::with_transport(
+            transport.clone(),
+            FilesRequestContext {
+                profile_id: None,
+                target: target(),
+                target_device_id: None,
+                remote_host: true,
+                cwd: "/remote/project".into(),
+                checkout_id: None,
+            },
+        );
+        let (_, bytes) = client
+            .read_preview_image("/remote/project/v2.jpg".into())
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"abcd");
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, methods::READ_WORKSPACE_FILE_CHUNK);
+        assert_eq!(calls[1].0, methods::READ_WORKSPACE_FILE);
+        assert_eq!(calls[2].0, methods::READ_WORKSPACE_IMAGE);
+        assert_eq!(calls[2].1["expectedCheckoutId"], "checkout");
     }
 
     struct ImageTransport {
@@ -758,6 +886,7 @@ mod tests {
                 profile_id: None,
                 target: target(),
                 target_device_id: Some("remote".into()),
+                remote_host: false,
                 cwd: "/remote/checkout".into(),
                 checkout_id: Some("checkout".into()),
             },

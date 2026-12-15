@@ -2501,15 +2501,16 @@ impl FilesSurface {
 
     /// Where the system's default app can open `path`. Only a workspace on
     /// this device shares the viewport's filesystem; remote spaces live on
-    /// another device, so they get no path. A cloud computer's chat names
-    /// its engine's own device, yet its files are still on that computer.
+    /// another device, so they get no path. A cloud or paired remote computer's
+    /// chat names its engine's own device, yet its files are still on that
+    /// computer.
     pub(super) fn system_open_path(&self, path: &str, cx: &App) -> Option<std::path::PathBuf> {
-        if self.state.read(cx).hosted_on_cloud_computer {
+        if self.state.read(cx).is_remote_host() {
             return None;
         }
         self.request_context
             .as_ref()
-            .filter(|context| context.target_device_id.is_none())
+            .filter(|context| !context.remote_host && context.target_device_id.is_none())
             .map(|context| std::path::Path::new(&context.cwd).join(path))
     }
 
@@ -4141,18 +4142,21 @@ mod markdown_buffer_tests {
             cx.set_global(Theme::dark());
         });
         let path = "sandbox-guide/index.html";
-        for cloud in [true, false] {
+        for (cloud, remote) in [(true, false), (false, true), (false, false)] {
+            let is_remote = cloud || remote;
             let surface = cx.new(|cx| {
                 let state = cx.new(|_| {
                     let mut state = crate::state::AppState::new();
                     state.hosted_on_cloud_computer = cloud;
+                    state.hosted_on_remote_computer = remote;
                     state
                 });
                 FilesSurface::new(state, "chat".into(), false, 1000, 13.0, false, false, cx)
             });
             surface.update(cx, |surface, cx| {
-                // A cloud computer's chat names its engine's own device, so
-                // the request context looks local; its files still are not.
+                // A cloud or paired remote computer's chat names its engine's
+                // own device, so target_device_id is None; its files still are
+                // not on this disk.
                 surface.request_context = Some(FilesRequestContext {
                     profile_id: None,
                     target: zuse_protocol::WorkspaceTarget {
@@ -4161,6 +4165,7 @@ mod markdown_buffer_tests {
                         checkout_path: None,
                     },
                     target_device_id: None,
+                    remote_host: is_remote,
                     cwd: "/home/zuse/project".into(),
                     checkout_id: Some("checkout".into()),
                 });
@@ -4172,7 +4177,7 @@ mod markdown_buffer_tests {
                 assert!(surface.web_preview_available(path, cx));
                 // Still loading: the tab shows its loading state, not a page.
                 assert_eq!(surface.remote_entry(path, cx), None);
-                if !cloud {
+                if !is_remote {
                     // A local chat keeps serving the page from this disk.
                     assert_eq!(
                         surface.system_open_path(path, cx),
@@ -4237,6 +4242,7 @@ mod markdown_buffer_tests {
                         checkout_path: None,
                     },
                     target_device_id: None,
+                    remote_host: false,
                     cwd: "/workspace".into(),
                     checkout_id: Some("checkout".into()),
                 });

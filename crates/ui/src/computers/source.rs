@@ -64,6 +64,9 @@ impl EventEmitter<HeldEvent> for RemoteComputerSource {}
 
 impl RemoteComputerSource {
     pub(crate) fn new(key: String, client: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        client.update(cx, |state, _| {
+            state.hosted_on_remote_computer = true;
+        });
         let observation = cx.observe(&client, |this: &mut Self, client, cx| {
             let state = client.read(cx);
             let revision = (this.open.is_some()
