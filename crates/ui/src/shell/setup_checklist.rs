@@ -365,164 +365,142 @@ impl Shell {
             return None;
         }
         let done = tasks.iter().filter(|(_, done)| *done).count();
+        let total = tasks.len();
         let next = tasks.iter().find(|(_, done)| !done)?.0;
         let collapsed = self.settings.setup_checklist_collapsed;
-        let hover = theme.element_hover;
+        let hover = theme.glass_hover();
+        // Rows line their icons up with the sidebar's nav rows above.
+        let row = |id: gpui::ElementId| {
+            div()
+                .id(id)
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .h(px(28.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(SIDEBAR_ROW_RADIUS))
+                .hover(move |s| s.bg(hover))
+        };
+        let percent = u8::try_from(done * 100 / total.max(1)).unwrap_or(100);
+        let progress = format!("{done} of {total} done");
 
-        let segments = tasks.iter().map(|(_, done)| {
-            div().flex_1().h(px(3.)).rounded_full().bg(if *done {
-                theme.success
-            } else {
-                theme.border
-            })
-        });
-        let header = div()
-            .id("setup-checklist-toggle")
-            .role(gpui::Role::Button)
+        let header = row("setup-checklist-toggle".into())
             .aria_label(if collapsed {
-                "Show setup checklist"
+                "Show Get started"
             } else {
-                "Fold setup checklist"
+                "Fold Get started"
             })
             .aria_expanded(!collapsed)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(6.))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_setup_checklist(cx)))
             .child(
                 div()
+                    .flex_none()
+                    .size(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::loaders::upload_progress_arc(
+                        percent.max(4),
+                        13.,
+                        theme.hairline(0.12),
+                        theme.success,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_strong)
                     .child("Get started"),
             )
             .child(
                 div()
-                    .flex_1()
+                    .flex_none()
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
-                    .child(format!("{done} of {}", tasks.len())),
+                    .child(format!("{done}/{total}")),
             )
             .child(
                 div()
                     .id("dismiss-setup-checklist")
                     .role(gpui::Role::Button)
-                    .aria_label("Hide setup checklist")
+                    .aria_label("Hide Get started")
+                    .flex_none()
+                    .size(px(18.))
+                    .mr(px(-2.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .px(px(5.))
-                    .py(px(1.))
-                    .rounded(px(5.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
                     .hover(move |s| s.bg(hover))
-                    .tip("Hide this checklist for this workspace")
-                    .child("Hide")
+                    .tip("Hide for this workspace")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.dismiss_setup_checklist(&profile, cx);
-                    })),
+                    }))
+                    .child(icon(icons::CLOSE).size(px(9.)).text_color(theme.text_muted)),
             )
-            .child(
-                icon(if collapsed {
-                    icons::ALT_ARROW_UP
-                } else {
-                    icons::ALT_ARROW_DOWN
-                })
-                .size(px(11.))
-                .text_color(theme.text_muted),
-            );
+            .tip(progress);
 
-        let rows =
-            (!collapsed).then(|| {
-                div()
-                    .mt(px(6.))
-                    .flex()
-                    .flex_col()
-                    .children(
-                        tasks
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .map(|(index, (task, is_done))| {
-                                let is_next = task == next;
-                                div()
-                                    .id(("setup-task", index))
-                                    .role(gpui::Role::Button)
-                                    .aria_label(task.label())
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .h(px(26.))
-                                    .px(px(6.))
-                                    .mx(px(-6.))
-                                    .rounded(px(6.))
-                                    .hover(move |s| s.bg(hover))
-                                    .when(is_next, |row| row.bg(theme.hairline(0.05)))
-                                    .text_color(if is_done {
-                                        theme.text_faint
-                                    } else if is_next {
-                                        theme.text_strong
+        // Finished steps fold away; the header's count keeps the score.
+        let rows = (!collapsed).then(|| {
+            tasks
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, (_, done))| !done)
+                .map(|(index, (task, _))| {
+                    let is_next = task == next;
+                    row(("setup-task", index).into())
+                        .aria_label(task.label())
+                        .when(is_next, |row| row.bg(theme.hairline(0.05)))
+                        .text_color(if is_next {
+                            theme.text_strong
+                        } else {
+                            theme.text_muted
+                        })
+                        .tip(task.detail())
+                        .on_click(cx.listener(move |this, _, _, cx| this.run_setup_task(task, cx)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(14.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(11.)).rounded_full().border_1().border_color(
+                                    if is_next {
+                                        theme.text_muted
                                     } else {
-                                        theme.text
-                                    })
-                                    .tip(task.detail())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_setup_task(task, cx)
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(px(14.))
-                                            .rounded_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .map(|circle| {
-                                                if is_done {
-                                                    circle.bg(theme.success).child(
-                                                        icon(icons::CHECK)
-                                                            .size(px(10.))
-                                                            .text_color(theme.bg),
-                                                    )
-                                                } else {
-                                                    circle.border_1().border_color(if is_next {
-                                                        theme.text_muted
-                                                    } else {
-                                                        theme.text_faint
-                                                    })
-                                                }
-                                            }),
-                                    )
-                                    .child(div().flex_1().min_w_0().truncate().child(task.label()))
-                                    .when(is_next, |row| {
-                                        row.child(
-                                            icon(icons::ALT_ARROW_RIGHT)
-                                                .size(px(11.))
-                                                .text_color(theme.text_muted),
-                                        )
-                                    })
-                            }),
-                    )
-            });
+                                        theme.text_faint
+                                    },
+                                )),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(task.label()))
+                })
+                .collect::<Vec<_>>()
+        });
 
         Some(
             div()
                 .id("setup-checklist")
                 .flex_none()
-                .mx(px(Theme::SPACE_SM))
-                .mb(px(6.))
-                .px(px(10.))
-                .pt(px(8.))
-                .pb(px(if collapsed { 9. } else { 6. }))
-                .rounded(px(10.))
-                .bg(theme.bg)
-                .border_1()
-                .border_color(theme.border)
+                .mx(px(6.))
+                .mb(px(4.))
+                .p(px(2.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .rounded(px(SIDEBAR_ROW_RADIUS + 2.))
+                .bg(theme.hairline(0.035))
                 .text_size(crate::typography::text_sm())
                 .child(header)
-                .child(div().mt(px(7.)).flex().gap(px(3.)).children(segments))
-                .children(rows)
+                .children(rows.into_iter().flatten())
                 .into_any_element(),
         )
     }

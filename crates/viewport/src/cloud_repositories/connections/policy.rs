@@ -1,4 +1,5 @@
 use super::*;
+use crate::tooltip::TooltipExt as _;
 
 impl RepositoryPanel {
     pub(super) fn routing_editor(&self, scope: &str, busy: bool, cx: &mut Context<Self>) -> Div {
@@ -167,7 +168,7 @@ impl RepositoryPanel {
     }
 }
 
-const MODEL_MENU_WIDTH: f32 = 300.;
+const MODEL_MENU_WIDTH: f32 = 280.;
 
 impl RepositoryPanel {
     /// Adds or removes one model from the draft; the picker stays open.
@@ -196,8 +197,8 @@ impl RepositoryPanel {
         cx.notify();
     }
 
-    /// "Allowed models": a picker of the models cloud chats can run, with
-    /// the chosen ones as removable chips. Nothing chosen allows every model.
+    /// "Allowed models": a picker of the models cloud chats can run, its
+    /// trigger summing up the choice. Nothing chosen allows every model.
     fn allowed_models_row(&self, cx: &mut Context<Self>) -> Div {
         let connections = &self.connections;
         let open = connections.model_menu;
@@ -206,7 +207,7 @@ impl RepositoryPanel {
             allowed_summary(&connections.catalog, &connections.allowed),
             open,
         )
-        .w(px(220.))
+        .w(px(240.))
         .on_click(cx.listener(move |this, _, _, cx| this.set_model_menu(!open, cx)));
         let mut picker = div().relative().flex_none().child(trigger);
         if open {
@@ -228,81 +229,18 @@ impl RepositoryPanel {
                     )),
             );
         }
-        let chips = (!connections.allowed.is_empty()).then(|| {
-            let mut chips = row().flex_wrap().gap(px(6.));
-            for id in &connections.allowed {
-                let label = model_label(&connections.catalog, id).to_owned();
-                let provider = connections
-                    .catalog
-                    .iter()
-                    .find(|g| g.models.iter().any(|(m, _)| m == id))
-                    .map(|g| g.provider.clone());
-                let remove = id.clone();
-                chips = chips.child(
-                    row()
-                        .flex_none()
-                        .h(px(24.))
-                        .pl(px(8.))
-                        .pr(px(2.))
-                        .gap(px(6.))
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(palette::rgb(BORDER))
-                        .bg(s::frame_bg().opacity(0.6))
-                        .text_size(px(12.))
-                        .text_color(palette::rgb(TEXT))
-                        .when_some(provider, |chip, provider| {
-                            chip.child(
-                                icon(crate::shell::provider_icon(&provider))
-                                    .size(px(12.))
-                                    .text_color(palette::rgb(MUTED)),
-                            )
-                        })
-                        .child(label.clone())
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "cloud-policy-model-remove-{id}"
-                                )))
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(format!("Remove {label}")))
-                                .size(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_color(palette::rgb(MUTED))
-                                .hover(|v| v.bg(s::frame_bg()).text_color(palette::rgb(TEXT)))
-                                .child(icon("close").size(px(11.)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_allowed_model(&remove, cx)
-                                })),
-                        ),
-                );
-            }
-            chips
-        });
         s::row(false)
-            .flex_col()
-            .items_stretch()
-            .gap(px(8.))
-            .child(
-                row()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(div().flex_1().min_w_0().child(kit::title_with_tip(
-                        "Allowed models",
-                        "Applies to every connection, subscriptions included. Every model stays allowed until you pick some.",
-                    )))
-                    .child(picker),
-            )
-            .when_some(chips, |v, chips| v.child(chips))
+            .flex_nowrap()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(kit::title_with_tip(
+                "Allowed models",
+                "Applies to every connection, subscriptions included. Every model stays allowed until you pick some.",
+            )))
+            .child(picker)
     }
 
     /// The open picker: search, "Every model", then each provider's models
-    /// with a check on the allowed ones.
+    /// under its name, a check on the allowed ones.
     fn model_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let connections = &self.connections;
         let query = connections
@@ -316,17 +254,57 @@ impl RepositoryPanel {
                 || id.to_lowercase().contains(&query)
                 || label.to_lowercase().contains(&query)
         };
+        let check = |on: bool| {
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |v| {
+                    v.child(icon("check").size(px(13.)).text_color(kit::accent()))
+                })
+        };
         let mut list = column().gap(px(1.));
         if query.is_empty() {
+            let every = connections.allowed.is_empty();
             list = list
                 .child(
-                    kit::select_option(
-                        "cloud-policy-model-every",
-                        "Every model",
-                        "No limit. New models are allowed as they arrive.",
-                        connections.allowed.is_empty(),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.allow_every_model(cx))),
+                    row()
+                        .id("cloud-policy-model-every")
+                        .role(Role::MenuItemRadio)
+                        .aria_label("Every model")
+                        .aria_selected(every)
+                        .tab_index(0)
+                        .h(px(40.))
+                        .px(px(8.))
+                        .gap(px(10.))
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|v| v.bg(s::frame_bg()))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(palette::rgb(TEXT))
+                                        .child("Every model"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .text_color(palette::rgb(MUTED))
+                                        .child("Including new ones as they arrive"),
+                                ),
+                        )
+                        .child(check(every))
+                        .on_click(cx.listener(|this, _, _, cx| this.allow_every_model(cx))),
                 )
                 .child(kit::menu_separator());
         }
@@ -360,16 +338,20 @@ impl RepositoryPanel {
             shown += models.len();
             list = list.child(
                 row()
+                    .h(px(28.))
                     .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .gap(px(6.))
+                    .mt(px(if shown == models.len() { 0. } else { 4. }))
+                    .gap(px(8.))
                     .items_center()
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette::rgb(MUTED))
                     .when(!group.provider.is_empty(), |v| {
-                        v.child(icon(crate::shell::provider_icon(&group.provider)).size(px(12.)))
+                        v.child(
+                            icon(crate::shell::provider_icon(&group.provider))
+                                .flex_none()
+                                .size(px(13.)),
+                        )
                     })
                     .child(group.name.clone()),
             );
@@ -383,29 +365,15 @@ impl RepositoryPanel {
                         .aria_label(SharedString::from(label.clone()))
                         .aria_selected(on)
                         .tab_index(0)
-                        .h(px(28.))
-                        .px(px(8.))
-                        .gap(px(8.))
+                        .h(px(32.))
+                        .pl(px(29.))
+                        .pr(px(8.))
+                        .gap(px(10.))
                         .items_center()
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|v| v.bg(s::frame_bg()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(14.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(on, |v| {
-                                    v.bg(kit::accent()).border_color(kit::accent()).child(
-                                        icon("check").size(px(10.)).text_color(kit::on_accent()),
-                                    )
-                                })
-                                .when(!on, |v| v.border_color(palette::rgb(MUTED).opacity(0.6))),
-                        )
+                        .when(label != id, |v| v.tip(id.clone()))
                         .child(
                             div()
                                 .flex_1()
@@ -415,18 +383,7 @@ impl RepositoryPanel {
                                 .text_color(palette::rgb(TEXT))
                                 .child(label.clone()),
                         )
-                        .when(label != id, |v| {
-                            v.child(
-                                div()
-                                    .flex_none()
-                                    .max_w(px(120.))
-                                    .truncate()
-                                    .font_family("Geist Mono")
-                                    .text_size(px(10.))
-                                    .text_color(palette::rgb(MUTED))
-                                    .child(id.clone()),
-                            )
-                        })
+                        .child(check(on))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_allowed_model(&toggle, cx)
                         })),
@@ -446,6 +403,7 @@ impl RepositoryPanel {
             .id("cloud-policy-models-menu")
             .role(Role::Menu)
             .w(px(MODEL_MENU_WIDTH))
+            .p(px(0.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.connections.model_menu = false;
                 cx.notify();
@@ -459,15 +417,17 @@ impl RepositoryPanel {
             }))
             .child(
                 div()
-                    .p(px(4.))
-                    .pb(px(6.))
+                    .p(px(6.))
+                    .border_b_1()
+                    .border_color(s::card_border())
                     .child(form::line_field(connections.model_search.clone())),
             )
             .child(
                 div()
                     .id("cloud-policy-models-list")
-                    .max_h(px(280.))
+                    .max_h(px(320.))
                     .overflow_y_scroll()
+                    .p(px(4.))
                     .child(list),
             )
     }

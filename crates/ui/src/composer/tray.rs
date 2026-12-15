@@ -677,6 +677,61 @@ pub(crate) fn tray_text_action(
         .child(label.into())
 }
 
+/// A row's main action: a compact solid button, as tall as the row's
+/// other small actions.
+pub(crate) fn tray_primary_action(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    crate::popover::solid_key(
+        div()
+            .id(id.into())
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .h(px(TEXT_ACTION_HEIGHT - 4.0))
+            .flex_none()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|s| s.opacity(0.9)),
+        theme,
+        crate::popover::ActionTone::Primary,
+        6.0,
+    )
+    .child(div().relative().child(label))
+}
+
+/// A secondary action beside [`tray_primary_action`]: muted text that
+/// lifts on hover.
+pub(crate) fn tray_quiet_action(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let (hover, text) = (theme.element_hover, theme.text);
+    div()
+        .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .h(px(TEXT_ACTION_HEIGHT - 4.0))
+        .flex_none()
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .hover(move |s| s.bg(hover).text_color(text))
+        .child(label)
+}
+
 /// Shared by the composer tray and a cloud window that has no composer yet.
 pub(crate) fn sleeping_computer_row(
     state: &Entity<crate::state::AppState>,

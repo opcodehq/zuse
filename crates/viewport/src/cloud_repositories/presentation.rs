@@ -205,8 +205,9 @@ impl RepositoryPanel {
         let can_manage = self.can_manage();
         let empty = self.projects.is_empty() && self.adding.is_empty();
         let mut body = column();
-        if !self.projects.is_empty() && self.page != CloudPage::All {
-            body = body.child(self.repositories_intro(cx));
+        let setup_page = self.page != CloudPage::All;
+        if setup_page {
+            body = body.children(self.repositories_next_step_row(cx));
         }
         if empty {
             body = body.child(if busy && self.github.is_none() {
@@ -349,29 +350,33 @@ impl RepositoryPanel {
                     .child(
                         div()
                             .id(SharedString::from(format!("cloud-repository-status-{id}")))
-                            .child(setup.pill())
+                            .flex_none()
+                            .w(px(STATUS_WIDTH))
+                            .child(setup.status())
                             .tip(setup.tip()),
                     )
-                    .when(self.page != CloudPage::All, |v| {
+                    .when(setup_page, |v| {
                         let id = id.clone();
                         let button_id = SharedString::from(format!("cloud-repository-setup-{id}"));
+                        // One action per row, in one column: setting up or
+                        // fixing goes to the agent, the rest edit the script.
                         // Members can't change setup; they can still read it.
-                        v.child(if setup.agent_first() && can_manage {
-                            cs::button(button_id, setup.agent_label(), false, false, false)
+                        let button = if setup.agent_first() && can_manage {
+                            let failed = setup == RepositorySetup::Failed;
+                            row_action(button_id, setup.agent_label(), failed)
                                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(start.clone())))
                         } else {
-                            cs::button(
+                            row_action(
                                 button_id,
                                 if can_manage { "Edit setup" } else { "View setup" },
-                                false,
-                                false,
                                 false,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_environment(id.clone(), cx);
                                 cx.emit(OpenPage(CloudPage::Environments));
                             }))
-                        })
+                        };
+                        v.child(button)
                     })
                     .when(can_manage, |v| v.child(overflow)),
             );
@@ -439,14 +444,24 @@ impl RepositoryPanel {
                     .into_any_element(),
             )
         };
-        kit::section(
-            "Repositories",
-            if workspace {
-                "Shared with everyone in this workspace: every member's cloud chats can check these out."
-            } else {
-                "Personal, organization and collaborator repositories cloud chats can check out."
-            },
-            header_action,
+        let help = if workspace {
+            "Shared with everyone in this workspace: every member's cloud chats can check these out."
+        } else {
+            "Personal, organization and collaborator repositories cloud chats can check out."
+        };
+        if !setup_page || empty {
+            return kit::section("Repositories", help, header_action, body);
+        }
+        // The setup page explains setup once, as the card's subtitle.
+        s::section(
+            s::header_bar(
+                column()
+                    .gap(px(2.))
+                    .child(kit::title_with_tip("Repositories", help))
+                    .child(s::description_text(super::repository_setup::EXPLANATION)),
+                header_action,
+            )
+            .items_start(),
             body,
         )
     }
@@ -715,5 +730,25 @@ impl RepositoryPanel {
             root = root.child(github).child(repos);
         }
         root.child(agents).child(machine).child(environment)
+    }
+}
+
+/// Width of the status column, so every row's action lines up.
+const STATUS_WIDTH: f32 = 84.;
+
+/// A repository row's one action: an outlined button of one width, so they
+/// form a column. `strong` tints it for a failure that needs fixing.
+pub(super) fn row_action(id: SharedString, label: &'static str, strong: bool) -> Stateful<Div> {
+    let button = cs::button(id, label, false, false, false)
+        .w(px(116.))
+        .border_color(palette::rgb(BORDER));
+    if strong {
+        let danger = s::destructive_text();
+        button
+            .bg(danger.opacity(0.08))
+            .border_color(danger.opacity(0.35))
+            .text_color(danger)
+    } else {
+        button
     }
 }

@@ -49,6 +49,9 @@ pub(super) struct MissingFolder {
     repository: MissingRepository,
     pub(super) path: String,
     pub(super) found: FolderMatch,
+    /// Keyboard focus, so Escape closes the dialog; taken on first render.
+    focus: FocusHandle,
+    focus_pending: bool,
     _task: Option<Task<()>>,
 }
 
@@ -161,6 +164,8 @@ impl Shell {
             } else {
                 FolderMatch::Failed("Zuse isn't connected yet. Try again in a moment.".into())
             },
+            focus: cx.focus_handle(),
+            focus_pending: true,
             _task: task,
         });
         cx.notify();
@@ -214,84 +219,122 @@ impl Shell {
 
     fn close_missing_folder(&mut self, cx: &mut Context<Self>) {
         self.missing_folder = None;
+        self.focus_composer(cx);
         cx.notify();
     }
 
     pub(super) fn render_missing_folder_dialog(
         &mut self,
         viewport: gpui::Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let dialog = self.missing_folder.as_mut()?;
+        if std::mem::take(&mut dialog.focus_pending) {
+            window.focus(&dialog.focus, cx);
+        }
         let dialog = self.missing_folder.as_ref()?;
         let theme = Theme::of(cx).for_popup();
         let name = dialog.name();
         let repo_name = project_setup::clone_name(&dialog.repository.clone_url);
-        let (glyph, title, body) = match &dialog.found {
+        // The state at a glance: found (green), empty (neutral), not a match
+        // (amber), unreadable (red).
+        let (glyph, tone, title, body) = match &dialog.found {
             FolderMatch::Checking => (
-                crate::icons::FOLDER,
-                "Checking this folder…".to_owned(),
-                format!("Looking for {name} in this folder."),
+                None,
+                theme.text_muted,
+                "Checking folder…".to_owned(),
+                format!("Looking for {name}."),
             ),
             FolderMatch::Here { .. } => (
-                crate::icons::CHECK_CIRCLE,
-                format!("{name} is here"),
-                format!("This folder is a checkout of {name}. Zuse will use it for the project."),
+                Some(crate::icons::CHECK_CIRCLE),
+                theme.success,
+                format!("Found {name}"),
+                "This folder is already a checkout. Zuse will use it for this project.".to_owned(),
             ),
             FolderMatch::Empty => (
-                crate::icons::FOLDER,
-                "This folder is empty".to_owned(),
-                format!("Clone {name} into this folder?"),
+                Some(crate::icons::FOLDER),
+                theme.text_muted,
+                "Empty folder".to_owned(),
+                format!("Clone {name} into this folder."),
             ),
             FolderMatch::Other { repository } => (
-                crate::icons::INFO_CIRCLE,
-                "This folder doesn’t match".to_owned(),
-                match repository {
-                    Some(other) => format!(
-                        "This folder is a checkout of {other}, not {name}. Clone {name} into a new {repo_name} folder inside it, or choose another folder."
-                    ),
-                    None => format!(
-                        "This folder already has files and isn’t a checkout of {name}. Clone {name} into a new {repo_name} folder inside it, or choose another folder."
-                    ),
-                },
+                Some(crate::icons::DANGER_TRIANGLE),
+                theme.warning,
+                format!("Not a checkout of {name}"),
+                format!(
+                    "{} Clone {name} into a new {repo_name} folder inside it, or choose another.",
+                    match repository {
+                        Some(other) => format!("This folder holds {other}."),
+                        None => "This folder already has other files.".to_owned(),
+                    }
+                ),
             ),
             FolderMatch::Failed(error) => (
-                crate::icons::DANGER_TRIANGLE,
+                Some(crate::icons::DANGER_TRIANGLE),
+                theme.danger,
                 "Couldn’t read this folder".to_owned(),
                 error.clone(),
             ),
         };
-        let header = div()
+        let badge = div()
+            .flex_none()
+            .size(px(32.))
+            .rounded(px(9.))
+            .bg(if tone == theme.text_muted {
+                theme.hairline(0.07)
+            } else {
+                tone.opacity(0.14)
+            })
             .flex()
             .items_center()
-            .gap(px(10.))
+            .justify_center()
+            .child(match glyph {
+                Some(glyph) => icon(glyph)
+                    .size(px(16.))
+                    .text_color(tone)
+                    .into_any_element(),
+                None => crate::loaders::retro_loader(
+                    "missing-folder-checking",
+                    14.,
+                    theme.loader_glyph(),
+                ),
+            });
+        let header = div().flex().items_start().gap(px(12.)).child(badge).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(popover::dialog_title(&theme, &title))
+                .child(popover::dialog_body(&theme, body)),
+        );
+        let path_line = div()
+            .mt(px(16.))
+            .h(px(32.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(theme.hairline(0.05))
             .child(
-                div()
+                icon(crate::icons::FOLDER)
                     .flex_none()
-                    .size(px(28.))
-                    .rounded(px(8.))
-                    .bg(theme.element_hover)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(glyph).size(px(15.)).text_color(theme.text_muted)),
+                    .size(px(13.))
+                    .text_color(theme.text_muted),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(popover::dialog_title(&theme, &title)),
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(theme.text)
+                    .font_family(theme.font_mono.clone())
+                    .child(dialog.path.clone()),
             );
-        let path_line = div()
-            .mt(px(10.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .bg(theme.element_hover)
-            .text_size(px(12.))
-            .text_color(theme.text_muted)
-            .font_family(theme.font_mono.clone())
-            .truncate()
-            .child(dialog.path.clone());
         let cancel = popover::btn_ghost(&theme, "Cancel", "missing-folder-cancel")
             .id("missing-folder-cancel")
             .on_click(cx.listener(|this, _, _, cx| this.close_missing_folder(cx)));
@@ -302,32 +345,46 @@ impl Shell {
                 this.choose_missing_project_folder(cx);
             }));
         let path = dialog.path.clone();
+        // Choosing again sits apart on the left; Cancel and the main action
+        // on the right.
         let footer = popover::dialog_footer(&theme);
         let footer = match dialog.found.clone() {
             FolderMatch::Checking => footer.child(cancel),
-            FolderMatch::Here { root } => footer.child(cancel).child(
-                popover::btn_primary(&theme, "Use this folder")
-                    .id("missing-folder-link")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.link_missing_folder(root.clone(), cx)
-                    })),
-            ),
-            FolderMatch::Empty => footer.child(cancel).child(pick_again).child(
-                popover::btn_primary(&theme, "Clone here")
-                    .id("missing-folder-clone-here")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some((parent, name)) = split_folder(&path) {
-                            this.clone_missing_into(parent, name, cx);
-                        }
-                    })),
-            ),
-            FolderMatch::Other { .. } => footer.child(cancel).child(pick_again).child(
-                popover::btn_primary(&theme, "Clone into new folder")
-                    .id("missing-folder-clone-inside")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.clone_missing_into(path.clone(), repo_name.clone(), cx)
-                    })),
-            ),
+            FolderMatch::Here { root } => footer
+                .child(pick_again)
+                .child(div().flex_1())
+                .child(cancel)
+                .child(
+                    popover::btn_primary(&theme, "Use this folder")
+                        .id("missing-folder-link")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.link_missing_folder(root.clone(), cx)
+                        })),
+                ),
+            FolderMatch::Empty => footer
+                .child(pick_again)
+                .child(div().flex_1())
+                .child(cancel)
+                .child(
+                    popover::btn_primary(&theme, "Clone here")
+                        .id("missing-folder-clone-here")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some((parent, name)) = split_folder(&path) {
+                                this.clone_missing_into(parent, name, cx);
+                            }
+                        })),
+                ),
+            FolderMatch::Other { .. } => footer
+                .child(pick_again)
+                .child(div().flex_1())
+                .child(cancel)
+                .child(
+                    popover::btn_primary(&theme, "Clone into new folder")
+                        .id("missing-folder-clone-inside")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clone_missing_into(path.clone(), repo_name.clone(), cx)
+                        })),
+                ),
             FolderMatch::Failed(_) => footer.child(cancel).child(
                 popover::btn_primary(&theme, "Choose another")
                     .id("missing-folder-retry")
@@ -339,9 +396,15 @@ impl Shell {
         };
         let card = popover::dialog_card(&theme)
             .id("missing-folder-dialog")
-            .w(px(400.))
+            .track_focus(&dialog.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_missing_folder(cx);
+                }
+            }))
+            .w(px(420.))
             .child(header)
-            .child(div().mt(px(8.)).child(popover::dialog_body(&theme, body)))
             .child(path_line)
             .child(footer)
             .into_any_element();
@@ -378,6 +441,8 @@ impl Shell {
             repository,
             path: path.into(),
             found,
+            focus: cx.focus_handle(),
+            focus_pending: true,
             _task: None,
         });
         cx.notify();

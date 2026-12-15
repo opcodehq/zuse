@@ -12056,7 +12056,11 @@ impl Shell {
         .fade_overflow_y(&self.sidebar_scroll);
 
         let setup_checklist = self.render_setup_checklist(theme, cx);
-        let github_star_banner = self.render_github_star_banner(theme, cx);
+        // One card at the foot of the sidebar: the checklist outranks the star.
+        let github_star_banner = setup_checklist
+            .is_none()
+            .then(|| self.render_github_star_banner(theme, cx))
+            .flatten();
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
         div()
@@ -13848,7 +13852,7 @@ impl Shell {
             ));
         }
 
-        overlays.extend(self.render_missing_folder_dialog(viewport, cx));
+        overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }

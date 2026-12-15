@@ -3,9 +3,11 @@
 //! worth recommending. Everything reads state the panel already loads.
 use super::*;
 use crate::cloud_settings::kit::{self, Tone};
+use crate::tooltip::TooltipExt as _;
 
-/// The line under the Repositories title that explains setup.
-pub(super) const EXPLANATION: &str = "Setup prepares a repository on your base computer: an install script adds the tools and dependencies it needs, so every cloud chat starts ready to build and test. The agent can write that script for you.";
+/// The Repositories card's subtitle: what setting one up buys.
+pub(super) const EXPLANATION: &str =
+    "Set up a repository and its cloud chats start with its tools and dependencies installed.";
 
 /// Where one repository stands on the base computer, from the project's
 /// catalog state (`connected`, `preparing`, `ready`, `failed`).
@@ -27,12 +29,13 @@ impl RepositorySetup {
         }
     }
 
-    pub(super) fn pill(self) -> Div {
+    /// A colored dot and a short muted word.
+    pub(super) fn status(self) -> Div {
         match self {
-            Self::NotSetUp => kit::pill("Not set up", Tone::Neutral),
-            Self::Preparing => kit::pill("Setting up", Tone::Progress),
-            Self::Ready => kit::pill("Ready", Tone::Ready),
-            Self::Failed => kit::pill("Setup failed", Tone::Error),
+            Self::NotSetUp => kit::status("Not set up", Tone::Neutral),
+            Self::Preparing => kit::status("Setting up", Tone::Progress),
+            Self::Ready => kit::status("Ready", Tone::Ready),
+            Self::Failed => kit::status("Failed", Tone::Error),
         }
     }
 
@@ -62,7 +65,7 @@ impl RepositorySetup {
         if self == Self::Failed {
             "Fix with agent"
         } else {
-            "Set up with agent"
+            "Set up"
         }
     }
 }
@@ -77,15 +80,19 @@ pub(super) enum NextStep {
 }
 
 impl NextStep {
-    fn copy(&self) -> (String, &'static str, &'static str) {
+    /// Title, a short muted reason (its full version in the tooltip) and
+    /// the button.
+    fn copy(&self) -> (String, &'static str, &'static str, &'static str) {
         match self {
             Self::Fix(name) => (
                 format!("Setup failed for {name}"),
+                "Chats use the last working build.",
                 "Chats keep using your last working base computer. The agent can read the build log and fix the script.",
                 "Fix with agent",
             ),
             Self::SetUpBaseComputer => (
-                "Next: set up your base computer".into(),
+                "Your base computer isn’t set up".into(),
+                "The agent can do it for you.",
                 "The agent reads your repositories, installs what they need (toolchains, package managers, dependencies) and proposes a script for you to review.",
                 "Set up with agent",
             ),
@@ -141,75 +148,56 @@ impl RepositoryPanel {
         Some((step, start))
     }
 
-    /// The explanation, and the recommended next step when there is one,
-    /// at the top of the Repositories card.
-    pub(super) fn repositories_intro(&self, cx: &mut Context<Self>) -> Div {
-        let mut intro = column()
-            .px(px(12.))
-            .py(px(10.))
-            .gap(px(10.))
-            .border_b_1()
-            .border_color(palette::rgb(BORDER).opacity(0.4))
-            .child(
-                row()
-                    .items_start()
-                    .gap(px(6.))
-                    .child(
-                        icon("info-circle")
-                            .flex_none()
-                            .mt(px(2.))
-                            .size(px(12.))
-                            .text_color(palette::rgb(MUTED)),
+    /// The recommended next step as one slim row at the top of the
+    /// Repositories card, when there is one.
+    pub(super) fn repositories_next_step_row(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (step, start) = self.repositories_next_step()?;
+        let (title, reason, detail, action) = step.copy();
+        let failed = matches!(step, NextStep::Fix(_));
+        let tone: Hsla = if failed {
+            s::destructive_text()
+        } else {
+            palette::rgb(MUTED).into()
+        };
+        Some(
+            row()
+                .id("cloud-repositories-next-step")
+                .h(px(44.))
+                .gap(px(10.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(palette::rgb(BORDER).opacity(0.4))
+                .when(failed, |v| v.bg(tone.opacity(0.05)))
+                .child(
+                    icon(if failed { "danger-triangle" } else { "monitor" })
+                        .flex_none()
+                        .size(px(14.))
+                        .text_color(tone),
+                )
+                .child(
+                    row()
+                        .id("cloud-repositories-next-step-copy")
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(s::title_text(title).flex_none())
+                        .child(s::description_text(reason).min_w_0().truncate())
+                        .tip(detail),
+                )
+                // In the rows' action column, the overflow's width spared.
+                .child(
+                    super::presentation::row_action(
+                        "cloud-repositories-next-step-action".into(),
+                        action,
+                        failed,
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(s::description_text(EXPLANATION)),
-                    ),
-            );
-        if let Some((step, start)) = self.repositories_next_step() {
-            let (title, body, action) = step.copy();
-            let failed = matches!(step, NextStep::Fix(_));
-            intro = intro.child(
-                row()
-                    .id("cloud-repositories-next-step")
-                    .gap(px(12.))
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(s::frame_bg().opacity(0.7))
-                    .border_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.5))
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                row()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        icon(if failed { "danger-triangle" } else { "monitor" })
-                                            .size(px(13.))
-                                            .text_color(if failed {
-                                                s::destructive_text()
-                                            } else {
-                                                palette::rgb(TEXT).into()
-                                            }),
-                                    )
-                                    .child(s::title_text(title)),
-                            )
-                            .child(s::description_text(body)),
-                    )
-                    .child(
-                        kit::primary_button("cloud-repositories-next-step-action", action, true)
-                            .flex_none()
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(start.clone()))),
-                    ),
-            );
-        }
-        intro
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(start.clone()))),
+                )
+                .child(div().flex_none().w(px(28.))),
+        )
     }
 }
 

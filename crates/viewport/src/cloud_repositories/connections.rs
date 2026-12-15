@@ -157,13 +157,22 @@ pub(super) fn model_label<'a>(groups: &'a [ModelGroup], id: &'a str) -> &'a str 
         .map_or(id, |(_, label)| label.as_str())
 }
 
-/// The picker's trigger: "Every model", one model's name, or "3 models".
+/// The picker's trigger: "Every model", or up to two names and a count of
+/// the rest ("Sonnet 5, GPT-5.5 +1").
 pub(super) fn allowed_summary(groups: &[ModelGroup], allowed: &[String]) -> String {
-    match allowed {
-        [] => "Every model".into(),
-        [one] => model_label(groups, one).to_owned(),
-        many => format!("{} models", many.len()),
+    if allowed.is_empty() {
+        return "Every model".into();
     }
+    let names: Vec<&str> = allowed
+        .iter()
+        .take(2)
+        .map(|id| model_label(groups, id))
+        .collect();
+    let mut summary = names.join(", ");
+    if allowed.len() > 2 {
+        summary.push_str(&format!(" +{}", allowed.len() - 2));
+    }
+    summary
 }
 
 pub(super) fn model_list(text: &str) -> Vec<String> {
@@ -830,7 +839,14 @@ mod tests {
         assert_eq!(allowed_summary(&groups, &["gpt-5.5".into()]), "GPT-5.5");
         assert_eq!(
             allowed_summary(&groups, &["gpt-5.5".into(), "custom".into()]),
-            "2 models"
+            "GPT-5.5, custom"
+        );
+        assert_eq!(
+            allowed_summary(
+                &groups,
+                &["claude-opus-5".into(), "gpt-5.5".into(), "custom".into()]
+            ),
+            "Opus 5, GPT-5.5 +1"
         );
     }
     #[gpui::test]

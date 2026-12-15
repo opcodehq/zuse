@@ -1,4 +1,4 @@
-use super::tray::{TrayPill, TrayTone, tray_text_action};
+use super::tray::{TrayPill, TrayTone, tray_primary_action, tray_quiet_action, tray_text_action};
 use super::*;
 use zuse_protocol::project_creation::*;
 
@@ -25,35 +25,39 @@ impl Composer {
                     .and_then(|id| state.device_name(id))
                     .unwrap_or("the selected computer")
             };
-            let mut pill = TrayPill::new(
+            let pill = TrayPill::new(
                 "composer-missing-project",
                 format!("{name} isn’t on {computer}"),
             )
             .tone(TrayTone::Warning)
-            .glyph(crate::icons::INFO_CIRCLE);
-            // On this computer a folder may already hold it, or be where
-            // it should go; Clone keeps the one-step default location.
-            if here {
-                pill = pill.action(
-                    tray_text_action(
-                        "composer-missing-project-folder",
-                        "Choose folder",
-                        Some(crate::icons::FOLDER),
-                        theme,
-                    )
-                    .on_click(|_, window, cx| {
-                        window
-                            .dispatch_action(Box::new(crate::shell::ChooseMissingProjectFolder), cx)
-                    }),
-                );
+            .glyph(crate::icons::DANGER_TRIANGLE);
+            // On this computer a folder may already hold it, or be where it
+            // should go: that's the main action, with Clone (to the default
+            // location) beside it. Elsewhere Clone is the only way.
+            let clone = |primary: bool| {
+                let action = if primary {
+                    tray_primary_action("composer-clone-project", "Clone", theme)
+                } else {
+                    tray_quiet_action("composer-clone-project", "Clone", theme)
+                };
+                action.on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
+                })
+            };
+            if !here {
+                return Some(pill.action(clone(true)));
             }
-            return Some(pill.action(
-                tray_text_action("composer-clone-project", "Clone", None, theme).on_click(
-                    |_, window, cx| {
-                        window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
-                    },
+            return Some(
+                pill.action(clone(false)).action(
+                    tray_primary_action("composer-missing-project-folder", "Choose folder", theme)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::shell::ChooseMissingProjectFolder),
+                                cx,
+                            )
+                        }),
                 ),
-            ));
+            );
         }
         let op = self.state.read(cx).selected_project_creation()?.clone();
         if op.status == ProjectCreationStatus::Ready
