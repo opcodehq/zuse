@@ -1,11 +1,12 @@
 import type { APIRoute } from "astro";
+import releaseAtBuild from "virtual:latest-release";
 import {
 	resolveDownloadArchitecture,
 	resolveDownloadTarget,
-	selectReleaseAsset,
 } from "@/lib/download";
 import { captureDownloadResolution } from "@/lib/download-analytics";
-import { GITHUB_API_URL, GITHUB_URL, RELEASES_URL } from "@/lib/site";
+import { findInstaller, type ReleaseCache } from "@/lib/latest-release";
+import { RELEASES_URL } from "@/lib/site";
 
 export const prerender = false;
 
@@ -28,34 +29,16 @@ export const GET: APIRoute = async ({ request, locals }) => {
 			clientArchitecture: request.headers.get("sec-ch-ua-arch"),
 			userAgent,
 		});
-		outcome = "releases_fallback";
-		try {
-			const response = await fetch(`${GITHUB_API_URL}/releases/latest`, {
-				headers: {
-					Accept: "application/vnd.github+json",
-					"User-Agent": "zuse-website",
-				},
-				signal: AbortSignal.timeout(5_000),
-			});
-			if (response.ok) {
-				const release = await response.json();
-				const asset = selectReleaseAsset(
-					Array.isArray(release?.assets) ? release.assets : [],
-					target,
-					architecture,
-				);
-				if (
-					asset?.browser_download_url.startsWith(
-						`${GITHUB_URL}/releases/download/`,
-					)
-				) {
-					destination = asset.browser_download_url;
-					outcome = "installer";
-				}
-			}
-		} catch {
-			// Keep the release inventory available if GitHub cannot resolve an installer.
-		}
+		const installer = await findInstaller({
+			target,
+			architecture,
+			builtWith: releaseAtBuild,
+			// Cloudflare's shared cache; its type is missing from the DOM's CacheStorage.
+			cache: (globalThis.caches as unknown as { default?: ReleaseCache } | undefined)?.default,
+			waitUntil: (work) => locals.cfContext?.waitUntil(work),
+		});
+		outcome = installer ? "installer" : "releases_fallback";
+		destination = installer ?? RELEASES_URL;
 	}
 
 	// Record which installer the visitor got, after the redirect is sent.
