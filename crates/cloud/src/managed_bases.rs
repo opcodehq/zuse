@@ -1,6 +1,7 @@
 //! Operator-published, immutable managed bases. Customer image cleanup never owns these artifacts.
 mod admission_validation;
 pub mod bootstrap;
+pub(crate) mod offers;
 use crate::error::ApiError;
 pub(crate) use admission_validation::source_from_locked_records;
 mod admission_lock;
@@ -180,6 +181,9 @@ fn validate_content(
 }
 
 impl crate::store::Store {
+    /// Legacy per-provider catalogs (one entry per harness). Kept for
+    /// clients that predate [`zuse_protocol::cloud_launch::Offers`].
+    #[cfg(test)]
     pub(crate) async fn provider_launch_catalogs_for(
         &self,
         owner: &str,
@@ -188,6 +192,18 @@ impl crate::store::Store {
         std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
         ApiError,
     > {
+        Ok(self.launch_offers_for(owner, connections).await?.catalogs)
+    }
+
+    /// Per-provider offers for one member, plus the legacy catalogs derived
+    /// from the same reads.
+    pub(crate) async fn launch_offers_for(
+        &self,
+        owner: &str,
+        connections: &[zuse_protocol::cloud_connections::AgentConnection],
+    ) -> Result<LaunchCatalogs, ApiError> {
+        let mut sources: std::collections::BTreeMap<String, offers::Source> =
+            std::collections::BTreeMap::new();
         let mut catalogs = std::collections::BTreeMap::new();
         for id in ProviderId::ALL {
             catalogs.insert(
@@ -197,7 +213,10 @@ impl crate::store::Store {
         }
         let schema:bool=crate::db::schema::present(&self.pool, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await?;
         if !schema {
-            return Ok(catalogs);
+            return Ok(LaunchCatalogs {
+                offers: offers::build(sources, connections, &Default::default(), false),
+                catalogs,
+            });
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
         let mut seen = std::collections::HashSet::new();
@@ -231,6 +250,21 @@ impl crate::store::Store {
             let Some(catalog) = catalogs.get_mut(&provider) else {
                 continue;
             };
+            let source = sources.entry(provider.clone()).or_default();
+            for harness in &release.harnesses {
+                if !source
+                    .harnesses
+                    .iter()
+                    .any(|(agent, _)| *agent == harness.agent)
+                {
+                    source
+                        .harnesses
+                        .push((harness.agent, harness.catalog.clone()));
+                }
+            }
+            if credits.is_some() && supports_managed_inference(&release.manifest) {
+                source.credits = credits.clone();
+            }
             for harness in release.harnesses {
                 if connections.iter().any(|c| {
                     c.agent == harness.agent
@@ -262,10 +296,22 @@ impl crate::store::Store {
                     pin.provider.as_str().into(),
                     zuse_protocol::cloud_catalog::CloudAgentCatalog { providers: vec![] },
                 );
+                sources.insert(pin.provider.as_str().into(), Default::default());
             }
         }
         if let Some((pin, candidate)) = candidate {
             let supports_credits = supports_managed_inference(&candidate.manifest);
+            sources.insert(
+                pin.provider.as_str().into(),
+                offers::Source {
+                    harnesses: candidate
+                        .harnesses
+                        .iter()
+                        .map(|h| (h.agent, h.catalog.clone()))
+                        .collect(),
+                    credits: credits.clone().filter(|_| supports_credits),
+                },
+            );
             let mut providers: Vec<_> = candidate
                 .harnesses
                 .into_iter()
@@ -286,6 +332,7 @@ impl crate::store::Store {
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
         }
+        let mut live = std::collections::BTreeMap::new();
         if let Some(control) = &self.connections {
             let mut selected: Vec<_> = connections
                 .iter()
@@ -309,6 +356,7 @@ impl crate::store::Store {
                 )
                 .await
                 {
+                    live.insert(connection.agent.as_str(), models.clone());
                     for catalog in catalogs.values_mut() {
                         for provider in &mut catalog.providers {
                             if matches!(
@@ -324,7 +372,8 @@ impl crate::store::Store {
                 }
             }
         }
-        if crate::model_catalog::native_models_available(&self.pool).await? {
+        let native = crate::model_catalog::native_models_available(&self.pool).await?;
+        if native {
             for catalog in catalogs.values_mut() {
                 let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
                 catalog.providers.retain(|provider| {
@@ -353,8 +402,17 @@ impl crate::store::Store {
                 }
             }
         }
-        Ok(catalogs)
+        Ok(LaunchCatalogs {
+            offers: offers::build(sources, connections, &live, native),
+            catalogs,
+        })
     }
+}
+
+pub(crate) struct LaunchCatalogs {
+    pub offers: std::collections::BTreeMap<String, zuse_protocol::cloud_launch::Offers>,
+    pub catalogs:
+        std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
 }
 impl ManagedBaseRelease {
     pub async fn register_url(&self, url: &str, now: i64) -> Result<(), ApiError> {

@@ -2616,7 +2616,7 @@ impl CloudApi {
                         &["v1", "cloud", "context"],
                     )
                     .await?;
-                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
+                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"providerOffers":value["providerOffers"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
                 if let Some(workspace) = params["workspaceId"].as_str() {
                     let task = match self
                         .request_unmapped(
@@ -2638,6 +2638,7 @@ impl CloudApi {
                     context["taskWorkspaceId"] = json!(workspace);
                     context["taskAgentCatalog"] = task["catalog"].clone();
                     context["taskModelCatalogRevision"] = task["policyRevision"].clone();
+                    context["taskOffers"] = task["offers"].clone();
                 }
                 context
             }

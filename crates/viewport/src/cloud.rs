@@ -72,6 +72,8 @@ pub(super) struct Cloud {
     head_verified: Option<web_time::Instant>,
     pub(super) projects: Vec<Value>,
     provider_catalogs: Value,
+    /// Per-provider offers, when the server publishes them.
+    provider_offers: Value,
     capabilities: Value,
     compute_provider: Option<String>,
     compute_size: Option<String>,
@@ -830,8 +832,24 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
+        let choice = if self.cloud.launch.is_none() {
+            match self.cloud_launch_choice(project) {
+                Some(Ok(choice)) => Some(choice),
+                Some(Err(reason)) => {
+                    self.error = Some(format!("{reason} Your draft is preserved."));
+                    cx.notify();
+                    return;
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         if self.cloud.launch.is_none() {
-            if self.cloud.authority && self.cloud_selected_connection().is_none() {
+            if choice.is_none()
+                && self.cloud.authority
+                && self.cloud_selected_connection().is_none()
+            {
                 self.error = Some("Choose a connected account for the selected coding agent. Your draft is preserved.".into());
                 cx.notify();
                 return;
@@ -873,7 +891,15 @@ impl WorkspaceView {
                 self.cloud.launch.as_mut().unwrap()["initialMessageDelivery"] =
                     json!("server-admitted-v2");
             }
-            if self.cloud.authority {
+            if let Some(choice) = &choice {
+                let launch = self.cloud.launch.as_mut().unwrap();
+                launch["agent"] = json!(choice.agent);
+                launch["model"] = json!(choice.model);
+                launch["reasoning"] = json!(choice.reasoning);
+                launch["modelOptions"] = json!(choice.model_options);
+                launch["agentConnectionId"] = json!(choice.connection_id());
+                self.cloud.connection = choice.connection_id().map(str::to_owned);
+            } else if self.cloud.authority {
                 let selected = self
                     .cloud_selected_connection()
                     .and_then(|row| row["connectionId"].as_str())
@@ -1335,6 +1361,7 @@ impl WorkspaceView {
                             .map(str::to_owned);
                     }
                     self.cloud.provider_catalogs = value["providerAgentCatalogs"].clone();
+                    self.cloud.provider_offers = value["providerOffers"].clone();
                     self.cloud.capabilities = value["computerCapabilities"].clone();
                     self.cloud.command_api_version = value["commandAdmissionVersion"].as_u64();
                     self.reconcile_cloud_computer();

@@ -1419,15 +1419,14 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     } else {
         None
     };
-    let provider_catalogs = if let Some(connections) = &connections {
-        Some(
-            state
-                .store
-                .provider_launch_catalogs_for(&access.owner_id, connections)
-                .await?,
-        )
+    let (provider_catalogs, provider_offers) = if let Some(connections) = &connections {
+        let launch = state
+            .store
+            .launch_offers_for(&access.owner_id, connections)
+            .await?;
+        (Some(launch.catalogs), Some(launch.offers))
     } else {
-        None
+        (None, None)
     };
     let catalog = if let Some(catalogs) = &provider_catalogs {
         merged_launch_catalog(catalogs)
@@ -1471,7 +1470,7 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     };
     conditional_json_response(
         &headers,
-        &json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
+        &json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"providerOffers":provider_offers,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
     )
 }
 

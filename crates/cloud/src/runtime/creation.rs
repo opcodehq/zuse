@@ -267,6 +267,7 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("managed_inference_launch_unavailable"));
         }
+        let launch_choice = launch_choice(&body, credits)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
         let staged_checkpoint =
@@ -1271,6 +1272,13 @@ impl RuntimeControl {
         if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
             config["nativeModelProvider"] = json!(provider);
         }
+        // The Launch choice, decided above, kept with the chat so every later
+        // reader (bootstrap after restarts, the picker, admission) reads it
+        // instead of re-deriving it. `model` stays for older readers.
+        config["model"] = json!(body.model);
+        if let Some(choice) = &launch_choice {
+            config[zuse_protocol::cloud_launch::LAUNCH_CHOICE_KEY] = json!(choice);
+        }
         if let Some(connection) = &body.agent_connection_id {
             if !brokered {
                 return Err(ApiError::conflict("runtime_provider_auth_adapter_required"));
@@ -1550,3 +1558,33 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
 #[cfg(test)]
 #[path = "creation_purpose_tests.rs"]
 mod purpose_tests;
+
+/// The sealed Launch choice of an admitted create request. `None` only for
+/// legacy-image launches, which carry no connection and no credits.
+fn launch_choice(
+    body: &CreateWorkspace,
+    credits: bool,
+) -> Result<Option<zuse_protocol::cloud_launch::LaunchChoice>, ApiError> {
+    use zuse_protocol::cloud_launch::{LaunchChoice, Payer};
+    let payer = match (&body.agent_connection_id, credits) {
+        (Some(connection_id), false) => Payer::Connection {
+            connection_id: connection_id.clone(),
+        },
+        (None, true) => Payer::Credits,
+        _ => return Ok(None),
+    };
+    let agent = if body.agent == "claude" {
+        "claude-code"
+    } else {
+        body.agent.as_str()
+    };
+    let agent = zuse_protocol::HarnessId::try_from(agent.to_owned())
+        .map_err(|_| ApiError::bad_request("cloud_task_agent_not_installed"))?;
+    Ok(Some(LaunchChoice {
+        agent,
+        model: body.model.clone(),
+        payer,
+        reasoning: body.reasoning,
+        model_options: body.model_options.clone().into_iter().collect(),
+    }))
+}

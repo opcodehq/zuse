@@ -1,0 +1,432 @@
+//! The Launch choice of a cloud chat: which agent runs it, on which model, and
+//! who pays (a member connection or Zuse credits).
+//!
+//! The server publishes [`Offers`] for one member in one workspace. Every
+//! entry point (new chat, handoff, cloud Zapper, Slack) turns a
+//! [`Preference`] into a [`LaunchChoice`] with [`Offers::choose`]; the server
+//! re-checks it with [`Offers::admit`], seals it once, and the runtime reads it
+//! as given. Nothing else decides agent, model or billing.
+use crate::{HarnessId, Model, ReasoningLevel};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Advertised by runtimes that start from the sealed [`LaunchChoice`].
+pub const LAUNCH_CHOICE_CAPABILITY: &str = "rust-launch-choice-v1";
+/// Bootstrap key carrying the sealed choice to such runtimes.
+pub const LAUNCH_CHOICE_KEY: &str = "launchChoice";
+
+/// Who pays for a chosen model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Payer {
+    /// A member or shared connection of the workspace (subscription or key).
+    #[serde(rename_all = "camelCase")]
+    Connection { connection_id: String },
+    /// The workspace's Zuse credits (`managed/…` models).
+    Credits,
+}
+
+/// One decided launch: always names a model, always says who pays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchChoice {
+    /// The agent whose offer was picked: the credential's agent for a
+    /// connection (Codex for `chatgpt/…`), [`HarnessId::Zuse`] for credits.
+    pub agent: HarnessId,
+    pub model: String,
+    pub payer: Payer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub model_options: Map<String, Value>,
+}
+
+impl LaunchChoice {
+    /// The harness that executes the turn. Native subscription models
+    /// (`chatgpt/…`, `supergrok/…`) and credit models run in Zuse's own
+    /// harness; everything else runs in the agent's CLI.
+    pub fn harness(&self) -> HarnessId {
+        if self.payer == Payer::Credits
+            || crate::cloud_catalog::native_provider(&self.model).is_some()
+        {
+            HarnessId::Zuse
+        } else {
+            self.agent
+        }
+    }
+    pub fn connection_id(&self) -> Option<&str> {
+        match &self.payer {
+            Payer::Connection { connection_id } => Some(connection_id),
+            Payer::Credits => None,
+        }
+    }
+}
+
+/// How an offer is paid for, as the picker shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OfferPayer {
+    #[serde(rename_all = "camelCase")]
+    Connection {
+        connection_id: String,
+        /// `personal` (the member's own) or `workspace` (shared by admins).
+        owner: crate::cloud_connections::ConnectionOwner,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    Credits,
+    /// The agent runs on this workspace's computers, but the member has not
+    /// connected it here. Listed so the picker can say so; never chosen.
+    ConnectRequired,
+}
+
+/// Everything one payer makes available for one agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    /// Stable within an [`Offers`] revision: `{agent}:{connectionId}` or `{agent}:credits`.
+    pub id: String,
+    pub agent: HarnessId,
+    pub name: String,
+    pub payer: OfferPayer,
+    pub models: Vec<Model>,
+    /// The model picked when the member names none. Never set for credits:
+    /// credits are only spent on a model the member picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+impl Offer {
+    pub fn usable(&self) -> bool {
+        !matches!(self.payer, OfferPayer::ConnectRequired) && !self.models.is_empty()
+    }
+    pub fn resolve(&self, model: &str) -> Option<&Model> {
+        crate::cloud_catalog::resolve_model(self.agent, &self.models, model)
+    }
+    fn payer(&self) -> Option<Payer> {
+        match &self.payer {
+            OfferPayer::Connection { connection_id, .. } => Some(Payer::Connection {
+                connection_id: connection_id.clone(),
+            }),
+            OfferPayer::Credits => Some(Payer::Credits),
+            OfferPayer::ConnectRequired => None,
+        }
+    }
+    fn pays(&self, payer: &Payer) -> bool {
+        self.payer().as_ref() == Some(payer)
+    }
+}
+
+/// The offers one member has in one workspace (optionally narrowed to what
+/// one chat's computer can run).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offers {
+    pub offers: Vec<Offer>,
+}
+
+/// What a caller asks for. Every field is optional: an empty preference
+/// means "the member's default".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preference {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<HarnessId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer: Option<Payer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningLevel>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub model_options: Map<String, Value>,
+}
+
+impl Preference {
+    /// What a model picker's selection asks for. Zuse's own harness runs
+    /// credit and native subscription models, so their agent comes from the
+    /// model (the native provider) or is left to the offers (credits).
+    pub fn from_pick(
+        harness: HarnessId,
+        model: Option<&str>,
+        reasoning: Option<ReasoningLevel>,
+        model_options: Map<String, Value>,
+        payer: Option<Payer>,
+    ) -> Self {
+        let agent = match (harness, model) {
+            (HarnessId::Zuse, Some(model)) => match crate::cloud_catalog::native_provider(model) {
+                Some("codex") => Some(HarnessId::Codex),
+                Some("grok") => Some(HarnessId::Grok),
+                _ => None,
+            },
+            (HarnessId::Zuse, None) => None,
+            (harness, _) => Some(harness),
+        };
+        // A connection only means something for a named agent.
+        let payer = payer.filter(|payer| *payer == Payer::Credits || agent.is_some());
+        Self {
+            agent,
+            model: model.map(str::to_owned),
+            payer,
+            reasoning,
+            model_options,
+        }
+    }
+}
+
+impl From<&LaunchChoice> for Preference {
+    fn from(choice: &LaunchChoice) -> Self {
+        Self {
+            agent: Some(choice.agent),
+            model: Some(choice.model.clone()),
+            payer: Some(choice.payer.clone()),
+            reasoning: choice.reasoning,
+            model_options: choice.model_options.clone(),
+        }
+    }
+}
+
+/// Why no choice could be made. Wording depends on what the caller was doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No usable offer at all.
+    NothingConnected,
+    /// The preferred agent exists here but is not connected for this member.
+    AgentNotConnected(HarnessId),
+    /// The model is not in any usable offer (or not in the preferred one).
+    ModelUnavailable,
+    /// Only credit models fit, and none was picked explicitly.
+    CreditsNeedPick,
+    ReasoningInvalid,
+    OptionInvalid(String),
+}
+
+/// What the caller was doing, for refusal wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    NewChat,
+    Handoff,
+    Zapper,
+    Slack,
+}
+
+impl Refusal {
+    /// Stable error code shared by server responses and runtime failures.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NothingConnected => "launch_no_agent_connected",
+            Self::AgentNotConnected(_) => "launch_agent_not_connected",
+            Self::ModelUnavailable => "launch_model_unavailable",
+            Self::CreditsNeedPick => "launch_credits_need_pick",
+            Self::ReasoningInvalid => "launch_reasoning_invalid",
+            Self::OptionInvalid(_) => "launch_model_option_invalid",
+        }
+    }
+    /// The refusal a [`Refusal::code`] names, when only the code travelled
+    /// (a server error). The agent of `AgentNotConnected` is not recoverable.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "launch_no_agent_connected" => Self::NothingConnected,
+            "launch_agent_not_connected" => Self::AgentNotConnected(HarnessId::Zuse),
+            "launch_model_unavailable" => Self::ModelUnavailable,
+            "launch_credits_need_pick" => Self::CreditsNeedPick,
+            "launch_reasoning_invalid" => Self::ReasoningInvalid,
+            "launch_model_option_invalid" => Self::OptionInvalid("model setting".into()),
+            _ => return None,
+        })
+    }
+    pub fn message(&self, purpose: Purpose) -> String {
+        let what = match purpose {
+            Purpose::NewChat => "start this chat",
+            Purpose::Handoff => "hand off this chat",
+            Purpose::Zapper => "run this Zapper on Cloud",
+            Purpose::Slack => "answer in Slack",
+        };
+        match self {
+            Self::NothingConnected => format!(
+                "Connect Claude or Codex for this workspace, or pick a credit model, to {what}."
+            ),
+            Self::AgentNotConnected(agent) => {
+                format!(
+                    "Connect {} for this workspace to {what}.",
+                    agent_name(*agent)
+                )
+            }
+            Self::ModelUnavailable => {
+                format!("That model isn't available here. Choose another model to {what}.")
+            }
+            Self::CreditsNeedPick => format!("Choose a credit model to {what}."),
+            Self::ReasoningInvalid => {
+                format!(
+                    "That reasoning level isn't available for this model. Choose another to {what}."
+                )
+            }
+            Self::OptionInvalid(option) => {
+                format!("The model setting “{option}” isn't available. Reset it to {what}.")
+            }
+        }
+    }
+}
+
+fn agent_name(agent: HarnessId) -> &'static str {
+    match agent {
+        HarnessId::ClaudeCode | HarnessId::ClaudeProxy => "Claude",
+        HarnessId::Codex => "Codex",
+        HarnessId::Grok => "Grok",
+        HarnessId::Antigravity => "Antigravity",
+        _ => "this agent",
+    }
+}
+
+impl Offers {
+    pub fn usable(&self) -> impl Iterator<Item = &Offer> {
+        self.offers.iter().filter(|offer| offer.usable())
+    }
+
+    /// Turn a preference into a choice. Rules, in order:
+    /// 1. A preferred payer picks exactly that offer.
+    /// 2. A preferred model picks the first usable offer that has it
+    ///    (preferring the preferred agent).
+    /// 3. A preferred agent alone picks that agent's first usable
+    ///    connection offer and its default model.
+    /// 4. Nothing preferred picks the first usable connection offer with a
+    ///    default model.
+    ///
+    /// Credits are only ever chosen for an explicitly named credit model.
+    pub fn choose(&self, preference: &Preference) -> Result<LaunchChoice, Refusal> {
+        let offer = self.pick_offer(preference)?;
+        let model = match preference.model.as_deref() {
+            Some(model) => offer.resolve(model).ok_or(Refusal::ModelUnavailable)?,
+            None => offer
+                .default_model
+                .as_deref()
+                .and_then(|model| offer.resolve(model))
+                .ok_or(if offer.payer == OfferPayer::Credits {
+                    Refusal::CreditsNeedPick
+                } else {
+                    Refusal::ModelUnavailable
+                })?,
+        };
+        let reasoning = preference
+            .reasoning
+            .filter(|level| model.reasoning_levels.contains(level))
+            .or_else(|| {
+                (preference.reasoning.is_none())
+                    .then(|| model.default_reasoning())
+                    .flatten()
+            });
+        if preference.reasoning.is_some() && reasoning.is_none() {
+            return Err(Refusal::ReasoningInvalid);
+        }
+        let choice = LaunchChoice {
+            agent: offer.agent,
+            model: model.id.clone(),
+            payer: offer
+                .payer()
+                .ok_or(Refusal::AgentNotConnected(offer.agent))?,
+            reasoning,
+            model_options: preference.model_options.clone(),
+        };
+        check_options(model, &choice.model_options)?;
+        Ok(choice)
+    }
+
+    /// Re-check a choice made elsewhere (by a client, or sealed earlier)
+    /// against these offers. Returns the offer that admits it.
+    pub fn admit(&self, choice: &LaunchChoice) -> Result<&Offer, Refusal> {
+        let offer = self
+            .usable()
+            .find(|offer| offer.agent == choice.agent && offer.pays(&choice.payer))
+            .ok_or_else(|| match &choice.payer {
+                Payer::Credits => Refusal::ModelUnavailable,
+                Payer::Connection { .. } => Refusal::AgentNotConnected(choice.agent),
+            })?;
+        let model = offer
+            .models
+            .iter()
+            .find(|model| model.id == choice.model)
+            .ok_or(Refusal::ModelUnavailable)?;
+        if choice
+            .reasoning
+            .is_some_and(|level| !model.reasoning_levels.contains(&level))
+        {
+            return Err(Refusal::ReasoningInvalid);
+        }
+        check_options(model, &choice.model_options)?;
+        Ok(offer)
+    }
+
+    fn pick_offer(&self, preference: &Preference) -> Result<&Offer, Refusal> {
+        if let Some(payer) = &preference.payer {
+            return self
+                .usable()
+                .find(|offer| {
+                    offer.pays(payer) && preference.agent.is_none_or(|agent| offer.agent == agent)
+                })
+                .ok_or_else(|| match (payer, preference.agent) {
+                    (Payer::Connection { .. }, Some(agent)) => Refusal::AgentNotConnected(agent),
+                    _ => Refusal::ModelUnavailable,
+                });
+        }
+        if let Some(model) = preference.model.as_deref() {
+            let has = |offer: &&Offer| offer.resolve(model).is_some();
+            return self
+                .usable()
+                .filter(has)
+                .find(|offer| preference.agent.is_none_or(|agent| offer.agent == agent))
+                .or_else(|| self.usable().find(has))
+                .ok_or_else(|| self.missing(preference.agent));
+        }
+        let connected = |offer: &&Offer| {
+            matches!(offer.payer, OfferPayer::Connection { .. }) && offer.default_model.is_some()
+        };
+        if let Some(agent) = preference.agent {
+            return self
+                .usable()
+                .filter(connected)
+                .find(|offer| offer.agent == agent)
+                .ok_or_else(|| self.missing(Some(agent)));
+        }
+        self.usable().find(connected).ok_or_else(|| {
+            if self
+                .usable()
+                .any(|offer| offer.payer == OfferPayer::Credits)
+            {
+                Refusal::CreditsNeedPick
+            } else {
+                Refusal::NothingConnected
+            }
+        })
+    }
+
+    fn missing(&self, agent: Option<HarnessId>) -> Refusal {
+        match agent {
+            Some(agent)
+                if !self.usable().any(|offer| {
+                    offer.agent == agent && matches!(offer.payer, OfferPayer::Connection { .. })
+                }) =>
+            {
+                Refusal::AgentNotConnected(agent)
+            }
+            _ if self.usable().next().is_none() => Refusal::NothingConnected,
+            _ => Refusal::ModelUnavailable,
+        }
+    }
+}
+
+fn check_options(model: &Model, options: &Map<String, Value>) -> Result<(), Refusal> {
+    match options.iter().find(|(name, value)| {
+        !value.as_str().is_some_and(|choice| {
+            model
+                .options
+                .iter()
+                .any(|option| option.id == **name && option.choices.iter().any(|c| c.id == choice))
+        })
+    }) {
+        Some((name, _)) => Err(Refusal::OptionInvalid(name.clone())),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

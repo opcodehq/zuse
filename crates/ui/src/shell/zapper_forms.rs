@@ -1066,7 +1066,17 @@ impl Shell {
                 return;
             };
             let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-            match pickers.update(cx, |pickers, cx| pickers.cloud_zapper_request(&project, cx)) {
+            let coordinator = match &action {
+                ZapperAction::Create { config } => config.coordinator_model.clone(),
+                _ => zuse_protocol::zappers::ZapperModel {
+                    harness: String::new(),
+                    model: None,
+                    model_options: None,
+                },
+            };
+            match pickers.update(cx, |pickers, cx| {
+                pickers.cloud_zapper_request(&project, &coordinator, cx)
+            }) {
                 Ok(mut request) => {
                     let state = self.state.read(cx);
                     request["expectedAccountId"] = serde_json::json!(state.cloud_user_id());

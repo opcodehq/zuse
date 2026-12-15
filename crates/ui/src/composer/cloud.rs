@@ -1820,13 +1820,24 @@ impl Composer {
                     return true;
                 }
             };
-            let connection = self.pickers.read(cx).cloud_connection_for(agent);
-            if connection.is_none()
-                && !(agent == HarnessId::Zuse && crate::pickers::is_billed_by_zuse(&model))
-            {
-                self.refuse(Refusal::ConnectionMissing, cx);
-                return true;
-            }
+            let choice = {
+                let pickers = self.pickers.read(cx);
+                let preference = pickers.cloud_preference(
+                    agent,
+                    Some(&model),
+                    config.reasoning,
+                    Some(config.model_options.clone()),
+                );
+                pickers
+                    .cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::NewChat)
+            };
+            let choice = match choice {
+                Ok(choice) => choice,
+                Err(reason) => {
+                    self.refuse(Refusal::LaunchBlocked(reason), cx);
+                    return true;
+                }
+            };
             let runtime_mode = match config.sandbox {
                 SandboxLevel::WorkspaceWrite => "approval-required",
                 SandboxLevel::Auto => "auto",
@@ -1842,7 +1853,7 @@ impl Composer {
             self.cloud.launch_take = Some(take);
             self.cloud.started_at = Some(std::time::Instant::now());
             self.cloud.request = Some(
-                json!({"runtimeMode":runtime_mode,"agentConnectionId":connection,"projectId":project["projectId"],"providerId":project["providerId"],"sizeId":size,"baseRef":base_ref,"branch":branch,"agent":agent,"model":model,"reasoning":config.reasoning,"modelOptions":config.model_options,"idempotencyKey":uuid::Uuid::new_v4().to_string(),"firstMessage":prompt,"expectedAccountId":subject,"expectedOrganizationId":organization,"attachmentTransfers":staged.iter().map(|a|json!({"uploadId":a.id,"fileName":a.name})).collect::<Vec<_>>()}),
+                json!({"runtimeMode":runtime_mode,"agentConnectionId":choice.connection_id(),"projectId":project["projectId"],"providerId":project["providerId"],"sizeId":size,"baseRef":base_ref,"branch":branch,"agent":choice.agent,"model":choice.model,"reasoning":choice.reasoning,"modelOptions":choice.model_options,"idempotencyKey":uuid::Uuid::new_v4().to_string(),"firstMessage":prompt,"expectedAccountId":subject,"expectedOrganizationId":organization,"attachmentTransfers":staged.iter().map(|a|json!({"uploadId":a.id,"fileName":a.name})).collect::<Vec<_>>()}),
             );
             if project[crate::shell::SETUP_PROJECT_FLAG] == true {
                 self.cloud.request.as_mut().unwrap()["purpose"] =
