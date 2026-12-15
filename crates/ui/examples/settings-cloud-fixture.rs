@@ -1,6 +1,8 @@
 //! Settings review fixture: the real Shell over a scripted engine with
 //! synthetic Cloud, billing and usage data. Nothing here is a live account.
 //! Run under Xvfb with `ZUSE_OPEN_ROUTE=settings/<section>`, then capture.
+//! `FIXTURE_SLACK=none|pending|connected|unavailable` selects synthetic Slack
+//! settings in the Zuse team workspace. Connect/confirm/disconnect stay local.
 //! `FIXTURE_PLAN` picks the plan state (cloud, trial, overage, max, hold,
 //! trial-hold, none) and `FIXTURE_THEME=light` the light theme.
 //! `FIXTURE_FRESH=1` answers
@@ -39,8 +41,12 @@ const DAY: i64 = 86_400_000;
 fn now() -> i64 {
     Utc::now().timestamp_millis()
 }
+fn organization() -> Option<&'static str> {
+    std::env::var("FIXTURE_SLACK").ok().map(|_| "fixture-team")
+}
+
 fn bound(data: Value) -> Result<RpcReply, RpcError> {
-    RpcReply::value(&json!({"accountId": OWNER, "organizationId": null, "data": data}))
+    RpcReply::value(&json!({"accountId": OWNER, "organizationId": organization(), "data": data}))
 }
 fn iso(days_ago: i64) -> String {
     (Utc::now() - Duration::days(days_ago)).to_rfc3339()
@@ -408,7 +414,7 @@ fn cloud_context() -> Value {
     let projects: Vec<Value> = projects()["projects"].as_array().unwrap().iter().map(|p| json!({
         "projectId": p["projectId"], "repositoryIdentity": p["repositoryIdentity"], "displayName": p["displayName"],
         "repositoryUrl": p["repositoryUrl"], "defaultBranch": "main", "state": "ready", "canCreate": true})).collect();
-    json!({"accountId": OWNER, "organizationId": null, "ownerId": OWNER, "apiOrigin": "https://cloud.example.test",
+    json!({"accountId": OWNER, "organizationId": organization(), "ownerId": OWNER, "apiOrigin": "https://cloud.example.test",
         "projects": projects, "commandAdmissionVersion": 2,
         "computerCapabilities": {"defaultProvider": "boxd", "providers": [{"id": "boxd", "configured": true, "managedBaseReady": true,
             "commandAdmissionVersion": 2, "preservesDisk": true, "preservesMemory": true, "supportsSnapshots": true, "supportsDocker": false,
@@ -433,6 +439,7 @@ struct Controller {
     /// An organization installation arrives after the first GitHub read.
     new_install: bool,
     github_reads: std::sync::atomic::AtomicU32,
+    slack: std::sync::Mutex<String>,
 }
 impl Controller {
     fn login(&self, state: &str) -> Result<RpcReply, RpcError> {
@@ -450,6 +457,50 @@ impl Controller {
 #[async_trait::async_trait]
 impl RpcService for Controller {
     async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+        match method {
+            methods::SLACK_CONNECTIONS => {
+                let state = self.slack.lock().unwrap().clone();
+                let connected = json!({"teamId":"T-fixture","teamName":"Zuse HQ","slackUserId":"U-raj",
+                    "projectId":"p-zuse","agent":"codex","model":"gpt-5.5"});
+                let projects = projects()["projects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .map(|mut p| {
+                        p["prepared"] = json!(true);
+                        p["supportsSlack"] = json!(true);
+                        p
+                    })
+                    .collect::<Vec<_>>();
+                return bound(json!({
+                    "workspaceId": _params["workspaceId"],
+                    "workspaces":[{"id":"personal","name":"Personal"},{"id":"organization:fixture-team","name":"Zuse"}],
+                    "executionAvailable":state != "unavailable",
+                    "connections":if state == "connected" { vec![connected] } else { vec![] },
+                    "pending":if state == "pending" { vec![json!({"pendingId":"pending-raj","teamId":"T-fixture",
+                        "teamName":"Zuse HQ","slackUserId":"U-raj","slackUserName":"@raj"})] } else {vec![]},
+                    "projects":projects,
+                    "catalog":cloud_context()["providerAgentCatalogs"]["boxd"]
+                }));
+            }
+            methods::SLACK_CONNECT => {
+                *self.slack.lock().unwrap() = "pending".into();
+                return bound(
+                    json!({"url":"https://cloud.example.test/slack/oauth/start?state=fixture"}),
+                );
+            }
+            methods::SLACK_CONFIRM => {
+                let accept = _params["accept"] == true;
+                *self.slack.lock().unwrap() = if accept { "connected" } else { "none" }.into();
+                return bound(json!({"confirmed":accept}));
+            }
+            methods::SLACK_DISCONNECT => {
+                *self.slack.lock().unwrap() = "none".into();
+                return bound(json!({}));
+            }
+            _ => {}
+        }
         // Settings → Devices → Cloud chat computers.
         match (method, _params["action"].as_str()) {
             ("ComputerBridgeStatus", _) => {
@@ -599,10 +650,10 @@ impl RpcService for Controller {
             methods::CLOUD_PREPAID_BALANCE => bound(
                 json!({"available": true, "creditCents": 1250, "debitCents": 0, "currency": "USD"}),
             ),
-            methods::CLOUD_WORKSPACES => {
-                RpcReply::value(&json!({"accountId": OWNER, "organizationId": null,
-                "workspaces": MACHINES.iter().map(|(ws, chat, branch)| json!({"workspaceId": ws, "chatId": chat, "branch": branch, "state": "ready"})).collect::<Vec<_>>()}))
-            }
+            methods::CLOUD_WORKSPACES => RpcReply::value(
+                &json!({"accountId": OWNER, "organizationId": organization(),
+                "workspaces": MACHINES.iter().map(|(ws, chat, branch)| json!({"workspaceId": ws, "chatId": chat, "branch": branch, "state": "ready"})).collect::<Vec<_>>()}),
+            ),
             zuse_protocol::usage::OVERVIEW => RpcReply::value(&overview()),
             zuse_protocol::usage::SESSIONS => RpcReply::value(&sessions()),
             methods::LIST_AGENT_ACCOUNTS => {
@@ -629,6 +680,9 @@ fn main() {
         polls: Default::default(),
         new_install: std::env::var("FIXTURE_NEW_INSTALL").is_ok(),
         github_reads: Default::default(),
+        slack: std::sync::Mutex::new(
+            std::env::var("FIXTURE_SLACK").unwrap_or_else(|_| "none".into()),
+        ),
     }));
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().to_path_buf();
@@ -666,7 +720,7 @@ fn main() {
             if std::env::var("FIXTURE_ACCOUNT").as_deref() == Ok("signed-out") {
                 s.apply_cloud_account(json!({"user": null, "orgId": null}));
             } else {
-                s.apply_cloud_account(json!({"user":{"id": OWNER,"email":"you@example.com"},"orgId":null}));
+                s.apply_cloud_account(json!({"user":{"id": OWNER,"email":"you@example.com"},"orgId":organization()}));
                 s.fixture_cloud_subscription(plan != PlanState::None);
             }
             s.chats = MACHINES.iter().zip(TITLES).map(|((_, chat, branch), title)| serde_json::from_value(json!({
@@ -677,7 +731,7 @@ fn main() {
             {
                 chat.archived = true;
             }
-            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}), cx);
+            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": organization(), "workspaces": []}), cx);
             // `FIXTURE_LOCAL_SPACE=1`: a checkout of opcodehq/zuse on this
             // computer, the same repository as a Cloud one.
             if std::env::var("FIXTURE_LOCAL_SPACE").is_ok() {
