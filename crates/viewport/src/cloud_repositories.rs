@@ -462,6 +462,9 @@ impl RepositoryPanel {
                     || value["organizationId"].as_str() != pending.owner.1.as_deref()
                 {
                     Err("Your account changed. Refresh to continue.".into())
+                } else if pending.kind == "model-catalog" {
+                    // `CLOUD_CONTEXT` answers unwrapped.
+                    Ok(value)
                 } else {
                     Ok(value["data"].clone())
                 }
