@@ -183,6 +183,8 @@ pub const RESOLVE_AVATAR: &str = "ResolveAvatar";
 pub const FETCH_ALL: &str = "FetchAll";
 pub const SWITCH_REF: &str = "SwitchRef";
 pub const LIST_FOLDERS: &str = "ListFolders";
+/// Whether a folder is empty or a Git checkout, and of which repository.
+pub const INSPECT_FOLDER: &str = "InspectFolder";
 pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
 pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
 /// The device's browse roots: home plus mounted drives/volumes.

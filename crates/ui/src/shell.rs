@@ -85,6 +85,7 @@ mod first_run;
 mod harness_updates;
 mod keyboard_commands;
 mod main_tabs;
+mod missing_folder;
 mod navigation_focus;
 #[cfg(debug_assertions)]
 pub(crate) mod one_shell_per_window;
@@ -182,6 +183,7 @@ actions!(
         ToggleFiles,
         AddSpacePalette,
         CloneMissingProject,
+        ChooseMissingProjectFolder,
         ToggleCommandPalette,
         OpenModelPicker,
         NewSession,
@@ -2717,6 +2719,8 @@ pub struct Shell {
     add_space: Option<AddSpaceFlow>,
     project_setup: Option<project_setup::ProjectSetup>,
     project_parent_setup: Option<project_setup::ProjectSetup>,
+    /// "Choose folder" for a project that isn't on this computer.
+    missing_folder: Option<missing_folder::MissingFolder>,
     /// The New project palette's collapsed-breadcrumbs (`…`) menu.
     project_crumb_menu: popover::Popup<()>,
     command_palette: Option<command_palette::CommandPalette>,
@@ -3555,6 +3559,7 @@ impl Shell {
             add_space: None,
             project_setup: None,
             project_parent_setup: None,
+            missing_folder: None,
             project_crumb_menu: popover::Popup::default(),
             command_palette: None,
             search_warm: None,
@@ -13843,6 +13848,7 @@ impl Shell {
             ));
         }
 
+        overlays.extend(self.render_missing_folder_dialog(viewport, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }
@@ -17250,6 +17256,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &CloneMissingProject, _, cx| {
                 this.clone_missing_project(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChooseMissingProjectFolder, _, cx| {
+                this.choose_missing_project_folder(cx);
             }))
             .on_action(cx.listener(|this, _: &AddSpacePalette, _, cx| {
                 if matches!(this.route, Route::Settings(_)) {

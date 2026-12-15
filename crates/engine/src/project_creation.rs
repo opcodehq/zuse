@@ -194,7 +194,11 @@ impl ProjectCreationService {
             return Err("Choose a folder, not a file".into());
         }
         let destination = parent.join(&request.name);
-        if tokio::fs::symlink_metadata(&destination).await.is_ok() {
+        let cloning = matches!(request.source, ProjectSource::Clone { .. });
+        // A clone may land in an empty folder the user picked for it.
+        if tokio::fs::symlink_metadata(&destination).await.is_ok()
+            && !(cloning && empty_folder(&destination))
+        {
             return Err("Destination already exists. Choose another name or folder.".into());
         }
         let op = ProjectCreation {
@@ -310,7 +314,11 @@ impl ProjectCreationService {
         if op.status == ProjectCreationStatus::Ready && !publishing {
             return Ok(op);
         }
-        if !publishing && tokio::fs::symlink_metadata(&op.destination).await.is_ok() {
+        let cloning = matches!(op.request.source, ProjectSource::Clone { .. });
+        if !publishing
+            && tokio::fs::symlink_metadata(&op.destination).await.is_ok()
+            && !(cloning && empty_folder(Path::new(&op.destination)))
+        {
             return Err("Destination already exists; open it or choose another name.".into());
         }
         {
@@ -640,8 +648,26 @@ fn handoff_marker(root: &Path, id: &str) -> PathBuf {
     root.join(format!(".zuse-creation-{id}"))
 }
 
+/// A real folder with nothing in it but Finder's `.DS_Store`.
+fn empty_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+        && std::fs::read_dir(path)
+            .is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store")))
+}
+
 // Atomic no-replace handoff: never overwrite a directory created while the job was running.
+// An empty folder the user chose is replaced: `rename` swaps an empty
+// directory for another and fails if anything appeared in it meanwhile.
 fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
+    if empty_folder(to) {
+        let _ = std::fs::remove_file(to.join(".DS_Store"));
+        #[cfg(unix)]
+        return std::fs::rename(from, to)
+            .map_err(|_| "Cannot finish project: the chosen folder is no longer empty".into());
+        #[cfg(not(unix))]
+        std::fs::remove_dir(to)
+            .map_err(|_| "Cannot finish project: the chosen folder is no longer empty")?;
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -978,6 +1004,28 @@ mod tests {
         *runner.fail.lock().unwrap() = None;
         service.retry(&req.id).await.unwrap();
         assert_eq!(settled(&service).await.status, ProjectCreationStatus::Ready);
+    }
+    #[tokio::test]
+    async fn clones_into_an_empty_folder_but_not_a_full_one() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path(), Arc::new(FakeRunner::default()));
+        let clone = |name: &str| StartProjectCreation {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            parent: root.path().to_string_lossy().into_owned(),
+            source: ProjectSource::Clone {
+                url: "https://github.com/acme/api.git".into(),
+            },
+        };
+        std::fs::create_dir(root.path().join("full")).unwrap();
+        std::fs::write(root.path().join("full/notes.txt"), "keep").unwrap();
+        assert!(service.start(clone("full")).await.is_err());
+        assert!(root.path().join("full/notes.txt").exists());
+        std::fs::create_dir(root.path().join("api")).unwrap();
+        std::fs::write(root.path().join("api/.DS_Store"), "").unwrap();
+        service.start(clone("api")).await.unwrap();
+        assert_eq!(settled(&service).await.status, ProjectCreationStatus::Ready);
+        assert!(!root.path().join("api/.DS_Store").exists());
     }
     #[tokio::test]
     async fn rejects_existing_destinations_and_unsafe_inputs() {

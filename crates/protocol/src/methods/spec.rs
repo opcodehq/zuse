@@ -530,6 +530,7 @@ pub const METHODS: &[Method] = &[
         .activity()
         .feature("reference switched"),
     m(LIST_FOLDERS).device().read(),
+    m(INSPECT_FOLDER).device().read(),
     m(GET_WORKTREE_SETTINGS).device(),
     m(SET_WORKTREE_SETTINGS).device(),
     m(LIST_DRIVES).device(),
