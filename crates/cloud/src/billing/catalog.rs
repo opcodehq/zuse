@@ -189,6 +189,15 @@ impl Store {
         if super::plans::period_plan(&p).is_some() {
             let (used, charged) = super::plans::usage_totals(&mut *tx, id).await?;
             plan_summary(&mut result, &p, used, charged)?;
+            let models: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind=$2")
+                .bind(id)
+                .bind(super::model_usage::MODEL_USAGE)
+                .fetch_one(&mut *tx)
+                .await?;
+            if let Some(plan) = result.plan.as_mut() {
+                plan.model_usage_micros = models.max(0);
+                plan.machine_usage_micros = (used - models).max(0);
+            }
         }
         // Billing settles whole days; until a day settles, its time is estimated.
         let unsettled = super::unsettled::unsettled(&mut tx, &p, None, now).await?;

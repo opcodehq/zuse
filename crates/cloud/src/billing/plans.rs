@@ -194,6 +194,8 @@ pub(crate) fn plan_usage(period: &Value, used: i64, charged: i64) -> Option<Plan
         max_memory_mib: plan.max_memory_mib,
         estimated_machine_minutes: 0,
         settled_through: None,
+        machine_usage_micros: used.max(0),
+        model_usage_micros: 0,
     })
 }
 

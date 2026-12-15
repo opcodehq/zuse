@@ -590,6 +590,9 @@ pub fn compute<T: 'static>(
                 8.,
                 plans::meter_line(p),
             ));
+            if let Some(split) = plans::split_line(p) {
+                overview = overview.child(caption(split).id("usage-shared-split"));
+            }
             if let Some(extra) = plans::extra_line(p) {
                 overview = overview.child(caption(extra));
             }
@@ -1029,6 +1032,9 @@ pub fn billing<T: 'static>(
                     )),
                 ),
             );
+            if let Some(split) = plans::split_line(p) {
+                card = card.child(setting_row(false, "One shared balance", split, None));
+            }
             if let Some(extra) = plans::extra_line(p) {
                 card = card.child(setting_row(false, "Pay as you go", extra, None));
             } else if p.trial {
