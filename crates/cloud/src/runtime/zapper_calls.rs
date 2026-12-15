@@ -207,6 +207,9 @@ impl RuntimeControl {
         match reply {
             Some(reply) if reply.command_id == command => {
                 status["result"] = reply.result.unwrap_or(Value::Null);
+                if let Some(page) = reply.page {
+                    status["page"] = json!(page);
+                }
                 if let Some(error) = reply.error {
                     status["error"] = json!(error);
                 }

@@ -5,7 +5,8 @@
 use super::*;
 
 /// Make `method` on the Zapper living on `workspace` and wait (up to
-/// `within`) for the computer's reply. A sleeping computer wakes for it.
+/// `within`) for the computer's reply. A sleeping computer wakes for it. A
+/// reply too large for one acknowledgment arrives in pages, read in turn.
 pub(crate) async fn call(
     api: Arc<CloudApi>,
     auth: &Auth,
@@ -14,6 +15,64 @@ pub(crate) async fn call(
     params: Value,
     within: Duration,
 ) -> Result<Value> {
+    let deadline = tokio::time::Instant::now() + within;
+    let zapper = params["zapperId"].clone();
+    let mut text = Vec::new();
+    let mut outcome = once(&api, auth, workspace, method, params, deadline).await?;
+    loop {
+        let page = match outcome {
+            Outcome::Done(value) => return Ok(value),
+            Outcome::Page(page) => page,
+        };
+        let next = assemble(&mut text, page)?;
+        let Some(cursor) = next else {
+            return Ok(serde_json::from_slice(&text)?);
+        };
+        outcome = once(
+            &api,
+            auth,
+            workspace,
+            zuse_protocol::zapper_relay::PAGE_METHOD,
+            json!({"zapperId": zapper, "cursor": cursor}),
+            deadline,
+        )
+        .await?;
+    }
+}
+
+/// What one relayed call returned: the whole result, or one page of it.
+enum Outcome {
+    Done(Value),
+    Page(zuse_protocol::zapper_relay::Page),
+}
+
+/// Add `page` to the result read so far; the cursor of the next page, if any.
+fn assemble(text: &mut Vec<u8>, page: zuse_protocol::zapper_relay::Page) -> Result<Option<String>> {
+    use base64::Engine as _;
+    ensure!(
+        page.offset == text.len() && page.total <= 256 * 1024 * 1024,
+        "The Zapper's reply arrived out of order. Try again."
+    );
+    text.extend(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&page.data)
+            .map_err(|_| anyhow::anyhow!("The Zapper's reply couldn't be read."))?,
+    );
+    ensure!(
+        text.len() <= page.total && (page.next.is_some() || text.len() == page.total),
+        "The Zapper's reply arrived incomplete. Try again."
+    );
+    Ok(page.next)
+}
+
+async fn once(
+    api: &CloudApi,
+    auth: &Auth,
+    workspace: &str,
+    method: &str,
+    params: Value,
+    deadline: tokio::time::Instant,
+) -> Result<Outcome> {
     let organization = auth.state().org_id().map(str::to_owned);
     let command = uuid::Uuid::new_v4().to_string();
     let request = zuse_protocol::zapper_relay::Request {
@@ -31,8 +90,9 @@ pub(crate) async fn call(
     )
     .await
     .map_err(refusal)?;
-    let deadline = tokio::time::Instant::now() + within;
-    let mut wait = Duration::from_millis(250);
+    // A running computer answers within tens of milliseconds: look soon,
+    // then back off for one that is waking.
+    let mut wait = Duration::from_millis(50);
     loop {
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(2));
@@ -59,8 +119,8 @@ pub(crate) async fn call(
             Err(error) if error.downcast_ref::<CloudHttpFailure>().is_none() => Value::Null,
             Err(error) => return Err(refusal(error)),
         };
-        if let Some(reply) = settled(&status) {
-            return reply;
+        if let Some(outcome) = settled(&status) {
+            return outcome;
         }
         if tokio::time::Instant::now() >= deadline {
             anyhow::bail!(
@@ -71,11 +131,14 @@ pub(crate) async fn call(
 }
 
 /// The outcome of a call the computer has finished with, if it has.
-fn settled(status: &Value) -> Option<Result<Value>> {
+fn settled(status: &Value) -> Option<Result<Outcome>> {
     Some(match status["state"].as_str()? {
-        "applied" => match status["error"].as_str() {
-            Some(error) => Err(anyhow::anyhow!("{error}")),
-            None => Ok(status["result"].clone()),
+        "applied" => match (status["error"].as_str(), status.get("page")) {
+            (Some(error), _) => Err(anyhow::anyhow!("{error}")),
+            (None, Some(page)) => serde_json::from_value(page.clone())
+                .map(Outcome::Page)
+                .map_err(|_| anyhow::anyhow!("The Zapper's reply couldn't be read.")),
+            (None, None) => Ok(Outcome::Done(status["result"].clone())),
         },
         "outcome-unknown" => Err(anyhow::anyhow!(
             "The Zapper's computer stopped before confirming the change. Check the Zapper before trying again."
@@ -119,25 +182,66 @@ fn refusal(error: anyhow::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+
+    fn done(status: Value) -> Value {
+        match settled(&status).unwrap().unwrap() {
+            Outcome::Done(value) => value,
+            Outcome::Page(_) => panic!("expected a whole result"),
+        }
+    }
 
     #[test]
     fn only_a_finished_call_settles_and_a_method_error_is_its_outcome() {
         assert!(settled(&json!({"state":"leased"})).is_none());
         assert!(settled(&Value::Null).is_none());
         assert_eq!(
-            settled(&json!({"state":"applied","result":{"id":"z"}}))
-                .unwrap()
-                .unwrap(),
+            done(json!({"state":"applied","result":{"id":"z"}})),
             json!({"id":"z"})
         );
-        let error = settled(&json!({"state":"applied","result":null,"error":"Stale revision"}))
-            .unwrap()
-            .unwrap_err();
+        let Some(Err(error)) =
+            settled(&json!({"state":"applied","result":null,"error":"Stale revision"}))
+        else {
+            panic!("expected the method's error");
+        };
         assert_eq!(error.to_string(), "Stale revision");
-        assert!(
-            settled(&json!({"state":"outcome-unknown"}))
-                .unwrap()
-                .is_err()
-        );
+        assert!(matches!(
+            settled(&json!({"state":"outcome-unknown"})),
+            Some(Err(_))
+        ));
+    }
+
+    /// A result larger than one reply is read page by page into the whole.
+    #[test]
+    fn pages_assemble_in_order_into_the_whole_result() {
+        let whole = serde_json::to_vec(&json!({"events":vec!["x".repeat(1000); 400]})).unwrap();
+        let size = zuse_protocol::zapper_relay::PAGE_BYTES;
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let mut text = Vec::new();
+        let mut offset = 0;
+        while offset < whole.len() {
+            let end = (offset + size).min(whole.len());
+            let status = json!({"state":"applied","result":null,"page":{
+                "offset":offset,"total":whole.len(),"data":b64.encode(&whole[offset..end]),
+                "next":(end < whole.len()).then(|| format!("c:{end}"))}});
+            let Some(Ok(Outcome::Page(page))) = settled(&status) else {
+                panic!("expected a page");
+            };
+            assert_eq!(
+                assemble(&mut text, page).unwrap().is_some(),
+                end < whole.len()
+            );
+            offset = end;
+        }
+        assert_eq!(text, whole);
+        // A page out of order is refused rather than corrupting the result.
+        let mut partial = Vec::new();
+        let late = zuse_protocol::zapper_relay::Page {
+            offset: 10,
+            total: 20,
+            data: b64.encode(b"0123456789"),
+            next: None,
+        };
+        assert!(assemble(&mut partial, late).is_err());
     }
 }

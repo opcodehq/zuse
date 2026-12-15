@@ -79,6 +79,7 @@ async fn run_on_computer(
     control: &RuntimeControl,
     key: &zuse_cloud_runtime::mailbox::CommandKey,
     expected: &str,
+    paged: Option<relay::Page>,
     now: i64,
 ) -> Call {
     let request = LeaseRequest {
@@ -108,8 +109,11 @@ async fn run_on_computer(
     let call: Call = serde_json::from_slice(&key.decrypt(&lease.command).unwrap()).unwrap();
     let reply = Reply {
         command_id: call.command_id.clone(),
-        result: Some(json!({"ran": call.method, "action": call.params["action"]})),
+        result: paged
+            .is_none()
+            .then(|| json!({"ran": call.method, "action": call.params["action"]})),
         error: None,
+        page: paged,
     };
     let (iv, ciphertext) = key
         .encrypt(&lease.command, &serde_json::to_vec(&reply).unwrap())
@@ -213,7 +217,7 @@ async fn the_owner_changes_a_team_zapper_through_the_relay_and_a_teammate_is_ref
         assert_eq!(accepted["commandId"], id);
         let pending = control.zapper_call_status(WS, &alice, id).await.unwrap();
         assert_ne!(pending["state"], "applied");
-        let delivered = run_on_computer(&control, &key, id, now).await;
+        let delivered = run_on_computer(&control, &key, id, None, now).await;
         assert_eq!(delivered.method, control::ZAPPER_COMMAND);
         assert!(delivered.params.get("cloudWorkspaceId").is_none());
         assert!(delivered.params.get("_zapperActor").is_none());
@@ -232,6 +236,32 @@ async fn the_owner_changes_a_team_zapper_through_the_relay_and_a_teammate_is_ref
         .unwrap();
         assert_eq!(executions, 0);
     }
+    // A result too large for one reply reaches the caller page by page.
+    let page = relay::Page {
+        offset: 0,
+        total: 2 * relay::PAGE_BYTES,
+        data: "e".repeat(relay::PAGE_BYTES * 4 / 3),
+        next: Some("cursor:86016".into()),
+    };
+    control
+        .zapper_call_submit(
+            WS,
+            &alice,
+            call("events", control::ZAPPER_EVENTS, json!({"zapperId":ZAPPER})),
+            now,
+        )
+        .await
+        .unwrap();
+    run_on_computer(&control, &key, "events", Some(page.clone()), now).await;
+    let first = control
+        .zapper_call_status(WS, &alice, "events")
+        .await
+        .unwrap();
+    assert_eq!(first["state"], "applied", "{first}");
+    assert_eq!(
+        serde_json::from_value::<relay::Page>(first["page"].clone()).unwrap(),
+        page
+    );
     // Retrying the same call returns it; another under its identity is refused.
     assert_eq!(
         control

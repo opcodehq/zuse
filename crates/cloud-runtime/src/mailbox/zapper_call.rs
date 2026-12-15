@@ -55,6 +55,7 @@ pub(super) fn seal(
             command_id: reply.command_id.clone(),
             result: None,
             error: Some("The Zapper's reply is too large to send.".into()),
+            page: None,
         })
         .ok()?;
     }
@@ -62,18 +63,111 @@ pub(super) fn seal(
 }
 
 /// Run `call` on this computer's engine. A method's own error is its reply;
-/// only a call that never reached the engine is an admission failure.
+/// only a call that never reached the engine is an admission failure. A
+/// result too large for one reply is kept here briefly and sent in pages.
 pub async fn run_zapper_call(rpc: &dyn zuse_rpc::RpcService, call: &Call) -> Result<Reply> {
-    let reply = |result: Option<Value>, error: Option<String>| Reply {
+    let reply = |result: Option<Value>, error: Option<String>, page: Option<relay::Page>| Reply {
         command_id: call.command_id.clone(),
         result,
         error,
+        page,
     };
+    if call.method == relay::PAGE_METHOD {
+        let cursor = call.params["cursor"].as_str().unwrap_or_default();
+        return Ok(match PAGES.page(&call.session_id, cursor) {
+            Some(page) => reply(None, None, Some(page)),
+            None => reply(
+                None,
+                Some("This reply is no longer available. Try again.".into()),
+                None,
+            ),
+        });
+    }
     Ok(match rpc.handle(&call.method, call.params.clone()).await {
-        Ok(zuse_rpc::RpcReply::Value(value)) => reply(Some(value), None),
-        Ok(_) => reply(None, Some("The Zapper gave no reply.".into())),
-        Err(error) => reply(None, Some(error.to_string())),
+        Ok(zuse_rpc::RpcReply::Value(value)) => {
+            let text = serde_json::to_vec(&value)?;
+            if text.len() <= relay::PAGE_BYTES {
+                reply(Some(value), None, None)
+            } else {
+                reply(None, None, Some(PAGES.first(&call.session_id, text)))
+            }
+        }
+        Ok(_) => reply(None, Some("The Zapper gave no reply.".into()), None),
+        Err(error) => {
+            let mut error = error.to_string();
+            if error.len() > 4096 {
+                let mut end = 4096;
+                while !error.is_char_boundary(end) {
+                    end -= 1;
+                }
+                error.truncate(end);
+            }
+            reply(None, Some(error), None)
+        }
     })
+}
+
+/// Large results waiting to be read page by page. Bounded in count, bytes
+/// and age; a result read to its end, or pushed out, is gone.
+struct Pages(Mutex<Vec<Kept>>);
+struct Kept {
+    id: String,
+    zapper: String,
+    text: Arc<Vec<u8>>,
+    at: std::time::Instant,
+}
+static PAGES: Pages = Pages(Mutex::new(Vec::new()));
+const KEPT_RESULTS: usize = 16;
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
+const KEPT_FOR: Duration = Duration::from_secs(600);
+impl Pages {
+    fn first(&self, zapper: &str, text: Vec<u8>) -> relay::Page {
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        let id = B64.encode(id);
+        let text = Arc::new(text);
+        let mut kept = self.0.lock().unwrap();
+        kept.retain(|k| k.at.elapsed() < KEPT_FOR);
+        kept.push(Kept {
+            id: id.clone(),
+            zapper: zapper.to_owned(),
+            text: text.clone(),
+            at: std::time::Instant::now(),
+        });
+        while kept.len() > KEPT_RESULTS
+            || kept.iter().map(|k| k.text.len()).sum::<usize>() > KEPT_BYTES
+        {
+            kept.remove(0);
+        }
+        drop(kept);
+        self.part(&id, &text, 0)
+    }
+    fn page(&self, zapper: &str, cursor: &str) -> Option<relay::Page> {
+        let (id, offset) = cursor.split_once(':')?;
+        let offset: usize = offset.parse().ok()?;
+        let mut kept = self.0.lock().unwrap();
+        let index = kept
+            .iter()
+            .position(|k| k.id == id && k.zapper == zapper && k.at.elapsed() < KEPT_FOR)?;
+        let text = kept[index].text.clone();
+        if offset >= text.len() {
+            return None;
+        }
+        let page = self.part(id, &text, offset);
+        if page.next.is_none() {
+            kept.remove(index);
+        }
+        Some(page)
+    }
+    fn part(&self, id: &str, text: &[u8], offset: usize) -> relay::Page {
+        let end = (offset + relay::PAGE_BYTES).min(text.len());
+        relay::Page {
+            offset,
+            total: text.len(),
+            data: B64.encode(&text[offset..end]),
+            next: (end < text.len()).then(|| format!("{id}:{end}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -149,6 +243,7 @@ mod tests {
             command_id: "call".into(),
             result: Some(json!({"ok":true})),
             error: None,
+            page: None,
         };
         let (iv, ciphertext) = seal(&key, &envelope, &small).unwrap();
         let opened: Reply =
@@ -163,11 +258,105 @@ mod tests {
             command_id: "call".into(),
             result: Some(json!("x".repeat(relay::REPLY_BYTES))),
             error: None,
+            page: None,
         };
         let (iv, ciphertext) = seal(&key, &envelope, &huge).unwrap();
         let opened: Reply =
             serde_json::from_slice(&key.decrypt_result(&envelope, &iv, &ciphertext).unwrap())
                 .unwrap();
         assert!(opened.result.is_none() && opened.error.is_some());
+    }
+
+    /// A Zapper whose events or files answer with this.
+    struct Answers(Value);
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Answers {
+        async fn handle(
+            &self,
+            _: &str,
+            _: Value,
+        ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            zuse_rpc::RpcReply::value(&self.0)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_result_larger_than_one_reply_arrives_whole_in_pages() {
+        let key = CommandKey::parse(&B64.encode([9u8; 32])).unwrap();
+        let envelope = envelope(relay::KIND);
+        // A busy Zapper's history: far more than one acknowledgment holds,
+        // with text that grows when escaped.
+        let events: Vec<Value> = (0..4000)
+            .map(|n| json!({"id":format!("event-{n}"),"text":format!("line \"{n}\"\n\u{e9}").repeat(20)}))
+            .collect();
+        let whole = json!({"events": events});
+        assert!(serde_json::to_vec(&whole).unwrap().len() > 4 * relay::REPLY_BYTES);
+        let rpc = Answers(whole.clone());
+        let call = |id: &str, method: &str, params: Value| Call {
+            command_id: id.into(),
+            session_id: "zapper".into(),
+            method: method.into(),
+            params,
+        };
+        let mut reply = run_zapper_call(
+            &rpc,
+            &call(
+                "events",
+                zuse_protocol::control::ZAPPER_EVENTS,
+                json!({"zapperId":"zapper"}),
+            ),
+        )
+        .await
+        .unwrap();
+        let mut text = Vec::new();
+        let mut pages = 0;
+        loop {
+            // Every page seals under the limit, never as the too-large error.
+            let (iv, ciphertext) = seal(&key, &envelope, &reply).unwrap();
+            let opened: Reply =
+                serde_json::from_slice(&key.decrypt_result(&envelope, &iv, &ciphertext).unwrap())
+                    .unwrap();
+            assert!(opened.error.is_none() && opened.result.is_none());
+            let page = opened.page.unwrap();
+            assert_eq!(page.offset, text.len());
+            text.extend(B64.decode(&page.data).unwrap());
+            pages += 1;
+            let Some(next) = page.next else { break };
+            // Another Zapper can't read it.
+            let other = Call {
+                session_id: "other".into(),
+                ..call(
+                    "peek",
+                    relay::PAGE_METHOD,
+                    json!({"zapperId":"other","cursor":next}),
+                )
+            };
+            assert!(run_zapper_call(&rpc, &other).await.unwrap().error.is_some());
+            reply = run_zapper_call(
+                &rpc,
+                &call(
+                    &format!("page-{pages}"),
+                    relay::PAGE_METHOD,
+                    json!({"zapperId":"zapper","cursor":next}),
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(pages > 4);
+        assert_eq!(serde_json::from_slice::<Value>(&text).unwrap(), whole);
+        // A small result needs no pages.
+        let small = run_zapper_call(
+            &Answers(json!({"ok":true})),
+            &call(
+                "small",
+                zuse_protocol::control::ZAPPER_FILES,
+                json!({"zapperId":"zapper"}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(small.result, Some(json!({"ok":true})));
+        assert!(small.page.is_none());
     }
 }
