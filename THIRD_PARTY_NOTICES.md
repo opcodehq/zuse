@@ -521,6 +521,7 @@ part of the application. All are under the MIT license.
 | `improve-codebase-architecture`, `codebase-design`, `domain-modeling`, `grilling` | https://github.com/mattpocock/skills at `295a2de07ad67c3a37665d2784377a030dcffac4` | Copyright (c) 2026 Matt Pocock |
 | `thermo-nuclear-code-quality-review` | https://github.com/cursor/plugins at `f99500fad55ea7f3fd1e54fc392364c0762321bc` | Copyright (c) 2026 Cursor |
 | `unslop` | https://github.com/cursor/plugins at `f99500fad55ea7f3fd1e54fc392364c0762321bc` | Copyright (c) 2026 Lauren Tan |
+| `i-have-adhd` | https://github.com/ayghri/i-have-adhd at `658a9d0ff51e087300d864d8fa3569426337f997` | Copyright (c) 2026 Ayoub Ghriss |
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
