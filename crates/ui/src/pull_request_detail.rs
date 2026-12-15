@@ -2667,9 +2667,11 @@ impl PullRequestDetailPage {
                             .text_color(crate::motion::mix(theme.text_muted, theme.text, emphasis))
                             // Each segment hugs its label; the selected fill
                             // crossfades between them as the section changes.
+                            // Resting segments stay transparent so semi-transparent
+                            // tracks (glass themes) aren't double-painted.
                             .bg(crate::motion::mix(
                                 crate::motion::mix(
-                                    theme.pill_bg(),
+                                    gpui::transparent_black(),
                                     theme.glass_hover(),
                                     hover * (1.0 - covered) * 0.6,
                                 ),
