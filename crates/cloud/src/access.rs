@@ -264,6 +264,9 @@ pub(crate) enum ChatOperation {
     WriteAsset,
     BillingView,
     AdminCleanup,
+    /// Change a Zapper (its settings, status, Slack channel) or delete it.
+    /// On a team Zapper only its owner may; teammates may message it.
+    ManageZapper,
 }
 
 /// A verified sharing revision. Include the full typed policy so legacy
@@ -328,6 +331,27 @@ impl<'a> WorkspaceChat<'a> {
         &self.scope
     }
 
+    /// A Zapper's computer in a team workspace. The whole team may talk to
+    /// it (see [`Self::permission`]); only its owner manages it
+    /// ([`ChatOperation::ManageZapper`]). It always works as its owner, the
+    /// member who created it: their GitHub access, agent accounts and
+    /// credits, whoever sent the message. The sender is only the author.
+    /// A personal Zapper stays its owner's alone.
+    pub(crate) fn team_zapper(&self) -> bool {
+        self.scope.organization_id().is_some()
+            && self.config[zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD]
+                == zuse_protocol::zappers::COMPUTER_PURPOSE
+    }
+
+    /// The person a computer's turns act as, given who sent the message they
+    /// answer: the sender, except on a team Zapper, which acts as its owner.
+    pub(crate) fn acting_person(&self, sender: Option<String>) -> Result<Option<String>, ApiError> {
+        if self.team_zapper() {
+            return self.runtime_actor().map(|owner| Some(owner.to_owned()));
+        }
+        Ok(sender)
+    }
+
     pub(crate) fn runtime_actor(&self) -> Result<&'a str, ApiError> {
         self.config["rustActorId"]
             .as_str()
@@ -387,7 +411,9 @@ impl<'a> WorkspaceChat<'a> {
         let membership = access
             .personal_membership()?
             .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
-        if policy.is_creator(&access.actor.account_id, membership) {
+        // Every member may talk to a team Zapper; its sharing policy only
+        // keeps who created it.
+        if policy.is_creator(&access.actor.account_id, membership) || self.team_zapper() {
             return Ok(Permission::Edit);
         }
         policy
@@ -445,7 +471,10 @@ impl<'a> WorkspaceChat<'a> {
             return Ok(revision);
         };
         match operation {
-            ChatOperation::Share | ChatOperation::DeleteOrArchive | ChatOperation::Handoff => {
+            ChatOperation::Share
+            | ChatOperation::DeleteOrArchive
+            | ChatOperation::Handoff
+            | ChatOperation::ManageZapper => {
                 let membership = access
                     .personal_membership()?
                     .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
@@ -825,5 +854,108 @@ mod sharing_tests {
         );
         assert!(a.workspace_creator("alice", &json!({})).unwrap());
         assert!(a.workspace_permission("bob", &json!({})).is_err());
+    }
+    /// The one rule for who may talk to a Zapper: in a team every member may
+    /// (and the Zapper acts as its owner); a personal Zapper is its owner's.
+    #[test]
+    fn every_team_member_may_talk_to_a_team_zapper_which_acts_as_its_owner() {
+        let owner = "organization:team";
+        let mut zapper = policy("private", "view", json!([]));
+        zapper["computerPurpose"] = json!("zapper");
+        zapper["rustActorId"] = json!("alice");
+        let chat = |config| WorkspaceChat::from_config(owner, config).unwrap();
+        let bob = access("member", "bob", "bob-member");
+        assert!(chat(&zapper).team_zapper());
+        assert_eq!(permission(&bob, &zapper), Some(Permission::Edit));
+        for operation in [
+            ChatOperation::Read,
+            ChatOperation::Write,
+            ChatOperation::BridgeEdit,
+        ] {
+            chat(&zapper).authorize(&bob, operation).unwrap();
+        }
+        // Only its owner changes, shares, deletes or hands it off.
+        for operation in [
+            ChatOperation::Share,
+            ChatOperation::DeleteOrArchive,
+            ChatOperation::Handoff,
+            ChatOperation::ManageZapper,
+        ] {
+            assert!(chat(&zapper).authorize(&bob, operation).is_err());
+            chat(&zapper)
+                .authorize(&access("member", "alice", "alice-member"), operation)
+                .unwrap();
+        }
+        assert!(!chat(&zapper).creator(&bob).unwrap());
+        // It acts as its owner whoever sent the message; a chat as its sender.
+        assert_eq!(
+            chat(&zapper).acting_person(Some("bob".into())).unwrap(),
+            Some("alice".into())
+        );
+        let private = policy("private", "view", json!([]));
+        assert_eq!(
+            chat(&private).acting_person(Some("bob".into())).unwrap(),
+            Some("bob".into())
+        );
+        assert_eq!(permission(&bob, &private), None);
+        // Billing members have no chat access, and other workspaces none at all.
+        assert_eq!(
+            permission(&access("billing", "carol", "carol-member"), &zapper),
+            None
+        );
+        let mut outsider = access("member", "eve", "eve-member");
+        outsider.scope = Scope::Organization {
+            organization_id: "other".into(),
+        };
+        outsider.owner_id = "organization:other".into();
+        outsider.membership.as_mut().unwrap().organization_id = "other".into();
+        assert!(outsider.workspace_permission(owner, &zapper).is_err());
+        // A personal Zapper stays its owner's alone, and acts as its owner.
+        let personal = json!({"computerPurpose": "zapper", "rustActorId": "alice"});
+        let alice = Access {
+            actor: Principal {
+                account_id: "alice".into(),
+            },
+            scope: Scope::Personal,
+            owner_id: "alice".into(),
+            membership: None,
+        };
+        let mut bob_personal = alice.clone();
+        bob_personal.actor.account_id = "bob".into();
+        bob_personal.owner_id = "bob".into();
+        assert_eq!(
+            alice.workspace_permission("alice", &personal).ok(),
+            Some(Permission::Edit)
+        );
+        assert!(
+            bob_personal
+                .workspace_permission("alice", &personal)
+                .is_err()
+        );
+        assert!(bob.workspace_permission("alice", &personal).is_err());
+        let personal_chat = WorkspaceChat::from_config("alice", &personal).unwrap();
+        assert!(!personal_chat.team_zapper());
+        personal_chat
+            .authorize(&alice, ChatOperation::ManageZapper)
+            .unwrap();
+        assert!(
+            personal_chat
+                .authorize(&bob_personal, ChatOperation::ManageZapper)
+                .is_err()
+        );
+    }
+    /// Machine time and limits of a team Zapper's turns are its owner's.
+    #[test]
+    fn a_team_zappers_turns_spend_for_its_owner() {
+        let mut zapper = json!({"account_id": "organization:team", "request_config": policy("private", "view", json!([]))});
+        assert_eq!(
+            crate::billing::turn_member(&zapper, Some("bob-member")),
+            Some("bob-member")
+        );
+        zapper["request_config"]["computerPurpose"] = json!("zapper");
+        assert_eq!(
+            crate::billing::turn_member(&zapper, Some("bob-member")),
+            Some("alice-member")
+        );
     }
 }
