@@ -92,7 +92,7 @@ Machine settlement after a credit turn sees the model usage, and the other way r
 
 ## Launch steps
 
-1. Merge the PR, then deploy the server with `/root/deploy-prod.sh`. It applies migration `0106_model_usage.sql`, which is additive: one table, no backfill.
+1. Merge the PR, then deploy the server with `/root/deploy-prod.sh`. It applies migration `0107_model_usage.sql` (after main's `0106_slack_zapper_posts.sql`), which is additive: one table, no backfill.
 2. Leave `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS` unset (list price), unless the owner chooses a markup first.
 3. Before deploying, run the "Production checks before" queries.
 4. After deploying, the first real credit turn is the production test. There is no production test account, so there is no synthetic prod chat. Run "Production checks after" once turns appear.
@@ -101,7 +101,7 @@ Machine settlement after a credit turn sees the model usage, and the other way r
 
 Staging needs the inference config staged in `/etc/zuse/cloud/inference.env` and a machine-minute plan period for the test account. The provider calls are real and cost a few cents, so the operator runs them.
 
-1. Deploy the branch build to staging and apply 0106 with `/root/staging-migrate.sh`. Confirm `SELECT to_regclass('api_cloud_model_usage')` is not null.
+1. Deploy the branch build to staging and apply 0107 with `/root/staging-migrate.sh`. Confirm `SELECT to_regclass('api_cloud_model_usage')` is not null.
 2. Confirm the test account's current period has `price_catalog_version='machine-minutes-v1'`, a `plan_id`, and status `active` or `manual`.
 3. Send one credit-model message. Expect:
    - `zuse_inference_requests` reaches `settled`
@@ -136,6 +136,7 @@ Staging server `cloud-staging-main-07e28809` (#964 merged with #959), on the com
 - Cut-off turn: the turn settled at 34,082 micros of actual usage.
 - Every "after" check came back clean. Two refused turns were waiting for reconciliation.
 - The released runtime shows a 403 refusal as `auth_failed`. The readable cap text needs a runtime built from #964.
+- The rehearsal applied the model usage migration as `0106_model_usage.sql`. After main took 0106 for Slack, the migration became `0107_model_usage.sql` and the staging bookkeeping row for `0106_model_usage.sql` was removed, so main deploys pass the unknown-migration guard. The table stays; 0107 re-applies idempotently.
 
 ## Production checks before
 
@@ -195,7 +196,7 @@ SELECT count(*) FROM api_cloud_model_usage WHERE state='held' AND expires_at < e
 ## Rollback
 
 - **Stop credit spending without a deploy:** set `ZUSE_MODEL_USAGE_RATE_BASIS_POINTS=0` in the API env and restart. Every credit request is refused, and machines are unaffected.
-- **Code:** do a binary-only redeploy of the previous server. Migration 0106 stays (it is additive and unused by the old binary).
+- **Code:** do a binary-only redeploy of the previous server. Migration 0107 stays (it is additive and unused by the old binary).
 - Ledger rows and exported overage stay. They are real usage, already billed or credited.
 
 ## Risks
