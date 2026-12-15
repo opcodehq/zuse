@@ -42,6 +42,7 @@ async fn database() -> PgPool {
         include_str!("../../../migrations/0012_provider_receipts.sql"),
         notify,
         include_str!("../../../migrations/0054_machine_minute_plans.sql"),
+        include_str!("../../../migrations/0078_member_minute_limits.sql"),
         include_str!("../../../migrations/0106_model_usage.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
@@ -99,11 +100,15 @@ async fn exported_cents(pool: &PgPool, owner: &str) -> i64 {
     .unwrap()
 }
 fn request(id: &str, estimate: i64) -> ModelReservation {
+    member_request(id, estimate, None)
+}
+fn member_request(id: &str, estimate: i64, member: Option<&str>) -> ModelReservation {
     ModelReservation {
         request_id: format!("inference:{id}"),
         chat_id: "chat-1".into(),
         model: "managed/fixture/model".into(),
         estimate_micros: estimate,
+        member: member.map(str::to_owned),
     }
 }
 async fn refused(store: &Store, owner: &str, id: &str, estimate: i64, now: i64) -> String {
@@ -303,4 +308,62 @@ async fn model_usage_shares_the_plan_allowance_and_stops_at_the_cap() {
             .code,
         "cloud_billing_period_missing"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_member_limit_caps_that_members_model_spend() {
+    const ORG: &str = "organization:acme";
+    let pool = database().await;
+    sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('billing',$1,'rust',1,0)")
+        .bind(ORG)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let control = BillingControl::from_pool(pool.clone(), vec![ORG.into()])
+        .with_model_usage_rate(DEFAULT_RATE);
+    let store = Store::from_pool(pool.clone()).with_billing_control(control.clone());
+    let now = chrono::Utc::now().timestamp_millis();
+    subscribe(&control, ORG, now - DAY).await;
+    // 1,680 machine minutes are $1 of the shared pool.
+    control
+        .set_member_limits(
+            ORG,
+            "om_owner",
+            &zuse_protocol::cloud_billing::MemberLimitsUpdate {
+                expected_revision: 0,
+                default_machine_minutes: Some(1_680),
+                overrides: vec![],
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let ada = member_request("ada-1", 1_200_000, Some("om_ada"));
+    store.reserve_hosted_model(ORG, &ada, now).await.unwrap();
+    store
+        .settle_hosted_model(ORG, &ada.request_id, 1_000_000)
+        .await
+        .unwrap();
+    let (used, held): (i64, bool) = sqlx::query_as(
+        "SELECT used_micros,held FROM api_cloud_member_usage WHERE account_id=$1 AND membership_id='om_ada'",
+    )
+    .bind(ORG)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((used, held), (1_000_000, true));
+    assert_eq!(
+        store
+            .reserve_hosted_model(ORG, &member_request("ada-2", 1, Some("om_ada")), now)
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_member_limit_reached"
+    );
+    // Other members keep using the workspace pool.
+    store
+        .reserve_hosted_model(ORG, &member_request("bo-1", 1, Some("om_bo")), now)
+        .await
+        .unwrap();
 }

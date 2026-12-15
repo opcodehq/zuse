@@ -122,6 +122,10 @@ fn lifecycle_operation(config: &Value) -> Option<&str> {
 }
 
 impl InferenceGrant {
+    /// The computer creator's workspace membership, for per-member limits.
+    pub(crate) fn member(&self) -> Option<&str> {
+        self.member.as_deref()
+    }
     pub(crate) async fn validate_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
