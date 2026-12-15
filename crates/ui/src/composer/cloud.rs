@@ -1828,10 +1828,8 @@ impl Composer {
                     config.reasoning,
                     Some(config.model_options.clone()),
                 );
-                pickers.cloud_launch_choice(
-                    &preference,
-                    zuse_protocol::cloud_launch::Purpose::NewChat,
-                )
+                pickers
+                    .cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::NewChat)
             };
             let choice = match choice {
                 Ok(choice) => choice,

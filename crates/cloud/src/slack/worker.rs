@@ -96,7 +96,9 @@ impl Slack {
             } else if error.status.is_client_error() {
                 event.result = Some(
                     match zuse_protocol::cloud_launch::Refusal::from_code(error.code) {
-                        Some(refusal) => refusal.message(zuse_protocol::cloud_launch::Purpose::Slack),
+                        Some(refusal) => {
+                            refusal.message(zuse_protocol::cloud_launch::Purpose::Slack)
+                        }
                         None => format!(
                             "This task could not continue ({}). Check your Zuse connection and repository, then send a new request.",
                             error.code

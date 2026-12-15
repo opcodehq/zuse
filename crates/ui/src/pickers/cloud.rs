@@ -845,10 +845,8 @@ impl Pickers {
                 )
             })
             .unwrap_or_default();
-        let choice = self.cloud_launch_choice(
-            &preference,
-            zuse_protocol::cloud_launch::Purpose::Handoff,
-        )?;
+        let choice =
+            self.cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Handoff)?;
         let mode = config.map(|config| config.sandbox);
         self.cloud_request_for_project(project, &choice, mode, cx)
     }
@@ -882,10 +880,8 @@ impl Pickers {
             ),
             Err(_) => Default::default(),
         };
-        let choice = self.cloud_launch_choice(
-            &preference,
-            zuse_protocol::cloud_launch::Purpose::Zapper,
-        )?;
+        let choice =
+            self.cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Zapper)?;
         self.cloud_request_for_project(project, &choice, None, cx)
     }
 

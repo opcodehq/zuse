@@ -49,7 +49,11 @@ fn team() -> Offers {
     Offers {
         offers: vec![
             unconnected(HarnessId::ClaudeCode),
-            connected(HarnessId::Codex, "conn_codex", &["gpt-5.5", "chatgpt/gpt-5.5"]),
+            connected(
+                HarnessId::Codex,
+                "conn_codex",
+                &["gpt-5.5", "chatgpt/gpt-5.5"],
+            ),
             credits(&["managed/moonshotai/kimi-k2.6", "managed/z-ai/glm-5.3"]),
         ],
     }
@@ -72,7 +76,9 @@ fn default_choice_is_a_connected_subscription_never_credits() {
 
 #[test]
 fn a_picked_credit_model_is_paid_with_credits_and_runs_natively() {
-    let choice = team().choose(&prefer("managed/moonshotai/kimi-k2.6")).unwrap();
+    let choice = team()
+        .choose(&prefer("managed/moonshotai/kimi-k2.6"))
+        .unwrap();
     assert_eq!(choice.payer, Payer::Credits);
     assert_eq!(choice.agent, HarnessId::Zuse);
     assert_eq!(choice.harness(), HarnessId::Zuse);
@@ -132,7 +138,9 @@ fn zapper_wording_never_mentions_handoff() {
 #[test]
 fn admit_accepts_only_what_an_offer_pays_for() {
     let offers = team();
-    let kimi = offers.choose(&prefer("managed/moonshotai/kimi-k2.6")).unwrap();
+    let kimi = offers
+        .choose(&prefer("managed/moonshotai/kimi-k2.6"))
+        .unwrap();
     assert!(offers.admit(&kimi).is_ok());
 
     let mut smuggled = kimi.clone();

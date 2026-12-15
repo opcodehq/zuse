@@ -14,11 +14,94 @@ impl Pickers {
             Some(binding) => Some(binding.provider.clone()),
             None => providers::select(&self.cloud.context).ok(),
         };
-        offers_in(
+        let offers = offers_in(
             &self.cloud.context,
             provider.as_deref(),
             self.cloud.task_binding.as_ref(),
-        )
+        );
+        if !offers.offers.is_empty() {
+            return offers;
+        }
+        self.legacy_offers(provider.as_deref())
+    }
+
+    /// Servers without offers: the loaded per-harness catalog, paid by the
+    /// connection picked for each agent or, for credit models, by credits.
+    fn legacy_offers(&self, provider: Option<&str>) -> Offers {
+        use zuse_protocol::cloud_connections::ConnectionOwner;
+        use zuse_protocol::cloud_launch::{Offer, OfferPayer};
+        let loaded = self.cloud.catalog.clone().or_else(|| {
+            let provider = provider?;
+            serde_json::from_value(self.cloud.context["providerAgentCatalogs"][provider].clone())
+                .ok()
+        });
+        let Some(catalog) = &loaded else {
+            return Offers::default();
+        };
+        let mut offers = Vec::new();
+        for provider in &catalog.providers {
+            let mut groups: Vec<(HarnessId, Vec<zuse_protocol::Model>)> = Vec::new();
+            for model in &provider.models {
+                let agent = match zuse_protocol::cloud_catalog::native_provider(&model.id) {
+                    Some("codex") => HarnessId::Codex,
+                    Some("grok") => HarnessId::Grok,
+                    _ => provider.id,
+                };
+                match groups.iter_mut().find(|(a, _)| *a == agent) {
+                    Some((_, models)) => models.push(model.clone()),
+                    None => groups.push((agent, vec![model.clone()])),
+                }
+            }
+            for (agent, models) in groups {
+                let default_model = models
+                    .iter()
+                    .find(|m| m.id == provider.default_model)
+                    .or_else(|| {
+                        models
+                            .iter()
+                            .find(|m| !super::super::is_billed_by_zuse(&m.id))
+                    })
+                    .map(|m| m.id.clone());
+                let (credits, subscription): (Vec<_>, Vec<_>) = models
+                    .into_iter()
+                    .partition(|m| super::super::is_billed_by_zuse(&m.id));
+                if !credits.is_empty() {
+                    offers.push(Offer {
+                        id: "zuse:credits".into(),
+                        agent: HarnessId::Zuse,
+                        name: provider.name.clone(),
+                        payer: OfferPayer::Credits,
+                        models: credits,
+                        default_model: None,
+                    });
+                }
+                if subscription.is_empty() {
+                    continue;
+                }
+                let connection = self.cloud.connection_choices.borrow_mut().resolve(
+                    &self.cloud.context,
+                    self.cloud.owner.as_deref().unwrap_or_default(),
+                    self.cloud.organization.as_deref(),
+                    agent,
+                );
+                offers.push(Offer {
+                    id: format!("{}:legacy", String::from(agent)),
+                    agent,
+                    name: provider.name.clone(),
+                    payer: match connection {
+                        Some(connection_id) => OfferPayer::Connection {
+                            connection_id,
+                            owner: ConnectionOwner::Member,
+                            label: None,
+                        },
+                        None => OfferPayer::ConnectRequired,
+                    },
+                    models: subscription,
+                    default_model,
+                });
+            }
+        }
+        Offers { offers }
     }
 
     /// One Launch choice for `purpose`, or the reason there is none, worded
@@ -93,7 +176,11 @@ pub(super) fn picker_catalog(offers: &Offers) -> Option<CloudAgentCatalog> {
                 None => {
                     providers.push(CloudAgentModels {
                         id,
-                        name: if native { "Zuse".into() } else { offer.name.clone() },
+                        name: if native {
+                            "Zuse".into()
+                        } else {
+                            offer.name.clone()
+                        },
                         default_model: String::new(),
                         models: vec![],
                     });
@@ -103,8 +190,7 @@ pub(super) fn picker_catalog(offers: &Offers) -> Option<CloudAgentCatalog> {
             if !entry.models.iter().any(|m| m.id == model.id) {
                 entry.models.push(model.clone());
             }
-            if entry.default_model.is_empty() && offer.default_model.as_deref() == Some(&model.id)
-            {
+            if entry.default_model.is_empty() && offer.default_model.as_deref() == Some(&model.id) {
                 entry.default_model = model.id.clone();
             }
         }
@@ -132,7 +218,13 @@ pub(crate) fn preference(
     model_options: Option<serde_json::Map<String, Value>>,
     payer: Option<Payer>,
 ) -> Preference {
-    Preference::from_pick(harness, model, reasoning, model_options.unwrap_or_default(), payer)
+    Preference::from_pick(
+        harness,
+        model,
+        reasoning,
+        model_options.unwrap_or_default(),
+        payer,
+    )
 }
 
 /// The create-request fields a choice decides.
@@ -203,9 +295,17 @@ mod tests {
             ],
         };
         let catalog = picker_catalog(&offers).unwrap();
-        let codex = catalog.providers.iter().find(|p| p.id == HarnessId::Codex).unwrap();
+        let codex = catalog
+            .providers
+            .iter()
+            .find(|p| p.id == HarnessId::Codex)
+            .unwrap();
         assert_eq!(codex.default_model, "gpt-5.5");
-        let zuse = catalog.providers.iter().find(|p| p.id == HarnessId::Zuse).unwrap();
+        let zuse = catalog
+            .providers
+            .iter()
+            .find(|p| p.id == HarnessId::Zuse)
+            .unwrap();
         assert_eq!(zuse.default_model, "chatgpt/gpt-5.5");
         assert!(zuse.models.iter().any(|m| m.id == "managed/z-ai/glm-5.3"));
     }

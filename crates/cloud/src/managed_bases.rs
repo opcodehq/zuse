@@ -252,8 +252,14 @@ impl crate::store::Store {
             };
             let source = sources.entry(provider.clone()).or_default();
             for harness in &release.harnesses {
-                if !source.harnesses.iter().any(|(agent, _)| *agent == harness.agent) {
-                    source.harnesses.push((harness.agent, harness.catalog.clone()));
+                if !source
+                    .harnesses
+                    .iter()
+                    .any(|(agent, _)| *agent == harness.agent)
+                {
+                    source
+                        .harnesses
+                        .push((harness.agent, harness.catalog.clone()));
                 }
             }
             if credits.is_some() && supports_managed_inference(&release.manifest) {

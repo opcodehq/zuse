@@ -37,17 +37,19 @@ pub(crate) fn for_chat(
     connections: &[AgentConnection],
 ) -> Offers {
     let mut source = Source::default();
-    let mut add = |agent: AgentId, catalog: CloudAgentModels| {
-        match source.harnesses.iter_mut().find(|(a, _)| *a == agent) {
-            Some((_, existing)) => {
-                for model in catalog.models {
-                    if !existing.models.iter().any(|m| m.id == model.id) {
-                        existing.models.push(model);
-                    }
+    let mut add = |agent: AgentId, catalog: CloudAgentModels| match source
+        .harnesses
+        .iter_mut()
+        .find(|(a, _)| *a == agent)
+    {
+        Some((_, existing)) => {
+            for model in catalog.models {
+                if !existing.models.iter().any(|m| m.id == model.id) {
+                    existing.models.push(model);
                 }
             }
-            None => source.harnesses.push((agent, catalog)),
         }
+        None => source.harnesses.push((agent, catalog)),
     };
     for catalog in &installed.providers {
         if catalog.id != HarnessId::Zuse {
@@ -138,7 +140,12 @@ fn offers(
             .filter(|c| c.agent == agent && c.state == ConnectionState::Connected)
             .collect();
         // The member's own connection first, then shared ones.
-        connected.sort_by_key(|c| (c.owner == Some(ConnectionOwner::Shared), c.connection_id.clone()));
+        connected.sort_by_key(|c| {
+            (
+                c.owner == Some(ConnectionOwner::Shared),
+                c.connection_id.clone(),
+            )
+        });
         if connected.is_empty() {
             offers.push(Offer {
                 id: format!("{}:connect", agent.as_str()),
@@ -211,8 +218,14 @@ mod tests {
     fn team_source() -> Source {
         Source {
             harnesses: vec![
-                (AgentId::Claude, catalog(HarnessId::ClaudeCode, &["claude-sonnet-5-5"])),
-                (AgentId::Codex, catalog(HarnessId::Codex, &["gpt-5.5", "gpt-5.4"])),
+                (
+                    AgentId::Claude,
+                    catalog(HarnessId::ClaudeCode, &["claude-sonnet-5-5"]),
+                ),
+                (
+                    AgentId::Codex,
+                    catalog(HarnessId::Codex, &["gpt-5.5", "gpt-5.4"]),
+                ),
             ],
             credits: Some(CloudAgentModels {
                 default_model: String::new(),
@@ -225,10 +238,18 @@ mod tests {
     fn credits_never_absorb_subscription_models() {
         let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
         let offers = offers(team_source(), &conns, &BTreeMap::new(), true);
-        let codex = offers.offers.iter().find(|o| o.agent == HarnessId::Codex).unwrap();
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
         assert_eq!(codex.default_model.as_deref(), Some("chatgpt/gpt-5.5"));
         assert!(codex.models.iter().all(|m| m.id.starts_with("chatgpt/")));
-        let credits = offers.offers.iter().find(|o| o.payer == OfferPayer::Credits).unwrap();
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
         assert!(credits.models.iter().all(|m| m.id.starts_with("managed/")));
         assert_eq!(credits.default_model, None);
     }
@@ -237,7 +258,11 @@ mod tests {
     fn unconnected_agents_are_listed_as_needing_a_connection() {
         let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
         let offers = offers(team_source(), &conns, &BTreeMap::new(), false);
-        let claude = offers.offers.iter().find(|o| o.agent == HarnessId::ClaudeCode).unwrap();
+        let claude = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::ClaudeCode)
+            .unwrap();
         assert_eq!(claude.payer, OfferPayer::ConnectRequired);
         assert!(!claude.usable());
     }
@@ -274,11 +299,19 @@ mod tests {
         };
         let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
         let offers = for_chat(&installed, &conns);
-        let codex = offers.offers.iter().find(|o| o.agent == HarnessId::Codex).unwrap();
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
         let ids: Vec<_> = codex.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["gpt-5.5", "chatgpt/gpt-5.5"]);
         assert_eq!(codex.default_model.as_deref(), Some("gpt-5.5"));
-        let credits = offers.offers.iter().find(|o| o.payer == OfferPayer::Credits).unwrap();
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
         let ids: Vec<_> = credits.models.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["managed/z-ai/glm-5.3"]);
     }
@@ -288,9 +321,17 @@ mod tests {
         let conns = [connection(AgentId::Codex, "c1", ConnectionOwner::Member)];
         let live = BTreeMap::from([("codex", vec![model("gpt-6")])]);
         let offers = offers(team_source(), &conns, &live, false);
-        let codex = offers.offers.iter().find(|o| o.agent == HarnessId::Codex).unwrap();
+        let codex = offers
+            .offers
+            .iter()
+            .find(|o| o.agent == HarnessId::Codex)
+            .unwrap();
         assert!(codex.models.iter().any(|m| m.id == "gpt-6"));
-        let credits = offers.offers.iter().find(|o| o.payer == OfferPayer::Credits).unwrap();
+        let credits = offers
+            .offers
+            .iter()
+            .find(|o| o.payer == OfferPayer::Credits)
+            .unwrap();
         assert!(credits.models.iter().all(|m| m.id != "gpt-6"));
     }
 }

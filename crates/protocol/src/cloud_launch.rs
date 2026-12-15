@@ -46,7 +46,8 @@ impl LaunchChoice {
     /// (`chatgpt/…`, `supergrok/…`) and credit models run in Zuse's own
     /// harness; everything else runs in the agent's CLI.
     pub fn harness(&self) -> HarnessId {
-        if self.payer == Payer::Credits || crate::cloud_catalog::native_provider(&self.model).is_some()
+        if self.payer == Payer::Credits
+            || crate::cloud_catalog::native_provider(&self.model).is_some()
         {
             HarnessId::Zuse
         } else {
@@ -246,14 +247,19 @@ impl Refusal {
                 "Connect Claude or Codex for this workspace, or pick a credit model, to {what}."
             ),
             Self::AgentNotConnected(agent) => {
-                format!("Connect {} for this workspace to {what}.", agent_name(*agent))
+                format!(
+                    "Connect {} for this workspace to {what}.",
+                    agent_name(*agent)
+                )
             }
             Self::ModelUnavailable => {
                 format!("That model isn't available here. Choose another model to {what}.")
             }
             Self::CreditsNeedPick => format!("Choose a credit model to {what}."),
             Self::ReasoningInvalid => {
-                format!("That reasoning level isn't available for this model. Choose another to {what}.")
+                format!(
+                    "That reasoning level isn't available for this model. Choose another to {what}."
+                )
             }
             Self::OptionInvalid(option) => {
                 format!("The model setting “{option}” isn't available. Reset it to {what}.")
@@ -304,14 +310,20 @@ impl Offers {
         let reasoning = preference
             .reasoning
             .filter(|level| model.reasoning_levels.contains(level))
-            .or_else(|| (preference.reasoning.is_none()).then(|| model.default_reasoning()).flatten());
+            .or_else(|| {
+                (preference.reasoning.is_none())
+                    .then(|| model.default_reasoning())
+                    .flatten()
+            });
         if preference.reasoning.is_some() && reasoning.is_none() {
             return Err(Refusal::ReasoningInvalid);
         }
         let choice = LaunchChoice {
             agent: offer.agent,
             model: model.id.clone(),
-            payer: offer.payer().ok_or(Refusal::AgentNotConnected(offer.agent))?,
+            payer: offer
+                .payer()
+                .ok_or(Refusal::AgentNotConnected(offer.agent))?,
             reasoning,
             model_options: preference.model_options.clone(),
         };
@@ -376,7 +388,10 @@ impl Offers {
                 .ok_or_else(|| self.missing(Some(agent)));
         }
         self.usable().find(connected).ok_or_else(|| {
-            if self.usable().any(|offer| offer.payer == OfferPayer::Credits) {
+            if self
+                .usable()
+                .any(|offer| offer.payer == OfferPayer::Credits)
+            {
                 Refusal::CreditsNeedPick
             } else {
                 Refusal::NothingConnected
@@ -387,9 +402,9 @@ impl Offers {
     fn missing(&self, agent: Option<HarnessId>) -> Refusal {
         match agent {
             Some(agent)
-                if !self
-                    .usable()
-                    .any(|offer| offer.agent == agent && matches!(offer.payer, OfferPayer::Connection { .. })) =>
+                if !self.usable().any(|offer| {
+                    offer.agent == agent && matches!(offer.payer, OfferPayer::Connection { .. })
+                }) =>
             {
                 Refusal::AgentNotConnected(agent)
             }
