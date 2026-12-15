@@ -1120,13 +1120,8 @@ impl Shell {
                     .filter(|page| page.id == id)
                     .map(|page| page.home.clone())
             });
-        let mut action = action;
-        if let (Some(create), ZapperAction::Create { config }) = (&cloud_create, &mut action) {
-            config.coordinator_model.harness =
-                create["agent"].as_str().unwrap_or("claude-code").to_owned();
-            config.coordinator_model.model = create["model"].as_str().map(str::to_owned);
-            config.coordinator_model.model_options = create["modelOptions"].as_object().cloned();
-        }
+        // A cloud Zapper's coordinator runs on its computer's launch model;
+        // the engine seals that into the launch (see `cloud_create_request`).
         let mut command = ZapperCommand {
             command_id: uuid::Uuid::new_v4().to_string(),
             zapper_id: id,

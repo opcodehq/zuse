@@ -41,7 +41,7 @@ impl EngineRpc {
                     "Cloud creation requires a new Zapper".into(),
                 ));
             }
-            create = cloud_create_request(&params, create)?;
+            create = cloud_create_request(&mut params, create)?;
             let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
                 .await
                 .map_err(failed)?;
@@ -469,27 +469,65 @@ impl EngineRpc {
     }
 }
 
+/// The Zapper computer's launch, carrying the Zapper itself: the server
+/// seals the command and the computer creates the Zapper when it starts.
+/// `command` becomes that sealed command, so the request sent to the computer
+/// once it is up is the same one and returns the same Zapper.
 fn cloud_create_request(
-    command: &serde_json::Value,
+    command: &mut serde_json::Value,
     mut create: serde_json::Value,
 ) -> Result<serde_json::Value, RpcError> {
-    let command =
+    let mut sealed =
         zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::BadParams)?;
-    if command.zapper_id.is_empty()
-        || !matches!(command.action, ZapperAction::Create { .. })
+    if sealed.zapper_id.is_empty()
+        || !matches!(sealed.action, ZapperAction::Create { .. })
         || !create.is_object()
     {
         return Err(RpcError::BadParams(
             "Cloud creation requires a new Zapper".into(),
         ));
     }
+    let agent = match create["agent"].as_str() {
+        Some("claude") => HarnessId::ClaudeCode,
+        _ => serde_json::from_value(create["agent"].clone())
+            .map_err(|_| RpcError::BadParams("Choose an agent for this Zapper".into()))?,
+    };
+    let model = create["model"]
+        .as_str()
+        .filter(|model| !model.is_empty())
+        .ok_or_else(|| RpcError::BadParams("Choose a model for this Zapper".into()))?
+        .to_owned();
+    let options = create["modelOptions"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let ZapperAction::Create { config } = &mut sealed.action {
+        config.coordinator_model =
+            zuse_protocol::zappers::ZapperModel::for_launch(agent, &model, &options);
+    }
+    // One computer per Zapper, created once: retries carry the same command.
+    sealed.command_id = format!("zapper-launch-{}", sealed.zapper_id);
+    sealed.expected_revision = None;
+    let sealed = serde_json::to_value(&sealed).map_err(|e| RpcError::BadParams(e.to_string()))?;
+    if let (Some(target), Some(fields)) = (command.as_object_mut(), sealed.as_object()) {
+        for (key, value) in fields {
+            target.insert(key.clone(), value.clone());
+        }
+        target.remove("expectedRevision");
+    }
     create["purpose"] = serde_json::json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+    create[zuse_protocol::zappers::LAUNCH_FIELD] = sealed;
     create["firstMessage"] = serde_json::Value::Null;
     create["sizeId"] = serde_json::Value::Null;
     create["forkSource"] = serde_json::Value::Null;
     create["attachments"] = serde_json::json!([]);
     create["pendingAttachments"] = serde_json::json!([]);
-    create["idempotencyKey"] = serde_json::json!(format!("zapper:{}", command.zapper_id));
+    create["idempotencyKey"] = serde_json::json!(format!(
+        "zapper:{}",
+        create[zuse_protocol::zappers::LAUNCH_FIELD]["zapperId"]
+            .as_str()
+            .unwrap_or_default()
+    ));
     Ok(create)
 }
 
@@ -533,11 +571,12 @@ mod tests {
             },
         ))
         .unwrap();
-        let launch = serde_json::json!({"projectId":"repo", "agent":"mock", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
-        let first = cloud_create_request(&command, launch.clone()).unwrap();
+        let launch = serde_json::json!({"projectId":"repo", "agent":"codex", "model":"chatgpt/gpt-6.1-sol", "sizeId":"large", "firstMessage":"run", "forkSource":{}, "attachments":[{}]});
+        let mut sent = command.clone();
+        let first = cloud_create_request(&mut sent, launch.clone()).unwrap();
         let mut retry = command.clone();
         retry["commandId"] = serde_json::json!("attempt-two");
-        let second = cloud_create_request(&retry, launch).unwrap();
+        let second = cloud_create_request(&mut retry, launch.clone()).unwrap();
         assert_eq!(first, second);
         assert_eq!(first["purpose"], "zapper");
         assert_eq!(first["idempotencyKey"], "zapper:captain");
@@ -545,8 +584,23 @@ mod tests {
         assert!(first["sizeId"].is_null());
         assert!(first["forkSource"].is_null());
         assert_eq!(first["attachments"], serde_json::json!([]));
-        retry["action"] = serde_json::json!({"type":"delete"});
-        assert!(cloud_create_request(&retry, serde_json::json!({})).is_err());
+        // The launch carries the Zapper, coordinated on the launch's model
+        // (a native GPT model runs on Zuse's own harness, paid by Codex).
+        let sealed = &first[LAUNCH_FIELD];
+        assert_eq!(sealed["commandId"], "zapper-launch-captain");
+        assert_eq!(
+            sealed["action"]["config"]["coordinatorModel"],
+            serde_json::json!({"harness":"zuse","model":"chatgpt/gpt-6.1-sol"})
+        );
+        // What the app sends the computer afterwards is that same command.
+        assert_eq!(
+            parse_command(sent.clone()).unwrap().command_id,
+            "zapper-launch-captain"
+        );
+        assert_eq!(sent["action"], sealed["action"]);
+        let mut delete = command.clone();
+        delete["action"] = serde_json::json!({"type":"delete"});
+        assert!(cloud_create_request(&mut delete, launch).is_err());
     }
 
     #[tokio::test]
