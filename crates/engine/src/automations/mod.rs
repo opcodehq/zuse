@@ -808,7 +808,7 @@ impl Automations {
         }
         self.inner
             .docs
-            .admit_automation_command(&r.view.chat_id, r.command.clone().unwrap())
+            .admit_computer_command(&r.view.chat_id, r.command.clone().unwrap())
             .await
             .map_err(|e| e.to_string())?;
         self.inner.store.update(|state| {

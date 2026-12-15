@@ -146,23 +146,31 @@ impl RuntimeControl {
 
 /// Conversations one computer may register itself.
 const MAX_RUNTIME_SESSIONS: i64 = 256;
+/// How far ahead of the server a computer's clock may be.
+const STARTED_SKEW_MS: i64 = 10 * 60 * 1000;
 
 impl RuntimeControl {
     /// The computer started conversations of its own in its thread (a
     /// Zapper's coordinator and workers). Register them so people can read
     /// and message them like any other conversation. Repeating it is harmless.
+    /// Each is registered as it started on the computer (`started`, in ms;
+    /// older computers send none): a message to it later carries that same
+    /// identity, so the computer binds it to its existing conversation.
     pub async fn runtime_register_sessions(
         &self,
         id: &str,
         credential: &str,
-        sessions: &[String],
+        sessions: &[(String, Option<i64>)],
         now: i64,
     ) -> Result<Value, ApiError> {
         if sessions.is_empty()
             || sessions.len() > 32
-            || sessions
-                .iter()
-                .any(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
+            || sessions.iter().any(|(s, started)| {
+                s.is_empty()
+                    || s.len() > 512
+                    || s.chars().any(char::is_control)
+                    || started.is_some_and(|t| t <= 0 || t > now + STARTED_SKEW_MS)
+            })
         {
             return Err(ApiError::bad_request("cloud_task_session_invalid"));
         }
@@ -178,7 +186,7 @@ impl RuntimeControl {
         .fetch_one(&mut *tx)
         .await?;
         let mut added = 0i64;
-        for session in sessions {
+        for (session, started) in sessions {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2)",
             )
@@ -204,7 +212,7 @@ impl RuntimeControl {
                 .bind(session)
                 .bind(thread)
                 .bind(metadata)
-                .bind(now)
+                .bind(started.unwrap_or(now))
                 .execute(&mut *tx)
                 .await?
                 .rows_affected() as i64;
@@ -212,7 +220,7 @@ impl RuntimeControl {
         if added > 0 {
             sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-progress',$2,$3,'{\"commandAdmissionVersion\":2,\"sessionsChanged\":true}'::jsonb,$4)")
                 .bind(owner)
-                .bind(&sessions[0])
+                .bind(&sessions[0].0)
                 .bind(id)
                 .bind(now)
                 .execute(&mut *tx)
