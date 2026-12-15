@@ -434,29 +434,43 @@ fn link_request(request: &Request) -> Option<Result<Value, ()>> {
             handle,
             socket,
             record,
-        } => run(*handle, &mut |e| {
-            let record = decode(record, zuse_remote::MAX_RECORD_BYTES)?;
-            let now = e.now();
-            Ok((e.link.record(*socket, record, now), None))
-        }),
+        } => {
+            let record = match decode(record, zuse_remote::MAX_RECORD_BYTES) {
+                Ok(record) => record,
+                Err(()) => return Some(Err(())),
+            };
+            let mut record = Some(record);
+            run(*handle, &mut |e| {
+                let now = e.now();
+                Ok((e.link.record(*socket, record.take().ok_or(())?, now), None))
+            })
+        }
         Request::LinkSocketClosed { handle, socket } => run(*handle, &mut |e| {
             let now = e.now();
             Ok((e.link.socket_closed(*socket, now), None))
         }),
-        Request::LinkSend { handle, payload } => run(*handle, &mut |e| {
-            let payload = decode(payload, zuse_remote::MAX_MESSAGE_BYTES)?;
-            let now = e.now();
-            let (accepted, effects) = e.link.send(&payload, now);
-            Ok((effects, Some(accepted)))
-        }),
+        Request::LinkSend { handle, payload } => {
+            let payload = match decode(payload, zuse_remote::MAX_MESSAGE_BYTES) {
+                Ok(payload) => payload,
+                Err(()) => return Some(Err(())),
+            };
+            run(*handle, &mut |e| {
+                let now = e.now();
+                let (accepted, effects) = e.link.send(&payload, now);
+                Ok((effects, Some(accepted)))
+            })
+        }
         Request::LinkTick { handle } => run(*handle, &mut |e| {
             let now = e.now();
             Ok((e.link.tick(now), None))
         }),
-        Request::LinkNetworkChanged { handle } => run(*handle, &mut |e| {
-            let now = e.now();
-            Ok((e.link.network_changed(&network_id(), now), None))
-        }),
+        Request::LinkNetworkChanged { handle } => {
+            let net_id = network_id();
+            run(*handle, &mut |e| {
+                let now = e.now();
+                Ok((e.link.network_changed(&net_id, now), None))
+            })
+        }
         Request::LinkClose { handle } => run(*handle, &mut |e| {
             let now = e.now();
             Ok((e.link.close(now), None))

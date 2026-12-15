@@ -332,59 +332,69 @@ pub fn highlight_with_limits(
     } else {
         None
     };
-    let mut highlighter = Highlighter::new();
-    let events = highlighter
-        .highlight(
-            primary_configuration,
-            request.source.as_bytes(),
-            cancellation_flag,
-            |name| {
-                if name == "markdown_inline" {
-                    return markdown_inline;
-                }
-                let language = language_for_alias(name)?;
-                if !injected.contains(&language) {
-                    return None;
-                }
-                cached_configuration(language).ok()
-            },
-        )
-        .map_err(|error| HighlightError::Parser(error.to_string()))?;
-
     let mut active = Vec::new();
     let mut spans = Vec::new();
-    for event in events {
-        match event.map_err(|error| HighlightError::Parser(error.to_string()))? {
-            HighlightEvent::HighlightStart(highlight) => active.push(CAPTURE_KINDS[highlight.0]),
-            HighlightEvent::HighlightEnd => {
-                active.pop();
-            }
-            HighlightEvent::Source { start, end } => {
-                if let Some(kind) = active.iter().copied().max_by_key(|kind| kind.precedence()) {
-                    spans.push(HighlightSpan {
-                        range: start..end,
-                        kind,
-                    });
-                    if spans.len() > limits.max_spans {
-                        return Err(HighlightError::TooManySpans);
+    thread_local! {
+        static HIGHLIGHTER: std::cell::RefCell<Highlighter> =
+            std::cell::RefCell::new(Highlighter::new());
+    }
+    HIGHLIGHTER.with(|cell| -> Result<(), HighlightError> {
+        let mut highlighter = cell.borrow_mut();
+        let events = highlighter
+            .highlight(
+                primary_configuration,
+                request.source.as_bytes(),
+                cancellation_flag,
+                |name| {
+                    if name == "markdown_inline" {
+                        return markdown_inline;
+                    }
+                    let language = language_for_alias(name)?;
+                    if !injected.contains(&language) {
+                        return None;
+                    }
+                    cached_configuration(language).ok()
+                },
+            )
+            .map_err(|error| HighlightError::Parser(error.to_string()))?;
+
+        for event in events {
+            match event.map_err(|error| HighlightError::Parser(error.to_string()))? {
+                HighlightEvent::HighlightStart(highlight) => {
+                    active.push(CAPTURE_KINDS[highlight.0])
+                }
+                HighlightEvent::HighlightEnd => {
+                    active.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    if let Some(kind) = active.iter().copied().max_by_key(|kind| kind.precedence())
+                    {
+                        spans.push(HighlightSpan {
+                            range: start..end,
+                            kind,
+                        });
+                        if spans.len() > limits.max_spans {
+                            return Err(HighlightError::TooManySpans);
+                        }
                     }
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     HighlightedDocument::from_absolute_spans(language, request.source, spans)
 }
 
-fn injected_languages(parent: LanguageId) -> Vec<LanguageId> {
+fn injected_languages(parent: LanguageId) -> &'static [LanguageId] {
     use LanguageId::*;
     match parent {
-        Html => vec![JavaScript, Css, Json],
-        Markdown => vec![
+        Html => &[JavaScript, Css, Json],
+        Markdown => &[
             Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Html, Css,
             Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Dockerfile, Nix, Make,
         ],
-        Dockerfile => vec![Bash, Json, Yaml, Toml],
-        _ => Vec::new(),
+        Dockerfile => &[Bash, Json, Yaml, Toml],
+        _ => &[],
     }
 }
 

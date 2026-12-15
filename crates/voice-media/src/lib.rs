@@ -14,6 +14,21 @@ use tokio::{
 use zuse_protocol::voice::VoiceRejection;
 const MAX_FRAME: usize = 128 * 1024;
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    const SIGKILL: std::os::raw::c_int = 9;
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 1
+    {
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+}
+
 pub struct NativeHost {
     stop: tokio_util::sync::CancellationToken,
     input: ChildStdin,
@@ -88,6 +103,8 @@ impl NativeHost {
         cmd.current_dir(path.parent().unwrap())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd
     }
     pub async fn open(
@@ -118,7 +135,14 @@ impl NativeHost {
         let reaper_stop = stop.clone();
         tokio::spawn(async move {
             tokio::select! {biased;
-                _=reaper_stop.cancelled()=>{let _=child.start_kill();let _=child.wait().await;},
+                _=reaper_stop.cancelled()=>{
+                    #[cfg(unix)]
+                    if let Some(pid) = child.id() {
+                        kill_process_group(pid);
+                    }
+                    let _=child.start_kill();
+                    let _=child.wait().await;
+                },
                 _=child.wait()=>{},
             }
         });

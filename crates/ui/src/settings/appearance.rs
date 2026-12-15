@@ -1323,11 +1323,14 @@ impl AppearancePage {
     fn random_wallpaper(&mut self, cx: &mut Context<Self>) {
         self.background_error = None;
         let task = crate::settings::wallpaper::randomize(cx);
+        let op_gen = crate::settings::background_op_generation();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |page, cx| {
-                page.background_error = result.err().map(SharedString::from);
-                cx.notify();
+                if crate::settings::background_op_generation() == op_gen {
+                    page.background_error = result.err().map(SharedString::from);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1373,12 +1376,16 @@ impl AppearancePage {
             let Some(path) = path else {
                 return;
             };
+            let (task, op_gen) = cx.update(|cx| {
+                let task = crate::settings::install_new_thread_composer_background(path, cx);
+                (task, crate::settings::background_op_generation())
+            });
+            let result = task.await;
             let _ = this.update(cx, |page, cx| {
-                page.background_error =
-                    crate::settings::install_new_thread_composer_background(&path, cx)
-                        .err()
-                        .map(SharedString::from);
-                cx.notify();
+                if crate::settings::background_op_generation() == op_gen {
+                    page.background_error = result.err().map(SharedString::from);
+                    cx.notify();
+                }
             });
         })
         .detach();

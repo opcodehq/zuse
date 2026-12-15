@@ -368,6 +368,58 @@ impl TerminalElement {
     }
 }
 
+/// Per-row cache of shaped terminal segments, strictly bounded to the visible
+/// viewport row count. Unchanged rows (including during selection drags,
+/// cursor blinks, or sibling-pane repaints) reuse their `Arc` segments with
+/// zero text-shaping work.
+#[derive(Default)]
+pub(super) struct RowShapeCache {
+    style_key: u64,
+    rows: Vec<CachedShapedRow>,
+}
+
+struct CachedShapedRow {
+    cells: Vec<CellSnapshot>,
+    segments: std::sync::Arc<Vec<(usize, ShapedLine)>>,
+}
+
+fn row_shape_eq(a: &[CellSnapshot], b: &[CellSnapshot]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(lhs, rhs)| {
+            lhs.ch == rhs.ch
+                && lhs.fg == rhs.fg
+                && lhs.bg == rhs.bg
+                && lhs.bold == rhs.bold
+                && lhs.dim == rhs.dim
+                && lhs.italic == rhs.italic
+                && lhs.underline == rhs.underline
+                && lhs.inverse == rhs.inverse
+                && lhs.hidden == rhs.hidden
+                && lhs.wide == rhs.wide
+                && lhs.wide_spacer == rhs.wide_spacer
+        })
+}
+
+fn terminal_style_key(font_id: gpui::FontId, font_size: Pixels, theme: &Theme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    font_id.hash(&mut hasher);
+    f32::from(font_size).to_bits().hash(&mut hasher);
+    (theme.appearance as u8).hash(&mut hasher);
+    let hash_hsla = |c: Hsla, h: &mut std::collections::hash_map::DefaultHasher| {
+        c.h.to_bits().hash(h);
+        c.s.to_bits().hash(h);
+        c.l.to_bits().hash(h);
+        c.a.to_bits().hash(h);
+    };
+    hash_hsla(theme.terminal.foreground, &mut hasher);
+    hash_hsla(theme.terminal.background, &mut hasher);
+    for c in &theme.terminal.ansi {
+        hash_hsla(*c, &mut hasher);
+    }
+    hasher.finish()
+}
+
 pub struct TerminalPrepaint {
     bg_quads: Vec<PaintQuad>,
     /// Selection wash. Painted after [`Self::bg_quads`] and before the glyphs:
@@ -376,7 +428,7 @@ pub struct TerminalPrepaint {
     sel_quads: Vec<PaintQuad>,
     /// Per row, the shaped segments and the grid COLUMN each one starts at.
     /// Not one line per row: see [`shape_row`].
-    lines: Vec<Vec<(usize, ShapedLine)>>,
+    lines: Vec<std::sync::Arc<Vec<(usize, ShapedLine)>>>,
     /// Grid cell advance, so paint can place segments by column.
     cell_w: Pixels,
     /// Grid row height, so paint places rows on the same baselines prepaint
@@ -426,7 +478,10 @@ impl gpui::Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let theme = Theme::of(cx).clone();
+        let (font_terminal, terminal_font_size) = {
+            let theme = Theme::of(cx);
+            (theme.font_terminal.clone(), theme.terminal_font_size)
+        };
         // Ligatures OFF. A terminal is a fixed grid: the shaper must emit one
         // cell-width advance per character, and a contextual substitution
         // (Geist Mono ligates `--`, `->`, …) collapses several cells into
@@ -436,21 +491,27 @@ impl gpui::Element for TerminalElement {
         // to the pty (the command runs), only the painted run lost a cell.
         // The landing page disables the same three features on its ASCII art
         // for the same reason.
-        let mut mono = font(theme.font_terminal.clone());
-        mono.features = gpui::FontFeatures(std::sync::Arc::new(vec![
-            ("liga".into(), 0),
-            ("calt".into(), 0),
-            ("dlig".into(), 0),
-        ]));
+        static TERMINAL_FONT_FEATURES: std::sync::OnceLock<gpui::FontFeatures> =
+            std::sync::OnceLock::new();
+        let mut mono = font(font_terminal);
+        mono.features = TERMINAL_FONT_FEATURES
+            .get_or_init(|| {
+                gpui::FontFeatures(std::sync::Arc::new(vec![
+                    ("liga".into(), 0),
+                    ("calt".into(), 0),
+                    ("dlig".into(), 0),
+                ]))
+            })
+            .clone();
         // Font probe: measure the actual advance of the resolved mono font so
         // cols/rows track real glyph metrics, not a guessed aspect ratio.
-        let font_size = px(theme.terminal_font_size);
+        let font_size = px(terminal_font_size);
         let font_id = window.text_system().resolve_font(&mono);
         let cell_w = window
             .text_system()
             .em_advance(font_id, font_size)
-            .unwrap_or(px(theme.terminal_font_size * 0.6));
-        let line_h = px(theme.terminal_font_size * TERM_LINE_HEIGHT_RATIO);
+            .unwrap_or(px(terminal_font_size * 0.6));
+        let line_h = px(terminal_font_size * TERM_LINE_HEIGHT_RATIO);
 
         let inner_w = f32::from(bounds.size.width) - 2.0 * TERM_PADDING;
         let inner_h = f32::from(bounds.size.height) - 2.0 * TERM_PADDING;
@@ -463,7 +524,7 @@ impl gpui::Element for TerminalElement {
             bounds.left() + px(TERM_PADDING),
             bounds.top() + px(TERM_PADDING),
         );
-        let snapshot = self.panel.update(cx, |panel, cx| {
+        let (snapshot, mut row_cache) = self.panel.update(cx, |panel, cx| {
             panel.on_grid_metrics(
                 super::panel::GridGeometry {
                     bounds,
@@ -475,9 +536,15 @@ impl gpui::Element for TerminalElement {
                 },
                 cx,
             );
-            panel.active_grid_snapshot(cx)
+            (
+                panel.active_grid_snapshot(cx),
+                std::mem::take(&mut panel.row_shape_cache),
+            )
         });
         let Some(snapshot) = snapshot else {
+            self.panel.update(cx, |panel, _| {
+                panel.row_shape_cache = row_cache;
+            });
             return TerminalPrepaint {
                 bg_quads: Vec::new(),
                 sel_quads: Vec::new(),
@@ -488,6 +555,13 @@ impl gpui::Element for TerminalElement {
             };
         };
 
+        let theme = Theme::of(cx);
+        let style_key = terminal_style_key(font_id, font_size, theme);
+        if row_cache.style_key != style_key {
+            row_cache.style_key = style_key;
+            row_cache.rows.clear();
+        }
+        row_cache.rows.truncate(snapshot.lines.len());
         let mut bg_quads = Vec::new();
         let mut sel_quads = Vec::new();
         let mut lines = Vec::with_capacity(snapshot.lines.len());
@@ -524,7 +598,7 @@ impl gpui::Element for TerminalElement {
             {
                 let paint = match color {
                     CellColor::Background => None,
-                    other => Some(resolve_color(other, &theme)),
+                    other => Some(resolve_color(other, theme)),
                 };
                 match (&run_start, paint) {
                     (None, Some(color)) => run_start = Some((col, color)),
@@ -541,8 +615,28 @@ impl gpui::Element for TerminalElement {
                     _ => {}
                 }
             }
-            lines.push(shape_row(row, &theme, &mono, font_size, window));
+            if let Some(cached) = row_cache.rows.get(row_ix)
+                && row_shape_eq(&cached.cells, row)
+            {
+                lines.push(std::sync::Arc::clone(&cached.segments));
+            } else {
+                let shaped = std::sync::Arc::new(shape_row(row, theme, &mono, font_size, window));
+                let entry = CachedShapedRow {
+                    cells: row.clone(),
+                    segments: std::sync::Arc::clone(&shaped),
+                };
+                if row_ix < row_cache.rows.len() {
+                    row_cache.rows[row_ix] = entry;
+                } else {
+                    row_cache.rows.push(entry);
+                }
+                lines.push(shaped);
+            }
         }
+        let cursor_color = theme.cursor;
+        self.panel.update(cx, |panel, _| {
+            panel.row_shape_cache = row_cache;
+        });
 
         let cursor = snapshot.cursor.map(|c| {
             let cursor_bounds = Bounds::new(
@@ -554,9 +648,9 @@ impl gpui::Element for TerminalElement {
             );
             if self.focused {
                 // Translucent block: the glyph underneath stays legible.
-                fill(cursor_bounds, theme.cursor)
+                fill(cursor_bounds, cursor_color)
             } else {
-                outline(cursor_bounds, theme.cursor, gpui::BorderStyle::Solid)
+                outline(cursor_bounds, cursor_color, gpui::BorderStyle::Solid)
             }
         });
 
@@ -595,7 +689,7 @@ impl gpui::Element for TerminalElement {
             let cell_w = prepaint.cell_w;
             for (ix, segments) in prepaint.lines.iter().enumerate() {
                 let y = origin.y + line_h * ix as f32;
-                for (col, line) in segments {
+                for (col, line) in segments.iter() {
                     let _ = line.paint(
                         point(origin.x + cell_w * *col as f32, y),
                         line_h,
@@ -663,6 +757,16 @@ fn shape_row(
     let mut runs: Vec<TextRun> = Vec::new();
     let mut seg_col = 0usize;
 
+    let mut font_normal = mono.clone();
+    font_normal.weight = gpui::FontWeight::NORMAL;
+    font_normal.style = gpui::FontStyle::Normal;
+    let mut font_bold = font_normal.clone();
+    font_bold.weight = gpui::FontWeight::BOLD;
+    let mut font_italic = font_normal.clone();
+    font_italic.style = gpui::FontStyle::Italic;
+    let mut font_bold_italic = font_bold.clone();
+    font_bold_italic.style = gpui::FontStyle::Italic;
+
     for (col, cell) in row.iter().enumerate() {
         if cell.wide_spacer {
             continue;
@@ -695,16 +799,11 @@ fn shape_row(
         if cell.dim {
             color.a *= 0.6;
         }
-        let mut cell_font = mono.clone();
-        cell_font.weight = if cell.bold {
-            gpui::FontWeight::BOLD
-        } else {
-            gpui::FontWeight::NORMAL
-        };
-        cell_font.style = if cell.italic {
-            gpui::FontStyle::Italic
-        } else {
-            gpui::FontStyle::Normal
+        let cell_font = match (cell.bold, cell.italic) {
+            (false, false) => &font_normal,
+            (true, false) => &font_bold,
+            (false, true) => &font_italic,
+            (true, true) => &font_bold_italic,
         };
         let underline = cell.underline.then_some(gpui::UnderlineStyle {
             color: Some(color),
@@ -715,13 +814,15 @@ fn shape_row(
         text.push(ch);
         match runs.last_mut() {
             Some(last)
-                if last.color == color && last.font == cell_font && last.underline == underline =>
+                if last.color == color
+                    && last.font == *cell_font
+                    && last.underline == underline =>
             {
                 last.len += len;
             }
             _ => runs.push(TextRun {
                 len,
-                font: cell_font,
+                font: cell_font.clone(),
                 color,
                 background_color: None,
                 underline,

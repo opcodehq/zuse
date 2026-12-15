@@ -18,8 +18,10 @@ export interface ClientOptions {
   token: string;
   /** Supply a compatible constructor for tests or a non-browser runtime. */
   webSocket?: typeof WebSocket;
+  /** Optional default per-call timeout in milliseconds. */
+  timeoutMs?: number;
 }
-export interface RequestOptions { signal?: AbortSignal; targetDeviceId?: string }
+export interface RequestOptions { signal?: AbortSignal; targetDeviceId?: string; timeoutMs?: number }
 interface Pending {
   started(id: number): void;
   value(value: unknown): void;
@@ -71,24 +73,27 @@ export function createZuseClient(options: ClientOptions) {
   };
   socket.addEventListener('close', disconnect);
   socket.addEventListener('message', event => {
-    let frame: { id: number; ok?: unknown; item?: unknown; err?: string; done?: boolean };
-    try {
-      frame = JSON.parse(String(event.data));
-      if (!frame || typeof frame !== 'object' || !Number.isSafeInteger(frame.id)
-        || (frame.err !== undefined && typeof frame.err !== 'string')
-        || !(typeof frame.err === 'string' || Object.hasOwn(frame, 'item') || frame.done === true || Object.hasOwn(frame, 'ok'))) {
-        throw new Error('Invalid response frame');
-      }
-    } catch { disconnect(); socket.close(); return; }
-    const item = pending.get(frame.id);
-    if (!item) return;
-    if (frame.err !== undefined) {
-      finish(frame.id);
-      const code = frame.err.includes('unauthorized') ? 'unauthorized' : /unsupported|unknown method|capability error/.test(frame.err) ? 'unsupported' : 'operation';
-      item.error(new ZuseError(code, frame.err));
-    } else if (Object.hasOwn(frame, 'item')) { item.value(frame.item); }
-    else if (frame.done) { finish(frame.id); item.done(); }
-    else if (Object.hasOwn(frame, 'ok')) { item.value(frame.ok); }
+    for (const line of String(event.data).split('\n')) {
+      if (!line.trim()) continue;
+      let frame: { id: number; ok?: unknown; item?: unknown; err?: string; done?: boolean };
+      try {
+        frame = JSON.parse(line);
+        if (!frame || typeof frame !== 'object' || !Number.isSafeInteger(frame.id)
+          || (frame.err !== undefined && typeof frame.err !== 'string')
+          || !(typeof frame.err === 'string' || Object.hasOwn(frame, 'item') || frame.done === true || Object.hasOwn(frame, 'ok'))) {
+          throw new Error('Invalid response frame');
+        }
+      } catch { disconnect(); socket.close(); return; }
+      const item = pending.get(frame.id);
+      if (!item) continue;
+      if (frame.err !== undefined) {
+        finish(frame.id);
+        const code = frame.err.includes('unauthorized') ? 'unauthorized' : /unsupported|unknown method|capability error/.test(frame.err) ? 'unsupported' : 'operation';
+        item.error(new ZuseError(code, frame.err));
+      } else if (Object.hasOwn(frame, 'item')) { item.value(frame.item); }
+      else if (frame.done) { finish(frame.id); item.done(); }
+      else if (Object.hasOwn(frame, 'ok')) { item.value(frame.ok); }
+    }
   });
 
   async function send(method: ControlMethod, params: object, settings: RequestOptions, receiver: Pending): Promise<void> {
@@ -119,17 +124,49 @@ export function createZuseClient(options: ClientOptions) {
   function call<T = Json>(method: ControlMethod, params: object = {}, settings: RequestOptions = {}): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let id: number | undefined;
-      void send(method, params, settings, {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const clearTimer = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+      const timeoutController = new AbortController();
+      const timeoutMs = settings.timeoutMs ?? options.timeoutMs;
+      if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          timedOut = true;
+          timeoutController.abort();
+        }, timeoutMs);
+      }
+      const callSettings: RequestOptions = timer !== undefined
+        ? {
+            ...settings,
+            signal: settings.signal
+              ? AbortSignal.any([settings.signal, timeoutController.signal])
+              : timeoutController.signal,
+          }
+        : settings;
+      const fail = (error: unknown) => {
+        clearTimer();
+        reject(timedOut ? new ZuseError('transport', 'Request timed out') : error);
+      };
+      void send(method, params, callSettings, {
         started(value) { id = value; },
         value(value) {
+          clearTimer();
           if (id !== undefined) {
             finish(id);
             if (isStream(method)) cancel(id);
           }
           resolve(value as T);
         },
-        error: reject, done() { reject(new ZuseError('operation', 'Operation ended without a result')); }, cleanup() {},
-      }).catch(reject);
+        error: fail,
+        done() { clearTimer(); reject(new ZuseError('operation', 'Operation ended without a result')); },
+        cleanup: clearTimer,
+      }).catch(fail);
     });
   }
 

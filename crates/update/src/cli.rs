@@ -1,9 +1,13 @@
 //! The standalone command updates its browser assets and binary as one package.
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 
 use super::{FileMeta, Manifest, ReleaseSource};
+
+const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Only recognize the explicit layout and marker written by install-cli.py.
 pub fn install_root(exe: &Path) -> Option<PathBuf> {
@@ -91,13 +95,13 @@ pub async fn update(edge_url: &str, release: &Manifest, root: &Path) -> anyhow::
     // whose default python3 is older than the installed versioned Python.
     let mut python = None;
     for candidate in ["python3", "python3.13", "python3.12", "python3.11"] {
-        if tokio::process::Command::new(candidate)
+        let probe = tokio::process::Command::new(candidate)
             .args(["-c", "import sys; sys.exit(sys.version_info < (3, 11))"])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
-            .output()
-            .await
-            .is_ok_and(|output| output.status.success())
+            .output();
+        if let Ok(Ok(output)) = tokio::time::timeout(PYTHON_PROBE_TIMEOUT, probe).await
+            && output.status.success()
         {
             python = Some(candidate);
             break;
@@ -109,31 +113,46 @@ pub async fn update(edge_url: &str, release: &Manifest, root: &Path) -> anyhow::
     super::download_release_file(edge_url, &release, &file, &tarball).await?;
     let unpacked = stage.path().join("unpacked");
     std::fs::create_dir(&unpacked)?;
-    super::run(
-        "tar",
-        &[
-            "-xzf",
-            &tarball.to_string_lossy(),
-            "-C",
-            &unpacked.to_string_lossy(),
-        ],
-    )?;
+    let tar_output = tokio::time::timeout(
+        SUBPROCESS_TIMEOUT,
+        tokio::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&unpacked)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("extracting CLI archive timed out")?
+    .context("running tar")?;
+    ensure!(
+        tar_output.status.success(),
+        "tar extraction failed ({}): {}",
+        tar_output.status,
+        String::from_utf8_lossy(&tar_output.stderr).trim()
+    );
     let package = unpacked.join(file.trim_end_matches(".tar.gz"));
     ensure!(
         package.join("share/zuse/web/index.html").is_file(),
         "CLI archive has no browser app"
     );
     super::verify_staged_binary(&package.join("bin/zuse"), &release.version).await?;
-    let output = tokio::process::Command::new(python)
-        .arg(package.join("install.py"))
-        .arg("--root")
-        .arg(root)
-        .arg("--no-launchers")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("running the CLI package installer (Python 3.11+ required)")?;
+    let output = tokio::time::timeout(
+        SUBPROCESS_TIMEOUT,
+        tokio::process::Command::new(python)
+            .arg(package.join("install.py"))
+            .arg("--root")
+            .arg(root)
+            .arg("--no-launchers")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("running the CLI package installer timed out")?
+    .context("running the CLI package installer (Python 3.11+ required)")?;
     ensure!(
         output.status.success(),
         "CLI installation failed: {}",

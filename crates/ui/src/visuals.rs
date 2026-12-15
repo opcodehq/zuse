@@ -2332,7 +2332,11 @@ impl VisualFrame {
                         .is_some_and(|cost| cost < std::time::Duration::from_millis(8));
                     // Quality only steers the software renderer; on the GPU
                     // a finished drag mustn't render the same frame again.
-                    let quality = if (moving || dragging) && !cheap && !zuse_visual_gpu::available()
+                    // Never block the UI thread on wgpu init: fall back to
+                    // Draft while moving until the background worker warms GPU.
+                    let quality = if (moving || dragging)
+                        && !cheap
+                        && !zuse_visual_gpu::try_available().unwrap_or(false)
                     {
                         zuse_visual::Quality::Draft
                     } else {

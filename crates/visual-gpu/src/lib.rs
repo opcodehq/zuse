@@ -32,13 +32,14 @@ pub(crate) struct Gpu {
     pub(crate) textures: textures::Textures,
 }
 
+static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
+
 /// The shared device, made on first use; `None` without a usable adapter.
 pub(crate) fn gpu() -> Option<&'static Gpu> {
     device().as_ref().ok()
 }
 
 fn device() -> &'static Result<Gpu, String> {
-    static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
     GPU.get_or_init(|| {
         pollster::block_on(Gpu::new())
             .inspect_err(|error| tracing::warn!(%error, "visual GPU unavailable"))
@@ -72,9 +73,15 @@ pub fn unavailable_reason() -> Option<String> {
     device().as_ref().err().cloned()
 }
 
-/// Whether visuals can render on the GPU here.
+/// Whether visuals can render on the GPU here (initializes the GPU if needed).
 pub fn available() -> bool {
     gpu().is_some()
+}
+
+/// Non-blocking check for whether the GPU is ready. Returns `None` while
+/// initialization has not completed yet so UI threads never block on wgpu init.
+pub fn try_available() -> Option<bool> {
+    GPU.get().map(Result::is_ok)
 }
 
 /// The target every visual renders into before readback.

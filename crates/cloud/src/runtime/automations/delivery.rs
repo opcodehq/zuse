@@ -127,7 +127,7 @@ impl RuntimeControl {
             .insert_automation_event(&mut tx, &row, &r, &event, time)
             .await?;
         tx.commit().await?;
-        let _ = self.mailbox_changes.send(());
+        let _ = self.mailbox_changes.send(Arc::from(workspace));
         Ok(json!({"accepted":accepted}))
     }
     pub async fn automation_result(

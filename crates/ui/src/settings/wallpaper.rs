@@ -233,12 +233,14 @@ pub fn preload(cx: &mut App) {
 
 fn take_ready(cx: &mut App) -> Option<Result<(), String>> {
     let candidate = cx.global_mut::<PreloadQueue>().ready.pop_front()?;
-    let path = candidate.file.path().to_path_buf();
+    let path = candidate.file.path().map(Path::to_path_buf);
     let result = super::commit_background(&candidate.source, candidate.file, candidate.color, cx);
     if result.is_ok() {
         // Seed the exact managed path the renderer reads. No file read, decode,
         // resize, or effect generation is needed on the next frame.
-        candidate.artwork.install(&path);
+        if let Some(path) = path {
+            candidate.artwork.install(&path);
+        }
         let key = QueueKey::current(cx);
         cx.global_mut::<PreloadQueue>().key = Some(key);
         preload(cx);
@@ -249,6 +251,7 @@ fn take_ready(cx: &mut App) -> Option<Result<(), String>> {
 }
 
 pub fn randomize(cx: &mut App) -> Task<Result<(), String>> {
+    let op_gen = super::next_background_op_generation();
     synchronize(cx);
     // A user request retries a failed speculative preload (e.g. a folder that
     // has since been restored), but background rendering never spins on errors.
@@ -265,6 +268,9 @@ pub fn randomize(cx: &mut App) -> Task<Result<(), String>> {
         }
         loop {
             let result = cx.update(|cx| {
+                if super::background_op_generation() != op_gen {
+                    return Some(Ok(()));
+                }
                 if super::current(cx).wallpaper_folder != folder {
                     return Some(Ok(()));
                 }

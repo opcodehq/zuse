@@ -43,12 +43,13 @@ impl Access {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let path = root.join("mcp-connections.sqlite");
         let db = Connection::open(&path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        db.execute_batch("CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS oauth_clients (id TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS oauth_codes (hash TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS external_chats (chat TEXT PRIMARY KEY, grant_id TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_revocations (computer TEXT NOT NULL, grant_id TEXT NOT NULL, PRIMARY KEY(computer,grant_id)); CREATE TABLE IF NOT EXISTS revoked_delegations (grant_id TEXT PRIMARY KEY)")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS oauth_clients (id TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS oauth_codes (hash TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS external_chats (chat TEXT PRIMARY KEY, grant_id TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_revocations (computer TEXT NOT NULL, grant_id TEXT NOT NULL, PRIMARY KEY(computer,grant_id)); CREATE TABLE IF NOT EXISTS revoked_delegations (grant_id TEXT PRIMARY KEY)")?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             changed: watch::channel(0).0,
@@ -1271,13 +1272,24 @@ mod tests {
                 .await
                 .is_err()
         );
-        let bytes = std::fs::read(
-            EngineProfile::local(dir.path())
-                .unwrap()
-                .store_root()
-                .join("mcp-connections.sqlite"),
-        )
-        .unwrap();
+        let profile = EngineProfile::local(dir.path()).unwrap();
+        let store_root = profile.store_root();
+        let db_path = store_root.join("mcp-connections.sqlite");
+        let wal_path = store_root.join("mcp-connections.sqlite-wal");
+        if wal_path.exists() {
+            let wal_bytes = std::fs::read(&wal_path).unwrap();
+            assert!(
+                !wal_bytes
+                    .windows(scoped.token.len())
+                    .any(|v| v == scoped.token.as_bytes())
+            );
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+        let bytes = std::fs::read(&db_path).unwrap();
         assert!(
             !bytes
                 .windows(scoped.token.len())

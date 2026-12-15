@@ -4,6 +4,7 @@ use futures::StreamExt;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -51,13 +52,26 @@ pub trait Identity: Send + Sync {
 }
 
 struct KeyCache {
-    keys: JwkSet,
+    keys: HashMap<String, DecodingKey>,
     fetched: Instant,
 }
 /// Key sets older than this are refreshed before signing keys are trusted.
 const KEY_TTL: Duration = Duration::from_secs(300);
 /// An unknown `kid` triggers at most one refresh attempt per floor interval.
 const UNKNOWN_KID_REFETCH_FLOOR: Duration = Duration::from_secs(30);
+
+fn parse_jwks(set: JwkSet) -> HashMap<String, DecodingKey> {
+    let mut keys = HashMap::with_capacity(set.keys.len());
+    for jwk in &set.keys {
+        if let Some(kid) = &jwk.common.key_id
+            && let Ok(key) = DecodingKey::from_jwk(jwk)
+        {
+            keys.insert(kid.clone(), key);
+        }
+    }
+    keys
+}
+
 pub struct WorkosIdentity {
     http: reqwest::Client,
     directory_origin: reqwest::Url,
@@ -105,10 +119,7 @@ impl WorkosIdentity {
         let Some(cache) = cache.as_ref() else {
             return (None, false);
         };
-        let key = cache
-            .keys
-            .find(kid)
-            .and_then(|jwk| DecodingKey::from_jwk(jwk).ok());
+        let key = cache.keys.get(kid).cloned();
         (key, cache.fetched.elapsed() < KEY_TTL)
     }
 
@@ -152,11 +163,8 @@ impl WorkosIdentity {
             return Err(invalid());
         }
         *last_attempt = Some(Instant::now());
-        let keys = self.fetch_keys().await?;
-        let key = keys
-            .find(kid)
-            .ok_or_else(invalid)
-            .and_then(|jwk| DecodingKey::from_jwk(jwk).map_err(|_| invalid()));
+        let keys = parse_jwks(self.fetch_keys().await?);
+        let key = keys.get(kid).cloned().ok_or_else(invalid);
         *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Some(KeyCache {
             keys,
             fetched: Instant::now(),
@@ -343,12 +351,16 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let url = self
+            .directory_origin
+            .join("user_management/organization_memberships")
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         let mut result = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..10 {
             let mut request = self
                 .http
-                .get("https://api.workos.com/user_management/organization_memberships")
+                .get(url.clone())
                 .query(&[("organization_id", organization), ("limit", "100")])
                 .bearer_auth(key);
             if let Some(cursor) = &cursor {

@@ -89,10 +89,28 @@ impl GitHubCli {
             return Err(ChangeRequestError::RepositoryUnavailable);
         }
         let cross = !head_repo.eq_ignore_ascii_case(target_repo);
-        let mut payload = json!({"title":title,"body":body,"base":base,"head":if cross{format!("{}:{head_branch}",head_repo.split('/').next().unwrap())}else{head_branch.into()},"draft":draft});
-        if cross {
-            payload["head_repo"] = json!(head_repo.split('/').nth(1).unwrap());
-        }
+        let payload = if cross {
+            let (owner, repo_name) = head_repo
+                .split_once('/')
+                .filter(|(o, r)| !o.is_empty() && !r.is_empty())
+                .ok_or(ChangeRequestError::Decode)?;
+            json!({
+                "title": title,
+                "body": body,
+                "base": base,
+                "head": format!("{owner}:{head_branch}"),
+                "head_repo": repo_name,
+                "draft": draft,
+            })
+        } else {
+            json!({
+                "title": title,
+                "body": body,
+                "base": base,
+                "head": head_branch,
+                "draft": draft,
+            })
+        };
         let result = self
             .runner
             .run(ProcessRequest {

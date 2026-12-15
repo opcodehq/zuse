@@ -779,10 +779,129 @@ notes, lg and xl for headings, 2xl for a headline figure. The width is the reply
 as narrow as 360px), so lay out fluidly with grow, wrap, and grid, and give charts, canvases, and \
 scenes heights of 160-420px.";
 
-/// Read `show_visual`'s asset files (paths relative to the agent's working
-/// directory), base64-encoded by name for the engine.
+/// Validate that `bytes` match one of the visual asset formats advertised by
+/// `show_visual`: PNG, JPEG, WebP, Radiance HDR, binary glTF (.glb), or
+/// embedded JSON glTF (.gltf).
+fn is_allowed_visual_asset(bytes: &[u8]) -> bool {
+    // PNG
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return true;
+    }
+    // JPEG
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return true;
+    }
+    // WebP (RIFF....WEBP)
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    // Binary glTF (.glb)
+    if bytes.len() >= 12 && &bytes[0..4] == b"glTF" {
+        return true;
+    }
+    // Radiance HDR (.hdr)
+    if bytes.starts_with(b"#?RADIANCE") {
+        return true;
+    }
+    // Embedded JSON glTF (.gltf): must be a JSON object with `asset.version`.
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = trimmed.trim_ascii_start();
+    if trimmed.starts_with(b"{")
+        && let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(trimmed)
+        && obj
+            .get("asset")
+            .and_then(|asset| asset.get("version"))
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        return true;
+    }
+    false
+}
+
+/// Allowed canonical root directories for `show_visual` asset reads:
+/// 1. The agent's working directory (and its enclosing git repository root, if any).
+/// 2. The system temporary directory (plus `/tmp` on Unix).
+/// 3. The Zuse data directory's `uploads` folder.
+async fn visual_asset_allowed_roots(canonical_cwd: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![canonical_cwd.to_path_buf()];
+    if let Some(git_root) = canonical_cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        && git_root != canonical_cwd
+    {
+        roots.push(git_root.to_path_buf());
+    }
+
+    let mut candidates = vec![std::env::temp_dir()];
+    #[cfg(unix)]
+    candidates.push(std::path::PathBuf::from("/tmp"));
+
+    if let Some(data_dir) = std::env::var_os("ZUSE_DATA_DIR").filter(|v| !v.is_empty()) {
+        candidates.push(std::path::PathBuf::from(data_dir).join("uploads"));
+    } else {
+        #[cfg(windows)]
+        {
+            if let Some(local) = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE")
+                        .filter(|v| !v.is_empty())
+                        .map(|home| std::path::PathBuf::from(home).join("AppData").join("Local"))
+                })
+            {
+                candidates.push(local.join("Zuse").join("uploads"));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+                let home = std::path::PathBuf::from(home);
+                candidates.push(home.join(".zuse-native").join("uploads"));
+                candidates.push(home.join(".zuse").join("uploads"));
+            }
+        }
+    }
+
+    for candidate in candidates {
+        if let Ok(canon) = tokio::fs::canonicalize(&candidate).await
+            && !roots.iter().any(|existing| existing == &canon)
+        {
+            roots.push(canon);
+        }
+    }
+    roots
+}
+
+/// Read `show_visual`'s asset files (paths confined to the agent's working
+/// directory, enclosing git repo, temp dir, or Zuse uploads), base64-encoded
+/// by name for the engine.
 async fn read_visual_assets(
     assets: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<serde_json::Map<String, Value>> {
+    let cwd = std::env::current_dir().context("cannot determine working directory for assets")?;
+    read_visual_assets_in(assets, &cwd).await
+}
+
+async fn read_visual_assets_in(
+    assets: &std::collections::BTreeMap<String, String>,
+    allowed_root: &std::path::Path,
+) -> anyhow::Result<serde_json::Map<String, Value>> {
+    if assets.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    let canonical_root = tokio::fs::canonicalize(allowed_root)
+        .await
+        .context("cannot resolve working directory for assets")?;
+    let allowed_roots = visual_asset_allowed_roots(&canonical_root).await;
+    read_visual_assets_with_roots(assets, &canonical_root, &allowed_roots).await
+}
+
+async fn read_visual_assets_with_roots(
+    assets: &std::collections::BTreeMap<String, String>,
+    base_dir: &std::path::Path,
+    allowed_roots: &[std::path::PathBuf],
 ) -> anyhow::Result<serde_json::Map<String, Value>> {
     use base64::Engine as _;
     use zuse_protocol::{
@@ -794,6 +913,9 @@ async fn read_visual_assets(
         assets.len() <= MAX_ASSETS,
         "a visual takes at most {MAX_ASSETS} assets"
     );
+    if assets.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
     let mut out = serde_json::Map::new();
     let mut total = 0;
     let mut seen = std::collections::HashSet::new();
@@ -807,7 +929,16 @@ async fn read_visual_assets(
             seen.insert(name.to_ascii_lowercase()),
             "asset names must differ by more than case ('{name}')"
         );
-        let metadata = tokio::fs::metadata(path)
+        let candidate = base_dir.join(path);
+        let canonical = tokio::fs::canonicalize(&candidate)
+            .await
+            .with_context(|| format!("asset '{name}': can't read {path}"))?;
+        anyhow::ensure!(
+            allowed_roots.iter().any(|root| canonical.starts_with(root)),
+            "asset '{name}': path must reside within an allowed directory"
+        );
+        // Check metadata before opening so a FIFO/named pipe cannot block open().
+        let metadata = tokio::fs::metadata(&canonical)
             .await
             .with_context(|| format!("asset '{name}': can't read {path}"))?;
         anyhow::ensure!(metadata.is_file(), "asset '{name}': {path} is not a file");
@@ -816,14 +947,14 @@ async fn read_visual_assets(
             "asset '{name}' is over {} MB",
             MAX_ASSET_BYTES / (1024 * 1024)
         );
+        let file = tokio::fs::File::open(&canonical)
+            .await
+            .with_context(|| format!("asset '{name}': can't read {path}"))?;
         // Bounded however the file changes (or lies about its size).
         let mut bytes = Vec::new();
         {
             use tokio::io::AsyncReadExt as _;
-            tokio::fs::File::open(path)
-                .await
-                .with_context(|| format!("asset '{name}': can't read {path}"))?
-                .take(MAX_ASSET_BYTES as u64 + 1)
+            file.take(MAX_ASSET_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .await
                 .with_context(|| format!("asset '{name}': can't read {path}"))?;
@@ -832,6 +963,10 @@ async fn read_visual_assets(
             bytes.len() <= MAX_ASSET_BYTES,
             "asset '{name}' is over {} MB",
             MAX_ASSET_BYTES / (1024 * 1024)
+        );
+        anyhow::ensure!(
+            is_allowed_visual_asset(&bytes),
+            "asset '{name}' is not a supported visual format (PNG, JPEG, WebP, Radiance HDR, or glTF/GLB)"
         );
         total += bytes.len();
         anyhow::ensure!(
@@ -3528,5 +3663,165 @@ mod tests {
         let wt = &params["command"]["request"]["worktree"];
         assert_eq!(wt["base"], "main");
         assert_eq!(wt["repoPath"], "/repo/zuse");
+    }
+
+    #[tokio::test]
+    async fn visual_assets_confine_paths_and_validate_magic_bytes() {
+        let outer = std::env::temp_dir().join(format!(
+            "zuse-visual-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = outer.join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Valid PNG inside workspace
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(b"rest-of-png");
+        std::fs::write(root.join("ok.png"), &png).unwrap();
+
+        // Valid embedded glTF JSON inside workspace
+        std::fs::write(
+            root.join("ok.gltf"),
+            br#"{"asset":{"version":"2.0"},"scenes":[]}"#,
+        )
+        .unwrap();
+
+        // Disallowed text/secret file inside workspace
+        std::fs::write(
+            root.join("secret.png"),
+            b"-----BEGIN OPENSSH PRIVATE KEY-----",
+        )
+        .unwrap();
+
+        // Valid PNG outside workspace (for traversal & symlink escape tests)
+        std::fs::write(outer.join("outside.png"), &png).unwrap();
+
+        // Valid Radiance HDR inside workspace; #?RGBE is rejected
+        std::fs::write(
+            root.join("sky.hdr"),
+            b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("rgbe.hdr"), b"#?RGBE\nFORMAT=32-bit_rle_rgbe\n").unwrap();
+
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        let strict_roots = [canonical_root.clone()];
+
+        let ok = read_visual_assets_with_roots(
+            &[
+                ("ok.png".to_owned(), "ok.png".to_owned()),
+                ("ok.gltf".to_owned(), "ok.gltf".to_owned()),
+                ("sky.hdr".to_owned(), "sky.hdr".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            &canonical_root,
+            &strict_roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+
+        // Reject #?RGBE header (unsupported by `image`)
+        let bad_rgbe = read_visual_assets_with_roots(
+            &[("rgbe.hdr".to_owned(), "rgbe.hdr".to_owned())]
+                .into_iter()
+                .collect(),
+            &canonical_root,
+            &strict_roots,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{bad_rgbe:#}").contains("not a supported visual format"));
+
+        // Reject non-visual magic bytes
+        let bad_magic = read_visual_assets_with_roots(
+            &[("secret.png".to_owned(), "secret.png".to_owned())]
+                .into_iter()
+                .collect(),
+            &canonical_root,
+            &strict_roots,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{bad_magic:#}").contains("not a supported visual format"));
+
+        // Reject `..` path traversal outside allowed root
+        let traversal = read_visual_assets_with_roots(
+            &[("escape.png".to_owned(), "../outside.png".to_owned())]
+                .into_iter()
+                .collect(),
+            &canonical_root,
+            &strict_roots,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{traversal:#}").contains("must reside within an allowed directory"));
+
+        // Reject symlink escaping allowed root
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outer.join("outside.png"), root.join("link.png")).unwrap();
+            let symlink_escape = read_visual_assets_with_roots(
+                &[("link.png".to_owned(), "link.png".to_owned())]
+                    .into_iter()
+                    .collect(),
+                &canonical_root,
+                &strict_roots,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                format!("{symlink_escape:#}").contains("must reside within an allowed directory")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[tokio::test]
+    async fn visual_assets_in_allows_temp_dir_and_rejects_outside_paths() {
+        let workdir = std::env::temp_dir().join(format!(
+            "zuse-visual-workdir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let tmp_asset = std::env::temp_dir().join(format!(
+            "zuse-visual-tmp-{}.hdr",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&tmp_asset, b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n").unwrap();
+
+        let ok = read_visual_assets_in(
+            &[(
+                "sky.hdr".to_owned(),
+                tmp_asset.to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            &workdir,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+
+        // A file outside workdir, temp_dir, and uploads (e.g. this crate's Cargo.toml) is rejected.
+        let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let rejected = read_visual_assets_in(
+            &[(
+                "outside.png".to_owned(),
+                outside.to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            &workdir,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{rejected:#}").contains("must reside within an allowed directory"));
+
+        let _ = std::fs::remove_file(&tmp_asset);
+        let _ = std::fs::remove_dir_all(&workdir);
     }
 }

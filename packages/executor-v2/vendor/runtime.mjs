@@ -98935,7 +98935,7 @@ var encodeState = (value6) => JSON.stringify(
 );
 var decodeState = (text4) => JSON.parse(
   text4,
-  (_key, value6) => value6 && typeof value6 === "object" && Object.keys(value6).length === 1 && typeof value6.__executorBytes === "string" ? new Uint8Array(Buffer.from(value6.__executorBytes, "base64")) : value6
+  (_key, value6) => value6 && typeof value6 === "object" && "__executorBytes" in value6 && typeof value6.__executorBytes === "string" && Object.keys(value6).length === 1 ? new Uint8Array(Buffer.from(value6.__executorBytes, "base64")) : value6
 );
 var sealedState = (sql, codec) => {
   const kept = /* @__PURE__ */ new Map();

@@ -171,7 +171,9 @@ impl CallbackForwarder {
                 };
                 tokio::select! {
                     _ = stop.cancelled() => {}
-                    _ = tokio::time::sleep(lifetime) => {}
+                    _ = tokio::time::sleep(lifetime) => {
+                        stop.cancel();
+                    }
                     _ = serve => {}
                 }
             });

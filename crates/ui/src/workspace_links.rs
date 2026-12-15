@@ -109,6 +109,8 @@ pub(crate) enum PathKind {
     Missing,
 }
 
+const MAX_PATH_PROBES: usize = 4_096;
+
 /// Memoized path probes behind inline-code file links: one `metadata` call
 /// per path per link-roots revision, however many spans and frames ask.
 #[derive(Default)]
@@ -126,6 +128,9 @@ impl PathProbes {
             Ok(metadata) if metadata.is_dir() => PathKind::Directory,
             _ => PathKind::Missing,
         };
+        if self.kinds.len() >= MAX_PATH_PROBES {
+            self.kinds.clear();
+        }
         self.kinds.insert(path.to_path_buf(), kind);
         kind
     }

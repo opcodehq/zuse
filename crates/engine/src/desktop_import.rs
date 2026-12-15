@@ -318,14 +318,19 @@ impl DesktopImport {
                 report.skipped_sessions += 1;
                 continue;
             }
-            let thread = &self.chats[text(session, "chat_id").unwrap()];
+            let thread_id = text(session, "chat_id").context("Missing session chat_id")?;
+            let thread = self
+                .chats
+                .get(thread_id)
+                .with_context(|| format!("Missing chat {thread_id} for session {original_id}"))?;
             let project_id = text(session, "project_id").or_else(|| text(thread, "project_id"));
             let project = project_id.and_then(|id| projects.get(id).copied());
             let worktree = text(session, "worktree_id").and_then(|key| self.worktrees.get(key));
             let cwd = worktree
                 .and_then(|w| text(w, "path"))
                 .or_else(|| project.and_then(|p| text(p, "path")));
-            let provider = harness(text(session, "provider_id").unwrap())?;
+            let provider =
+                harness(text(session, "provider_id").context("Missing session provider_id")?)?;
             let mut messages = self.messages(original_id, &attachment_paths, &mut report)?;
             let handle = destination.doc_host.open_local(&chat_id)?;
             for message in &mut messages {
@@ -552,7 +557,9 @@ impl DesktopImport {
                 }
             }
             providers["disabled"] = json!(disabled);
-            providers.as_object_mut().unwrap().remove("enabled");
+            if let Some(obj) = providers.as_object_mut() {
+                obj.remove("enabled");
+            }
             report.settings_mapped.push("providerEnabled".into());
         }
         if let Some(worktree) = source["defaultAutoCreateWorktree"].as_bool() {
@@ -571,11 +578,13 @@ impl DesktopImport {
                 .settings_mapped
                 .push("defaultAutoCreateWorktree".into());
         }
-        for key in source.as_object().unwrap().keys() {
-            if !report.settings_mapped.contains(key)
-                && !matches!(key.as_str(), "schemaVersion" | "onboardingCompleted")
-            {
-                report.settings_retained.push(key.clone());
+        if let Some(obj) = source.as_object() {
+            for key in obj.keys() {
+                if !report.settings_mapped.contains(key)
+                    && !matches!(key.as_str(), "schemaVersion" | "onboardingCompleted")
+                {
+                    report.settings_retained.push(key.clone());
+                }
             }
         }
         if !report.settings_retained.is_empty() {

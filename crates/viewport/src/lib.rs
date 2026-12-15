@@ -185,6 +185,8 @@ pub struct WorkspaceView {
     providers: Vec<Value>,
     selected: Option<Value>,
     messages: Vec<SessionMessageEntry>,
+    markdown_cache:
+        std::cell::RefCell<HashMap<String, (u64, usize, std::sync::Arc<zuse_markdown::BlockTree>)>>,
     transcript_watch: Option<u64>,
     transcript_state: transcript::TranscriptState,
     context_usage: Option<zuse_protocol::ContextUsage>,
@@ -851,6 +853,7 @@ impl WorkspaceView {
             providers: vec![],
             selected: None,
             messages: vec![],
+            markdown_cache: Default::default(),
             transcript_watch: None,
             transcript_state: Default::default(),
             context_usage: None,

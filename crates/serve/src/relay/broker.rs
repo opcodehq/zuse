@@ -29,10 +29,13 @@ struct Waiting {
     id: uuid::Uuid,
     client: oneshot::Sender<WebSocket>,
 }
+const MAX_PENDING_PER_PAIR: usize = 4;
+
 #[derive(Default)]
 struct Routes {
     waiting: HashMap<String, VecDeque<Waiting>>,
     hosts: HashMap<String, usize>,
+    pending_clients: HashMap<String, usize>,
 }
 #[derive(Clone)]
 pub struct RelayBroker {
@@ -67,6 +70,21 @@ impl Drop for Registration {
         }
         drop(routes);
         self.broker.changed.notify_waiters();
+    }
+}
+struct PendingPair {
+    broker: RelayBroker,
+    pair: String,
+}
+impl Drop for PendingPair {
+    fn drop(&mut self) {
+        let mut routes = self.broker.routes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = routes.pending_clients.get_mut(&self.pair) {
+            *count -= 1;
+            if *count == 0 {
+                routes.pending_clients.remove(&self.pair);
+            }
+        }
     }
 }
 impl RelayBroker {
@@ -177,6 +195,18 @@ async fn client(
     if broker.shutdown.is_cancelled() || PairId::parse(&pair).is_err() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let _pending_pair = {
+        let mut routes = broker.routes.lock().unwrap_or_else(|e| e.into_inner());
+        let count = routes.pending_clients.entry(pair.clone()).or_default();
+        if *count >= MAX_PENDING_PER_PAIR {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        *count += 1;
+        PendingPair {
+            broker: broker.clone(),
+            pair: pair.clone(),
+        }
+    };
     // Queue only the HTTP upgrade, before any encrypted application request.
     // A known live host can replenish its standby pool while a burst waits.
     let Ok(_pending) = broker.pending_clients.clone().try_acquire_owned() else {
