@@ -334,6 +334,12 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
             "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on the same computer; your task and messages are saved.",
             Recovery::Network,
         ),
+        "agent_start_failed" => (
+            "Starting agent",
+            "Coding agent couldn't start",
+            "The computer could not start this chat's coding agent. Your task and message are saved; start a new chat or change the agent or model, then try again.",
+            Recovery::Operator,
+        ),
         "environment_setup_failed" => (
             "Environment setup",
             "Environment setup failed",

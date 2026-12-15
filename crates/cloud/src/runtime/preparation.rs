@@ -38,6 +38,13 @@ fn apply(
             "credentials-preparing",
             "credential_preparation_failed",
         ),
+        // Only a failed start is reported: success shows as the runtime going
+        // ready, and a later report must not reopen a ready chat's setup.
+        PreparationStage::Agent if update.state == PreparationStepState::Failed => (
+            "agent",
+            "agent-starting",
+            zuse_protocol::cloud_computers::AGENT_START_FAILED,
+        ),
         _ => return Err(ApiError::bad_request("invalid_runtime_preparation_stage")),
     };
     if update.operation_id.is_empty()
@@ -148,6 +155,7 @@ fn apply(
         ("repository", "repository_preparation_failed"),
         ("environment", "environment_setup_failed"),
         ("credentials", "credential_preparation_failed"),
+        ("agent", zuse_protocol::cloud_computers::AGENT_START_FAILED),
     ] {
         if config["preparation"][key]["state"] == "failed" {
             if key == "repository"
@@ -190,7 +198,7 @@ impl RuntimeControl {
             && c["runtimeBootstrapReceipt"]["capabilities"]
                 .as_array()
                 .is_some_and(|caps| caps.iter().any(|cap| cap == "rust-fast-start-v1"))
-            && ["repository", "environment", "credentials"]
+            && ["repository", "environment", "credentials", "agent"]
                 .iter()
                 .all(|stage| c["preparation"][stage]["state"] != "failed")
     }
@@ -330,5 +338,51 @@ impl RuntimeControl {
             return Ok(json!({"operationId":operation,"log":log}));
         }
         Ok(json!({"operationId":operation,"log":null}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zuse_protocol::cloud_computers::AGENT_START_FAILED;
+
+    fn update(stage: PreparationStage, state: PreparationStepState) -> RuntimePreparationUpdate {
+        RuntimePreparationUpdate {
+            operation_id: "op".into(),
+            stage,
+            state,
+            source_commit: None,
+            error_code: (state == PreparationStepState::Failed).then(|| AGENT_START_FAILED.into()),
+            log: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_agent_start_becomes_the_workspace_status() {
+        let mut config = json!({"rustAllocationOperationId":"op","rustPreparationVersion":1});
+        let failed = update(PreparationStage::Agent, PreparationStepState::Failed);
+        assert_eq!(
+            apply(&mut config, &failed, 5).unwrap(),
+            Some(AGENT_START_FAILED)
+        );
+        assert_eq!(config["preparation"]["agent"]["state"], "failed");
+        assert_eq!(
+            config["preparation"]["agent"]["errorCode"],
+            AGENT_START_FAILED
+        );
+        // Repeating the report changes nothing.
+        assert_eq!(apply(&mut config, &failed, 6).unwrap(), None);
+    }
+
+    #[test]
+    fn the_agent_step_reports_only_failure() {
+        for state in [
+            PreparationStepState::Running,
+            PreparationStepState::Completed,
+        ] {
+            let mut config = json!({"rustAllocationOperationId":"op","rustPreparationVersion":1});
+            let err = apply(&mut config, &update(PreparationStage::Agent, state), 5).unwrap_err();
+            assert!(format!("{err:?}").contains("invalid_runtime_preparation_stage"));
+        }
     }
 }
