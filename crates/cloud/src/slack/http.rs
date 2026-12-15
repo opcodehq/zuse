@@ -1,3 +1,5 @@
+#[path = "pages.rs"]
+mod pages;
 use super::*;
 use axum::{
     Form, Json,
@@ -358,27 +360,12 @@ pub(super) async fn start(
         .organization_id
         .as_deref()
         .unwrap_or("Personal");
-    let html = zuse_browser_page::card(&zuse_browser_page::Card {
-        facts: vec![
-            ("Zuse account", pending.member.actor_id.clone()),
-            ("Workspace", workspace.to_owned()),
-            ("Repository", pending.member.settings.project_id.clone()),
-        ],
-        actions: vec![zuse_browser_page::Action::Form {
-            label: "Choose Slack workspace",
-            action: "/slack/oauth/authorize",
-            fields: vec![("state", q.state.clone())],
-            pending: "Opening Slack…",
-        }],
-        hint: Some("Close this page to cancel."),
-        ..zuse_browser_page::Card::notice(
-            "Slack",
-            "Connect",
-            zuse_browser_page::Tone::Waiting,
-            "Connect Slack to Zuse",
-            "Tasks from your Slack member will use this account’s repository access and cloud usage.",
-        )
-    });
+    let html = pages::connect(
+        &pending.member.actor_id,
+        workspace,
+        &pending.member.settings.project_id,
+        &q.state,
+    );
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -518,17 +505,7 @@ pub(super) async fn callback(
         .bind(now() + PENDING_TTL_MS)
         .execute(&mut *tx).await?;
     tx.commit().await?;
-    let mut response = Html(zuse_browser_page::card(&zuse_browser_page::Card {
-        hint: Some("Nothing runs from Slack until you confirm. You can close this tab."),
-        ..zuse_browser_page::Card::notice(
-            "Slack",
-            "Confirm in Zuse",
-            zuse_browser_page::Tone::Waiting,
-            "One more step",
-            "Return to Zuse and open Settings → Cloud. Confirm this Slack user and workspace there to finish connecting.",
-        )
-    }))
-    .into_response();
+    let mut response = Html(pages::confirm()).into_response();
     response.headers_mut().insert(
         "content-security-policy",
         HeaderValue::from_static(zuse_browser_page::content_security_policy()),

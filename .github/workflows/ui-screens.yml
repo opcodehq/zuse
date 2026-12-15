@@ -37,6 +37,12 @@ jobs:
             FIXTURE_SLACK=$state FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-$state-dark.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
           done
           FIXTURE_SLACK=connected FIXTURE_THEME=light FIXTURE_WIDTH=1280 FIXTURE_HEIGHT=1100 FIXTURE_OUT="$PWD/screens/slack-connected-light.png" ZUSE_OPEN_ROUTE=settings/cloud timeout 60s xvfb-run -a -s '-screen 0 1280x1100x24' target/debug/examples/settings-cloud-fixture
+      - name: Render server OAuth pages
+        run: |
+          cargo run --locked -p zuse-browser-page --example slack-pages -- screens
+          for page in connect confirm; do
+            google-chrome --headless --no-sandbox --disable-gpu --hide-scrollbars --no-pdf-header-footer --screenshot="$PWD/screens/oauth-$page.png" --window-size=1280,900 --default-background-color=ffffffff "file://$PWD/screens/oauth-$page.html"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
