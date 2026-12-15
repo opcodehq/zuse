@@ -1673,6 +1673,11 @@ impl DocHost {
             .canonical_cloud_commands
             .store(true, Ordering::Release);
     }
+    /// Whether this host runs only commands admitted through its
+    /// authenticated mailbox or [`Self::admit_computer_command`].
+    pub(crate) fn canonical_cloud_commands(&self) -> bool {
+        self.inner.canonical_cloud_commands.load(Ordering::Acquire)
+    }
     fn reject_opaque_cloud_command(&self) -> Result<(), EngineError> {
         if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
             return Err(EngineError::Other(
@@ -5314,19 +5319,24 @@ impl DocHost {
             .await
     }
 
-    /// Automation admission uses the same durable queue transaction and exact-ID
-    /// replay as cloud mailbox commands; the worker persists the entry first.
-    pub(crate) async fn admit_automation_command(
+    /// A turn this computer starts by itself (an automation's run, a Zapper's
+    /// introduction) uses the same durable queue transaction and exact-ID
+    /// replay as cloud mailbox commands; the caller persists the entry first.
+    /// On a cloud host this is the only way such a turn runs: opaque local
+    /// queueing is refused there.
+    pub(crate) async fn admit_computer_command(
         &self,
         chat_id: &str,
         entry: SessionCommandEntry,
     ) -> Result<(), EngineError> {
         if !self.is_host(chat_id)
-            || !entry.issued_by.starts_with("automation:")
+            || !COMPUTER_ISSUERS
+                .iter()
+                .any(|issuer| entry.issued_by.starts_with(issuer))
             || !matches!(entry.payload, SessionCommandPayload::Run { .. })
         {
             return Err(EngineError::Other(
-                "automation_command_identity_rejected".into(),
+                "computer_command_identity_rejected".into(),
             ));
         }
         let sessions = self
@@ -8145,3 +8155,7 @@ mod stop_target_tests {
         assert!(!stop_target_is_past(&stop, &commands, &messages, "gone"));
     }
 }
+
+/// Issuers of turns a computer starts by itself; see
+/// [`DocHost::admit_computer_command`].
+const COMPUTER_ISSUERS: &[&str] = &["automation:", "zapper:"];
