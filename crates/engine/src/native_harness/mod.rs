@@ -65,6 +65,9 @@ pub(crate) struct NativeHarness {
     extensions: Arc<zuse_harness_extensions::Registry>,
     scheduling: zuse_harness::settings::Scheduling,
 }
+/// A credit model was asked for but Zuse credits could not be reached.
+const CREDITS_UNREACHABLE: &str =
+    "Zuse credits could not be reached from this computer. Send the message again in a moment.";
 fn failure(error: impl std::fmt::Display) -> HarnessError {
     HarnessError::Protocol(error.to_string())
 }
@@ -118,8 +121,16 @@ impl NativeHarness {
                 .find(|model| !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")),
         }
         .ok_or_else(|| {
+            let credits = request
+                .model
+                .as_deref()
+                .is_some_and(|model| model.starts_with("managed/"));
             if request.model.is_none() && !inventory.is_empty() {
                 failure("Choose a model. Models billed to your Zuse cloud credits are never picked automatically.")
+            } else if credits && !inventory.iter().any(|model| model.id.starts_with("managed/")) {
+                // The credit catalog could not be read (it is fetched per
+                // turn), which is not the same as the model being withdrawn.
+                failure(CREDITS_UNREACHABLE)
             } else {
                 failure("This model is unavailable. Choose a model from the current catalog.")
             }
