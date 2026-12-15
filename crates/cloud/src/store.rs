@@ -721,10 +721,13 @@ impl Workspace {
             let mut steps = json!({});
             for stage in ["repository", "environment", "credentials", "agent"] {
                 let step = &config["preparation"][stage];
-                if matches!(
-                    step["state"].as_str(),
-                    Some("running" | "completed" | "failed")
-                ) {
+                // The agent step is only ever reported as a failure.
+                let shown = match step["state"].as_str() {
+                    Some("failed") => true,
+                    Some("running" | "completed") => stage != "agent",
+                    _ => false,
+                };
+                if shown {
                     let error = match step["errorCode"].as_str() {
                         Some("repository_preparation_failed") => {
                             Some("repository_preparation_failed")
@@ -979,5 +982,18 @@ mod archive_projection_tests {
         assert!(public["preparation"].get("agent").is_none());
         assert!(!public.to_string().contains("never-public"));
         assert_eq!(public["preparation"]["credentials"]["updatedAt"], 20);
+        let failed = Workspace {
+            row: json!({"request_config":{
+                "rustPreparationVersion":1,
+                "preparation":{"agent":{"state":"failed","errorCode":"agent_start_failed","secret":"never-public"}}
+            }}),
+        }
+        .public();
+        assert_eq!(public_agent_error(&failed), Some("agent_start_failed"));
+        assert!(!failed.to_string().contains("never-public"));
+    }
+
+    fn public_agent_error(public: &Value) -> Option<&str> {
+        public["preparation"]["agent"]["errorCode"].as_str()
     }
 }

@@ -1723,9 +1723,16 @@ async fn report_adoption(
     if let Err(error) = &adopted {
         tracing::warn!(%error, "Cloud conversation adoption failed");
         let failed = PreparationStepState::Failed;
-        if let Err(report) =
-            report_preparation(authority, updates, cancel, data, PreparationStage::Agent, failed, None)
-                .await
+        if let Err(report) = report_preparation(
+            authority,
+            updates,
+            cancel,
+            data,
+            PreparationStage::Agent,
+            failed,
+            None,
+        )
+        .await
         {
             tracing::warn!(error = %report, "Agent startup failure was not reported");
         }

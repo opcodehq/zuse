@@ -361,16 +361,25 @@ mod tests {
     fn a_failed_agent_start_becomes_the_workspace_status() {
         let mut config = json!({"rustAllocationOperationId":"op","rustPreparationVersion":1});
         let failed = update(PreparationStage::Agent, PreparationStepState::Failed);
-        assert_eq!(apply(&mut config, &failed, 5).unwrap(), Some(AGENT_START_FAILED));
+        assert_eq!(
+            apply(&mut config, &failed, 5).unwrap(),
+            Some(AGENT_START_FAILED)
+        );
         assert_eq!(config["preparation"]["agent"]["state"], "failed");
-        assert_eq!(config["preparation"]["agent"]["errorCode"], AGENT_START_FAILED);
+        assert_eq!(
+            config["preparation"]["agent"]["errorCode"],
+            AGENT_START_FAILED
+        );
         // Repeating the report changes nothing.
         assert_eq!(apply(&mut config, &failed, 6).unwrap(), None);
     }
 
     #[test]
     fn the_agent_step_reports_only_failure() {
-        for state in [PreparationStepState::Running, PreparationStepState::Completed] {
+        for state in [
+            PreparationStepState::Running,
+            PreparationStepState::Completed,
+        ] {
             let mut config = json!({"rustAllocationOperationId":"op","rustPreparationVersion":1});
             let err = apply(&mut config, &update(PreparationStage::Agent, state), 5).unwrap_err();
             assert!(format!("{err:?}").contains("invalid_runtime_preparation_stage"));
