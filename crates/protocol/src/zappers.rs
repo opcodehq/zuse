@@ -1425,6 +1425,41 @@ impl Zapper {
 mod tests {
     use super::*;
 
+    /// A Zapper computer's launch carries its Zapper on the wire, and its
+    /// coordinator follows the launch: Zuse's harness for native and credit
+    /// models, the agent's own CLI otherwise.
+    #[test]
+    fn a_launch_carries_its_zapper_on_the_launch_model() {
+        use crate::HarnessId;
+        let empty = serde_json::Map::new();
+        let native = ZapperModel::for_launch(HarnessId::Codex, "chatgpt/gpt-6.1-sol", &empty);
+        assert_eq!(
+            (native.harness.as_str(), native.model.as_deref()),
+            ("zuse", Some("chatgpt/gpt-6.1-sol"))
+        );
+        assert_eq!(
+            ZapperModel::for_launch(HarnessId::Zuse, "managed/kimi-k2.6", &empty).harness,
+            "zuse"
+        );
+        assert_eq!(
+            ZapperModel::for_launch(HarnessId::Codex, "gpt-6.1-sol", &empty).harness,
+            "codex"
+        );
+        let request: crate::cloud::CloudWorkspaceCreateRequest = serde_json::from_value(serde_json::json!({
+            "projectId": "p", "providerId": "boxd", "baseRef": "main", "agent": "codex",
+            "model": "chatgpt/gpt-6.1-sol", "idempotencyKey": "zapper:captain", "purpose": COMPUTER_PURPOSE,
+            "zapper": {"commandId": "zapper-launch-captain", "zapperId": "captain", "action": {"type": "delete"}}
+        }))
+        .unwrap();
+        let command = request.zapper.as_ref().unwrap();
+        assert_eq!(
+            launch_refusal(command, &native),
+            Some("zapper_launch_requires_create")
+        );
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire[LAUNCH_FIELD]["zapperId"], "captain");
+    }
+
     #[test]
     fn legacy_names_still_parse() {
         // Legacy, remove after one release.
