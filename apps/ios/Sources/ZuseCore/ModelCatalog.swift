@@ -1,7 +1,7 @@
 import Foundation
 
-public struct ModelProvider: Identifiable, Sendable {
-  public struct Model: Decodable, Identifiable, Sendable {
+public struct ModelProvider: Identifiable, Equatable, Sendable {
+  public struct Model: Decodable, Identifiable, Equatable, Sendable {
     public let id: String
     public let label: String
     public let available: Bool?
@@ -12,12 +12,12 @@ public struct ModelProvider: Identifiable, Sendable {
         $0.kind == "select" && ($0.id == "reasoning" || $0.id == "effort")
       }
     }
-    public struct OptionDescriptor: Decodable, Sendable {
+    public struct OptionDescriptor: Decodable, Equatable, Sendable {
       public let id: String
       public let kind: String
       public let defaultId: String?
       public let options: [Option]?
-      public struct Option: Decodable, Identifiable, Sendable {
+      public struct Option: Decodable, Identifiable, Equatable, Sendable {
         public let id: String
         public let label: String
       }
@@ -35,13 +35,22 @@ public struct ModelProvider: Identifiable, Sendable {
     guard case .object(let entries) = value["providers"] else {
       throw ClientError("Invalid model catalog.")
     }
-    return try entries.sorted { $0.key < $1.key }.compactMap { id, entry in
-      let models = try entry["models"].decode([Model].self).filter { $0.available != false }
-      guard !models.isEmpty else { return nil }
-      let preferred = entry["defaultModelId"].string ?? models.first { $0.defaultModel == true }?.id
-      return ModelProvider(
-        id: id, name: entry["displayName"].string ?? id,
-        defaultModel: models.first { $0.id == preferred }?.id ?? models[0].id, models: models)
+    var decodeError: Error?
+    var providers: [ModelProvider] = []
+    for (id, entry) in entries.sorted(by: { $0.key < $1.key }) {
+      do {
+        let models = try entry["models"].decode([Model].self).filter { $0.available != false }
+        guard !models.isEmpty else { continue }
+        let preferred = entry["defaultModelId"].string ?? models.first { $0.defaultModel == true }?.id
+        providers.append(
+          ModelProvider(
+            id: id, name: entry["displayName"].string ?? id,
+            defaultModel: models.first { $0.id == preferred }?.id ?? models[0].id, models: models))
+      } catch {
+        decodeError = decodeError ?? error
+      }
     }
+    if providers.isEmpty, let decodeError { throw decodeError }
+    return providers
   }
 }
