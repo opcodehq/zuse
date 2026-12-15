@@ -625,6 +625,9 @@ impl Store {
 
 /// A listed Zapper computer, or `None` when the caller did not create it.
 pub(crate) fn zapper_computer_entry(access: &Access, row: Value) -> Option<Value> {
+    if row["account_id"].as_str() != Some(access.owner_id.as_str()) {
+        return None;
+    }
     let zapper = Workspace::zapper_id(&row)?.to_owned();
     if !access
         .workspace_creator(&access.owner_id, &row["request_config"])

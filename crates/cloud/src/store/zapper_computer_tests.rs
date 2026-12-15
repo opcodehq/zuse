@@ -39,7 +39,7 @@ fn launch(zapper: &str) -> Value {
 }
 fn zapper_row(owner: &str, workspace: &str, zapper: &str, config: Value) -> Value {
     json!({"workspace_id": workspace, "account_id": owner, "project_id": "p", "state": "ready",
-        "desired_state": "ready", "chat_id": format!("chat-{workspace}"),
+        "desired_state": "ready", "chat_id": format!("chat-{workspace}"), "created_at": 2,
         "idempotency_key": format!("zapper:{zapper}"), "request_config": config})
 }
 
