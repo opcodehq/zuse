@@ -185,7 +185,7 @@ async fn a_conversation_registered_in_milliseconds_binds_to_the_one_this_compute
     client
         .call(
             methods::MUTATE,
-            json!({"op":"createChat","chatId":"thread","cwd":checkout}),
+            json!({"op":"createChat","chatId":"thread","deviceId":core.device_id,"cwd":checkout}),
         )
         .await
         .unwrap();
