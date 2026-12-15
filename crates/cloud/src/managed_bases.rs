@@ -964,7 +964,7 @@ mod inference_tests {
 
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL"]
-    async fn cloud_launch_catalog_requires_paid_plan_and_attested_inference_support() {
+    async fn cloud_launch_catalog_requires_a_plan_and_attested_inference_support() {
         let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
         let schema = format!("credits_catalog_{}", uuid::Uuid::new_v4().simple());
         let admin = sqlx::PgPool::connect(&url).await.unwrap();
@@ -1042,7 +1042,13 @@ mod inference_tests {
             .unwrap();
         assert_eq!(team["boxd"].providers[0].id, zuse_protocol::HarnessId::Zuse);
         sqlx::raw_sql(r#"CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb); INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'["unrelated/model"]')"#).execute(&pool).await.unwrap();
-        for owner in ["other", "trial", "organization:team"] {
+        // A trial uses credit models within its allowance.
+        let trial = store
+            .provider_launch_catalogs_for("trial", &[])
+            .await
+            .unwrap();
+        assert_eq!(trial["boxd"].providers[0].id, zuse_protocol::HarnessId::Zuse);
+        for owner in ["other", "organization:team"] {
             let catalogs = store
                 .provider_launch_catalogs_for(owner, &[])
                 .await
