@@ -192,7 +192,7 @@ impl BillingControl {
         owner: &str,
         request: &str,
     ) -> Result<bool, ApiError> {
-        // Before migration 0106 no request can be plan billed.
+        // Before migration 0107 no request can be plan billed.
         if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('api_cloud_model_usage') IS NOT NULL")
             .fetch_one(&self.pool)
             .await?

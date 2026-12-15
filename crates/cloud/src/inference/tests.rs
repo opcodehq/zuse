@@ -384,7 +384,7 @@ fn duplicate_models_and_invalid_prices_fail_closed() {
 }
 
 pub(crate) async fn subscription_fixture(pool: &sqlx::PgPool) {
-    sqlx::raw_sql("CREATE TABLE api_entitlements(account_id text, kind text, offer_id text, provider text, provider_subscription_id text, status text, period_start bigint, paid_through bigint); CREATE TABLE api_cloud_billing_periods(account_id text, provider_subscription_id text, billing_provider text, plan_id text, period_start bigint, period_end bigint)")
+    sqlx::raw_sql("CREATE TABLE api_entitlements(account_id text, kind text, offer_id text, provider text, provider_subscription_id text, status text, period_start bigint, paid_through bigint); CREATE TABLE api_cloud_billing_periods(account_id text, provider_subscription_id text, billing_provider text, plan_id text, period_start bigint, period_end bigint, status text DEFAULT 'active', price_catalog_version text DEFAULT 'machine-minutes-v1')")
         .execute(pool).await.unwrap();
 }
 
@@ -1024,4 +1024,123 @@ fn only_refusals_that_admitted_nothing_are_rejections() {
     );
     assert_eq!(super::rejection_code(500), None);
     assert_eq!(super::rejection_code(503), None);
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn every_paid_plan_period_gets_credits_whatever_its_offer() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("localhost" | "127.0.0.1" | "::1")
+    ));
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("paid_plans_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut scoped = reqwest::Url::parse(&url).unwrap();
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+    subscription_fixture(&pool).await;
+    let now = 1_000_000;
+    // (owner, entitlement provider, offer, period provider, period status, plan, catalog, paid)
+    let cases = [
+        // A subscriber who bought the original offer, on a Cloud plan period.
+        (
+            "original-offer",
+            "stripe",
+            "cloud-workspace-standard-v1",
+            "stripe",
+            "active",
+            "cloud",
+            "machine-minutes-v1",
+            true,
+        ),
+        // A comp: manual entitlement and manual period sharing one id.
+        (
+            "comp",
+            "manual",
+            "cloud-pro-v1",
+            "manual",
+            "manual",
+            "cloud-max",
+            "machine-minutes-v1",
+            true,
+        ),
+        // A comp whose period still says another provider misses the join.
+        (
+            "comp-mismatch",
+            "manual",
+            "cloud-starter-v1",
+            "polar",
+            "manual",
+            "cloud",
+            "machine-minutes-v1",
+            false,
+        ),
+        // A period with no known plan carries no plan allowance.
+        (
+            "unknown-plan",
+            "stripe",
+            "cloud-workspace-standard-v1",
+            "stripe",
+            "active",
+            "legacy",
+            "machine-minutes-v1",
+            false,
+        ),
+        // Trials are not paid plans.
+        (
+            "trial",
+            "stripe",
+            "cloud-starter-v1",
+            "stripe",
+            "active",
+            "cloud-trial",
+            "machine-minutes-v1",
+            false,
+        ),
+    ];
+    for (owner, provider, offer, billing, status, plan, catalog, _) in cases {
+        sqlx::query(
+            "INSERT INTO api_entitlements VALUES($1,'cloud-workspace',$2,$3,$1,'active',$4,$5)",
+        )
+        .bind(owner)
+        .bind(offer)
+        .bind(provider)
+        .bind(now - 1_000)
+        .bind(now + 3_600_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO api_cloud_billing_periods VALUES($1,$1,$2,$3,$4,$5,$6,$7)")
+            .bind(owner)
+            .bind(billing)
+            .bind(plan)
+            .bind(now - 1_000)
+            .bind(now + 3_600_000)
+            .bind(status)
+            .bind(catalog)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut db = pool.acquire().await.unwrap();
+    for (owner, .., paid) in cases {
+        assert_eq!(
+            paid_subscription(&mut db, owner, now).await.unwrap(),
+            paid,
+            "{owner}"
+        );
+    }
+    drop(db);
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
 }

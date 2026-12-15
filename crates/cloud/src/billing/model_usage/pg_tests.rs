@@ -43,7 +43,7 @@ async fn database() -> PgPool {
         notify,
         include_str!("../../../migrations/0054_machine_minute_plans.sql"),
         include_str!("../../../migrations/0078_member_minute_limits.sql"),
-        include_str!("../../../migrations/0106_model_usage.sql"),
+        include_str!("../../../migrations/0107_model_usage.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }

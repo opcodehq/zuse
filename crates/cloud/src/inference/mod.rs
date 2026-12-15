@@ -351,11 +351,13 @@ impl Inference {
 }
 
 /// Whether `owner` pays for a plan whose allowance can carry credit models:
-/// a paid entitlement and its current machine-minute period, billed through a
-/// payment provider (Stripe, Polar) or comped by hand, whatever the offer
-/// that bought it. Trials are not paid plans. Periods on other terms (no
-/// known plan, or an allowance in other units) do not qualify, so credit
-/// models are offered exactly where plan-allowance billing can charge them.
+/// a paid entitlement and its current period on a known plan, billed through
+/// a payment provider or comped by hand, whatever the offer that bought it.
+/// Trials are not paid plans. Periods without a known plan (original
+/// provider-cost terms, or `legacy` terms whose allowance is in other units)
+/// do not qualify, so credit models are offered exactly where plan-allowance
+/// billing can charge them. An entitlement bought under a negotiated
+/// agreement stops counting when that agreement ends.
 pub(crate) async fn paid_subscription(
     connection: &mut sqlx::PgConnection,
     owner: &str,
@@ -367,7 +369,18 @@ pub(crate) async fn paid_subscription(
         .filter(|plan| *plan != PlanId::CloudTrial)
         .map(PlanId::as_str)
         .collect();
-    Ok(sqlx::query_scalar(
+    let agreements: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
+            .fetch_one(&mut *connection)
+            .await?;
+    let ended_agreement = if agreements {
+        " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
+             WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
+             WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
+    } else {
+        ""
+    };
+    Ok(sqlx::query_scalar(&format!(
         "SELECT EXISTS(
            SELECT 1 FROM api_entitlements e
            JOIN api_cloud_billing_periods p
@@ -375,15 +388,11 @@ pub(crate) async fn paid_subscription(
             AND p.billing_provider=e.provider
            WHERE e.account_id=$1 AND e.kind='cloud-workspace'
              AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
-             AND p.period_start<=$2 AND p.period_end>$2
-             AND p.price_catalog_version=$3 AND p.plan_id=ANY($4)
-             AND ((p.billing_provider IN ('stripe','polar') AND p.status IN ('active','pending'))
-               OR (p.billing_provider='manual' AND p.status='manual'))
-        )",
-    )
+             AND p.period_start<=$2 AND p.period_end>$2 AND p.plan_id=ANY($3){ended_agreement}
+        )"
+    ))
     .bind(owner)
     .bind(now)
-    .bind(crate::billing::plans::CATALOG_VERSION)
     .bind(&plans)
     .fetch_one(connection)
     .await?)
