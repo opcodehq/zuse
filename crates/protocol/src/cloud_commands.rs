@@ -26,7 +26,7 @@ pub fn is_session_command_kind(kind: &str) -> bool {
     )
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CloudSessionCommand {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_binding: Option<crate::cloud_task_commands::RuntimeBinding>,
@@ -78,6 +78,9 @@ pub enum AcknowledgmentState {
     Applied,
     Rejected,
     Expired,
+    /// Also what a state a newer runtime added reads as: the server then
+    /// neither redelivers nor claims the command ran.
+    #[serde(other)]
     OutcomeUnknown,
 }
 #[derive(Clone, Serialize, Deserialize)]

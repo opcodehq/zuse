@@ -250,7 +250,7 @@ pub struct AutomationRun {
     pub cloud: Option<AutomationCloudRun>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AutomationDispatch {
     pub automation_id: String,
     pub event_id: String,

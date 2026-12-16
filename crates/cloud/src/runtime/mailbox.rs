@@ -312,10 +312,8 @@ impl RuntimeControl {
         if task_commands::command_mode(&row) {
             let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
             if policy.catalog.id == zuse_protocol::HarnessId::Zuse
-                && !super::runtime_capable(
-                    &row,
-                    zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
-                )
+                && !super::capabilities::RuntimeCapabilities::recorded(&row)
+                    .has(zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY)
             {
                 let waiting = self
                     .demand_runtime_update(

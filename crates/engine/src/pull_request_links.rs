@@ -467,7 +467,10 @@ impl PullRequestLinks {
     /// long until held feedback is due, if any is held.
     async fn sync(&self) -> Result<Option<Duration>> {
         let value = self.request(reqwest::Method::GET, &["owned"], None).await?;
-        let owned: Vec<OwnedPullRequest> = serde_json::from_value(value["pullRequests"].clone())?;
+        // An entry a newer server added that this app can't read is skipped
+        // (and an event stays unacknowledged for an app that can), never
+        // the whole sync.
+        let owned: Vec<OwnedPullRequest> = known(&value["pullRequests"])?;
         {
             let mut state = lock(&self.inner.state);
             if state.owned != owned {
@@ -477,7 +480,7 @@ impl PullRequestLinks {
             }
         }
         let value = self.request(reqwest::Method::GET, &["inbox"], None).await?;
-        let events: Vec<InboxEvent> = serde_json::from_value(value["events"].clone())?;
+        let events: Vec<InboxEvent> = known(&value["events"])?;
         let plan = self.plan(events, Instant::now());
         let mut handled = plan.skip;
         for (chat, batch) in plan.deliver {
@@ -521,7 +524,7 @@ impl PullRequestLinks {
         let value = self
             .request(reqwest::Method::GET, &["mentions"], None)
             .await?;
-        let mentions: Vec<PullRequestMention> = serde_json::from_value(value["mentions"].clone())?;
+        let mentions: Vec<PullRequestMention> = known(&value["mentions"])?;
         if mentions.is_empty() {
             return Ok(());
         }
@@ -1005,4 +1008,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The items of a list this app can read; a missing list is an error.
+fn known<T: serde::de::DeserializeOwned>(list: &Value) -> Result<Vec<T>> {
+    anyhow::ensure!(list.is_array(), "pull request links: list missing");
+    Ok(zuse_protocol::skew::known_items_of(list))
 }

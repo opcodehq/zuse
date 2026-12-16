@@ -137,11 +137,14 @@ pub struct RuntimeArtifact {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Urgency {
-    /// Download in the background; swap at the next sleep or cold boot.
-    Background,
     /// A waiting message needs this release: swap as soon as the runtime is
     /// quiescent (no running turn, no leased command without a terminal ACK).
     Now,
+    /// Download in the background; swap at the next sleep or cold boot.
+    /// An urgency a newer server added reads as this one (`serde(other)`
+    /// must be the last variant).
+    #[serde(other)]
+    Background,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +254,9 @@ pub struct UpdatePoll {
 #[serde(rename_all = "camelCase")]
 pub struct ComputerUpdates {
     pub runtime: UpdateOffer,
+    /// Never blocks the runtime offer: an old runtime must always be able
+    /// to read the update that makes it current.
+    #[serde(default)]
     pub harness: crate::cloud_harness_updates::HarnessOffer,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

@@ -475,7 +475,7 @@ impl Store {
         &self,
         access: &Access,
         project: Option<&str>,
-        chats_only: bool,
+        knows_zapper_rows: bool,
     ) -> Result<Vec<Value>, ApiError> {
         let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND ($2::text IS NULL OR project_id=$2) AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint) ORDER BY created_at, workspace_id")
             .bind(&access.owner_id).bind(project).fetch_all(&self.pool).await?;
@@ -483,8 +483,14 @@ impl Store {
         let mut visible = Vec::new();
         let mut sharing = Vec::new();
         for row in rows {
-            // A Zapper's computer belongs to its Zapper (see `zapper_computers`).
-            if chats_only && Workspace::zapper_computer(&row) {
+            // A Zapper's computer belongs to its Zapper (see `zapper_computers`),
+            // never to a chat list. Apps from before Zapper computers can't
+            // tell one from a chat, so no app is sent one here, asked or not.
+            // A thread computer is listed (the Zapper shows it) only to apps
+            // that ask for chats only: older ones would list it as a chat.
+            if Workspace::zapper_computer(&row)
+                || (!knows_zapper_rows && Workspace::zapper_thread(&row).is_some())
+            {
                 continue;
             }
             if let Some(badge) =

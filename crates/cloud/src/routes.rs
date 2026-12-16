@@ -2098,8 +2098,9 @@ async fn entitlements(
 #[serde(rename_all = "camelCase")]
 struct WorkspaceQuery {
     project_id: Option<String>,
-    /// `chats=true` ([`zuse_protocol::zappers::CHATS_ONLY_QUERY`]) leaves
-    /// Zapper computers out; older apps omit it and get every row.
+    /// `chats=true` ([`zuse_protocol::zappers::CHATS_ONLY_QUERY`]): sent by
+    /// every app that tells a Zapper's rows from chats. The list never holds
+    /// a Zapper computer; a Zapper thread computer is listed only to these.
     #[serde(default)]
     chats: bool,
 }

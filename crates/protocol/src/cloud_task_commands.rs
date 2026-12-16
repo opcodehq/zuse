@@ -28,7 +28,7 @@ pub const BACKGROUND_WORK_PATH: [&str; 2] = ["runtime", "background-work"];
 /// showed progress (any agent event or a change in its background tasks),
 /// measured on the computer, so the server never compares two clocks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct BackgroundWork {
     pub storage_incarnation_id: String,
     pub tasks: u32,
@@ -324,7 +324,7 @@ impl ExecutionState {
 /// Sequence is a durable local counter. Equal revision with different content
 /// is a conflict; a lost response retries the exact report without redispatch.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub command_id: String,
     pub fingerprint: String,
@@ -339,7 +339,7 @@ pub struct Progress {
 /// Unresolved paths are private operational binding, not part of the rendered
 /// transcript. The original envelope/fingerprint is checked before resolution.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeBinding {
     pub version: u32,
     pub policy_revision: i64,
@@ -362,7 +362,7 @@ pub struct RuntimeBinding {
 /// API-registered conversation identity. This never carries a harness-native
 /// session id or a fabricated guest projection cursor.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeSession {
     pub session_id: String,
     pub thread_id: String,

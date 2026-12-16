@@ -21,7 +21,7 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Plain {
     protocol_version: u32,
     request_id: String,

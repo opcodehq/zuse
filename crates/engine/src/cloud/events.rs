@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 use zuse_rpc::{RpcError, RpcReply};
 
 const PROTOCOL: &str = "zuse.account-events.v1";
-/// Event kinds every server sends. A batch with any other kind is rejected.
+/// Event kinds every server sends. An event of any other kind (a newer
+/// server's) is dropped from its batch; the rest of the batch still applies.
 const KINDS: [&str; 8] = [
     "workspace",
     "conversation",
@@ -21,7 +22,7 @@ const KINDS: [&str; 8] = [
     "task-command-progress",
 ];
 /// Newer kinds the server only sends when the ticket asks for them, so older
-/// clients (which reject unknown kinds) never receive them.
+/// clients (which rejected a batch with an unknown kind) never receive them.
 pub(crate) const HINT_KINDS: [&str; 4] = [
     "machine-image",
     "billing",
@@ -448,7 +449,7 @@ async fn connect(
                             .filter(|c| !c.is_empty() && c.len() <= 2048)
                             .ok_or(Failure::Transient)?
                             .to_owned();
-                        validate(&value).map_err(|_| Failure::Transient)?;
+                        validate(&mut value).map_err(|_| Failure::Transient)?;
                         // Cursor is host-internal. Only bounded invalidations cross
                         // the RPC boundary; late frames remain actor/scope tagged.
                         value
@@ -484,7 +485,10 @@ async fn connect(
                         }
                         return Err(failure);
                     }
-                    _ => return Err(Failure::Transient),
+                    // A frame type from a newer server: nothing this app
+                    // can act on, and reconnecting over it would loop.
+                    Some(_) => {}
+                    None => return Err(Failure::Transient),
                 }
             }
             Message::Ping(bytes) => {
@@ -507,7 +511,10 @@ fn ticket_body(device: uuid::Uuid, cursor: Option<&str>, hints: bool) -> Value {
     }
     body
 }
-fn validate(frame: &Value) -> Result<()> {
+/// Checks a frame's bounds and drops events of kinds this app doesn't know.
+/// Events are invalidations only, so a dropped one never runs anything; it
+/// only means this app doesn't refresh what a newer server's event is about.
+fn validate(frame: &mut Value) -> Result<()> {
     if frame["type"] == "ready" {
         ensure!(frame["revalidate"] == true, "Invalid cloud checkpoint");
         return Ok(());
@@ -516,20 +523,18 @@ fn validate(frame: &Value) -> Result<()> {
         ensure!(frame["cacheRevoked"] == true, "Invalid cloud reset");
         return Ok(());
     }
+    let kinds: HashSet<_> = KINDS.into_iter().chain(HINT_KINDS).collect();
     let events = frame["events"]
-        .as_array()
+        .as_array_mut()
         .ok_or_else(|| anyhow::anyhow!("Invalid cloud event batch"))?;
     ensure!(events.len() <= 128, "Cloud event batch too large");
+    events.retain(|event| event["kind"].as_str().is_some_and(|s| kinds.contains(s)));
+    let events = &frame["events"];
     let revoked = frame["revokedWorkspaceIds"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("Invalid cloud revocation batch"))?;
     ensure!(revoked.len() <= 4096, "Cloud revocation batch too large");
-    let kinds: HashSet<_> = KINDS.into_iter().chain(HINT_KINDS).collect();
-    for event in events {
-        ensure!(
-            event["kind"].as_str().is_some_and(|s| kinds.contains(s)),
-            "Invalid cloud event kind"
-        );
+    for event in events.as_array().into_iter().flatten() {
         ensure!(
             event["resourceId"].as_str().is_some_and(|s| !s.is_empty()
                 && s.len() <= 512
@@ -770,24 +775,28 @@ mod tests {
     #[test]
     fn account_invalidations_are_bounded_and_never_accept_command_frames() {
         let frame = json!({"type":"events","events":[{"kind":"workspace","resourceId":"w"}],"revokedWorkspaceIds":[]});
-        assert!(validate(&frame).is_ok());
+        assert!(validate(&mut frame.clone()).is_ok());
+        // A command (or any kind a newer server added) is dropped from the
+        // batch, never run, and never fails the rest of it.
         let mut command = frame.clone();
-        command["events"][0]["kind"] = json!("executeTool");
-        assert!(validate(&command).is_err());
+        command["events"] =
+            json!([{"kind":"executeTool","resourceId":"x"},{"kind":"workspace","resourceId":"w"}]);
+        assert!(validate(&mut command).is_ok());
+        assert_eq!(command, frame);
         let mut huge = frame.clone();
         huge["events"] = json!(vec![frame["events"][0].clone(); 129]);
-        assert!(validate(&huge).is_err());
+        assert!(validate(&mut huge).is_err());
         let mut malformed = frame;
         malformed["revokedWorkspaceIds"] = json!(["w\nother"]);
-        assert!(validate(&malformed).is_err());
-        assert!(validate(&json!({"type":"reset","cacheRevoked":true})).is_ok());
-        assert!(validate(&json!({"type":"reset","cacheRevoked":false})).is_err());
+        assert!(validate(&mut malformed).is_err());
+        assert!(validate(&mut json!({"type":"reset","cacheRevoked":true})).is_ok());
+        assert!(validate(&mut json!({"type":"reset","cacheRevoked":false})).is_err());
     }
     #[test]
     fn hint_kinds_are_requested_accepted_and_dropped_for_older_servers() {
         for kind in HINT_KINDS {
             let frame = json!({"type":"events","events":[{"kind":kind,"resourceId":"r"}],"revokedWorkspaceIds":[]});
-            assert!(validate(&frame).is_ok(), "{kind}");
+            assert!(validate(&mut frame.clone()).is_ok(), "{kind}");
         }
         let device = uuid::Uuid::nil();
         assert_eq!(

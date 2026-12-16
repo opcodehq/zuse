@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAgentCatalog {
+    /// An agent a newer peer added is left out, never the whole catalog.
+    #[serde(deserialize_with = "crate::skew::known_items")]
     pub providers: Vec<CloudAgentModels>,
 }
 
@@ -14,6 +16,7 @@ pub struct CloudAgentModels {
     pub id: HarnessId,
     pub name: String,
     pub default_model: String,
+    #[serde(deserialize_with = "crate::skew::known_items")]
     pub models: Vec<Model>,
 }
 
@@ -112,10 +115,12 @@ pub fn native_catalog(mut catalog: CloudAgentModels, provider: &str) -> CloudAge
 /// Authenticated additive policy snapshot delivered before the next command.
 pub const LIVE_CATALOG_CAPABILITY: &str = "rust-live-catalog-v1";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CatalogUpdate {
     pub version: u32,
     pub policy_revision: i64,
+    /// An agent this build can't read is left out, never the whole update.
+    #[serde(deserialize_with = "crate::skew::known_entries")]
     pub catalogs: std::collections::BTreeMap<String, CloudAgentModels>,
 }
 impl CatalogUpdate {
