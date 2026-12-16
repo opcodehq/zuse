@@ -3,10 +3,9 @@ import { setView, view } from "@/core/view";
 // remembered defaults, so a choice here is what the next new chat offers.
 import { Show } from "solid-js";
 import { automaticReviewSupported, defaults, pinnedDefault, rememberHarness, type Sandbox, updateDefaults } from "@/features/composer/catalog";
-import { data } from "../data";
 import { providerName } from "../harness";
 import { t } from "../i18n";
-import { ModelPicker, offeredAgents } from "../ModelPicker";
+import { ModelPicker, offeredAgents, offeredModels } from "../ModelPicker";
 import { PERMISSION_MODES } from "../prefs";
 import { Card, Group, Row, SectionTitle, Select, WarningStrip } from "../widgets";
 
@@ -44,13 +43,13 @@ export function Defaults() {
                 placeholder={offeredAgents().length ? "Choose a model" : "No agents enabled"}
                 disabled={!offeredAgents().length}
                 onChange={(nextHarness, nextModel) =>
-                  { const label = nextHarness && nextModel ? data.models[nextHarness]?.find(model => model.id === nextModel)?.label ?? nextModel : null;
+                  { const label = nextHarness && nextModel ? offeredModels(nextHarness).find(model => model.id === nextModel)?.label ?? nextModel : null;
                   setView(draft => { draft.preferences.defaultModel = nextHarness && nextModel ? pinnedDefault(nextHarness, nextModel, label!) : null; });
                   updateDefaults((draft) => {
                     if (!nextHarness) return;
                     rememberHarness(draft, nextHarness);
                     if (nextModel) {
-                      const label = data.models[nextHarness]?.find((m) => m.id === nextModel)?.label ?? nextModel;
+                      const label = offeredModels(nextHarness).find((m) => m.id === nextModel)?.label ?? nextModel;
                       draft.models[nextHarness] = { id: nextModel, label };
                     } else delete draft.models[nextHarness];
                   }); }

@@ -33,7 +33,7 @@ export function CloudActivityRow(props: { entry: CloudActivityEntry; height: num
       } }}
       actions={!props.entry.pendingLaunch ? <ActivityRowActions quiet={compact()} onAttention={request => void changeAttention(target(), request)} onCustomSnooze={() => openSnoozeDialog(target())} more={<EntriesMenu label="More actions" entries={() => [
         { kind: "item", label: props.entry.shelf === "pinned" ? "Unpin" : "Pin", icon: "pin", onSelect: () => setPinned(props.entry.id, props.entry.shelf !== "pinned") },
-        { kind: "item", label: "Archive", icon: "archive-minimalistic", disabled: !!props.entry.owner.organizationId, onSelect: () => archiveWorkspace(props.entry.workspaceId) },
+        { kind: "item", label: "Archive", icon: "archive-minimalistic", onSelect: () => archiveWorkspace(props.entry.workspaceId) },
       ]} trigger={attrs => <button {...attrs} type="button" aria-label="More actions"><Icon name="more-horizontal" size={13} /></button>} />} /> : undefined}
     />
   </div>;

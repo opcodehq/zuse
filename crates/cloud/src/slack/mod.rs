@@ -65,6 +65,10 @@ impl Config {
             redirect_uri,
         }))
     }
+    /// The origin people open to connect Slack, registered with the Slack app.
+    pub fn public_base(&self) -> &str {
+        self.redirect_uri.trim_end_matches("/slack/oauth/callback")
+    }
 }
 #[derive(Clone)]
 pub struct Slack {

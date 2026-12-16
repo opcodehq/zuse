@@ -1,13 +1,19 @@
-// Cloud Setup: image, repositories and GitHub (crates/viewport/src/cloud_repositories), plus retained image storage for Usage.
-import { writeClipboard } from "@/ui/clipboard";
+// Cloud setup: repositories and GitHub (crates/viewport/src/cloud_repositories), plus retained image storage for Usage.
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { Dialog, IconButton, toast } from "@/ui/primitives";
+import { Dialog, IconButton, Menu, type MenuItem, Tooltip } from "@/ui/primitives";
 import { createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
-import { Action, Badge, Group, Note, Row } from "../ui";
+import { openExternal, owner, signedIn } from "../account";
+import { Action, Badge, ConfirmDialog, Group, Note, Row } from "../ui";
+import { selectEnvironment } from "./environments";
+import { loadMachine, machine, repositorySlug } from "./machine";
+import { setUpWithAgent } from "./MachineSettings";
+import { openCloudPage } from "./pages";
+import { manageAccessUrl, nextStep, setupStatus } from "./repository-setup";
+import "./settings-pages.css";
 import { usd } from "./money";
-import { buildImage, buildRetry, canManageRepositories, clearRepoNotice, cloud, connectGithub, connectRepositories, deleteImage, dismissGithubOperation, githubAction, loadImage, loadRepositories, removeRepository, } from "./state";
-import type { GithubRepository, ImageBuild } from "./types";
+import { canManageRepositories, clearRepoNotice, cloud, connectGithub, connectRepositories, deleteImage, disconnectGithub, dismissGithubOperation, githubAction, loadImage, loadRepositories, removeRepository } from "./state";
+import type { CloudProject, GithubRepository } from "./types";
 
 const identity = (value: string) => value.replace(/^github\.com\//, "").toLowerCase();
 export const githubConnected = () => !!cloud.repos.github?.installations.some((install) => !install.suspended);
@@ -25,14 +31,19 @@ export function Avatar(props: { name: string; url?: string | null; size: number 
   );
 }
 
-/** The Setup tab: image first, then GitHub before repositories until GitHub is connected. */
+/** Repositories and GitHub, with GitHub first until it is connected. */
 export function Setup() {
   onSettled(() => {
     if (!cloud.repos.loaded) void loadRepositories();
+    // Each repository's setup is part of the base computer's.
+    void loadMachine();
+    // Access changed on GitHub shows up when the person comes back from it.
+    const back = () => { if (signedIn()) void loadRepositories(); };
+    addEventListener("focus", back);
+    return () => removeEventListener("focus", back);
   });
   return (
     <div class="pc-stack">
-      <ImageGroup />
       <Show
         when={githubConnected()}
         fallback={
@@ -50,55 +61,39 @@ export function Setup() {
 }
 
 function Repositories() {
+  const [removing, setRemoving] = createSignal<CloudProject | null>(null);
   const empty = () => cloud.repos.projects.length === 0;
+  const manager = canManageRepositories;
+  const team = () => !!owner()?.organizationId;
+  // "Still loading" must not read as "you can only look".
+  const viewer = () => team() && !!cloud.repos.github && !manager();
+  const failed = () => cloud.repos.projects.find(project => project.state === "failed") ?? null;
+  const step = () => (manager() && !empty() ? nextStep(machine.value ? !machine.value.recipe.setupScript.trim() : null, machine.value?.imageState === "failed", failed() ? repositorySlug(failed()!) : null) : null);
   return (
     <Group
       title="Repositories"
-      help="Choose the personal, organization, and collaborator repositories included in your private cloud image."
-      action={
-        <Show when={!empty()}>
-          <RepositoryPicker iconOnly />
-        </Show>
-      }
+      help={team() ? "Shared with everyone in this workspace: every member's cloud chats can check these out." : "Personal, organization and collaborator repositories cloud chats can check out."}
+      action={<Show when={!viewer()} fallback={<Tooltip content="Owners and admins choose the workspace's repositories. Every member's cloud chats can check them out."><span tabindex={0}><Badge tone="outline">View only</Badge></span></Tooltip>}><Show when={!empty()}><RepositoryPicker iconOnly /></Show></Show>}
     >
+      <Show when={step()}>
+        {next => (
+          <div class="cs-next" data-failed={next().failed ? "true" : undefined}>
+            <Icon name={next().failed ? "danger-triangle" : "monitor"} size={14} />
+            <Tooltip content={next().tip}><span class="cs-next-copy" tabindex={0}><strong>{next().title}</strong><span>{next().reason}</span></span></Tooltip>
+            <span class="pc-grow" />
+            <Action primary onClick={() => setUpWithAgent(failed()?.projectId)}>{next().action}</Action>
+          </div>
+        )}
+      </Show>
       <Show when={empty()}>
         <div class="pc-repo-empty">
-          <span>{repositoryBusy() ? "Loading repositories…" : "No repositories included"}</span>
-          <RepositoryPicker />
+          <span>{repositoryBusy() ? "Loading repositories…" : "No repositories yet"}</span>
+          <Show when={!viewer()} fallback={<span class="pc-muted">An owner or admin adds repositories for the workspace.</span>}>
+            <Show when={githubConnected() || repositoryBusy()} fallback={<span class="pc-muted">Connect GitHub first</span>}><RepositoryPicker /></Show>
+          </Show>
         </div>
       </Show>
-      <For each={cloud.repos.projects}>
-        {(project) => {
-          const name = () => project.repositoryIdentity.replace(/^github\.com\//, "");
-          const repo = () => cloud.repos.github?.repositories.find((r) => r.nameWithOwner.toLowerCase() === name().toLowerCase());
-          return (
-            <div class="pc-repo-row">
-              <Avatar name={name()} url={repo()?.ownerAvatarUrl} size={24} />
-              <div class="pc-row-copy">
-                <div class="pc-row-title pc-truncate">{project.displayName}</div>
-                <div class="pc-repo-sub pc-truncate">{project.defaultBranch} · selected for cloud image</div>
-              </div>
-              <button
-                type="button"
-                class="pc-action"
-                data-icon-only="true"
-                data-busy={cloud.repos.removing === project.projectId ? "true" : undefined}
-                aria-label={`Remove ${project.displayName}`}
-                title={`Remove ${project.displayName}`}
-                disabled={repositoryBusy() || !canManageRepositories()}
-                onClick={() => void removeRepository(project.projectId)}
-              >
-                <span class="pc-action-label">
-                  <Icon name="close" size={14} />
-                </span>
-                <Show when={cloud.repos.removing === project.projectId}>
-                  <GlyphSpinner cell={1.75} tone="current" decorative class="pc-action-spinner" />
-                </Show>
-              </button>
-            </div>
-          );
-        }}
-      </For>
+      <For each={cloud.repos.projects} keyed={project => project.projectId}>{project => <Repository project={project()} manager={manager()} onRemove={() => setRemoving(project())} />}</For>
       <Show when={cloud.repos.connecting.length > 0}>
         <Note>Adding {cloud.repos.connecting.join(", ")}…</Note>
       </Show>
@@ -113,7 +108,37 @@ function Repositories() {
           </div>
         )}
       </Show>
+      <Show when={removing()}>
+        {project => <ConfirmDialog title={`Remove ${repositorySlug(project())}?`} description="New cloud chats can't use it. Existing chats are preserved." confirmLabel="Remove" busy={!!cloud.repos.removing} onCancel={() => setRemoving(null)} onConfirm={() => void removeRepository(project().projectId).then(() => setRemoving(null))} />}
+      </Show>
     </Group>
+  );
+}
+
+/** One repository with whether its tools are on the base computer, and the action that fits. */
+function Repository(props: { project: CloudProject; manager: boolean; onRemove: () => void }) {
+  const name = () => repositorySlug(props.project);
+  const avatar = () => cloud.repos.github?.repositories.find(repo => repo.nameWithOwner.toLowerCase() === name().toLowerCase())?.ownerAvatarUrl;
+  const status = () => setupStatus(props.project.state);
+  const edit = () => { selectEnvironment(props.project.projectId); openCloudPage("environments"); };
+  const agent = () => setUpWithAgent(props.project.projectId);
+  const items = (): MenuItem[] => [
+    status().agentFirst ? { label: "Edit setup script", icon: "pen", onSelect: edit } : { label: "Set up again with agent", icon: "bot", onSelect: agent },
+    { label: "Remove repository", icon: "trash-bin-minimalistic", danger: true, disabled: repositoryBusy(), onSelect: () => props.onRemove() },
+  ];
+  return (
+    <div class="pc-repo-row" data-setup="true">
+      <Avatar name={name()} url={avatar()} size={24} />
+      <div class="pc-row-copy">
+        <div class="pc-row-title pc-truncate">{name()}</div>
+        <div class="pc-repo-sub pc-truncate">{props.project.defaultBranch} · {props.project.visibility === "private" ? "Private" : "Public"}</div>
+      </div>
+      <Tooltip content={status().tip}><span tabindex={0}><Badge tone={status().tone}>{status().label}</Badge></span></Tooltip>
+      <Show when={props.manager} fallback={<Action onClick={edit}>View setup</Action>}>
+        <Action onClick={() => (status().agentFirst ? agent() : edit())}>{status().action}</Action>
+        <Menu placement="bottom-end" trigger={attrs => <IconButton {...attrs} icon="more-horizontal" label={`More for ${name()}`} busy={cloud.repos.removing === props.project.projectId} />} items={items()} />
+      </Show>
+    </div>
   );
 }
 
@@ -231,62 +256,67 @@ export function RepositoryPicker(props: { iconOnly?: boolean; label?: string }) 
 }
 
 function GithubGroup() {
+  const [confirm, setConfirm] = createSignal(false);
+  const github = () => cloud.repos.github;
   const loading = () => cloud.repos.githubLoading;
-  const configured = () => cloud.repos.github?.configured !== false;
-  const refresh = (label: string) => (
-    <Action icon="refresh" busy={loading()} onClick={() => void loadRepositories()}>
-      {label}
-    </Action>
-  );
+  const refresh = () => <Action icon="refresh" busy={loading()} onClick={() => void loadRepositories()}>Refresh</Action>;
+  // Only the person whose own authorization this is can revoke it.
+  const revoking = () => github()?.nativeAuthority === true && github()?.connectionState === "revoking";
+  const canDisconnect = () => github()?.nativeAuthority === true && github()?.connectionState === "connected";
+  const disconnecting = () => cloud.githubConnect.busy === "disconnect";
   return (
-    <Group title="GitHub" help="Connect GitHub once to choose repositories and let cloud agents commit, push, and open pull requests as you.">
+    <Group title="GitHub" help="Cloud agents commit, push and open pull requests as you. Repository access changes made on GitHub refresh here when you come back; existing cloud chats aren't affected.">
       <Show
-        when={configured()}
+        when={github()?.configured !== false}
         fallback={<Row title="GitHub App is not configured" description="Add the GitHub App credentials to the API, deploy it, then retry." action={<Badge tone="error">Unavailable</Badge>} />}
       >
         <GithubOperation />
+        <Show when={revoking()}>
+          <Row title="Finish disconnecting GitHub" description="GitHub has not confirmed revocation yet. Retry to finish safely." action={<Action primary busy={disconnecting()} onClick={() => void disconnectGithub()}>Retry disconnect</Action>} />
+        </Show>
         <Show
-          when={(cloud.repos.github?.installations.length ?? 0) > 0}
+          when={(github()?.installations.length ?? 0) > 0}
           fallback={
-            <Show when={!cloud.githubConnect.operation}>
+            <Show when={!cloud.githubConnect.operation && !revoking()}>
               <Row
                 title="Connect GitHub"
                 description="Choose repositories and let cloud agents push branches and open pull requests as you."
-                action={<><Action primary icon="site-github" busy={cloud.githubConnect.busy === "start"} disabled={!canManageRepositories()} onClick={() => void connectGithub()}>Connect GitHub</Action>{refresh("Refresh")}</>}
+                action={<><Action primary icon="site-github" busy={cloud.githubConnect.busy === "start"} disabled={!canManageRepositories()} onClick={() => void connectGithub()}>Connect GitHub</Action>{refresh()}</>}
               />
             </Show>
           }
         >
-          <For each={cloud.repos.github?.installations ?? []}>
+          <For each={github()?.installations ?? []}>
             {(install) => (
               <Row
-                title={install.accountLogin}
-                description={`${install.accountType} · ${install.repositorySelection === "selected" ? "selected repositories" : "all repositories"}`}
-                action={
-                  install.suspended ? (
-                    <Badge tone="warn">Suspended</Badge>
-                  ) : !cloud.repos.github?.user ? (
-                    <Badge tone="warn">Install GitHub App</Badge>
-                  ) : (
-                    <Badge icon="check">Connected</Badge>
-                  )
-                }
-              >
-                <div class="pc-install-meta">
-                  <Avatar name={install.accountLogin} url={install.avatarUrl} size={20} />
-                  <span class="pc-row-description">{cloud.repos.github?.repositories.length ?? 0} repositories available across connected installations.</span>
-                </div>
-              </Row>
+                title={<span class="cs-mark"><Avatar name={install.accountLogin} url={install.avatarUrl} size={20} />{install.accountLogin}</span>}
+                description={`${install.accountType} · ${install.repositorySelection === "selected" ? `${github()?.repositories.filter(repo => repo.nameWithOwner.toLowerCase().startsWith(`${install.accountLogin.toLowerCase()}/`)).length ?? 0} selected` : "All repositories"}`}
+                action={<><Show when={install.suspended}><Badge tone="warn">Suspended</Badge></Show><Show when={canManageRepositories()}><Action icon="arrow-up-right" onClick={() => openExternal(manageAccessUrl(install))}>Manage access</Action></Show></>}
+              />
             )}
           </For>
-          <Show when={githubConnected()}>
+          <Show when={!revoking()}>
             <Row
-              title={cloud.repos.github?.user ? `Connected as ${cloud.repos.github.user.login}` : "Connection status"}
-              description="Repository changes refresh automatically when you return from GitHub. Existing cloud chats are not affected."
-              action={refresh("Refresh")}
+              class="cs-wrap"
+              title={github()?.user ? `Connected as ${github()!.user!.login}` : "Connect your GitHub account"}
+              description={github()?.user ? undefined : "Agents need your own authorization to push and open pull requests as you."}
+              action={<>
+                <Show when={canManageRepositories() || !github()?.user}><Action busy={cloud.githubConnect.busy === "start"} disabled={!!cloud.githubConnect.operation || !canManageRepositories()} onClick={() => void connectGithub()}>{github()?.user ? "Connect another account or organization" : "Connect GitHub"}</Action></Show>
+                {refresh()}
+                <Show when={canDisconnect()}><Menu placement="bottom-end" trigger={attrs => <IconButton {...attrs} icon="more-horizontal" label="More for GitHub" />} items={[{ label: "Disconnect GitHub…", icon: "logout-2", danger: true, onSelect: () => setConfirm(true) }]} /></Show>
+              </>}
             />
           </Show>
         </Show>
+      </Show>
+      <Show when={confirm()}>
+        <Dialog
+          open
+          onOpenChange={next => { if (!next) setConfirm(false); }}
+          title="Disconnect GitHub?"
+          description="This revokes your GitHub authorization and scoped Git credentials. Reconnect to use private repositories."
+          footer={<><Action onClick={() => setConfirm(false)}>Keep connected</Action><Action primary busy={disconnecting()} onClick={() => void disconnectGithub().then(() => setConfirm(false))}>Disconnect</Action></>}
+        />
       </Show>
     </Group>
   );
@@ -340,257 +370,6 @@ function GithubOperation() {
       </Show>
       <Show when={cloud.githubConnect.error}>{error => <div class="pc-inline-alert" role="alert">{error()}</div>}</Show>
     </>
-  );
-}
-
-function imageStatus(state: string) {
-  switch (state) {
-    case "ready":
-      return <Badge>Ready</Badge>;
-    case "failed":
-      return <Badge tone="error">Failed</Badge>;
-    case "auth-broken":
-      return <Badge tone="error">Authentication</Badge>;
-    case "building":
-      return <Badge tone="warn">Building</Badge>;
-    case "outdated":
-      return <Badge tone="warn">Unbuilt changes</Badge>;
-    default:
-      return <Badge tone="warn">Not built</Badge>;
-  }
-}
-
-function ImageGroup() {
-  const [history, setHistory] = createSignal(false);
-  const image = () => cloud.image.value;
-  const state = () => image()?.state ?? "unknown";
-  const starting = () => cloud.image.building;
-  const building = () => starting() || state() === "building";
-  const enabled = () =>
-    !cloud.image.loading && !cloud.image.deleting && !building() && state() !== "unknown" && state() !== "auth-broken" && canManageRepositories() && cloud.repos.projects.length > 0;
-  const changed = () => {
-    const value = image();
-    const active = value?.builds.find((build) => build.active);
-    const projects = cloud.repos.projects;
-    if (!value || !active) return "Changed: runtime or toolchain.";
-    const repos =
-      active.repositories.length !== projects.length ||
-      projects.some((p) => !active.repositories.some((r) => r.projectId === p.projectId) || (value.builtAt != null && p.updatedAt > value.builtAt));
-    return repos ? "Changed: repositories." : "Changed: runtime or toolchain.";
-  };
-  const notice = () => {
-    if (building()) {
-      if (starting()) return { title: "Building cloud image", description: "Starting the image build…" };
-      const phase = image()?.progressPhase;
-      return { title: "Building cloud image", description: phase === "queued" ? "Waiting for a build worker…" : phase === "sanitizing" ? "Preparing the snapshot…" : "Preparing repositories and agents" };
-    }
-    const count = cloud.repos.projects.length;
-    switch (state()) {
-      case "not-built":
-        return {
-          title: "Cloud image required",
-          description: count === 0 ? "Add a repository before building your first cloud image." : `${count} ${count === 1 ? "repository is" : "repositories are"} ready to include.`,
-        };
-      case "failed":
-        return { title: "Cloud image build failed", description: `The previous image remains available. ${image()?.errorCode ?? "Open the latest build for details."}` };
-      case "auth-broken":
-        return { title: "Rebuild required", description: "Reconnect the affected agent. Image status will refresh automatically and show whether a rebuild is needed." };
-      default:
-        return { title: "Unbuilt changes", description: changed() };
-    }
-  };
-  const label = () => (buildRetry() ? "Retry request" : ({ "not-built": "Build image", "auth-broken": "Rebuild image", failed: "Retry build" } as Record<string, string>)[state()] ?? "Update image");
-  const failed = () => state() === "failed" || state() === "auth-broken";
-  return (
-    <Group title="Cloud image" help="Build the image new cloud computers start from. Existing chats keep their current environment.">
-      <Show
-        when={image()}
-        fallback={<Row title={cloud.image.error ? "Image status unavailable" : "Checking cloud image…"} description="Checking whether the image needs a build." />}
-      >
-        <Show
-          when={state() === "ready" && !starting()}
-          fallback={
-            <div class="pc-image-alert" data-tone={failed() ? "error" : "warn"}>
-              <Show when={building()} fallback={<Icon name={failed() ? "close-circle" : "danger-triangle"} size={16} class="pc-image-alert-icon" />}>
-                <GlyphSpinner box={16} decorative />
-              </Show>
-              <div class="pc-row-copy">
-                <div class="pc-row-title">{notice().title}</div>
-                <div class="pc-row-description">{notice().description}</div>
-              </div>
-              <Show when={!building()}>
-                <Show when={state() === "auth-broken"}>
-                  <Badge tone="error">Authentication</Badge>
-                </Show>
-                <Action primary icon="refresh" disabled={!enabled()} busy={starting()} onClick={() => void buildImage(state() === "auth-broken" ? "rebuild" : "update")}>
-                  {label()}
-                </Action>
-              </Show>
-            </div>
-          }
-        >
-          <Row
-            title="Cloud image ready"
-            description="Ready for new cloud chats. Agent authentication is delivered when a workspace starts."
-            action={
-              <>
-                <Badge>Ready</Badge>
-                <Action disabled={!enabled()} onClick={() => void buildImage("rebuild")}>
-                  Rebuild
-                </Action>
-              </>
-            }
-          />
-        </Show>
-      </Show>
-      <div class="pc-provider">
-        <div class="pc-provider-id">
-          <Icon name="cloud" size={16} />
-          <span class="pc-row-title">Cloud</span>
-          <span class="pc-row-description">Billed by Zuse</span>
-        </div>
-        <button type="button" class="pc-provider-logs" aria-label="View build logs" onClick={() => setHistory(true)}>
-          <span class="pc-row-description">Zuse image</span>
-          {imageStatus(state())}
-          <span class="pc-row-description">Logs</span>
-          <Icon name="alt-arrow-right" size={14} />
-        </button>
-      </div>
-      <Show when={cloud.image.error}>
-        {(error) => (
-          <div class="pc-inline-alert" role="alert">
-            <span>{error()}</span>
-            <Action disabled={cloud.image.loading} onClick={() => void loadImage()}>
-              Retry
-            </Action>
-          </div>
-        )}
-      </Show>
-      <BuildHistory open={history()} onClose={() => setHistory(false)} />
-    </Group>
-  );
-}
-
-const PHASES: Record<string, string> = {
-  allocate: "Starting the image builder…",
-  prepare: "Preparing repositories and agents…",
-  capture: "Preparing the snapshot…",
-  sanitizing: "Preparing the snapshot…",
-  verify: "Verifying the saved image…",
-  cleanup: "Cleaning up temporary machines…",
-  promote: "Making the image available…",
-  "retire-images": "Removing the superseded image…",
-};
-const running = (state: string) => ["queued", "building", "sanitizing"].includes(state);
-function duration(build: ImageBuild) {
-  const seconds = Math.max(0, Math.floor((build.updatedAt - build.createdAt) / 1000));
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-function logs(build: ImageBuild) {
-  if (build.logText) return build.logText;
-  if (build.state === "failed") return `Logs were not retained for this older build.\nError: ${build.errorCode ?? "unknown"}`;
-  if (running(build.state)) return PHASES[build.progressPhase ?? ""] ?? "Waiting for the image builder…";
-  return "Build completed. No output was retained.";
-}
-
-export function BuildHistory(props: { open: boolean; onClose: () => void }) {
-  const [previous, setPrevious] = createSignal(false);
-  const [page, setPage] = createSignal(0);
-  const builds = () => cloud.image.value?.builds ?? [];
-  const pages = () => Math.max(1, Math.ceil((builds().length - 1) / 5));
-  const current = () => Math.min(page(), pages() - 1);
-  return (
-    <Show when={props.open}>
-      <Dialog open onOpenChange={(next) => !next && props.onClose()} title="Build logs">
-        <div class="pc-builds">
-          <Show when={builds()[0]} fallback={<p class="pc-muted">No image builds yet.</p>}>
-            {(first) => <Build build={first()} first initiallyOpen />}
-          </Show>
-          <Show when={builds().length > 1}>
-            <button type="button" class="pc-builds-previous" aria-expanded={(previous()) ? "true" : "false"} onClick={() => setPrevious(!previous())}>
-              <Icon name={previous() ? "alt-arrow-up" : "alt-arrow-down"} size={12} />
-              Previous builds {builds().length - 1}
-            </button>
-            <Show when={previous()}>
-              <For each={builds().slice(1 + current() * 5, 6 + current() * 5)}>{(build) => <Build build={build} />}</For>
-              <Show when={pages() > 1}>
-                <div class="pc-builds-pages">
-                  <span class="pc-muted">
-                    Page {current() + 1} of {pages()}
-                  </span>
-                  <span class="pc-grow" />
-                  <Action disabled={current() === 0} onClick={() => setPage(current() - 1)}>
-                    Previous
-                  </Action>
-                  <Action disabled={current() + 1 >= pages()} onClick={() => setPage(current() + 1)}>
-                    Next
-                  </Action>
-                </div>
-              </Show>
-            </Show>
-          </Show>
-        </div>
-        <div class="dialog-footer">
-          <Action onClick={() => props.onClose()}>Close</Action>
-        </div>
-      </Dialog>
-    </Show>
-  );
-}
-
-function Build(props: { build: ImageBuild; first?: boolean; initiallyOpen?: boolean }) {
-  const [open, setOpen] = createSignal(() => !!props.initiallyOpen);
-  const [settings, setSettings] = createSignal(false);
-  const title = () => (props.build.mode === "rebuild" ? "Clean rebuild" : "Image update");
-  const copy = async () => {
-    if (await writeClipboard(logs(props.build))) toast("Build logs copied");
-    else toast("Could not copy the build logs.", "danger");
-  };
-  return (
-    <div class="pc-build" data-first={props.first ? "true" : undefined}>
-      <button type="button" class="pc-build-head" aria-expanded={(open()) ? "true" : "false"} onClick={() => setOpen(!open())}>
-        <Show when={running(props.build.state)} fallback={<Icon name={props.build.state === "ready" ? "check-circle" : "close-circle"} size={14} />}>
-          <GlyphSpinner decorative />
-        </Show>
-        <span class="pc-row-title pc-truncate">{title()}</span>
-        <span class="pc-build-when">
-          {new Date(props.build.createdAt).toLocaleString()} · {duration(props.build)}
-        </span>
-        <span class="pc-grow" />
-        <Show when={props.build.active}>
-          <Badge>Active</Badge>
-        </Show>
-        {props.build.state === "ready" ? <Badge>Succeeded</Badge> : props.build.state === "failed" ? <Badge tone="error">Failed</Badge> : <Badge tone="warn">In progress</Badge>}
-        <Icon name={open() ? "alt-arrow-up" : "alt-arrow-down"} size={12} />
-      </button>
-      <Show when={open()}>
-        <div class="pc-build-body">
-          <div class="pc-build-log">
-            <pre>{logs(props.build)}</pre>
-            <IconButton icon="copy" label="Copy build logs" size="sm" class="pc-build-copy" onClick={() => void copy()} />
-          </div>
-          <button type="button" class="pc-link-button pc-build-settings" aria-expanded={(settings()) ? "true" : "false"} onClick={() => setSettings(!settings())}>
-            <Icon name={settings() ? "alt-arrow-down" : "alt-arrow-right"} size={12} />
-            Build settings
-          </button>
-          <Show when={settings()}>
-            <dl class="pc-info pc-build-info">
-              <dt>Runtime</dt>
-              <dd>{props.build.runtimeVersion}</dd>
-            </dl>
-            <For each={props.build.repositories}>
-              {(repository) => (
-                <div class="pc-build-repo">
-                  <Avatar name={repository.displayName} size={24} />
-                  <span class="pc-row-description pc-grow pc-truncate">{repository.displayName}</span>
-                  <span class="pc-build-when">{repository.defaultBranch}</span>
-                </div>
-              )}
-            </For>
-          </Show>
-        </div>
-      </Show>
-    </div>
   );
 }
 

@@ -17,7 +17,7 @@ use zuse_plugins::{
 };
 use zuse_protocol::plugins::{
     MovedPlugin, PluginConnectionState, PluginRequest, PluginResponse, PluginReturnTo,
-    PluginToolRequest, is_local_server, plugin_name_key,
+    PluginTenant, PluginToolRequest, is_local_server, plugin_name_key,
 };
 
 #[async_trait]
@@ -409,27 +409,7 @@ impl Plugins {
             tenants, tenant_id, ..
         } = &mut response
         {
-            let mut available = match client.workspaces(&cancel).await {
-                Ok(available) => available,
-                Err(
-                    error @ (PluginError::AccountChanged
-                    | PluginError::SignedOut
-                    | PluginError::Cancelled),
-                ) => return Err(error),
-                // Membership discovery is optional. Never replace a valid selected
-                // snapshot with Personal when this ancillary endpoint is unavailable.
-                Err(_) => tenants.clone(),
-            };
-            // Keep the authorized selected snapshot visible during API version skew.
-            if !available.iter().any(|tenant| &tenant.id == tenant_id) {
-                available.extend(
-                    tenants
-                        .iter()
-                        .filter(|tenant| &tenant.id == tenant_id)
-                        .cloned(),
-                );
-            }
-            *tenants = available;
+            *tenants = known_tenants(&client, &cancel, tenants, tenant_id).await?;
         }
         if let PluginResponse::Snapshot {
             tenant_id,
@@ -681,7 +661,7 @@ fn not_reconnected(
         .collect()
 }
 
-fn targets_local(request: &PluginRequest) -> bool {
+pub(crate) fn targets_local(request: &PluginRequest) -> bool {
     match request {
         PluginRequest::AddLocalServer { .. } => true,
         PluginRequest::RemoveServer { plugin_id: id, .. }
@@ -723,9 +703,31 @@ mod bindings;
 #[cfg(test)]
 use bindings::bind_workspace;
 use bindings::{bind, bind_workspace_with_legacy, open_bindings, selected};
-struct BoundAccount {
-    account: Account,
-    subject: String,
+/// The workspaces to offer next to a snapshot of `selected`.
+pub(crate) async fn known_tenants(
+    client: &PluginClient,
+    cancel: &tokio_util::sync::CancellationToken,
+    listed: &[PluginTenant],
+    selected: &str,
+) -> Result<Vec<PluginTenant>, PluginError> {
+    let mut available = match client.workspaces(cancel).await {
+        Ok(available) => available,
+        Err(
+            error @ (PluginError::AccountChanged | PluginError::SignedOut | PluginError::Cancelled),
+        ) => return Err(error),
+        // Membership discovery is optional. Never replace a valid selected
+        // snapshot with Personal when this ancillary endpoint is unavailable.
+        Err(_) => listed.to_vec(),
+    };
+    // Keep the authorized selected snapshot visible during API version skew.
+    if !available.iter().any(|tenant| tenant.id == selected) {
+        available.extend(listed.iter().filter(|row| row.id == selected).cloned());
+    }
+    Ok(available)
+}
+pub(crate) struct BoundAccount {
+    pub(crate) account: Account,
+    pub(crate) subject: String,
 }
 #[async_trait]
 impl PluginCredentials for BoundAccount {

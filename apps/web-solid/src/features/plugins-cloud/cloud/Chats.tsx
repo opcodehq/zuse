@@ -28,7 +28,6 @@ export function Chats() {
   });
   return (
     <div class="pc-stack">
-      <Show when={!owner()?.organizationId} fallback={<Row title="Cloud chats start from your personal account" description="Switch to your personal account to start or open cloud chats." />}>
         <NewChat />
         <Show when={cloud.launches.length > 0}>
           <div class="pc-queue" aria-label="Starting cloud chats">
@@ -36,7 +35,6 @@ export function Chats() {
           </div>
         </Show>
         <Workspaces />
-      </Show>
     </div>
   );
 }

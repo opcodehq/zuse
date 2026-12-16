@@ -23,6 +23,11 @@ export interface ZapperConfig {
   maxFollowups: number;
   avatar?: ZapperAvatar;
   avatarImage?: string;
+  /** Absent means off. */
+  weeklyReview?: boolean;
+  /** Absent means on. */
+  autoMemory?: boolean;
+  collaborators?: string[];
 }
 export type ZapperStatus = "active" | "paused" | "stopped" | "archived";
 export interface ZapperWorker {

@@ -2,7 +2,7 @@
 import { Icon } from "@/ui/Icon";
 import { Dialog } from "@/ui/primitives";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { account, owner, signedIn } from "../account";
+import { account, signedIn } from "../account";
 import { Action, SearchField } from "../ui";
 import { archiveStatus, cleanupFailed, cleanupPending, cloud, deleteFailed, deleteWorkspace, isArchived, isDeleting, loadWorkspaces, openHistory, restoreWorkspace, retryCleanup, workspaceBusy, workspaceLabel, } from "./state";
 import type { ArchiveStatus, Workspace } from "./types";
@@ -66,7 +66,7 @@ function matches(row: Workspace, query: string) {
 export function Archives() {
   const [query, setQuery] = createSignal("");
   const [confirm, setConfirm] = createSignal<string | null>(null);
-  const ready = () => signedIn() && !owner()?.organizationId;
+  const ready = () => signedIn();
   onSettled(() => {
     if (ready() && !cloud.workspaces.loading) void loadWorkspaces();
   });
@@ -76,7 +76,6 @@ export function Archives() {
   const gate = () => {
     if (account() === null) return "Loading your account…";
     if (!signedIn()) return "Sign in to view your Cloud archives.";
-    if (owner()?.organizationId) return "Switch to your personal account to view Cloud archives.";
     return null;
   };
   const total = () => cloud.workspaces.rows.filter(archiveVisible).length;

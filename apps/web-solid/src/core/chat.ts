@@ -1,6 +1,6 @@
 // The selected chat's transcript and queue, resubscribed after reconnects and desyncs.
 import type { StoreSetter } from "solid-js";
-import { createEffect, createRoot } from "solid-js";
+import { createEffect, createRoot, createSignal, createStore } from "solid-js";
 import { onConnected, rpc } from "./connection";
 import { M } from "./methods";
 import type { SessionMessageEntry, TranscriptUpdate } from "./protocol";
@@ -15,6 +15,14 @@ export function chatRequest(chatId: string, params: Record<string, unknown> = {}
   const chat = state.chats[chatId];
   return { chatId, targetDeviceId: chat?.deviceId ?? null, ...params };
 }
+
+export interface QueueMeta { paused: boolean; error: string | null }
+const [queueMeta, setQueueMeta] = createStore<Record<string, QueueMeta>>({});
+/** Whether the chat's queue is held, and why. */
+export const queueHold = (chatId: string): QueueMeta => queueMeta[chatId] ?? { paused: false, error: null };
+const [goal, setGoal] = createSignal<{ chatId: string; goal: unknown } | null>(null);
+/** The goal the open chat's agent keeps working on. */
+export const threadGoal = (chatId: string | null) => (chatId && goal()?.chatId === chatId ? goal()!.goal : null);
 
 const setMessages: StoreSetter<SessionMessageEntry[]> = update => {
   setState(draft => { if (draft.transcript) update(draft.transcript.messages); });
@@ -43,6 +51,8 @@ function watchTranscript(chatId: string): Subscription {
             applyTranscriptFrame(setMessages, state.transcript!.messages, update);
             setState(draft => { Object.assign(draft["transcript"]!, { ready: true, notice: null, contextUsage: update.contextUsage ?? null, ...(reset ? { syncedEpoch: state.epoch } : {}) }); });
           })();
+          // Every update names the current goal, so one that leaves it out cleared it.
+          setGoal({ chatId, goal: update.threadGoal ?? null });
           ready = true;
         } catch (error) {
           // Desyncs are caught before any write. Anything else may have thrown mid-write and left rows' observers
@@ -86,9 +96,10 @@ createRoot(() => {
     // Zapper watch will start this effect once the conversation is ready.
     if (!connected || waiting) return;
     const transcript = watchTranscript(chatId);
-    const queue = rpc.subscribe<{ items?: unknown[] }>(M.WATCH_QUEUE, chatRequest(chatId), (value) =>
-      setState(draft => { draft["queue"]![chatId] = value?.items ?? []; }),
-    );
+    const queue = rpc.subscribe<{ items?: unknown[]; paused?: boolean; queuePaused?: boolean; queueError?: string | null }>(M.WATCH_QUEUE, chatRequest(chatId), (value) => {
+      setState(draft => { draft["queue"]![chatId] = value?.items ?? []; });
+      setQueueMeta(draft => { draft[chatId] = { paused: (value?.paused ?? value?.queuePaused) === true, error: value?.queueError ?? null }; });
+    });
     cleanups.push(() => {
       transcript.cancel();
       queue.cancel();

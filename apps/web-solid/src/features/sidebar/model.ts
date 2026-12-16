@@ -195,10 +195,10 @@ export type Item =
   | (Placed & { kind: "spacer" })
   | (Placed & { kind: "more" })
   | (Placed & { kind: "cloud"; entry: CloudActivityEntry })
-  | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; open: boolean; count: number })
+  | (Placed & { kind: "group"; groupKey: string; label: string; project: boolean; spaceId: string | null; cloud?: { projectId: string; repository: string }; open: boolean; count: number })
   | (Placed & { kind: "row"; chatId: string; indicator: Indicator; nested: boolean; twoLine: boolean; zone: Zone; showQuiet?: boolean; shelf?: Shelf })
   | (Placed & { kind: "note"; text: string; zone: Zone | null })
-  | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; nested: boolean; pending: boolean });
+  | (Placed & { kind: "cloudThread"; workspaceId: string; title: string; indicator: Indicator; label: string | null; at: number; nested: boolean; pending: boolean });
 
 export type RowItem = Extract<Item, { kind: "row" }>;
 
@@ -416,10 +416,12 @@ function cloudEntries(at: number, all = false): CloudEntry[] {
 }
 
 const cloudItem = (entry: CloudEntry, top: number, nested: boolean): Item =>
-  ({ kind: "cloudThread", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, nested, pending: entry.pending });
+  ({ kind: "cloudThread", key: `w:${entry.id}`, top, size: top + ROW_ONE, workspaceId: entry.id, title: entry.title, indicator: entry.indicator, label: entry.label, at: entry.row?.updatedAt ?? entry.row?.createdAt ?? 0, nested, pending: entry.pending });
 
+const cloudProject = (projectId: string | undefined) =>
+  cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
 const cloudProjectName = (projectId: string | undefined) => {
-  const known = cloud.context.projects.find(p => p.projectId === projectId) ?? cloud.repos.projects.find(p => p.projectId === projectId);
+  const known = cloudProject(projectId);
   return known?.displayName ?? (known as { name?: string } | undefined)?.name ?? "Cloud";
 };
 
@@ -444,7 +446,9 @@ function appendCloud(items: Item[], org: string, at: number) {
   for (const group of groups) {
     const open = !isCollapsed(group.key);
     const gap = project ? PROJECT_GAP : SECTION_GAP;
-    items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null, open, count: group.entries.length });
+    const known = project ? cloudProject(group.entries[0]?.projectId) : undefined;
+    items.push({ kind: "group", key: `g:${group.key}`, top: gap, size: gap + HEADER, groupKey: group.key, label: group.label, project, spaceId: null,
+      cloud: known && { projectId: known.projectId, repository: String(known.repositoryIdentity ?? "") }, open, count: group.entries.length });
     if (open) group.entries.forEach((entry, index) => items.push(cloudItem(entry, index ? LIST_GAP : BODY_INSET, project)));
   }
 }

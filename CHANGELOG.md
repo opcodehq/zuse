@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Use Zuse from a browser without installing the desktop app. Sign up, create or join a workspace, pick a plan, connect GitHub and an AI subscription, build a base computer and start your first cloud chat on the web.
+- Cloud projects in the web sidebar show the repository avatar, when each chat was last active, and buttons to start or archive a chat.
+- The web app has settings for workspace members, billing, Slack, the base computer, AI subscriptions and environments, plus a setup checklist, a workspace switcher and a tour.
+- Run Zappers on Cloud, share cloud chats and answer computer requests from the web app.
+
 ## 0.28.0-preview.9 - 2026-12-16
 
 ### Added

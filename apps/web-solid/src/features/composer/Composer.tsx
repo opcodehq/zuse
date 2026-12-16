@@ -19,10 +19,11 @@ import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHist
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
-import { toast } from "@/ui/primitives";
 import { ContextRow } from "./Targets";
 import { installTypeToFocus } from "./typeToFocus";
-import { CloudAccess, CloudModel, cloudProject, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
+import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
+import { coordinatorOf } from "@/features/zappers/state";
+import { ChatMachineSetup } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
 const ATTACHMENT_TRAILER = /\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/;
@@ -87,16 +88,14 @@ function Live() {
   let fileInput: HTMLInputElement | undefined;
   const [dragging, setDragging] = createSignal(false);
   const key = () => draftKey();
-  // A cloud launch sends only text, so a staged file would be dropped without notice.
-  const stage = (files: File[]) => {
-    if (cloudTarget()) toast("Cloud chats can't take attachments yet.");
-    else stageFiles(files, key());
-  };
+  const stage = (files: File[]) => stageFiles(files, key());
   const r = createMemo(resolve);
   const live = () => runLive();
   const editing = () => !!queueEdit() && queueEdit()!.chatId === view.selectedChatId;
   const mode = (): SendMode => (editing() ? "send" : live() && !hasContent() ? "stop" : live() ? "queue" : "send");
-  const sendLabel = () => (editing() ? "Save to queue" : mode() === "queue" ? "Queue message" : "Send message");
+  // A Zapper hears a message while it works; nothing waits in line for its turn to end.
+  const zapper = () => coordinatorOf(view.selectedChatId);
+  const sendLabel = () => (editing() ? "Save to queue" : mode() === "queue" && !zapper() ? "Queue message" : "Send message");
 
   // Up/Down recall of sent prompts while the draft is empty or still a recalled prompt.
   let recall: { index: number; text: string } | null = null;
@@ -111,7 +110,7 @@ function Live() {
       if (sendCloud(canonicalText(snapshotDraft(key())))) clearDraft(key());
       return;
     }
-    void submit({ steer, openModelPicker });
+    void submit({ steer: steer || !!zapper(), openModelPicker });
   };
 
   let lastEscape = 0;
@@ -261,7 +260,7 @@ function Live() {
       <Show when={!view.selectedChatId}>
         <Landing />
       </Show>
-      <div class="cmp-column" {...dropHandlers}>
+      <div class="cmp-column" data-tour={setupChat() ? "setup-chat" : undefined} {...dropHandlers}>
         <Show
           when={view.selectedChatId}
           fallback={
@@ -280,6 +279,7 @@ function Live() {
           }
         >
           <div class="cmp-tray">
+            <ChatMachineSetup />
             <TrayRows />
           </div>
         </Show>
@@ -309,7 +309,7 @@ function Live() {
           >
             <Editor
               draftKey={key()}
-              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : "Do anything…"}
+              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : zapper() ? "Message your Zapper…" : "Do anything…"}
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}
               onKeyDown={onKeyDown}
@@ -319,16 +319,14 @@ function Live() {
             />
             <div class="cmp-toolbar">
               <div class="cmp-toolbar-lead">
-                <Show when={!cloudTarget()} fallback={<CloudAccess />}>
-                  <AddMenu onAttach={() => fileInput?.click()} />
-                  <AccessPicker />
-                  <PlanChip />
-                  <PluginsButton />
-                </Show>
+                <AddMenu onAttach={() => fileInput?.click()} />
+                <Show when={!cloudTarget()} fallback={<CloudAccess />}><AccessPicker /></Show>
+                <PlanChip />
+                <PluginsButton />
               </div>
               <div class="cmp-toolbar-trail">
                 <StashButton draftKey={key()} />
-                <Show when={!cloudTarget()} fallback={<CloudModel />}><ModelPill /></Show>
+                <ModelPill />
               </div>
               <div class="cmp-toolbar-end">
                 <Show when={!cloudTarget()}><ContextRing /></Show>

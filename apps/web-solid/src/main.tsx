@@ -1,11 +1,13 @@
 import { MultiComputerShell } from "@/features/connection/multi/MultiComputerShell";
 import { installComputerBridge } from "@/features/connection/multi/bridge";
-import { hostedBrowser, takeHostedCallback } from "@/core/auth";
+import { hostedBrowser, takeHostedCallback, takePluginReturn } from "@/core/auth";
 import { onConnected, rpc, start } from "@/core/connection";
 import { M } from "@/core/methods";
 import { setState, state } from "@/core/store";
 import "@/core/chat";
-import { view } from "@/core/view";
+import { navigate, view } from "@/core/view";
+import { signedIn } from "@/features/plugins-cloud/account";
+import { finishReturn, plugins } from "@/features/plugins-cloud/plugins/state";
 import { startAnalytics } from "@/core/analytics";
 import { App } from "@/shell/App";
 import "@/shell/shell.css";
@@ -14,6 +16,7 @@ import "@/shell/viewport";
 import "@/ui/primitives.css";
 import "@/ui/tokens.css";
 import { render } from "@solidjs/web";
+import { createEffect, createRoot } from "solid-js";
 
 const callback = takeHostedCallback();
 if (callback) {
@@ -25,6 +28,17 @@ if (callback) {
     });
   });
 }
+
+const pluginReturn = takePluginReturn();
+if (pluginReturn) createRoot(dispose => {
+  // The session answers first: only the account that started the sign-in can finish it.
+  createEffect(() => hostedBrowser() && signedIn() && plugins.snapshot !== null, ready => {
+    if (!ready) return;
+    queueMicrotask(dispose);
+    navigate({ kind: "plugins" });
+    void finishReturn(pluginReturn);
+  });
+});
 
 // Read-only handle for the e2e harness; the page can already read its own state.
 (window as unknown as { __zuse: unknown }).__zuse = { state, view };

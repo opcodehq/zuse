@@ -2,7 +2,7 @@ import { flush } from "solid-js";
 // Connection lifecycle: authenticate, open a transport, start the standing watches, reconnect.
 
 // Connection lifecycle: authenticate, open a transport, start the standing watches, reconnect.
-import { checkSession, unlockFromLink } from "./auth";
+import { checkSession, hostedBrowser, unlockFromLink } from "./auth";
 import { M } from "./methods";
 import { RpcClient, type Subscription } from "./rpc";
 import { applyListUpdate, isResetListFrame, ListDesync, setState, state, type ConnectionStatus, type ListDomain } from "./store";
@@ -205,7 +205,10 @@ function watchList(method: string, domain: ListDomain, onApplied?: () => void): 
 onConnected(() => watchList(M.WATCH_CHATS, "chats", () => setState(draft => { draft["workspaceSynced"] = true; })));
 onConnected(() => watchList(M.WATCH_SESSIONS, "sessions"));
 onConnected(() => {
-  setState(draft => { draft.zappersReady = false; draft.zappersError = null; });
+  // The hosted app has no engine of its own to watch: its Zappers live in the cloud (features/zappers/cloud.ts).
+  const hosted = hostedBrowser() && !location.hash.startsWith("#cloud=");
+  setState(draft => { draft.zappersReady = hosted; draft.zappersError = null; });
+  if (hosted) return;
   return rpc.subscribe<Zapper[]>(wireMethod(M.CONTROL_WATCH_ZAPPERS), {}, rows => {
     setState(draft => {
       reconcile(rows, "id")(draft.zappers);

@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { openExternal, owner } from "../account";
+import { openExternal } from "../account";
+import { currentWorkspaceName } from "@/features/team/state";
 import { Icon } from "@/ui/Icon";
 import { Toggle } from "@/ui/primitives";
 import { Action, Badge, Group, Note, Row } from "../ui";
@@ -46,7 +47,6 @@ import {
 import { byChat, byDay, bySize, type Bucket } from "./usage";
 import type { BillingSummary, BillingUsageItem, PhoneSettings, PlanOffer, PlanUsage } from "./types";
 
-const personal = () => !owner()?.organizationId;
 const catalog = () => cloud.billing.catalog ?? FALLBACK_CATALOG;
 const plan = () => cloud.billing.summary?.plan ?? null;
 const CAP_INPUT = "pc-cloud-cap";
@@ -95,7 +95,7 @@ export function Hosting() {
   return (
     <div class="pc-stack">
       <div class="pc-identity">
-        <h2>Cloud · {personal() ? "Personal workspace" : "Organization workspace"}</h2>
+        <h2>{currentWorkspaceName()}</h2>
         <Show when={subscribed() === true}>
           <Badge>Ready</Badge>
         </Show>
@@ -265,7 +265,7 @@ export function Usage() {
       </Show>
       <Show when={cloud.phones.settings}>{(settings) => <Phones settings={settings()} />}</Show>
       <Credits />
-      <Show when={cloud.billing.subscribed === true && personal()}>
+      <Show when={cloud.billing.subscribed === true}>
         <Activity />
       </Show>
     </div>

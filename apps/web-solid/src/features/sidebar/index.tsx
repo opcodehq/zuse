@@ -8,6 +8,7 @@ import { zappersEnabled } from "@/core/experiments";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { SetupChecklist } from "@/features/checklist/Checklist";
 import { newChat, newProject } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
@@ -47,7 +48,7 @@ function Heading() {
     if (!next) setQuery("");
   };
   return (
-    <div class="sb-heading">
+    <div class="sb-heading" data-tour="chats">
       <span class="sb-heading-label" id="sb-heading-label">{label()}</span>
       <HeadButton label="Search threads" icon="magnifer" active={searchOpen()} onClick={toggleSearch} />
       <Show when={(activity() || org() === "threads") && option("showProjectFilter")}>
@@ -191,6 +192,7 @@ export function Sidebar() {
         </div>
         <List scroller={slab} margin={margin()} height={height()} />
       </div>
+      <SetupChecklist />
       <Footer />
       <Dialogs />
     </div>

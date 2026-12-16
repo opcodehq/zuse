@@ -1,5 +1,5 @@
 import { workerRank, workerStatus } from "./threads-model";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
 import { zapperForChat } from "@/core/zappers";
@@ -18,13 +18,51 @@ import {
   workerVisible,
 } from "./state";
 import { ThreadMarkIcon } from "./ThreadMark";
+import { cloudZappers, hostedZappers, openCloudZapper } from "./cloud";
+import { cloudMood, computerLabel, needsCount, needsLabel, type CloudZapper } from "./cloud-model";
+import { DeleteCloudZapper } from "./CloudZapper";
 import "./zappers.css";
+
+/** The account's cloud Zappers, beside its cloud chats. */
+function CloudRows() {
+  const [removing, setRemoving] = createSignal<CloudZapper | null>(null);
+  return (
+    <>
+      <For each={cloudZappers.rows.filter(row => row.zapper.status !== "archived")}>
+        {row => {
+          const needs = () => needsCount(row.zapper);
+          const name = () => row.zapper.config.name;
+          return (
+            <div class="zp-sidebar-row" data-zapper-id={row.zapper.id} data-selected={view.route.kind === "zappers" && view.route.zapperId === row.zapper.id ? "true" : undefined}>
+              <button type="button" class="zp-sidebar-open" aria-label={`Open Zapper ${name()}`} title={computerLabel(row.status)} onClick={() => openCloudZapper(row.zapper.id)}>
+                <Avatar avatar={avatarOf(row.zapper)} image={row.zapper.config.avatarImage} size={17} mood={cloudMood(row)} />
+                <span>{name()}</span>
+                <Show when={needs()}>{count => <span class="zp-badge" title={needsLabel(count())}>{count()}</span>}</Show>
+                <Show when={row.zapper.status !== "active"}><span class="zp-status-dot" title={statusLabel(row.zapper.status)} /></Show>
+              </button>
+              <Menu
+                trigger={attrs => <button {...attrs} type="button" class="zp-icon zp-sidebar-more" aria-label={`Actions for ${name()}`}><Icon name="menu-dots" size={13} /></button>}
+                items={[
+                  { label: "Open Zapper", onSelect: () => openCloudZapper(row.zapper.id) },
+                  { label: "Delete Zapper", danger: true, onSelect: () => setRemoving(row) },
+                ]}
+              />
+            </div>
+          );
+        }}
+      </For>
+      <Show when={cloudZappers.error && !cloudZappers.rows.length}><p class="zp-error">Zappers unavailable: {cloudZappers.error}</p></Show>
+      <Show when={removing()}>{row => <DeleteCloudZapper row={row()} onClose={() => setRemoving(null)} />}</Show>
+    </>
+  );
+}
 
 export function ZapperSidebar() {
   const zappers = createMemo(() =>
     state.zappers.filter((z) => z.status !== "archived"),
   );
   const owner = () => zapperForChat(view.selectedChatId);
+  const hosted = hostedZappers();
   return (
     <Show when={state.zappersSupported !== false}>
       <section class="zp-sidebar" aria-label="Zappers">
@@ -50,6 +88,7 @@ export function ZapperSidebar() {
             <Icon name="plus" size={13} />
           </button>
         </div>
+        <Show when={hosted}><CloudRows /></Show>
         <Show when={state.zappersError}>
           <p class="zp-error">Zappers unavailable: {state.zappersError}</p>
         </Show>

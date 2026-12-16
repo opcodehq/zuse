@@ -332,11 +332,22 @@ impl HostedBrowser {
             html.len() <= 1024 * 1024 && (html.contains("'/app/") || html.contains("\"/app/")),
             "Compile the hosted browser with ZUSE_WEB_BASE=/app/ (Solid) or Trunk --public-url /app/ (WASM)"
         );
+        // Billing and plugin sign-in send people back to the root of an API
+        // address, with their result in the query. The session only works on
+        // the browser's own origin, so the root always leads there.
+        let entry = format!("{}/app/", self.origin);
         Ok(self
             .router()
             .route(
                 "/",
-                get(|| async { axum::response::Redirect::temporary("/app/") }),
+                get(
+                    |axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                        axum::response::Redirect::temporary(&match query {
+                            Some(query) => format!("{entry}?{query}"),
+                            None => entry,
+                        })
+                    },
+                ),
             )
             .route(
                 "/app",

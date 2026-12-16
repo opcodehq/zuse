@@ -105,7 +105,7 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
     document.addEventListener("keydown", key, true);
     window.addEventListener("scroll", scroll, true);
     window.addEventListener("blur", hide);
-    onCleanup(() => {
+    return () => {
       list.removeEventListener("pointermove", move);
       list.removeEventListener("pointerleave", hideSoon);
       for (const type of ["pointerdown", "dragstart", "contextmenu", "focusout"]) list.removeEventListener(type, hide);
@@ -115,7 +115,7 @@ export function RowHover(props: { list: () => HTMLElement | undefined }) {
       window.removeEventListener("blur", hide);
       cancelOpen();
       cancelClose();
-    });
+    };
   });
 
   return (

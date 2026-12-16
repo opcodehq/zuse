@@ -8,6 +8,7 @@ import { Popover } from "@kobalte/core/popover";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
 import { automaticReviewSupported, catalog, changeConfig, planAvailable, resolve, SANDBOXES, selectedChat, type Sandbox } from "./catalog";
+import { cloudTarget, openCloud } from "./cloudCatalog";
 import { focusComposer } from "./drafts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -62,7 +63,7 @@ export function AddMenu(props: { onAttach: () => void; disabled?: boolean }) {
             <Glyph name="access-read-only" size={15} style={{ color: "var(--text-muted)" }} />
             <span class="cmp-menu-text">
               <span class="cmp-menu-title">Plan mode</span>
-              <span class="cmp-menu-desc">{planOk() || r().plan ? "Inspects and proposes without changing files." : "Not available for this agent"}</span>
+              <span class="cmp-menu-desc">{planOk() || r().plan ? "Inspects and proposes without changing files." : openCloud || cloudTarget() ? "Not available in cloud chats" : "Not available for this agent"}</span>
             </span>
             <span class="cmp-menu-check">
               <DropdownMenu.ItemIndicator><Icon name="check" size={14} /></DropdownMenu.ItemIndicator>

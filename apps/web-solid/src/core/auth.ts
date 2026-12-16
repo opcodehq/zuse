@@ -69,3 +69,15 @@ export function takeHostedCallback(): { code: string; state: string } | null {
   history.replaceState(null, "", url.pathname + url.search + url.hash);
   return { code, state };
 }
+
+export interface PluginReturn { plugin: string | null; done: { tenantId: string; ticket: string } | null }
+/** What a plugin's sign-in page sent back. The one-time ticket leaves the address before analytics or UI startup. */
+export function takePluginReturn(location: Location = window.location): PluginReturn | null {
+  const url = new URL(location.href);
+  const names = ["plugin_ticket", "plugin_tenant", "plugin_error", "plugin"];
+  const [ticket, tenantId, error, plugin] = names.map(name => url.searchParams.get(name));
+  if (!(ticket && tenantId) && !error) return null;
+  for (const name of names) url.searchParams.delete(name);
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+  return { plugin: plugin ?? null, done: ticket && tenantId ? { tenantId, ticket } : null };
+}
