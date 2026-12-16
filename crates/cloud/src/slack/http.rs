@@ -243,7 +243,9 @@ struct Pending {
 const PENDING_TTL_MS: i64 = 30 * 60 * 1000;
 #[derive(Deserialize)]
 pub(super) struct OAuthQuery {
-    state: String,
+    /// Missing when Slack's own app page reinstalled the app.
+    #[serde(default)]
+    state: Option<String>,
     code: Option<String>,
 }
 #[derive(Deserialize)]
@@ -265,8 +267,11 @@ pub(super) async fn connections(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = s.access(&headers).await?;
-    let rows:Vec<(String,String,String,Value)>=sqlx::query_as("SELECT m.team_id,i.team_name,m.user_id,m.settings FROM zuse_rust_slack_members m JOIN zuse_rust_slack_installs i USING(team_id) WHERE m.account_id=$1 AND m.actor_id=$2 ORDER BY i.team_name").bind(&access.owner_id).bind(&access.actor.account_id).fetch_all(&s.pool).await?;
-    let connections=rows.into_iter().map(|(team,name,user,settings)|json!({"teamId":team,"teamName":name,"slackUserId":user,"projectId":settings["projectId"],"agent":settings["agent"],"model":settings["model"]})).collect::<Vec<_>>();
+    let rows:Vec<(String,String,String,Value,Option<String>)>=sqlx::query_as("SELECT m.team_id,i.team_name,m.user_id,m.settings,i.granted_scopes FROM zuse_rust_slack_members m JOIN zuse_rust_slack_installs i USING(team_id) WHERE m.account_id=$1 AND m.actor_id=$2 ORDER BY i.team_name").bind(&access.owner_id).bind(&access.actor.account_id).fetch_all(&s.pool).await?;
+    let connections=rows.into_iter().map(|(team,name,user,settings,granted)|{
+        let missing = missing_scopes(granted.as_deref());
+        json!({"teamId":team,"teamName":name,"slackUserId":user,"projectId":settings["projectId"],"agent":settings["agent"],"model":settings["model"],"needsReconnect":!missing.is_empty(),"missingScopes":missing})
+    }).collect::<Vec<_>>();
     // Sign-ins finished in a browser, waiting for this account to confirm them.
     let pending_rows:Vec<(String,String,String,String,Option<String>)>=sqlx::query_as("SELECT p.pending_id,p.team_id,i.team_name,p.user_id,p.user_name FROM zuse_rust_slack_pending p JOIN zuse_rust_slack_installs i USING(team_id) WHERE p.account_id=$1 AND p.actor_id=$2 AND p.expires_at>$3 ORDER BY p.expires_at DESC").bind(&access.owner_id).bind(&access.actor.account_id).bind(now()).fetch_all(&s.pool).await?;
     let pending=pending_rows.into_iter().map(|(id,team,name,user,user_name)|json!({"pendingId":id,"teamId":team,"teamName":name,"slackUserId":user,"slackUserName":user_name})).collect::<Vec<_>>();
@@ -459,7 +464,11 @@ pub(super) async fn authorize(
     }
     let mut url =
         reqwest::Url::parse("https://slack.com/oauth/v2/authorize").map_err(|_| invalid())?;
-    url.query_pairs_mut().append_pair("client_id",&s.config.client_id).append_pair("redirect_uri",&s.config.redirect_uri).append_pair("state",&q.state).append_pair("scope","app_mentions:read,chat:write,im:history,im:read,users:read,channels:read,channels:history,groups:read,groups:history,channels:join,chat:write.public,chat:write.customize,reactions:write");
+    url.query_pairs_mut()
+        .append_pair("client_id", &s.config.client_id)
+        .append_pair("redirect_uri", &s.config.redirect_uri)
+        .append_pair("state", &q.state)
+        .append_pair("scope", &BOT_SCOPES.join(","));
     Ok(Redirect::to(url.as_str()).into_response())
 }
 pub(super) async fn callback(
@@ -467,19 +476,26 @@ pub(super) async fn callback(
     headers: HeaderMap,
     Query(q): Query<OAuthQuery>,
 ) -> Result<Response, ApiError> {
-    let browser = headers
+    // Slack's own "Reinstall to Workspace" lands here without a sign-in
+    // Zuse started; nothing can be linked to an account from it.
+    let Some(state) = q.state.filter(|v| !v.is_empty()) else {
+        return Ok(finish_in_zuse(axum::http::StatusCode::OK));
+    };
+    let Some(browser) = headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| {
             v.split(';')
                 .find_map(|v| v.trim().strip_prefix("zuse_slack="))
         })
-        .ok_or_else(|| ApiError::unauthorized("slack_oauth_browser_mismatch"))?;
-    let payload:Option<String>=sqlx::query_scalar("DELETE FROM zuse_rust_slack_oauth WHERE state_hash=$1 AND browser_hash=$2 AND authorized=true AND expires_at>$3 RETURNING payload").bind(hash(&q.state)).bind(hash(browser)).bind(now()).fetch_optional(&s.pool).await?;
-    let pending: Pending = s.open(
-        &format!("slack-oauth:{}", hash(&q.state)),
-        &payload.ok_or_else(|| ApiError::unauthorized("slack_oauth_expired"))?,
-    )?;
+    else {
+        return Ok(finish_in_zuse(axum::http::StatusCode::UNAUTHORIZED));
+    };
+    let payload:Option<String>=sqlx::query_scalar("DELETE FROM zuse_rust_slack_oauth WHERE state_hash=$1 AND browser_hash=$2 AND authorized=true AND expires_at>$3 RETURNING payload").bind(hash(&state)).bind(hash(browser)).bind(now()).fetch_optional(&s.pool).await?;
+    let Some(payload) = payload else {
+        return Ok(finish_in_zuse(axum::http::StatusCode::UNAUTHORIZED));
+    };
+    let pending: Pending = s.open(&format!("slack-oauth:{}", hash(&state)), &payload)?;
     let access = s.member_access(&pending.member).await?;
     let code = q
         .code
@@ -515,6 +531,11 @@ pub(super) async fn callback(
     let user = field(&value["authed_user"]["id"])?;
     let bot = field(&value["bot_user_id"])?;
     let token = field(&value["access_token"])?;
+    // Slack returns the install's bot scopes, comma-separated.
+    let granted = value["scope"]
+        .as_str()
+        .filter(|v| v.len() < 4096)
+        .map(str::to_owned);
     let credentials = s.seal(&format!("slack-install:{team}"), &json!({"token":token}))?;
     let mut tx = s.pool.begin().await?;
     // Serialize first installation and reconnects, including competing tenants.
@@ -530,7 +551,38 @@ pub(super) async fn callback(
     .await?;
     let install = installation_access(&access, owner.as_ref().and_then(|v| v.as_deref()))?;
     if owner.is_none() || install {
-        sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation,scope_owner) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(team_id) DO UPDATE SET team_name=EXCLUDED.team_name,bot_user_id=EXCLUDED.bot_user_id,credentials=EXCLUDED.credentials,scope_owner=EXCLUDED.scope_owner,generation=CASE WHEN zuse_rust_slack_installs.bot_user_id=EXCLUDED.bot_user_id THEN zuse_rust_slack_installs.generation ELSE EXCLUDED.generation END").bind(&team).bind(team_name).bind(bot).bind(credentials).bind(nonce()).bind(&access.owner_id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation,scope_owner,granted_scopes) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(team_id) DO UPDATE SET team_name=EXCLUDED.team_name,bot_user_id=EXCLUDED.bot_user_id,credentials=EXCLUDED.credentials,scope_owner=EXCLUDED.scope_owner,granted_scopes=EXCLUDED.granted_scopes,generation=CASE WHEN zuse_rust_slack_installs.bot_user_id=EXCLUDED.bot_user_id THEN zuse_rust_slack_installs.generation ELSE EXCLUDED.generation END").bind(&team).bind(team_name).bind(bot).bind(credentials).bind(nonce()).bind(&access.owner_id).bind(granted).execute(&mut *tx).await?;
+    } else {
+        // A member reconnecting the tenant's install keeps its credentials,
+        // but the bot's scopes Slack reports are the install's own.
+        sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$2 WHERE team_id=$1 AND bot_user_id=$3")
+            .bind(&team).bind(granted).bind(bot).execute(&mut *tx).await?;
+    }
+    // Reconnect: this Slack user is already linked to the Zuse account that
+    // started the sign-in, so there is nobody new to confirm. The fresh
+    // install above is the whole change; the link keeps its settings.
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4)")
+        .bind(&team).bind(&user).bind(&pending.member.account_id).bind(&pending.member.actor_id)
+        .fetch_one(&mut *tx).await?;
+    if linked {
+        sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4")
+            .bind(&team).bind(&user).bind(&pending.member.account_id).bind(&pending.member.actor_id)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(browser_page(
+            zuse_browser_page::Card {
+                hint: Some("You can close this tab."),
+                ..zuse_browser_page::Card::notice(
+                    "Slack",
+                    "Reconnected",
+                    zuse_browser_page::Tone::Success,
+                    "Slack reconnected",
+                    "Zuse has Slack's latest permissions. Your repository, agent and model stay the same.",
+                )
+            },
+            axum::http::StatusCode::OK,
+            true,
+        ));
     }
     // The browser that finished Slack sign-in is not proof of who asked for it:
     // a leaked start link could be completed by someone else. Hold the link
@@ -548,6 +600,10 @@ pub(super) async fn callback(
                 .map(str::to_owned)
         });
     let member = pending.member;
+    // A newer sign-in for the same Slack user replaces an unconfirmed one.
+    sqlx::query("DELETE FROM zuse_rust_slack_pending WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4")
+        .bind(&team).bind(&user).bind(&member.account_id).bind(&member.actor_id)
+        .execute(&mut *tx).await?;
     let pending_id = nonce();
     sqlx::query("INSERT INTO zuse_rust_slack_pending(pending_id,team_id,user_id,user_name,account_id,actor_id,payload,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(&pending_id).bind(&team).bind(&user).bind(user_name)
@@ -556,31 +612,61 @@ pub(super) async fn callback(
         .bind(now() + PENDING_TTL_MS)
         .execute(&mut *tx).await?;
     tx.commit().await?;
-    let mut response = Html(zuse_browser_page::card(&zuse_browser_page::Card {
-        hint: Some("Nothing runs from Slack until you confirm. You can close this tab."),
-        ..zuse_browser_page::Card::notice(
-            "Slack",
-            "Confirm in Zuse",
-            zuse_browser_page::Tone::Waiting,
-            "One more step",
-            "Return to Zuse and open Settings → Cloud. Confirm this Slack user and workspace there to finish connecting.",
-        )
-    }))
-    .into_response();
+    Ok(browser_page(
+        zuse_browser_page::Card {
+            hint: Some("Nothing runs from Slack until you confirm. You can close this tab."),
+            ..zuse_browser_page::Card::notice(
+                "Slack",
+                "Confirm in Zuse",
+                zuse_browser_page::Tone::Waiting,
+                "One more step",
+                "Return to Zuse and open Settings → Cloud. Confirm this Slack user and workspace there to finish connecting.",
+            )
+        },
+        axum::http::StatusCode::OK,
+        true,
+    ))
+}
+/// Slack sent the browser back without a sign-in this browser started here,
+/// such as a reinstall from Slack's app page. Point at the in-app flow.
+fn finish_in_zuse(status: axum::http::StatusCode) -> Response {
+    browser_page(
+        zuse_browser_page::Card {
+            hint: Some("You can close this tab."),
+            ..zuse_browser_page::Card::notice(
+                "Slack",
+                "Finish in Zuse",
+                zuse_browser_page::Tone::Waiting,
+                "Finish in Zuse",
+                "Open Settings → Cloud → Slack in Zuse and click Reconnect to update Slack's permissions.",
+            )
+        },
+        status,
+        false,
+    )
+}
+/// A no-store browser page for the end of Slack sign-in. A finished sign-in
+/// also clears its cookie.
+fn browser_page(
+    card: zuse_browser_page::Card<'_>,
+    status: axum::http::StatusCode,
+    clear_cookie: bool,
+) -> Response {
+    let mut response = (status, Html(zuse_browser_page::card(&card))).into_response();
     response.headers_mut().insert(
         "content-security-policy",
         HeaderValue::from_static(zuse_browser_page::content_security_policy()),
     );
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie("")?);
+    if let Some(cookie) = clear_cookie.then(|| cookie("").ok()).flatten() {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
         .headers_mut()
         .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    Ok(response)
+    response
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

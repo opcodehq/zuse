@@ -240,6 +240,12 @@ pub struct Connection {
     pub project_id: String,
     pub agent: String,
     pub model: String,
+    /// Slack granted fewer permissions than Zuse asks for now (or the
+    /// install predates recording them): reconnect to grant the rest.
+    #[serde(default)]
+    pub needs_reconnect: bool,
+    #[serde(default)]
+    pub missing_scopes: Vec<String>,
 }
 
 /// Who a mirrored message is posted as. Slack shows `name` and an avatar the

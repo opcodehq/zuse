@@ -126,6 +126,7 @@ async fn fixture() -> (
         include_str!("../../migrations/0092_zapper_snapshots.sql"),
         include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
         include_str!("../../migrations/0106_slack_zapper_posts.sql"),
+        include_str!("../../migrations/0108_slack_granted_scopes.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
@@ -155,7 +156,7 @@ async fn fixture() -> (
         let body:Value=serde_json::from_slice(&bytes).unwrap_or_else(|_|json!({"form":String::from_utf8_lossy(&bytes).to_string()}));
         let deleted=method=="chat.update" && body["ts"]=="deleted-reply";
         calls.lock().unwrap().push((method.clone(),body));
-        axum::Json(if deleted {json!({"ok":false,"error":"message_not_found"})}else if method=="oauth.v2.access"{json!({"ok":true,"team":{"id":"T_WORKSPACE","name":"Engineering"},"authed_user":{"id":"U_ADA"},"bot_user_id":"U_ZUSE","access_token":"xoxb-test-only"})}else{json!({"ok":true,"ts":"1793296801.000001"})})
+        axum::Json(if deleted {json!({"ok":false,"error":"message_not_found"})}else if method=="oauth.v2.access"{json!({"ok":true,"team":{"id":"T_WORKSPACE","name":"Engineering"},"authed_user":{"id":"U_ADA"},"bot_user_id":"U_ZUSE","access_token":"xoxb-test-only","scope":BOT_SCOPES.join(",")})}else{json!({"ok":true,"ts":"1793296801.000001"})})
     }}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -584,6 +585,189 @@ async fn slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped
     let remaining: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM zuse_rust_slack_members WHERE user_id='U_OTHER'),(SELECT COUNT(*) FROM zuse_rust_slack_installs)")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(remaining, (1, 1));
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Drive a Slack sign-in from Connect to Slack's callback in one browser and
+/// return the callback's status and page.
+async fn sign_in(app: &Router, settings: Value) -> (StatusCode, String) {
+    let (status, begin) = request(app, "/v1/cloud/slack/connect", Some(settings)).await;
+    assert_eq!(status, StatusCode::OK, "{begin}");
+    let url = reqwest::Url::parse(begin["url"].as_str().unwrap()).unwrap();
+    let state = url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/slack/oauth/start?state={state}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/slack/oauth/authorize")
+                .header("origin", "https://api-rust.zuse.sh")
+                .header("cookie", &cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("state={state}")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()["location"].to_str().unwrap().to_owned();
+    let asked = reqwest::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "scope")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(asked, BOT_SCOPES.join(","));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/slack/oauth/callback?state={state}&code=test-code"
+            ))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let html = to_bytes(response.into_body(), 65536).await.unwrap();
+    (status, String::from_utf8(html.to_vec()).unwrap())
+}
+
+#[test]
+fn missing_scopes_compare_against_the_one_required_list() {
+    assert_eq!(missing_scopes(None), BOT_SCOPES.to_vec());
+    assert!(missing_scopes(Some(&BOT_SCOPES.join(","))).is_empty());
+    let old = BOT_SCOPES
+        .iter()
+        .filter(|s| **s != "reactions:write")
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert_eq!(missing_scopes(Some(&old)), vec!["reactions:write"]);
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn reconnect_records_scopes_and_keeps_the_link_without_a_confirmation() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let app = slack.clone().router();
+    // Linked before scopes were recorded, with settings of its own.
+    link(&slack).await;
+    sqlx::query(
+        "UPDATE zuse_rust_slack_members SET settings=settings||'{\"model\":\"kept-model\"}'::jsonb",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, listed) = request(&app, "/v1/cloud/slack", None).await;
+    assert_eq!(listed["connections"][0]["needsReconnect"], true);
+    assert_eq!(
+        listed["connections"][0]["missingScopes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        BOT_SCOPES.len()
+    );
+    // Reconnect while connected: the same Connect, no Disconnect first.
+    let (status, html) = sign_in(
+        &app,
+        json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5","workspaceId":"personal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Slack reconnected"), "{html}");
+    let (_, listed) = request(&app, "/v1/cloud/slack", None).await;
+    assert_eq!(listed["pending"], json!([]), "{listed}");
+    assert_eq!(listed["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["connections"][0]["needsReconnect"], false);
+    assert_eq!(listed["connections"][0]["missingScopes"], json!([]));
+    assert_eq!(listed["connections"][0]["model"], "kept-model");
+    let (members, installs, revision, generation, granted): (i64, i64, String, String, String) = sqlx::query_as("SELECT (SELECT count(*) FROM zuse_rust_slack_members),(SELECT count(*) FROM zuse_rust_slack_installs),(SELECT revision FROM zuse_rust_slack_members),(SELECT generation FROM zuse_rust_slack_installs),(SELECT granted_scopes FROM zuse_rust_slack_installs)")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((members, installs), (1, 1));
+    // Threads in flight keep matching the member and the install.
+    assert_eq!(
+        (revision.as_str(), generation.as_str()),
+        ("revision", "generation")
+    );
+    assert_eq!(granted, BOT_SCOPES.join(","));
+    // An older install that lacks one scope asks again.
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=replace(granted_scopes,',reactions:write','')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, listed) = request(&app, "/v1/cloud/slack", None).await;
+    assert_eq!(listed["connections"][0]["needsReconnect"], true);
+    assert_eq!(
+        listed["connections"][0]["missingScopes"],
+        json!(["reactions:write"])
+    );
+    drop(app);
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_new_slack_user_still_waits_for_confirmation_and_repeats_do_not_pile_up() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    let app = slack.clone().router();
+    let settings = json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5","workspaceId":"personal"});
+    for _ in 0..2 {
+        let (status, html) = sign_in(&app, settings.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Confirm in Zuse"), "{html}");
+    }
+    let (_, listed) = request(&app, "/v1/cloud/slack", None).await;
+    assert_eq!(listed["connections"], json!([]));
+    assert_eq!(listed["pending"].as_array().unwrap().len(), 1, "{listed}");
+    let granted: Option<String> =
+        sqlx::query_scalar("SELECT granted_scopes FROM zuse_rust_slack_installs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(granted, Some(BOT_SCOPES.join(",")));
+    // Slack's own reinstall arrives with no sign-in Zuse started.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/slack/oauth/callback?code=from-slack-app-page")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("set-cookie").is_none());
+    let html = to_bytes(response.into_body(), 65536).await.unwrap();
+    let html = String::from_utf8(html.to_vec()).unwrap();
+    assert!(html.contains("Reconnect"), "{html}");
     drop(app);
     drop(slack);
     finish(admin, pool, schema).await;
