@@ -23,7 +23,11 @@
 //! setup state, in order. `FIXTURE_CHECKLIST=open|collapsed` shows the
 //! sidebar's "Get started" checklist as after onboarding (`FIXTURE_NO_CHATS=1`
 //! drops the chats, so starting one is still to do).
-//! `FIXTURE_AGENTS=multi` adds a second Codex account. Device sign-in hands
+//! `FIXTURE_AGENTS=multi` adds a second Codex account. `FIXTURE_AGENTS=states`
+//! shows each account state: Claude on one account, Codex on two where one
+//! failed, Grok on two healthy ones, Antigravity not connected;
+//! `FIXTURE_AGENTS=failed` signs Claude's only account out and leaves Codex
+//! on one unlabelled sign-in. Device sign-in hands
 //! out a code and keeps waiting; `FIXTURE_LOGIN=connect` finishes it after a
 //! few status checks. `FIXTURE_WORKSPACE=1` signs in to a team workspace
 //! you own, with its model policy; `FIXTURE_ALLOWED=a,b` presets the
@@ -575,6 +579,25 @@ impl RpcService for Controller {
                 return bound(json!({"connections": [
                     {"connectionId": "codex-new", "agent": "codex", "method": "device-code", "state": "connected", "accountLabel": "you@example.com", "expiresAt": null, "version": 1, "errorCode": null}
                 ], "supportsDeviceReconnect": true}));
+            }
+            methods::CLOUD_AGENT_CONNECTIONS
+                if !self.fresh && std::env::var("FIXTURE_AGENTS").as_deref() == Ok("states") =>
+            {
+                return bound(json!({"connections": [
+                    {"connectionId": "claude", "agent": "claude", "method": "setup-token", "state": "connected", "accountLabel": "Claude Max", "expiresAt": null, "version": 1, "errorCode": null},
+                    {"connectionId": "codex", "agent": "codex", "method": "device-code", "state": "error", "accountLabel": null, "expiresAt": null, "version": 1, "errorCode": "auth_expired"},
+                    {"connectionId": "codex-work", "agent": "codex", "method": "device-code", "state": "connected", "accountLabel": "work@example.com", "expiresAt": null, "version": 1, "errorCode": null},
+                    {"connectionId": "grok", "agent": "grok", "method": "device-code", "state": "connected", "accountLabel": "you@example.com", "expiresAt": null, "version": 1, "errorCode": null},
+                    {"connectionId": "grok-key", "agent": "grok", "method": "api-key", "state": "connected", "accountLabel": null, "expiresAt": null, "version": 1, "errorCode": null}
+                ], "supportsDeviceReconnect": true, "supportsCredentialReconfiguration": true}));
+            }
+            methods::CLOUD_AGENT_CONNECTIONS
+                if !self.fresh && std::env::var("FIXTURE_AGENTS").as_deref() == Ok("failed") =>
+            {
+                return bound(json!({"connections": [
+                    {"connectionId": "claude", "agent": "claude", "method": "setup-token", "state": "reconnect-required", "accountLabel": "Claude Max", "expiresAt": null, "version": 1, "errorCode": null},
+                    {"connectionId": "codex", "agent": "codex", "method": "device-code", "state": "connected", "accountLabel": null, "expiresAt": null, "version": 1, "errorCode": null}
+                ], "supportsDeviceReconnect": true, "supportsCredentialReconfiguration": true}));
             }
             methods::CLOUD_AGENT_CONNECTIONS
                 if !self.fresh && std::env::var("FIXTURE_AGENTS").as_deref() == Ok("multi") =>

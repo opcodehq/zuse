@@ -41,6 +41,9 @@ pub(super) struct AgentView {
     /// The agent whose sign-in just finished in the dialog, which shows it
     /// connected until dismissed.
     connected: Option<AgentId>,
+    /// Agents whose account list was opened or closed by hand. Others show
+    /// their accounts only while one needs attention.
+    expanded: Vec<(AgentId, bool)>,
     _submit: Subscription,
 }
 impl AgentView {
@@ -136,6 +139,7 @@ impl AgentView {
             abandoned: None,
             copied: None,
             connected: None,
+            expanded: vec![],
             _submit: submit,
         }
     }
@@ -159,8 +163,22 @@ impl AgentView {
         self.abandoned = None;
         self.copied = None;
         self.connected = None;
+        self.expanded.clear();
         self.secret
             .update(cx, |input, cx| input.set_value(String::new(), cx));
+    }
+    /// Whether `agent`'s account list is open: as last toggled, else only
+    /// while one of its accounts needs attention.
+    fn is_expanded(&self, agent: AgentId, attention: bool) -> bool {
+        self.expanded
+            .iter()
+            .find(|(a, _)| *a == agent)
+            .map_or(attention, |(_, open)| *open)
+    }
+    fn toggle_expanded(&mut self, agent: AgentId, attention: bool) {
+        let open = !self.is_expanded(agent, attention);
+        self.expanded.retain(|(a, _)| *a != agent);
+        self.expanded.push((agent, open));
     }
 }
 impl AgentView {
@@ -994,11 +1012,15 @@ fn agent_mark(agent: AgentId) -> AnyElement {
     }
 }
 
-/// What an account is called: its label, else how it signed in.
-/// An account row's text. In an organization workspace it also says whose
-/// it is: "You" for the member's own, "Shared with workspace" otherwise.
+/// What an account is called in its agent's row: its label (an email or
+/// plan), else how it signed in. In an organization workspace it also says
+/// whose it is: "You" for the member's own, "Shared with workspace"
+/// otherwise.
 fn owned_account_name(connection: &AgentConnection, workspace: bool) -> String {
-    let name = account_name(connection);
+    with_owner(account_name(connection), connection, workspace)
+}
+
+fn with_owner(name: String, connection: &AgentConnection, workspace: bool) -> String {
     if !workspace {
         return name;
     }
@@ -1006,19 +1028,67 @@ fn owned_account_name(connection: &AgentConnection, workspace: bool) -> String {
     format!("{name} · {}", owner.label())
 }
 
-fn account_name(connection: &AgentConnection) -> String {
+/// The account's own label, if it has one.
+fn account_label(connection: &AgentConnection) -> Option<String> {
     connection
         .account_label
-        .clone()
-        .filter(|label| !label.trim().is_empty())
-        .unwrap_or_else(|| {
-            match connection.method {
-                ConnectionMethod::ApiKey => "API key",
-                ConnectionMethod::SetupToken => "Setup token",
-                ConnectionMethod::DeviceCode | ConnectionMethod::GoogleSignIn => "Signed in",
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+}
+
+/// An agent's only account: its label, else how it signed in.
+fn account_name(connection: &AgentConnection) -> String {
+    account_label(connection).unwrap_or_else(|| match connection.method {
+        ConnectionMethod::ApiKey => "API key".into(),
+        ConnectionMethod::SetupToken => "Setup token".into(),
+        ConnectionMethod::DeviceCode | ConnectionMethod::GoogleSignIn => {
+            format!("Signed in with {}", provider(connection.agent))
+        }
+    })
+}
+
+/// One of several accounts: its label, else "API key" or "Account 2", so
+/// lines without a label still tell apart.
+fn listed_account_name(connection: &AgentConnection, position: usize) -> String {
+    account_label(connection).unwrap_or_else(|| match connection.method {
+        ConnectionMethod::ApiKey => "API key".into(),
+        _ => format!("Account {}", position + 1),
+    })
+}
+
+/// Whether the account has to be signed in again before chats can use it.
+fn needs_attention(connection: &AgentConnection) -> bool {
+    matches!(
+        connection.state,
+        ConnectionState::ReconnectRequired | ConnectionState::Error
+    )
+}
+
+/// The muted line under an agent's name: "Not connected", the account
+/// (and why it has to sign in again), "2 accounts" or
+/// "2 accounts · 1 needs attention".
+fn agent_subtitle(accounts: &[&AgentConnection], workspace: bool) -> String {
+    match accounts {
+        [] => "Not connected".into(),
+        [account] => {
+            let name = owned_account_name(account, workspace);
+            match account.state {
+                ConnectionState::ReconnectRequired => format!("{name} · Signed out"),
+                ConnectionState::Error => format!("{name} · Sign-in failed"),
+                _ => name,
             }
-            .into()
-        })
+        }
+        many => {
+            let attention = many.iter().filter(|c| needs_attention(c)).count();
+            if attention == 0 {
+                format!("{} accounts", many.len())
+            } else {
+                format!("{} accounts · {attention} needs attention", many.len())
+            }
+        }
+    }
 }
 
 fn mini_spinner(id: impl Into<ElementId>) -> AnyElement {
@@ -1041,43 +1111,58 @@ fn quiet_text(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A connection's status, on the right of its row. Revoked shows nothing.
+/// A connection's status: a dot and one muted word. Revoked shows nothing.
 fn connection_status(id: &str, state: ConnectionState) -> Option<Div> {
-    let (dot, label): (Option<Hsla>, &str) = match state {
-        ConnectionState::Connected => (
-            Some(palette::tone(
-                hsla(133.9 / 360., 0.606, 0.488, 1.),
-                hsla(131.4 / 360., 0.734, 0.31, 1.),
-            )),
-            "Connected",
-        ),
-        ConnectionState::Pending => (None, "Verifying"),
-        ConnectionState::ReconnectRequired => (
-            Some(palette::tone(
-                hsla(32. / 360., 0.92, 0.6, 1.),
-                hsla(26. / 360., 0.9, 0.42, 1.),
-            )),
-            "Signed out",
-        ),
-        ConnectionState::Error => (Some(s::destructive_text()), "Failed"),
+    let tone = match state {
+        ConnectionState::Connected => Tone::Ready,
+        ConnectionState::Pending => {
+            return Some(
+                row()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(mini_spinner(SharedString::from(format!(
+                        "agent-verifying-{id}"
+                    ))))
+                    .child(quiet_text("Verifying")),
+            );
+        }
+        ConnectionState::ReconnectRequired => {
+            return Some(kit::status("Signed out", Tone::Attention));
+        }
+        ConnectionState::Error => Tone::Error,
         ConnectionState::Revoked => return None,
     };
-    let lead = match dot {
-        Some(dot) => div()
-            .flex_none()
-            .size(px(6.))
-            .rounded_full()
-            .bg(dot)
-            .into_any_element(),
-        None => mini_spinner(SharedString::from(format!("agent-verifying-{id}"))),
-    };
-    Some(
-        row()
-            .flex_none()
-            .gap(px(6.))
-            .child(lead)
-            .child(quiet_text(label)),
-    )
+    Some(kit::status(
+        if tone == Tone::Ready {
+            "Connected"
+        } else {
+            "Failed"
+        },
+        tone,
+    ))
+}
+
+/// A row's one text action ("Connect", "Reconnect"): borderless on a
+/// subtle fill, never the accent, which stays with the sign-in dialog.
+/// `attention` tints it for an account that has to sign in again.
+fn row_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    busy: bool,
+    attention: bool,
+) -> Stateful<Div> {
+    let button = cs::button(id, label, false, busy, false);
+    if attention {
+        let danger = s::destructive_text();
+        button.bg(danger.opacity(0.12)).text_color(danger)
+    } else {
+        button.bg(s::frame_bg().opacity(0.7))
+    }
+}
+
+/// Holds the "⋯" column open on rows without a menu, so actions line up.
+fn menu_spacer() -> Div {
+    div().flex_none().w(px(28.)).h(px(28.))
 }
 
 impl RepositoryPanel {
@@ -1666,8 +1751,9 @@ impl RepositoryPanel {
         Some(form.child(actions))
     }
 
-    /// One agent: its row, any extra accounts under it, and the inline
-    /// connect form when it is open.
+    /// One agent: a single row (its mark, name, one summary line, one status
+    /// and one action) and, when several accounts are open, a line per
+    /// account under it.
     fn agent_block(&self, first: bool, agent: AgentId, busy: bool, cx: &mut Context<Self>) -> Div {
         let owner = self.owner.clone();
         let workspace = owner.as_ref().is_some_and(|o| o.1.is_some());
@@ -1686,128 +1772,221 @@ impl RepositoryPanel {
         // A workspace key's form opens in the workspace section instead.
         let open = self.agents.edit.is_some_and(|(open, _)| open == agent)
             && self.agents.form_owner != ConnectionOwner::Shared;
-        let other_open = self.agents.edit.is_some() && !open;
-        let (description, trailing) = match accounts.as_slice() {
+        let attention = accounts.iter().any(|c| needs_attention(c));
+        let many = accounts.len() > 1;
+        let expanded = many && self.agents.is_expanded(agent, attention);
+        let key = agent.as_str();
+        let mut status: Option<AnyElement> = None;
+        let mut action: Option<AnyElement> = None;
+        let mut menu: Option<AnyElement> = None;
+        match accounts.as_slice() {
             // Signing in happens in the dialog; the row says so meanwhile.
-            [] if open => (
-                String::new(),
-                Some(
+            [] if open => {
+                status = Some(
                     row()
                         .gap(px(6.))
                         .child(mini_spinner(SharedString::from(format!(
-                            "agent-connecting-{}",
-                            agent.as_str()
+                            "agent-connecting-{key}"
                         ))))
                         .child(quiet_text("Connecting…"))
                         .into_any_element(),
-                ),
-            ),
-            [] => (
-                String::new(),
-                Some({
-                    // One primary action at a time: another agent's open
-                    // form owns it.
-                    let id = SharedString::from(format!("cloud-agent-{}", agent.as_str()));
-                    let button = if other_open {
-                        cs::button(id, "Connect", false, busy, false)
-                    } else {
-                        kit::primary_button(id, "Connect", !busy)
-                    };
-                    let owner = owner.clone();
-                    button
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                );
+            }
+            [] => {
+                let owner = owner.clone();
+                action = Some(
+                    row_button(
+                        SharedString::from(format!("cloud-agent-{key}")),
+                        "Connect",
+                        busy,
+                        false,
+                    )
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
                             this.connect_agent(agent, owner.clone(), cx)
                         }))
+                    })
+                    .into_any_element(),
+                );
+            }
+            [account] => {
+                if self.reconnect_offered(account) {
+                    action = Some(self.reconnect_button(agent, account, busy, cx));
+                } else {
+                    status = connection_status(&account.connection_id, account.state)
+                        .map(IntoElement::into_any_element);
+                }
+                menu = Some(self.agent_menu(agent, Some((account, true)), busy, cx));
+            }
+            many => {
+                status = Some(if attention {
+                    kit::status("Needs attention", Tone::Attention).into_any_element()
+                } else if many.iter().all(|c| c.state == ConnectionState::Connected) {
+                    kit::status("Connected", Tone::Ready).into_any_element()
+                } else {
+                    row()
+                        .gap(px(6.))
+                        .child(mini_spinner(SharedString::from(format!(
+                            "agent-verifying-{key}"
+                        ))))
+                        .child(quiet_text("Verifying"))
                         .into_any_element()
-                }),
-            ),
-            [account] => (
-                owned_account_name(account, workspace),
-                Some(self.account_trailing(agent, account, true, busy, cx)),
-            ),
-            // Each account row below carries its own status.
-            many => (
-                format!("{} accounts", many.len()),
-                Some(self.agent_menu(agent, None, busy, cx)),
-            ),
+                });
+                menu = Some(self.agent_menu(agent, None, busy, cx));
+            }
+        }
+        let subtitle = s::description_text(agent_subtitle(&accounts, workspace)).truncate();
+        let subtitle = if many {
+            // Several accounts fold under the row; the chevron says so.
+            row().min_w_0().gap(px(4.)).child(subtitle).child(
+                icon(if expanded {
+                    "alt-arrow-up"
+                } else {
+                    "alt-arrow-down"
+                })
+                .flex_none()
+                .size(px(12.))
+                .text_color(palette::rgb(MUTED)),
+            )
+        } else {
+            subtitle
         };
+        let summary = div()
+            .id(SharedString::from(format!("cloud-agent-row-{key}")))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(s::ROW_GAP))
+            .child(agent_tile(agent))
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(s::title_text(agent_name(agent)).truncate())
+                    .child(subtitle),
+            )
+            // With several accounts the row opens and closes their list.
+            .when(many, |v| {
+                v.role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(SharedString::from(format!(
+                        "{} accounts",
+                        agent_name(agent)
+                    )))
+                    .aria_expanded(expanded)
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .focus_visible(|v| v.bg(s::frame_bg().opacity(0.6)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.agents.toggle_expanded(agent, attention);
+                        cx.notify();
+                    }))
+            });
+        let line = s::row(true).flex_nowrap().child(summary).child(
+            row()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .children(status)
+                .children(action)
+                .child(menu.unwrap_or_else(|| menu_spacer().into_any_element())),
+        );
         let mut block = column()
             .when(!first, |v| {
                 v.border_t_1().border_color(palette::rgb(BORDER))
             })
-            .child(kit::row_item(
-                true,
-                Some(agent_tile(agent).into_any_element()),
-                agent_name(agent),
-                description,
-                trailing,
-            ));
-        if accounts.len() > 1 {
-            for account in &accounts {
-                block = block.child(
-                    s::row(true)
-                        .flex_nowrap()
-                        .pl(px(NESTED))
-                        .py(px(6.))
-                        .min_h(px(40.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(palette::rgb(TEXT))
-                                .child(owned_account_name(account, workspace)),
-                        )
-                        .child(self.account_trailing(agent, account, false, busy, cx)),
-                );
+            .child(line);
+        if expanded {
+            let mut list = column()
+                .ml(px(NESTED))
+                .mr(px(s::ROW_PAD_X))
+                .mb(px(8.))
+                .border_t_1()
+                .border_color(palette::rgb(BORDER).opacity(0.5));
+            for (position, account) in accounts.iter().enumerate() {
+                list = list.child(self.account_line(agent, account, position, workspace, busy, cx));
             }
+            block = block.child(list);
         }
         block
     }
 
-    /// Status, a "Reconnect" key when the account needs one, and its menu.
-    fn account_trailing(
+    /// One of several accounts, on one line: an initial, its name, its
+    /// status (or "Reconnect" when it has to sign in again) and its menu.
+    fn account_line(
         &self,
         agent: AgentId,
         account: &AgentConnection,
-        only: bool,
+        position: usize,
+        workspace: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let name = with_owner(listed_account_name(account, position), account, workspace);
+        let initial = account_label(account).unwrap_or_else(|| (position + 1).to_string());
+        let trailing = if self.reconnect_offered(account) {
+            Some(self.reconnect_button(agent, account, busy, cx))
+        } else {
+            connection_status(&account.connection_id, account.state)
+                .map(IntoElement::into_any_element)
+        };
+        row()
+            .h(px(40.))
+            .gap(px(10.))
+            .child(super::presentation::avatar(&initial, None, 20.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(palette::rgb(TEXT))
+                    .child(name),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(trailing)
+                    .child(self.agent_menu(agent, Some((account, false)), busy, cx)),
+            )
+    }
+
+    /// Whether the account's row offers "Reconnect" as its action.
+    fn reconnect_offered(&self, account: &AgentConnection) -> bool {
+        needs_attention(account) && self.can_reconnect(account) && self.agents.edit.is_none()
+    }
+
+    fn reconnect_button(
+        &self,
+        agent: AgentId,
+        account: &AgentConnection,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = self.owner.clone();
         let id = account.connection_id.clone();
-        let needs_sign_in = matches!(
-            account.state,
-            ConnectionState::ReconnectRequired | ConnectionState::Error
-        ) && self.can_reconnect(account)
-            && self.agents.edit.is_none();
-        let menu = self.agent_menu(agent, Some((account, only)), busy, cx);
-        row()
-            .gap(px(10.))
-            .when_some(connection_status(&id, account.state), |v, s| v.child(s))
-            .when(needs_sign_in, |v| {
-                let id = id.clone();
-                v.child(
-                    cs::button(
-                        SharedString::from(format!("agent-reconnect-{id}")),
-                        "Reconnect",
-                        false,
-                        busy,
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reconnect_agent(agent, id.clone(), owner.clone(), cx)
-                    })),
-                )
-            })
-            .child(menu)
-            .into_any_element()
+        row_button(
+            SharedString::from(format!("agent-reconnect-{id}")),
+            "Reconnect",
+            busy,
+            true,
+        )
+        .when(!busy, |b| {
+            b.on_click(cx.listener(move |this, _, _, cx| {
+                this.reconnect_agent(agent, id.clone(), owner.clone(), cx)
+            }))
+        })
+        .into_any_element()
     }
 
-    /// The "…" menu: per account (sign in again, disconnect) and, on the
-    /// agent's own row, adding accounts.
+    /// The "⋯" menu. On the agent's row: adding an account or a key, and,
+    /// with one account, that account's actions. On an account's line: only
+    /// that account's (sign in again, remove).
     fn agent_menu(
         &self,
         agent: AgentId,
@@ -1816,7 +1995,6 @@ impl RepositoryPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut items = vec![];
-        // The agent's own row adds accounts; nested account rows don't.
         if account.is_none_or(|(_, only)| only) {
             let owner = self.owner.clone();
             items.push(MenuItem {
@@ -1847,7 +2025,7 @@ impl RepositoryPanel {
                 id: format!("agent-reconnect-item-{id}").into(),
                 glyph: "refresh",
                 label: if account.method.interactive() {
-                    "Sign in again"
+                    "Reconnect"
                 } else {
                     "Replace credential"
                 }
@@ -1864,7 +2042,7 @@ impl RepositoryPanel {
             items.push(MenuItem {
                 id: format!("agent-disconnect-{id}").into(),
                 glyph: "trash-bin-minimalistic",
-                label: "Disconnect".into(),
+                label: "Remove".into(),
                 danger: true,
                 run: std::rc::Rc::new(move |this, _, cx| {
                     this.disconnect_agent(id.clone(), owner.clone(), cx)
@@ -2005,8 +2183,79 @@ impl RepositoryPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGENTS, sign_in_method, takes_api_key};
-    use zuse_protocol::{cloud_computers::AgentId, cloud_connections::ConnectionMethod};
+    use super::{AGENTS, agent_subtitle, listed_account_name, sign_in_method, takes_api_key};
+    use zuse_protocol::{
+        cloud_computers::AgentId,
+        cloud_connections::{AgentConnection, ConnectionMethod, ConnectionOwner, ConnectionState},
+    };
+
+    fn account(
+        method: ConnectionMethod,
+        state: ConnectionState,
+        label: Option<&str>,
+    ) -> AgentConnection {
+        AgentConnection {
+            owner: None,
+            connection_id: "c".into(),
+            agent: AgentId::Codex,
+            method,
+            state,
+            account_label: label.map(str::to_owned),
+            expires_at: None,
+            version: 1,
+            error_code: None,
+            credential_update: None,
+            credential_update_key: None,
+        }
+    }
+
+    #[test]
+    fn an_agents_row_summarizes_its_accounts_in_one_line() {
+        use ConnectionMethod::*;
+        use ConnectionState::*;
+        assert_eq!(agent_subtitle(&[], false), "Not connected");
+        let plan = account(SetupToken, Connected, Some("Claude Max"));
+        assert_eq!(agent_subtitle(&[&plan], false), "Claude Max");
+        let mut mine = plan.clone();
+        mine.owner = Some(ConnectionOwner::Member);
+        assert_eq!(
+            agent_subtitle(&[&mine], true),
+            format!("Claude Max · {}", ConnectionOwner::Member.label())
+        );
+        let unlabelled = account(DeviceCode, Connected, None);
+        assert_eq!(
+            agent_subtitle(&[&unlabelled], false),
+            "Signed in with ChatGPT"
+        );
+        let failed = account(DeviceCode, Error, None);
+        assert_eq!(
+            agent_subtitle(&[&failed], false),
+            "Signed in with ChatGPT · Sign-in failed"
+        );
+        let mut signed_out = plan.clone();
+        signed_out.state = ReconnectRequired;
+        assert_eq!(
+            agent_subtitle(&[&signed_out], false),
+            "Claude Max · Signed out"
+        );
+        assert_eq!(
+            agent_subtitle(&[&failed, &plan], false),
+            "2 accounts · 1 needs attention"
+        );
+        assert_eq!(agent_subtitle(&[&unlabelled, &plan], false), "2 accounts");
+    }
+
+    #[test]
+    fn listed_accounts_never_read_as_a_bare_signed_in() {
+        use ConnectionMethod::*;
+        use ConnectionState::*;
+        let email = account(DeviceCode, Connected, Some(" you@example.com "));
+        assert_eq!(listed_account_name(&email, 0), "you@example.com");
+        let blank = account(DeviceCode, Error, Some("  "));
+        assert_eq!(listed_account_name(&blank, 1), "Account 2");
+        let key = account(ApiKey, Connected, None);
+        assert_eq!(listed_account_name(&key, 0), "API key");
+    }
 
     #[test]
     fn antigravity_signs_in_with_google_and_takes_no_key() {
