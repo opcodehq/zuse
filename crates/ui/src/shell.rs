@@ -14971,20 +14971,9 @@ impl ChatSurface {
             // No label: the QuestionPanel right below IS the awaiting-input
             // surface — a strip caption above it was redundant (user request).
             Indicator::AwaitingInput => strip.into_any_element(),
-            Indicator::Errored
-                if crate::composer::tray::latest_transcript_error(&state.transcript)
-                    .is_some_and(|(_, message)| {
-                        crate::composer::tray::interrupted_zapper_action(&message)
-                            || crate::composer::tray::classify_provider_error(&message)
-                                == crate::composer::tray::ProviderErrorKind::UsageLimit
-                    }) =>
-            {
-                strip.into_any_element()
-            }
-            Indicator::Errored => strip
-                .text_color(theme.danger)
-                .child(SharedString::from("Run failed"))
-                .into_any_element(),
+            // No label: the failure card docked on the composer already says
+            // "Run failed" with the reason and Retry (user request).
+            Indicator::Errored => strip.into_any_element(),
             Indicator::None if sending => strip
                 .child(loaders::mini_glyph_spinner(
                     format!("sending-indicator-{}", cx.entity_id()),
