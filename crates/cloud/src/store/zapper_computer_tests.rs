@@ -131,8 +131,8 @@ fn a_team_zapper_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
     assert!(zapper_computer_entry(&outsider, team).is_none());
 }
 
-/// Chat lists leave Zapper computers out only when asked, so released apps
-/// that find their Zappers in the full list keep working.
+/// Chat lists never hold a Zapper computer: an app from before Zapper
+/// computers (which doesn't ask for chats only) would show it as a chat.
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
 async fn chat_lists_leave_zapper_computers_out() {
@@ -160,14 +160,7 @@ async fn chat_lists_leave_zapper_computers_out() {
             .map(|row| row["workspaceId"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(
-        ids(store.workspaces(&alice, None, true).await.unwrap()),
-        ["chat"]
-    );
-    assert_eq!(
-        ids(store.workspaces(&alice, None, false).await.unwrap()),
-        ["chat", "zapper-computer"]
-    );
+    assert_eq!(ids(store.workspaces(&alice, None).await.unwrap()), ["chat"]);
     let computers = store.zapper_computers(&alice).await.unwrap();
     assert_eq!(computers.len(), 1);
     assert_eq!(computers[0]["zapperId"], "captain");

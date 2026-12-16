@@ -474,7 +474,7 @@ async fn main() -> Result<()> {
                     apply,
                 } => match terms {
                     Some(path) => {
-                        let request = serde_json::from_slice(&std::fs::read(path)?)?;
+                        let request = zuse_protocol::workspace_agreement::AgreementAssignment::from_operator_json(&std::fs::read(path)?).map_err(anyhow::Error::msg)?;
                         control
                             .assign_workspace_agreement(&owner, request, !apply, now_ms())
                             .await

@@ -14838,6 +14838,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zuse-cloud",
+ "zuse-protocol",
 ]
 
 [[package]]

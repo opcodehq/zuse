@@ -16,6 +16,7 @@ hosted-browser = ["zuse-cloud/hosted-browser"]
 [dependencies]
 tokio-util = { workspace = true, features = ["rt"] }
 zuse-cloud = { path = "../../crates/cloud" }
+zuse-protocol.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 clap = { workspace = true, features = ["env"] }

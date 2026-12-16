@@ -63,10 +63,9 @@ impl RuntimeControl {
         }
         .to_owned();
         let sender = if team && request.fork_repository.is_some() {
-            if !runtime_capable(
-                &row,
-                zuse_protocol::cloud_computers::WORKSPACE_FORK_SENDER_CAPABILITY,
-            ) {
+            if !super::capabilities::RuntimeCapabilities::recorded(&row)
+                .has(zuse_protocol::cloud_computers::WORKSPACE_FORK_SENDER_CAPABILITY)
+            {
                 return Err(ApiError::conflict("workspace_runtime_update_required"));
             }
             let actors = super::active_chat_senders(&mut tx, id, None).await?;
