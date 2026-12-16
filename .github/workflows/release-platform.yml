@@ -1,0 +1,111 @@
+name: Release one platform
+
+# Packages, signs, builds installers for, and publishes one platform of a
+# release. Each platform runs this on its own, so the first one ready
+# publishes the release (prepared as a draft by release.yml) and the others
+# join it as they finish. A failed platform never holds back the rest;
+# rerunning its failed jobs adds it to the same release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      # Runner for packaging and signing.
+      os:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      prerelease:
+        type: string
+        required: true
+      artifact_run_id:
+        type: string
+        required: true
+    secrets:
+      CSC_LINK:
+        required: false
+      CSC_KEY_PASSWORD:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/native-package.yml
+    with:
+      ref: ${{ inputs.tag }}
+      os: ${{ inputs.os }}
+      platform: ${{ inputs.platform }}
+      arch: ${{ inputs.arch }}
+      version: ${{ inputs.version }}
+      artifact_run_id: ${{ inputs.artifact_run_id }}
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  installers:
+    needs: package
+    uses: ./.github/workflows/distributions.yml
+    with:
+      tag: ${{ inputs.tag }}
+      staged: true
+      platform: ${{ inputs.platform }}
+      arch: ${{ inputs.arch }}
+    secrets: inherit
+
+  # Runs only after this platform's archives are signed (and, on macOS,
+  # notarized) and its installers passed their checks.
+  publish:
+    needs: [package, installers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.platform }}-${{ inputs.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/distribution.py
+            scripts/publish_distributions.py
+            scripts/install.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-${{ inputs.platform }}-${{ inputs.arch }}
+          path: dist/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution-output-${{ inputs.platform }}-${{ inputs.arch }}
+          path: dist/release
+      - name: Add this platform to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAKE_PUBLIC: ${{ inputs.prerelease == 'true' && 'prerelease' || 'stable' }}
+        run: |
+          cp scripts/install.sh dist/release/install.sh
+          ls -l dist/release
+          python3 scripts/publish_distributions.py "$TAG" dist/release --platform "$TARGET" --cli \
+            --make-public "$MAKE_PUBLIC" --summary "$GITHUB_STEP_SUMMARY"

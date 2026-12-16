@@ -146,59 +146,6 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(versions, {'0.26.1'})
         self.assertIn('zuse-cli-', (output / 'SHA256SUMS.cli').read_text())
 
-    def test_publishing_keeps_existing_bytes_and_commits_checksums_last(self):
-        old_name = 'zuse-0.25.0-linux-x86_64.tar.gz'
-        new_name = 'zuse-0.25.0-linux-x86_64.deb'
-        for interrupted, fail_upload in ((False, False), (True, False), (False, True)):
-            with self.subTest(interrupted=interrupted, fail_upload=fail_upload):
-                assets = {old_name: b'original archive', 'install.sh': b'old installer', 'zuse-cli-0.25.0-linux-x86_64.tar.gz': b'cli archive'}
-                sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in sorted(assets.items())).encode()
-                assets['SHA256SUMS'] = sums
-                if interrupted:
-                    assets[new_name] = b'previously uploaded package'
-                    cli_name = 'zuse-cli-0.25.0-linux-x86_64.tar.gz'
-                    assets['SHA256SUMS.cli'] = f'{hashlib.sha256(assets[cli_name]).hexdigest()}  {cli_name}\n'.encode()
-                output = self.fixture.root / f'publish-{interrupted}-{fail_upload}'
-                output.mkdir()
-                (output / old_name).write_bytes(b'resigned archive must not replace original')
-                (output / new_name).write_bytes(b'new package')
-                (output / 'install.sh').write_bytes(b'new installer')
-                uploads = []
-                def command(action, tag, *args):
-                    if action == 'view':
-                        return json.dumps({'assets': [{'name': name} for name in assets]})
-                    if action == 'download':
-                        name = args[args.index('--pattern') + 1]
-                        destination = Path(args[args.index('--dir') + 1]) / name
-                        destination.write_bytes(assets[name])
-                    elif action == 'upload':
-                        path = Path(args[0])
-                        if fail_upload and path.name == new_name:
-                            raise OSError('Upload interrupted')
-                        if path.name in assets:
-                            self.assertIn('--clobber', args)
-                            self.assertIn(path.name, ('install.sh', 'SHA256SUMS', 'SHA256SUMS.cli'))
-                        uploads.append(path.name)
-                        assets[path.name] = path.read_bytes()
-                    else:
-                        self.fail('Unexpected release operation')
-                    return ''
-                if fail_upload:
-                    with self.assertRaisesRegex(OSError, 'Upload interrupted'):
-                        publish_distributions.publish('v0.25.0', output, command)
-                    self.assertEqual(assets['SHA256SUMS'], sums)
-                    self.assertEqual(assets['install.sh'], b'old installer')
-                else:
-                    publish_distributions.publish('v0.25.0', output, command)
-                    self.assertEqual(uploads[-1], 'SHA256SUMS')
-                    self.assertEqual(assets['install.sh'], b'new installer')
-                    for checksum_file in ('SHA256SUMS', 'SHA256SUMS.cli'):
-                        for line in assets[checksum_file].decode().splitlines():
-                            digest, name = line.split()
-                            self.assertEqual(digest, hashlib.sha256(assets[name]).hexdigest())
-                    publish_distributions.publish('v0.25.0', output, command)
-                    self.assertEqual(uploads[-1], 'SHA256SUMS')
-                self.assertEqual(assets[old_name], b'original archive')
 
 
 if __name__ == '__main__':

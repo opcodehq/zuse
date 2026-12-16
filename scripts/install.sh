@@ -37,28 +37,48 @@ def read(url):
         return response.read()
 
 
+def newest_with_download(download, system, arch, cli):
+    """Each platform joins a release when its own build is ready. Prefer the
+    latest stable release, otherwise the newest one that has this download."""
+    api = 'https://api.github.com/repos/' + REPOSITORY + '/releases'
+
+    def ready(release):
+        names = {asset.get('name') for asset in release.get('assets') or []}
+        version = release.get('tag_name', '')[1:]
+        return (f'zuse-{"cli-" if cli else ""}{version}-{system}-{arch}.tar.gz' in names
+                and ('SHA256SUMS.cli' if cli else 'SHA256SUMS') in names)
+
+    try:
+        latest = json.loads(download(api + '/latest'))
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        latest = None
+    if latest and ready(latest):
+        return latest['tag_name']
+    releases = [release for release in json.loads(download(api + '?per_page=50')) if not release['draft']]
+    if not releases:
+        raise ValueError('No published Zuse releases found')
+    # While the latest stable release is still gaining platforms, stay on stable.
+    if latest:
+        releases = [release for release in releases if not release['prerelease']]
+    for release in releases:
+        if ready(release):
+            return release['tag_name']
+    raise ValueError('No published Zuse release has a download for this computer yet')
+
+
 def install(tag, download=read, cli=False):
+    arch = {'x86_64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}.get(platform.machine())
+    system = {'Linux': 'linux', 'Darwin': 'macos'}.get(platform.system())
+    if not arch or not system or (not cli and system != 'linux'):
+        raise ValueError('Desktop installation supports Linux; --cli supports Linux and macOS (x86_64 and ARM64)')
     if tag:
         tag = tag if tag.startswith('v') else 'v' + tag
         if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?', tag):
             raise ValueError('Invalid release version')
     else:
-        api = 'https://api.github.com/repos/' + REPOSITORY + '/releases'
-        try:
-            tag = json.loads(download(api + '/latest'))['tag_name']
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            releases = json.loads(download(api))
-            published = [release for release in releases if not release['draft']]
-            if not published:
-                raise ValueError('No published Zuse releases found')
-            tag = published[0]['tag_name']
-        return install(tag, download, cli)
-    arch = {'x86_64': 'x86_64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}.get(platform.machine())
-    system = {'Linux': 'linux', 'Darwin': 'macos'}.get(platform.system())
-    if not arch or not system or (not cli and system != 'linux'):
-        raise ValueError('Desktop installation supports Linux; --cli supports Linux and macOS (x86_64 and ARM64)')
+        tag = newest_with_download(download, system, arch, cli)
     version = tag[1:]
     name = f'zuse-{"cli-" if cli else ""}{version}-{system}-{arch}'
     filename = name + '.tar.gz'
