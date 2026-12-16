@@ -306,6 +306,8 @@ impl Pickers {
         }
         Ok(())
     }
+}
+
 /// Why a cloud Zapper's create request can't be built yet.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CloudZapperRequestError {

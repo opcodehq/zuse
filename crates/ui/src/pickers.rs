@@ -18,9 +18,9 @@ mod accounts;
 mod automation;
 pub use automation::AutomationModelPicked;
 mod cloud;
-pub(crate) use cloud::{CloudCanvasChoices, CloudZapperRequestError};
 #[cfg(all(test, feature = "release-gate"))]
 pub(crate) use cloud::GateCloud;
+pub(crate) use cloud::{CloudCanvasChoices, CloudZapperRequestError};
 mod cloud_models;
 mod compact;
 mod computers;
