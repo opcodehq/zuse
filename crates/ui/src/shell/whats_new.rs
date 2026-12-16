@@ -4026,6 +4026,128 @@ fn cloud_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A team's cloud Zapper on its own computer, and one plan balance that covers
+/// machine time and credit models.
+const ZAPPERS_CREDITS_WIDTH: f32 = 340.0;
+const ZAPPERS_CREDITS_HEIGHT: f32 = 160.0;
+const ZAPPERS_CREDITS_ZAPPER_HEIGHT: f32 = 58.0;
+const ZAPPERS_CREDITS_USAGE_HEIGHT: f32 = 76.0;
+
+fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let zapper = div()
+        .flex_none()
+        .h(k.px(ZAPPERS_CREDITS_ZAPPER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_none()
+                .size(k.px(28.0))
+                .rounded(k.px(8.0))
+                .bg(theme.pill_bg())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icons::AGENT).size(k.px(14.0))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(k.px(3.0))
+                .text_size(k.px(11.0))
+                .text_color(theme.text_strong)
+                .child("Release Zapper")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(k.px(4.0))
+                        .text_size(k.px(9.0))
+                        .text_color(theme.text_muted)
+                        .child(icon(icons::MONITOR).size(k.px(10.0)))
+                        .child("Own computer · shared with your team"),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.text_muted)
+                .child(icon(icons::TRASH_BIN_MINIMALISTIC).size(k.px(12.0))),
+        );
+    let bar = |fraction: f32, color: gpui::Hsla| {
+        div()
+            .h_full()
+            .w(k.px(fraction * (ZAPPERS_CREDITS_WIDTH - 20.0)))
+            .bg(color)
+    };
+    let usage = div()
+        .flex_none()
+        .h(k.px(ZAPPERS_CREDITS_USAGE_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(k.px(7.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_strong)
+                .child("Cloud Max")
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child("310 of 400 vCPU-hours left"),
+                ),
+        )
+        .child(
+            div()
+                .h(k.px(6.0))
+                .w_full()
+                .rounded_full()
+                .overflow_hidden()
+                .bg(theme.pill_bg())
+                .flex()
+                .child(bar(0.165, theme.accent))
+                .child(bar(0.06, theme.accent.opacity(0.5))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(icon(icons::CLOUD_ACTIVITY).size(k.px(10.0)))
+                .child("Machine time 66h · Models 24h"),
+        );
+    let panel = scene_panel(theme, k, ZAPPERS_CREDITS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(ZAPPERS_CREDITS_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(zapper)
+        .child(usage);
+    div()
+        .w(k.px(ZAPPERS_CREDITS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -4094,6 +4216,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "zappers-and-credits" => (
+            zappers_and_credits_scene(theme, fit_scale(k, height, ZAPPERS_CREDITS_HEIGHT)),
             None,
         ),
         "cloud-zappers" => (
@@ -4786,7 +4912,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 20] = [
+    const SCENES: [&str; 21] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4807,6 +4933,7 @@ mod tests {
         "running-turn",
         "background-updates",
         "cloud-zappers",
+        "zappers-and-credits",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -5025,6 +5152,26 @@ mod tests {
                 + CLOUD_ZAPPERS_FOOTER_HEIGHT
                 + 10.0
                 <= CLOUD_ZAPPERS_HEIGHT
+        );
+    }
+
+    #[test]
+    fn zappers_and_credits_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, ZAPPERS_CREDITS_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            ZAPPERS_CREDITS_HEIGHT,
+        )
+        .0;
+        assert!((ZAPPERS_CREDITS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(ZAPPERS_CREDITS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            ZAPPERS_CREDITS_ZAPPER_HEIGHT + ZAPPERS_CREDITS_USAGE_HEIGHT + 10.0
+                <= ZAPPERS_CREDITS_HEIGHT
         );
     }
 }
