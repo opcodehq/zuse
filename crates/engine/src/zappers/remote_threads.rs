@@ -15,6 +15,12 @@ pub struct RemoteThread {
 
 /// Worker threads on their own computers. Calls block until the server
 /// answers; `request` ids make every call safe to retry.
+///
+/// Every call is made by the Zapper's coordinator conversation
+/// (`coordinator`, or `link.coordinator_chat_id` to start): the server
+/// authorizes it as that conversation on this computer and derives the
+/// thread's agent and access from it. The computer's thread id is not a
+/// conversation and is refused.
 pub trait RemoteThreads: Send + Sync {
     /// Start a new computer for `link.worker_chat_id` with `prompt`.
     fn start(
@@ -23,11 +29,18 @@ pub trait RemoteThreads: Send + Sync {
         request: &str,
         prompt: &str,
     ) -> Result<RemoteThread>;
-    fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()>;
-    fn stop(&self, thread: &RemoteThread, request: &str) -> Result<()>;
-    fn archive(&self, thread: &RemoteThread, request: &str) -> Result<()>;
+    fn message(
+        &self,
+        coordinator: &str,
+        thread: &RemoteThread,
+        request: &str,
+        text: &str,
+    ) -> Result<()>;
+    fn stop(&self, coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()>;
+    fn archive(&self, coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()>;
     /// The assistant reply for this exact reported turn, if available.
-    fn reply(&self, thread: &RemoteThread, turn: &str) -> Result<Option<String>>;
+    fn reply(&self, coordinator: &str, thread: &RemoteThread, turn: &str)
+    -> Result<Option<String>>;
 }
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
@@ -167,6 +180,7 @@ impl Zappers {
                     .remote_thread(chat)?
                     .context("worker thread hasn't started on its computer yet")?;
                 remote.message(
+                    &zapper.coordinator_chat_id,
                     &thread,
                     id,
                     &self.remote_worker_message(zapper, chat, text)?,
@@ -175,12 +189,12 @@ impl Zappers {
             ZapperAction::StopWorker { .. } => {
                 // A thread that never started has nothing to stop.
                 if let Some(thread) = self.remote_thread(chat)? {
-                    remote.stop(&thread, id)?;
+                    remote.stop(&zapper.coordinator_chat_id, &thread, id)?;
                 }
             }
             ZapperAction::ArchiveWorker { .. } => {
                 if let Some(thread) = self.remote_thread(chat)? {
-                    remote.archive(&thread, id)?;
+                    remote.archive(&zapper.coordinator_chat_id, &thread, id)?;
                 }
             }
             _ => bail!("unsupported Zapper delivery"),
@@ -319,7 +333,7 @@ impl Zappers {
             .find_map(|line| line.strip_prefix("Reply: "))
             .filter(|id| !id.trim().is_empty());
         let summary = match reply_id {
-            Some(id) => remote.reply(thread, id)?,
+            Some(id) => remote.reply(&zapper.coordinator_chat_id, thread, id)?,
             None => None,
         }
         .filter(|reply| !reply.trim().is_empty())
@@ -397,6 +411,10 @@ mod tests {
             prompt: &str,
         ) -> Result<RemoteThread> {
             assert_eq!(link.name, "Fix the login redirect");
+            assert!(
+                link.coordinator_chat_id
+                    .starts_with(zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX)
+            );
             assert!(prompt.contains("Standing worker rules (WORKERS.md)"));
             assert!(prompt.contains("Linked issues:"));
             self.prompts.lock().unwrap().push(prompt.to_owned());
@@ -410,7 +428,17 @@ mod tests {
                 session: "session".into(),
             })
         }
-        fn message(&self, thread: &RemoteThread, request: &str, text: &str) -> Result<()> {
+        fn message(
+            &self,
+            coordinator: &str,
+            thread: &RemoteThread,
+            request: &str,
+            text: &str,
+        ) -> Result<()> {
+            assert!(
+                coordinator.starts_with(zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX),
+                "{coordinator}"
+            );
             assert!(text.contains("Standing worker rules (WORKERS.md)"));
             assert!(text.contains("Linked issues:"));
             self.prompts.lock().unwrap().push(text.to_owned());
@@ -420,21 +448,26 @@ mod tests {
                 .push(format!("message {request} {}", thread.workspace));
             Ok(())
         }
-        fn stop(&self, thread: &RemoteThread, request: &str) -> Result<()> {
+        fn stop(&self, _coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("stop {request} {}", thread.workspace));
             Ok(())
         }
-        fn archive(&self, thread: &RemoteThread, request: &str) -> Result<()> {
+        fn archive(&self, _coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("archive {request} {}", thread.workspace));
             Ok(())
         }
-        fn reply(&self, _thread: &RemoteThread, turn: &str) -> Result<Option<String>> {
+        fn reply(
+            &self,
+            _coordinator: &str,
+            _thread: &RemoteThread,
+            turn: &str,
+        ) -> Result<Option<String>> {
             ensure!(
                 !*self.fail_reply.lock().unwrap(),
                 "temporary reply read failure"
