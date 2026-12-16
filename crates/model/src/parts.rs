@@ -193,8 +193,32 @@ fn title_case(value: &str) -> String {
     value
 }
 
+impl Serialize for MessagePart {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        MessagePart::serialize(self, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for MessagePart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match MessagePart::deserialize(&value) {
+            Ok(part) => Ok(part),
+            Err(_) if value["kind"].is_string() => Ok(MessagePart::Text {
+                id: value["id"].as_str().unwrap_or_default().to_owned(),
+                text: String::new(),
+            }),
+            Err(error) => Err(serde::de::Error::custom(error)),
+        }
+    }
+}
+
 /// One rendered part of an assistant message.
+///
+/// A part this build can't read (a kind a newer runtime or app added) reads
+/// as an empty text part, which renders as nothing: the same fallback the
+/// document path has, so a newer computer's history always opens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MessagePart {
     /// Slack attribution; the Text part retains the complete provider prompt.
@@ -1239,6 +1263,35 @@ mod tests {
         );
     }
     use super::*;
+
+    /// A newer runtime's history: a part kind and a tool kind this build
+    /// doesn't know read as nothing and a named chip, never a failed load.
+    #[test]
+    fn parts_from_a_newer_peer_read_instead_of_failing_the_history() {
+        let parts: Vec<MessagePart> = serde_json::from_value(serde_json::json!([
+            {"kind":"text","id":"a","text":"Done"},
+            {"kind":"hologram","id":"b","scene":{"x":1}},
+            {"kind":"tool","id":"c","call":{"kind":"teleport","to":"mars"},"resolved":true}
+        ]))
+        .unwrap();
+        assert_eq!(
+            parts[0],
+            MessagePart::Text { id: "a".into(), text: "Done".into() }
+        );
+        assert_eq!(
+            parts[1],
+            MessagePart::Text { id: "b".into(), text: String::new() }
+        );
+        assert!(matches!(
+            &parts[2],
+            MessagePart::Tool { call: ToolCall::Unknown { name, .. }, .. } if name == "teleport"
+        ));
+        // Known parts still write the same JSON.
+        assert_eq!(
+            serde_json::to_value(&parts[0]).unwrap(),
+            serde_json::json!({"kind":"text","id":"a","text":"Done"})
+        );
+    }
 
     fn text_delta(s: &str) -> AgentEvent {
         AgentEvent::TextDelta { text: s.into() }

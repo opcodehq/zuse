@@ -29,7 +29,7 @@ impl AgreementInterval {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AgreementCapabilities {
     pub own_machines: bool,
     pub byok: bool,
@@ -38,7 +38,7 @@ pub struct AgreementCapabilities {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceAgreement {
     #[serde(default)]
     pub max_concurrent_machines: Option<u32>,
@@ -98,6 +98,35 @@ pub struct AgreementAssignment {
     pub idempotency_key: String,
     pub reason: String,
 }
+impl AgreementAssignment {
+    /// Reads an operator's terms file. Apps read a [`WorkspaceAgreement`]
+    /// leniently (a newer server may add terms), but an operator's terms
+    /// with a field this build doesn't know are a mistake, never ignored.
+    pub fn from_operator_json(bytes: &[u8]) -> Result<Self, String> {
+        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let request: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let known = serde_json::to_value(&request.agreement).map_err(|e| e.to_string())?;
+        for (path, given, known) in [
+            ("agreement", &value["agreement"], &known),
+            (
+                "agreement.capabilities",
+                &value["agreement"]["capabilities"],
+                &known["capabilities"],
+            ),
+        ] {
+            if let Some(field) = given
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, _)| key)
+                .find(|key| known.get(key.as_str()).is_none())
+            {
+                return Err(format!("unknown field `{path}.{field}`"));
+            }
+        }
+        Ok(request)
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn example() -> WorkspaceAgreement {
@@ -155,9 +184,25 @@ mod tests {
         }
     }
     #[test]
-    fn credit_terms_are_rejected() {
+    fn credit_terms_are_rejected_from_operators_but_read_by_apps() {
         let mut value = serde_json::to_value(example()).unwrap();
         value["includedCreditsMicros"] = serde_json::json!(40_000_000);
-        assert!(serde_json::from_value::<WorkspaceAgreement>(value).is_err());
+        // An app reads a newer server's agreement and ignores the new term.
+        assert_eq!(
+            serde_json::from_value::<WorkspaceAgreement>(value.clone()).unwrap(),
+            example()
+        );
+        let assignment = |agreement: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({"agreement":agreement,"effectiveAt":1,
+                "endsAt":null,"expectedRevision":0,"idempotencyKey":"k","reason":"r"}))
+            .unwrap()
+        };
+        let error = AgreementAssignment::from_operator_json(&assignment(value)).unwrap_err();
+        assert!(error.contains("includedCreditsMicros"), "{error}");
+        let mut capability = serde_json::to_value(example()).unwrap();
+        capability["capabilities"]["unlimited"] = serde_json::json!(true);
+        assert!(AgreementAssignment::from_operator_json(&assignment(capability)).is_err());
+        let plain = serde_json::to_value(example()).unwrap();
+        assert!(AgreementAssignment::from_operator_json(&assignment(plain)).is_ok());
     }
 }

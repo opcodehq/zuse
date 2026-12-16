@@ -591,6 +591,10 @@ enum Control {
     /// `zuse_protocol::cloud_runtime_updates::POLL_NOW_METHOD`.
     #[serde(rename = "runtime.update.pollNow")]
     RuntimeUpdatePollNow,
+    /// A control a newer gateway added. Ignored: dropping the connection
+    /// over it would cut every chat on this computer.
+    #[serde(other)]
+    Unknown,
 }
 /// Woken when the gateway asks this runtime to poll for a runtime update now.
 /// Like `runtime.command`, the nudge carries no authority: the runtime still
@@ -771,6 +775,7 @@ pub async fn serve_guest_connected(
             }
             Control::Command => push.received(),
             Control::RuntimeUpdatePollNow => runtime_update_poll_requests().notify_one(),
+            Control::Unknown => {}
         }
         Ok(())
     };
@@ -912,6 +917,14 @@ mod control_tests {
             cancel.cancel();
             guest.await.unwrap().unwrap();
         }).await.unwrap();
+    }
+
+    #[test]
+    fn a_control_from_a_newer_gateway_is_ignored_not_fatal() {
+        assert!(matches!(
+            serde_json::from_str::<Control>(r#"{"type":"runtime.someday","extra":1}"#).unwrap(),
+            Control::Unknown
+        ));
     }
 
     #[test]

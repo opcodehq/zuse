@@ -452,6 +452,7 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         zuse_protocol::cloud_runtime_updates::CAPABILITY.into(),
         zuse_protocol::cloud_computers::MACHINE_DELIVERY_CAPABILITY.into(),
         zuse_protocol::cloud_harness_updates::CAPABILITY.into(),
+        zuse_protocol::skew::ADDITIVE_WIRE_CAPABILITY.into(),
     ];
     // Only a runtime hosting the engine can capture and upload a chat for a
     // move to a device (`HandoffRpc`).

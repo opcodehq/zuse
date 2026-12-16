@@ -2750,11 +2750,14 @@ impl AppState {
                                 )
                                 .await
                                 .ok()
+                                // One Zapper this app can't read (a newer
+                                // computer's) never hides the others.
                                 .and_then(|value| {
-                                    serde_json::from_value::<
-                                        Vec<zuse_protocol::zappers::ZapperSnapshot>,
-                                    >(value["zappers"].clone())
-                                    .ok()
+                                    value["zappers"].is_array().then(|| {
+                                        zuse_protocol::skew::known_items_of::<
+                                            zuse_protocol::zappers::ZapperSnapshot,
+                                        >(&value["zappers"])
+                                    })
                                 });
                             if let Some(read) = read {
                                 snapshots.insert(workspace.to_owned(), read);
