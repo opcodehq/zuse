@@ -6,9 +6,38 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use zuse_rpc::cloud::CommandPush;
 
 #[derive(Default)]
-struct Admits(AtomicUsize);
+struct Admits(AtomicUsize, Zappers);
+/// Zapper calls answered by the fixture engine. A call whose params carry
+/// `"hold":true` keeps its thread until the test releases `gate`, the way a
+/// Zapper command waits on the store's lock or a Drive request.
+#[derive(Default)]
+struct Zappers {
+    answered: Mutex<Vec<String>>,
+    gate: Arc<Mutex<()>>,
+}
 #[async_trait]
 impl Executor for Admits {
+    async fn admit_zapper_call(
+        &self,
+        call: &zuse_protocol::zapper_relay::Call,
+        _: &str,
+    ) -> Result<zuse_protocol::zapper_relay::Reply> {
+        if call.params["hold"] == true {
+            let gate = self.1.gate.clone();
+            tokio::task::block_in_place(|| drop(gate.lock().unwrap()));
+        }
+        self.1
+            .answered
+            .lock()
+            .unwrap()
+            .push(call.command_id.clone());
+        Ok(zuse_protocol::zapper_relay::Reply {
+            command_id: call.command_id.clone(),
+            result: Some(json!({"ok":true})),
+            error: None,
+            page: None,
+        })
+    }
     async fn admitted(&self, _: &MessageSend, _: &str) -> Result<bool> {
         Ok(false)
     }
@@ -28,6 +57,43 @@ struct Server {
     swap_blocked: std::sync::atomic::AtomicBool,
     queued: Mutex<Vec<RuntimeLease>>,
     waits: Mutex<Vec<u64>>,
+    /// Acknowledgments received: (command, state).
+    acks: Mutex<Vec<(String, String)>>,
+    /// Enqueued, with a gateway hint, while the next acknowledgment is
+    /// being recorded: a call sent right after the previous one finished.
+    on_ack: Mutex<Option<(RuntimeLease, Arc<CommandPush>)>>,
+}
+async fn ack(State(state): State<Arc<Server>>, Json(ack): Json<Value>) -> Json<Value> {
+    let enqueue = state.on_ack.lock().unwrap().take();
+    if let Some((lease, push)) = enqueue {
+        state.queued.lock().unwrap().insert(0, lease);
+        push.hint();
+    }
+    state.acks.lock().unwrap().push((
+        ack["commandId"].as_str().unwrap().into(),
+        ack["state"].as_str().unwrap().into(),
+    ));
+    Json(json!({"ok":true}))
+}
+fn zapper_call(key: &CommandKey, id: &str, params: Value, deadline_ms: i64) -> RuntimeLease {
+    let call = zuse_protocol::zapper_relay::Call {
+        command_id: id.into(),
+        session_id: "zapper".into(),
+        method: "ZapperCommand".into(),
+        params,
+    };
+    let plain = serde_json::to_vec(&call).unwrap();
+    let mut envelope:CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"zapper","commandId":id,"kind":zuse_protocol::zapper_relay::KIND,"fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[]})).unwrap();
+    (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
+    RuntimeLease {
+        command: envelope,
+        workspace_sequence: 1,
+        lease_token: format!("lease-{id}"),
+        lease_deadline: now_ms() + deadline_ms,
+        runtime_generation: 1,
+        provider_sandbox_id: "machine".into(),
+        storage_incarnation_id: "disk".into(),
+    }
 }
 impl Server {
     fn requests(&self) -> usize {
@@ -124,7 +190,7 @@ async fn start_inner(canonical: bool, push: Arc<CommandPush>, stalled_update: bo
         )
         .route(
             "/v1/cloud/workspaces/workspace/runtime/commands/ack",
-            post(|| async { Json(json!({"ok":true})) }),
+            post(ack),
         )
         .with_state(server.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -286,6 +352,99 @@ async fn review_consumed_push_during_swap_does_not_wait_sixty_seconds() {
         .await
         .unwrap();
         assert!(completed.elapsed() < Duration::from_secs(2));
+        f.cancel.cancel();
+        f.runtime.await.unwrap().unwrap();
+    }
+}
+
+/// The relay's prod failure: a Zapper was configured, and the pause sent a
+/// moment later, while the configure was being acknowledged, never ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zapper_call_sent_while_the_previous_one_is_acknowledged_runs_at_once() {
+    for canonical in [true, false] {
+        let push = Arc::new(CommandPush::default());
+        push.received();
+        let f = start(canonical, push.clone()).await;
+        until("startup", || f.server.requests() > 0).await;
+        for round in 0..10 {
+            let (first, second) = (format!("configure-{round}"), format!("pause-{round}"));
+            let pause = zapper_call(&f.key, &second, json!({"zapperId":"zapper"}), 60_000);
+            *f.server.on_ack.lock().unwrap() = Some((pause, push.clone()));
+            f.server.queued.lock().unwrap().push(zapper_call(
+                &f.key,
+                &first,
+                json!({"zapperId":"zapper"}),
+                60_000,
+            ));
+            push.hint();
+            // Far inside the 60 s safety timer: only the hint can do this.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !f
+                    .server
+                    .acks
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(id, _)| *id == second)
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("round {round} (canonical {canonical}): pause not acknowledged")
+            });
+        }
+        let answered = f.executor.1.answered.lock().unwrap().len();
+        assert_eq!(answered, 20);
+        f.cancel.cancel();
+        f.runtime.await.unwrap().unwrap();
+    }
+}
+
+/// A Zapper call whose engine work holds its thread must not stop the
+/// mailbox: the next command is leased and admitted meanwhile, and the held
+/// call is acknowledged as uncertain when its lease runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zapper_call_that_holds_its_thread_does_not_stall_the_mailbox() {
+    for canonical in [true, false] {
+        let push = Arc::new(CommandPush::default());
+        push.received();
+        let f = start(canonical, push.clone()).await;
+        until("startup", || f.server.requests() > 0).await;
+        let gate = f.executor.1.gate.clone();
+        let held = gate.lock().unwrap();
+        f.server.queued.lock().unwrap().push(zapper_call(
+            &f.key,
+            "held",
+            json!({"zapperId":"zapper","hold":true}),
+            500,
+        ));
+        push.hint();
+        until("the held call's lease", || {
+            f.server.queued.lock().unwrap().is_empty()
+        })
+        .await;
+        f.server
+            .queued
+            .lock()
+            .unwrap()
+            .push(command(&f.key, "after-held"));
+        push.hint();
+        until("the next command, while the call is held", || {
+            f.executor.0.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        until("the held call's uncertain acknowledgment", || {
+            f.server
+                .acks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, state)| id == "held" && state == "outcome-unknown")
+        })
+        .await;
+        drop(held);
         f.cancel.cancel();
         f.runtime.await.unwrap().unwrap();
     }

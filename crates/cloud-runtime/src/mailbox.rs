@@ -423,11 +423,18 @@ impl Mailbox {
                 .admit_native(command, fingerprint, created_at)
                 .await
                 .map(|()| None),
-            DecodedCommand::ZapperCall(call) => self
-                .executor
-                .admit_zapper_call(call, fingerprint)
-                .await
-                .map(Some),
+            // Zapper work can hold its thread (store locks, Drive requests).
+            // On its own task it can't stop this loop, or the gateway that
+            // shares the loop's task, from leasing and acknowledging; the
+            // lease deadline in `apply` bounds the wait for it.
+            DecodedCommand::ZapperCall(call) => {
+                let (executor, call) = (self.executor.clone(), (**call).clone());
+                let fingerprint = fingerprint.to_owned();
+                tokio::spawn(async move { executor.admit_zapper_call(&call, &fingerprint).await })
+                    .await
+                    .map_err(|_| anyhow::anyhow!("zapper_call_task_failed"))?
+                    .map(Some)
+            }
         }
     }
     async fn recover(&self) -> Result<()> {
@@ -502,7 +509,10 @@ impl Mailbox {
                 }
                 let identity = execution_identity(&lease.command, self.organization.as_deref())?;
                 let admission = self.admit(&payload, &identity, lease.command.created_at);
-                let result = if self.canonical {
+                // A Zapper call is bounded in either mode: its caller is
+                // polling, and a call past its lease must not hold the mailbox.
+                let bounded = self.canonical || matches!(payload, DecodedCommand::ZapperCall(_));
+                let result = if bounded {
                     // Inputs may require object I/O. A stale delivery lease must
                     // not silently admit new work after that wait. Timeout keeps
                     // the persisted receipt uncertain, never eligible for replay.
