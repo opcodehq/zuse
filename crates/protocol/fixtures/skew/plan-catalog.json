@@ -1,0 +1,13 @@
+{
+  "_comment": "The plan catalog from a newer server selling a plan this build doesn't know. The known plans still show at the server's prices.",
+  "plans": [
+    {"offerId": "cloud-starter-v1", "planId": "cloud", "name": "Cloud", "priceMicros": 20000000, "includedMachineMinutes": 9600, "maxVcpus": 8, "maxMemoryMib": 32768, "payAsYouGo": true, "available": true, "futureOfferField": "badge"},
+    {"offerId": "cloud-max-8x-v1", "planId": "cloud-max-8x", "name": "Cloud Max 8x", "priceMicros": 400000000, "includedMachineMinutes": 1, "maxVcpus": 64, "maxMemoryMib": 262144, "payAsYouGo": true, "available": true}
+  ],
+  "trialAvailable": true,
+  "trialDays": 7,
+  "trialPriceMicros": 1000000,
+  "trialMachineMinutes": 480,
+  "enterpriseContactUrl": "mailto:sales@example.invalid",
+  "futureCatalogField": []
+}

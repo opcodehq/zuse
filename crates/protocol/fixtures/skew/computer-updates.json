@@ -1,0 +1,28 @@
+{
+  "_comment": "An update poll answer from a newer server: a new urgency, a harness directive this build can't read, new fields. The runtime offer must still be read, or an old runtime could never update itself.",
+  "futurePollField": 1,
+  "runtime": {
+    "directive": {
+      "updateId": "update-1",
+      "urgency": "when-the-moon-is-full",
+      "futureDirectiveField": "x",
+      "artifact": {
+        "release": {
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "version": "0.29.0",
+          "architecture": "x86_64",
+          "storageFormats": ["zuse-rust-runtime-storage-v1"]
+        },
+        "signature": "c2lnbmF0dXJl",
+        "url": "https://example.invalid/runtime.zst",
+        "compressedSizeBytes": 1024,
+        "urlExpiresAt": 1765843200000
+      }
+    }
+  },
+  "harness": {
+    "directives": [
+      {"updateId": "harness-1", "artifact": {"bundle": {"agent": "codex", "futureBundleShape": true}}}
+    ]
+  }
+}

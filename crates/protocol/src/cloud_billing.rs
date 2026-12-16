@@ -37,8 +37,13 @@ pub struct BillingSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreement: Option<crate::workspace_agreement::WorkspaceAgreement>,
     /// Plan allowance and usage in machine minutes. Absent for periods
-    /// billed before machine-minute plans.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// billed before machine-minute plans, and to an app that can't read a
+    /// newer server's plan (the rest of billing still shows).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::skew::known_or_none"
+    )]
     pub plan: Option<PlanUsage>,
 }
 /// What a billing period includes and how much of it is used, in machine
@@ -64,7 +69,12 @@ pub struct PlanUsage {
     pub pay_as_you_go: bool,
     /// Cloud computers are paused until the hold clears.
     pub usage_hold: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A reason a newer server added reads as none: the hold still shows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::skew::known_or_none"
+    )]
     pub hold_reason: Option<HoldReason>,
     /// Machine minutes the default machine uses per awake minute (4).
     pub default_machine_rate: u32,
@@ -177,7 +187,7 @@ pub const MEMBER_LIMIT_MAX_OVERRIDES: usize = 1_000;
 /// A per-member monthly machine-minute limit. `machine_minutes: None` on an
 /// override means that member has no limit even when a default is set.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MemberLimit {
     pub membership_id: String,
     pub machine_minutes: Option<i64>,
@@ -568,6 +578,9 @@ pub mod plans {
     #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
     #[serde(rename_all = "camelCase")]
     pub struct PlanCatalog {
+        /// A plan a newer server sells that this app can't read is left out;
+        /// the others still show at the server's prices.
+        #[serde(deserialize_with = "crate::skew::known_items")]
         pub plans: Vec<PlanOffer>,
         pub trial_available: bool,
         pub trial_days: u32,

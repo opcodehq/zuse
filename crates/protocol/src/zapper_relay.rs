@@ -37,7 +37,7 @@ pub const PARAMS_BYTES: usize = 96 * 1024;
 /// What the server seals for the computer. The Zapper is the one living on
 /// the computer the call is addressed to.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Call {
     pub command_id: String,
     pub session_id: String,
@@ -56,7 +56,7 @@ pub struct Request {
 
 /// The computer's sealed answer: the method's reply, or its error message.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Reply {
     pub command_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,7 +71,7 @@ pub struct Reply {
 /// One part of a large result: its JSON text's bytes from `offset`. `next`
 /// names the following part ([`PAGE_METHOD`]); the last part has none.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Page {
     pub offset: usize,
     pub total: usize,

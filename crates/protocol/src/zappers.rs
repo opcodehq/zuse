@@ -227,8 +227,9 @@ pub fn zapper_owned_row(row: &serde_json::Value) -> bool {
         Some(COMPUTER_PURPOSE | THREAD_COMPUTER_PURPOSE)
     ) || thread_link(row).is_some()
 }
-/// Asks `GET /v1/cloud/workspaces` for chats only, leaving Zapper computers
-/// out. Older apps omit it and still find their Zappers in the full list.
+/// Asked `GET /v1/cloud/workspaces` for chats only. The server now leaves
+/// Zapper computers out of that list for every app (one from before them
+/// would show one as a chat) and ignores this; apps still send it.
 pub const CHATS_ONLY_QUERY: &str = "chats";
 
 /// The launch key of a Zapper's computer: one computer per Zapper.

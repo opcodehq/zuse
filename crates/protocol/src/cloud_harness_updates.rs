@@ -228,6 +228,9 @@ pub struct HarnessDirective {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessOffer {
+    /// A directive this build can't read is dropped, never the whole poll
+    /// (which carries the runtime's own update too).
+    #[serde(deserialize_with = "crate::skew::known_items")]
     pub directives: Vec<HarnessDirective>,
 }
 
@@ -237,6 +240,8 @@ pub enum HarnessOutcome {
     /// New processes of this agent now start from the bundle.
     Adopted,
     /// Nothing changed (download, digest, signature, probe or compatibility).
+    /// An outcome a newer runtime added reads as this one.
+    #[serde(other)]
     Failed,
 }
 

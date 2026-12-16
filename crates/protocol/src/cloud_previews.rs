@@ -36,7 +36,7 @@ pub struct ServiceGrant {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AccessScope {
     pub subjects: Vec<String>,
     pub audience: String,

@@ -85,7 +85,7 @@ pub enum GrantReason {
     Unauthorized,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderGrantRequest {
     pub request_id: String,
     pub protocol_version: u32,
@@ -98,7 +98,7 @@ pub struct ProviderGrantRequest {
     pub previous_chatgpt_account_id: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SealedProviderGrant {
     pub protocol_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -62,10 +62,13 @@ pub struct CloudRuntimeCredentialRenewRequest {
 #[serde(rename_all = "kebab-case")]
 pub enum CloudRuntimeMode {
     Auto,
-    ApprovalRequired,
     AutoAcceptEdits,
     AutoAcceptEditsAndBash,
     FullAccess,
+    /// Also what a mode a newer server added reads as: an older runtime asks
+    /// before acting rather than refusing to start the computer.
+    #[serde(other)]
+    ApprovalRequired,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

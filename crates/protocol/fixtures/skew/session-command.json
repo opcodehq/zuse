@@ -1,0 +1,61 @@
+{
+  "_comment": "A run command from a server one release newer than this build: new fields at every level, a reasoning level and an agent this build doesn't know. A runtime must still run it.",
+  "commandId": "command-1",
+  "sessionId": "session-1",
+  "futureEnvelopeField": {"priority": "high"},
+  "payload": {
+    "kind": "run",
+    "messageId": "message-1",
+    "request": {
+      "prompt": "Fix the failing test",
+      "harness": "codex",
+      "model": "gpt-6.3-astra",
+      "reasoning": "high",
+      "cwd": ".",
+      "sandbox": "workspace-write",
+      "resume": null
+    }
+  },
+  "runtimeBinding": {
+    "version": 2,
+    "policyRevision": 7,
+    "cwdRelative": ".",
+    "futureBindingField": true,
+    "session": {
+      "sessionId": "session-1",
+      "threadId": "thread-1",
+      "title": "Tests",
+      "createdAt": 1765843200000,
+      "futureSessionField": "x"
+    },
+    "modelCatalog": {
+      "version": 1,
+      "policyRevision": 7,
+      "futureCatalogField": 3,
+      "catalogs": {
+        "codex": {
+          "id": "codex",
+          "name": "Codex",
+          "defaultModel": "gpt-6.3-astra",
+          "futureAgentField": [],
+          "models": [
+            {
+              "id": "gpt-6.3-astra",
+              "label": "GPT-6.3 Astra",
+              "reasoningLevels": ["low", "medium", "high", "persistent", "galactic"],
+              "options": [],
+              "futureModelField": {"badge": "new"}
+            },
+            {"id": "broken-model"}
+          ]
+        },
+        "teleporter": {
+          "id": "teleporter-agent-from-the-future",
+          "name": "Teleporter",
+          "defaultModel": "t-1",
+          "models": []
+        }
+      }
+    }
+  }
+}
