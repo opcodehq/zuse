@@ -11,6 +11,9 @@ pub(super) struct SourceFence<'a> {
     pub credential: &'a str,
     pub policy: &'a task_commands::Policy,
     pub sharing_policy: Option<crate::access::ChatRevision>,
+    /// The Zapper the new computer runs a thread for. Stamped into the
+    /// computer's row when it is created, so it is never listed as a chat.
+    pub zapper_thread: Option<&'a zuse_protocol::cloud_orchestration::ZapperThread>,
 }
 
 fn inherited_request(
@@ -195,7 +198,7 @@ impl RuntimeControl {
         request_id: &str,
         prompt: &str,
         branch: Option<String>,
-        zapper_thread: bool,
+        zapper_thread: Option<&zuse_protocol::cloud_orchestration::ZapperThread>,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
         self.require_workspace_plan(&access.owner_id, now).await?;
@@ -223,7 +226,7 @@ impl RuntimeControl {
             inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
         // A Zapper's thread runs on its Zapper's access ("Approve for me"),
         // also when the Zapper's computer was created asking for everything.
-        if zapper_thread {
+        if zapper_thread.is_some() {
             body.runtime_mode = Some(zuse_protocol::cloud::CloudRuntimeMode::Auto);
         }
         let fence = SourceFence {
@@ -233,6 +236,7 @@ impl RuntimeControl {
             credential,
             policy: &policy,
             sharing_policy: fresh_access.as_ref().map(|(_, policy)| policy.clone()),
+            zapper_thread,
         };
         self.create_workspace_for_orchestration(access, body, now, fence)
             .await
@@ -420,6 +424,7 @@ mod tests {
             credential,
             policy: &policy,
             sharing_policy: None,
+            zapper_thread: None,
         };
         let mut tx = pool.begin().await.unwrap();
         control

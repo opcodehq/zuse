@@ -53,7 +53,7 @@ pub(super) async fn handle(
                     &request_id,
                     &prompt,
                     branch,
-                    zapper.is_some(),
+                    zapper.as_ref(),
                     now,
                 )
                 .await?;

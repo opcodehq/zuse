@@ -564,6 +564,41 @@ impl Store {
             .find(|entry| entry["zapperId"] == zapper))
     }
 
+    /// The computers running threads of Zapper `zapper`, whose own computer
+    /// is `computer`: linked to it, or stamped with it when created (the
+    /// link goes when its computer does; the stamp stays). Deleting the
+    /// Zapper deletes them, so none lingers as a chat or a machine. With no
+    /// Zapper computer left (`computer` is `None`) only the caller's own
+    /// leftover threads are found: a teammate never deletes another's.
+    pub async fn zapper_thread_computers(
+        &self,
+        access: &Access,
+        zapper: &str,
+        computer: Option<&str>,
+    ) -> Result<Vec<String>, ApiError> {
+        let linked = crate::db::schema::present(
+            &self.pool,
+            "SELECT to_regclass('zuse_rust_zapper_threads') IS NOT NULL",
+        )
+        .await?;
+        let sql = format!(
+            "SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1 AND state NOT IN ('deleting','deleted') AND COALESCE(desired_state,'')<>'deleted' AND (request_config->'{field}'->>'zapperId'=$2{linked}) AND ($3::text IS NOT NULL OR request_config->>'rustActorId'=$4) ORDER BY created_at, workspace_id",
+            field = zuse_protocol::zappers::THREAD_FIELD,
+            linked = if linked {
+                " OR workspace_id IN (SELECT child_workspace FROM zuse_rust_zapper_threads WHERE parent_workspace=$3 AND zapper_id=$2)"
+            } else {
+                ""
+            },
+        );
+        Ok(sqlx::query_scalar(&sql)
+            .bind(&access.owner_id)
+            .bind(zapper)
+            .bind(computer)
+            .bind(&access.actor.account_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     pub async fn workspace(&self, access: &Access, id: &str) -> Result<Workspace, ApiError> {
         let row: Option<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE account_id=$1 AND workspace_id=$2 AND (state<>'deleted' OR (to_jsonb(w)->>'deletion_tombstone_expires_at')::bigint>(extract(epoch from clock_timestamp())*1000)::bigint)")
             .bind(&access.owner_id).bind(id).fetch_optional(&self.pool).await?;
@@ -666,6 +701,16 @@ impl Workspace {
             .or_else(|| row["idempotency_key"].as_str()?.strip_prefix("zapper:"))
             .filter(|id| !id.is_empty())
     }
+    /// The Zapper a thread computer works for, from the link stamped when
+    /// it was created.
+    pub(crate) fn zapper_thread(
+        row: &Value,
+    ) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
+        (row["request_config"][zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD]
+            == zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE)
+            .then(|| zuse_protocol::zappers::thread_link(&row["request_config"]))
+            .flatten()
+    }
     pub fn public(&self) -> Value {
         let row = &self.row;
         let config = &row["request_config"];
@@ -678,6 +723,15 @@ impl Workspace {
             if let Some(zapper) = Self::zapper_id(row) {
                 out[COMPUTER_ZAPPER_FIELD] = json!(zapper);
             }
+        }
+        // A computer running one of a Zapper's threads lists with its link,
+        // so apps show it under its Zapper and never as a project chat.
+        if let Some(link) = Self::zapper_thread(row) {
+            use zuse_protocol::zappers::{
+                COMPUTER_PURPOSE_FIELD, THREAD_COMPUTER_PURPOSE, THREAD_FIELD,
+            };
+            out[COMPUTER_PURPOSE_FIELD] = json!(THREAD_COMPUTER_PURPOSE);
+            out[THREAD_FIELD] = json!(link);
         }
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]

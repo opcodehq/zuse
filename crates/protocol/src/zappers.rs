@@ -201,6 +201,32 @@ pub const LAUNCH_FIELD: &str = "zapper";
 pub const COMPUTER_PURPOSE_FIELD: &str = "computerPurpose";
 /// Workspace-row field naming the Zapper that owns a Zapper computer.
 pub const COMPUTER_ZAPPER_FIELD: &str = "zapperId";
+/// `computerPurpose` of a computer a cloud Zapper started for one of its
+/// threads. It belongs to that Zapper: it is listed (the Zapper shows it
+/// above its composer) but never as a project chat.
+pub const THREAD_COMPUTER_PURPOSE: &str = "zapper-thread";
+/// Workspace-row field (and `request_config` key) carrying a thread
+/// computer's link to its Zapper, a
+/// [`crate::cloud_orchestration::ZapperThread`]. The server stamps it when
+/// it creates the computer, so the row is never listed without it.
+pub const THREAD_FIELD: &str = "zapperThread";
+
+/// The Zapper link a listed cloud workspace row carries, when the computer
+/// runs one of a Zapper's threads. Rows from older servers carry none.
+pub fn thread_link(row: &serde_json::Value) -> Option<crate::cloud_orchestration::ZapperThread> {
+    serde_json::from_value(row.get(THREAD_FIELD)?.clone())
+        .ok()
+        .filter(|link: &crate::cloud_orchestration::ZapperThread| !link.zapper_id.is_empty())
+}
+
+/// Whether a listed cloud workspace row is a Zapper's: its own computer or
+/// one running a thread of it. Neither is ever a project chat.
+pub fn zapper_owned_row(row: &serde_json::Value) -> bool {
+    matches!(
+        row.get(COMPUTER_PURPOSE_FIELD).and_then(|p| p.as_str()),
+        Some(COMPUTER_PURPOSE | THREAD_COMPUTER_PURPOSE)
+    ) || thread_link(row).is_some()
+}
 /// Asks `GET /v1/cloud/workspaces` for chats only, leaving Zapper computers
 /// out. Older apps omit it and still find their Zappers in the full list.
 pub const CHATS_ONLY_QUERY: &str = "chats";
@@ -1608,6 +1634,30 @@ impl Zapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zapper_rows_are_its_computer_or_its_threads_and_never_chats() {
+        let thread = serde_json::json!({"workspaceId":"w2","computerPurpose":THREAD_COMPUTER_PURPOSE,
+            "zapperThread":{"zapperId":"seo","coordinatorChatId":"zapper-seo-0","workerChatId":"zapper-worker-1","name":"Audit"}});
+        let link = thread_link(&thread).unwrap();
+        assert_eq!(
+            (link.zapper_id.as_str(), link.worker_chat_id.as_str()),
+            ("seo", "zapper-worker-1")
+        );
+        assert!(zapper_owned_row(&thread));
+        assert!(zapper_owned_row(
+            &serde_json::json!({"workspaceId":"w1","computerPurpose":COMPUTER_PURPOSE})
+        ));
+        // A row that only names its purpose (a server that stamped it before
+        // the link) still stays out of chats.
+        assert!(zapper_owned_row(
+            &serde_json::json!({"computerPurpose":THREAD_COMPUTER_PURPOSE})
+        ));
+        let chat =
+            serde_json::json!({"workspaceId":"w3","title":"[Delegated by cloud workspace w1]"});
+        assert!(!zapper_owned_row(&chat) && thread_link(&chat).is_none());
+        assert!(thread_link(&serde_json::json!({"zapperThread":{"zapperId":""}})).is_none());
+    }
 
     #[test]
     fn a_cloud_zapper_call_names_a_new_or_known_computer_or_is_refused() {
