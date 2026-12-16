@@ -1,6 +1,7 @@
 //! Encrypted command delivery into the existing engine queue and SQLite receipts.
 pub mod cold_recovery;
 mod pacing;
+mod zapper_call;
 use crate::{Authority, authority::Failure, now_ms};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -22,6 +23,7 @@ use std::{
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+pub use zapper_call::run_zapper_call;
 use zeroize::Zeroizing;
 use zuse_protocol::{
     cloud::CloudRuntimeBootstrap,
@@ -115,6 +117,7 @@ pub fn require(ok: bool, code: &'static str) -> Result<()> {
 enum DecodedCommand {
     Message(Box<MessageSend>),
     Session(Box<CloudSessionCommand>),
+    ZapperCall(Box<zuse_protocol::zapper_relay::Call>),
 }
 impl DecodedCommand {
     fn expired(&self) -> bool {
@@ -144,6 +147,15 @@ pub trait Executor: Send + Sync {
     ) -> Result<()>;
     /// Must durably admit to the canonical engine queue, retaining the command ID.
     async fn admit(&self, payload: &MessageSend, fingerprint: &str, created_at: i64) -> Result<()>;
+    /// Run a Zapper call the server relayed (see `zapper_call`) and return
+    /// its reply. A computer without Zappers refuses it before any effect.
+    async fn admit_zapper_call(
+        &self,
+        _call: &zuse_protocol::zapper_relay::Call,
+        _fingerprint: &str,
+    ) -> Result<zuse_protocol::zapper_relay::Reply> {
+        Err(reject("zapper-call-unsupported"))
+    }
 }
 pub struct CommandKey(Zeroizing<[u8; 32]>);
 impl CommandKey {
@@ -184,6 +196,33 @@ impl CommandKey {
             )
             .map_err(|_| anyhow::anyhow!("command-encryption-failed"))?;
         Ok((B64.encode(iv), B64.encode(bytes)))
+    }
+    /// Open the result a computer sealed into its acknowledgment of `envelope`.
+    pub fn decrypt_result(
+        &self,
+        envelope: &CommandEnvelope,
+        iv: &str,
+        ciphertext: &str,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let iv = B64
+            .decode(iv)
+            .map_err(|_| anyhow::anyhow!("command-result-invalid"))?;
+        ensure!(iv.len() == 12, "command-result-invalid");
+        let ciphertext = B64
+            .decode(ciphertext)
+            .map_err(|_| anyhow::anyhow!("command-result-invalid"))?;
+        let cipher = Aes256Gcm::new_from_slice(self.0.as_slice()).expect("32-byte key");
+        Ok(Zeroizing::new(
+            cipher
+                .decrypt(
+                    Nonce::from_slice(&iv),
+                    Payload {
+                        msg: &ciphertext,
+                        aad: &envelope.additional_data(),
+                    },
+                )
+                .map_err(|_| anyhow::anyhow!("command-result-invalid"))?,
+        ))
     }
     pub fn decrypt(&self, envelope: &CommandEnvelope) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(envelope.eligible(), "command-schema-not-supported");
@@ -366,21 +405,29 @@ impl Mailbox {
         self.push = push;
         self
     }
+    /// Admit a command. Only a Zapper call has a reply for its acknowledgment.
     async fn admit(
         &self,
         command: &DecodedCommand,
         fingerprint: &str,
         created_at: i64,
-    ) -> Result<()> {
+    ) -> Result<Option<zuse_protocol::zapper_relay::Reply>> {
         match command {
-            DecodedCommand::Message(command) => {
-                self.executor.admit(command, fingerprint, created_at).await
-            }
-            DecodedCommand::Session(command) => {
-                self.executor
-                    .admit_native(command, fingerprint, created_at)
-                    .await
-            }
+            DecodedCommand::Message(command) => self
+                .executor
+                .admit(command, fingerprint, created_at)
+                .await
+                .map(|()| None),
+            DecodedCommand::Session(command) => self
+                .executor
+                .admit_native(command, fingerprint, created_at)
+                .await
+                .map(|()| None),
+            DecodedCommand::ZapperCall(call) => self
+                .executor
+                .admit_zapper_call(call, fingerprint)
+                .await
+                .map(Some),
         }
     }
     async fn recover(&self) -> Result<()> {
@@ -472,16 +519,35 @@ impl Mailbox {
                     admission.await
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(reply) => {
                         ack.state = AcknowledgmentState::Applied;
+                        let (iv, ciphertext) = reply
+                            .and_then(|reply| zapper_call::seal(&self.key, &lease.command, &reply))
+                            .unwrap_or((iv, ciphertext));
                         ack.result_iv = Some(iv);
                         ack.result_ciphertext = Some(ciphertext);
                     }
                     Err(error) => match error.downcast_ref::<AdmissionRejected>() {
                         // Refused before any side effect: nothing ran, so the
                         // server may fail the command and admit the next one.
-                        Some(AdmissionRejected(code)) => ack.category = Some((*code).into()),
+                        Some(AdmissionRejected(code)) => {
+                            tracing::warn!(
+                                command = %lease.command.command_id,
+                                kind = %lease.command.kind,
+                                code,
+                                "Message refused by this computer"
+                            );
+                            ack.category = Some((*code).into())
+                        }
+                        // The server can only report "outcome unknown"; this
+                        // line is the one place the cause is kept.
                         None => {
+                            tracing::warn!(
+                                command = %lease.command.command_id,
+                                kind = %lease.command.kind,
+                                error = %format!("{error:#}"),
+                                "Message admission failed; outcome unknown"
+                            );
                             ack.state = AcknowledgmentState::OutcomeUnknown;
                             ack.category = Some("runtime-admission-not-proven".into());
                         }
@@ -532,6 +598,10 @@ impl Mailbox {
             let mut command = command;
             command.author = member_source(envelope, self.organization.as_deref());
             return Ok(DecodedCommand::Session(Box::new(command)));
+        }
+        if envelope.kind == zuse_protocol::zapper_relay::KIND {
+            return zapper_call::decode(envelope, &bytes)
+                .map(|call| DecodedCommand::ZapperCall(Box::new(call)));
         }
         let payload: MessageSend =
             serde_json::from_slice(&bytes).map_err(|_| "command-payload-invalid")?;

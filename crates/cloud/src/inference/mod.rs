@@ -138,7 +138,7 @@ impl Inference {
         apply_policy: bool,
     ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
         if self.authorize(owner).is_err()
-            || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
+            || !credit_eligible(connection, owner, chrono::Utc::now().timestamp_millis()).await?
         {
             return Ok(None);
         }
@@ -350,39 +350,85 @@ impl Inference {
     }
 }
 
-/// The native billing projection distinguishes a paid service period from a
-/// trial even when they refer to the same checkout offer and subscription.
+/// Whether `owner` pays for a plan: a paid entitlement and its current
+/// period on a known plan other than a trial, billed through a payment
+/// provider or comped by hand, whatever the offer that bought it. Team
+/// workspace admission uses this. Credit models use [`credit_eligible`],
+/// which also admits trials.
 pub(crate) async fn paid_subscription(
     connection: &mut sqlx::PgConnection,
     owner: &str,
     now: i64,
 ) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::{CLOUD_OFFERS, PlanId};
-    Ok(sqlx::query_scalar(
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    let plans: Vec<&str> = PlanId::ALL
+        .into_iter()
+        .filter(|plan| *plan != PlanId::CloudTrial)
+        .map(PlanId::as_str)
+        .collect();
+    plan_period(connection, owner, now, &plans).await
+}
+
+/// Whether `owner` may use credit models: any current plan period with an
+/// allowance, trials included. Usage then stops where the plan stops (a
+/// trial at its allowance, a paid plan at its overage cap). Periods without
+/// a known plan (original provider-cost terms, or `legacy` terms whose
+/// allowance is in other units) do not qualify, so credit models are offered
+/// exactly where plan-allowance billing can charge them.
+pub(crate) async fn credit_eligible(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
+    plan_period(connection, owner, now, &plans).await
+}
+
+/// A current entitlement joined to its current period on one of `plans`.
+/// An entitlement bought under a negotiated agreement stops counting when
+/// that agreement ends.
+async fn plan_period(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+    plans: &[&str],
+) -> Result<bool, ApiError> {
+    let agreements: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
+            .fetch_one(&mut *connection)
+            .await?;
+    let ended_agreement = if agreements {
+        " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
+             WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
+             WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
+    } else {
+        ""
+    };
+    Ok(sqlx::query_scalar(&format!(
         "SELECT EXISTS(
            SELECT 1 FROM api_entitlements e
            JOIN api_cloud_billing_periods p
              ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
             AND p.billing_provider=e.provider
-           WHERE e.account_id=$1 AND e.kind='cloud-workspace' AND e.offer_id=ANY($2)
-             AND e.status IN ('active','ended') AND e.period_start<=$3 AND e.paid_through>$3
-             AND p.plan_id=ANY($4) AND p.period_start<=$3 AND p.period_end>$3
-        )",
-    )
+           WHERE e.account_id=$1 AND e.kind='cloud-workspace'
+             AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
+             AND p.period_start<=$2 AND p.period_end>$2 AND p.plan_id=ANY($3){ended_agreement}
+        )"
+    ))
     .bind(owner)
-    .bind(&CLOUD_OFFERS[..])
     .bind(now)
-    .bind([PlanId::Cloud.as_str(), PlanId::CloudMax.as_str()])
+    .bind(plans)
     .fetch_one(connection)
     .await?)
 }
 
-pub(crate) async fn require_paid_subscription(
+pub(crate) async fn require_credit_eligible(
     connection: &mut sqlx::PgConnection,
     owner: &str,
     now: i64,
 ) -> Result<(), ApiError> {
-    if paid_subscription(connection, owner, now).await? {
+    if credit_eligible(connection, owner, now).await? {
         Ok(())
     } else {
         Err(ApiError::forbidden(

@@ -1,19 +1,21 @@
 ---
+import "@/components/pages/pages.css";
+import Story from "@/components/pages/Story.astro";
 import GlassArt from "@/components/site/GlassArt.astro";
 import Base from "@/layouts/Base.astro";
 import { PRICING_PLANS } from "@/lib/pricing";
 import { getSEO } from "@/lib/seo";
-import { TEAM_FEATURES, TEAM_SETUP_URL } from "@/lib/teams";
+import { TEAM_FEATURES, TEAM_ROLLOUT, TEAM_SETUP_URL, TEAM_STORIES } from "@/lib/teams";
 
 const seo = getSEO({
-	title: "Coding agents for your whole team",
-	description: "Shared agent chats, shared setup, and one cloud bill. Bring your engineering team to Zuse with pooled machine minutes and no per-seat charge.",
+	title: "An AI engineering teammate in Slack",
+	description: "Tag Zuse in Slack to fix a bug or build a feature. It runs Claude Code, Codex or Grok in the cloud and brings back changes to review. No per-seat charge.",
 	path: "/teams",
 });
 const steps = [
 	{ title: "Bring a real task", body: "Pick a repository and a small change your team already needs to ship." },
-	{ title: "Set up the workspace", body: "Invite a teammate, connect your agents, and choose the shared tools and spending limits." },
-	{ title: "Make the first handoff", body: "Run a cloud task, review the changes together, and have your teammate continue the chat." },
+	{ title: "Set up the workspace", body: "Invite a teammate, connect Slack and your agents, and set spending limits." },
+	{ title: "Tag Zuse in a channel", body: "Send the task from Slack, then review the changes together." },
 ];
 ---
 
@@ -22,14 +24,37 @@ const steps = [
 		<section class="relative">
 			<GlassArt class="inset-x-0 -top-16 h-[620px] max-md:opacity-60" />
 			<div class="container-page relative pt-16 pb-14 md:pt-24 md:pb-20">
-				<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Zuse for teams</p>
-				<h1 class="mt-6 max-w-[17ch] text-5xl md:text-[72px]">Your team’s agents.<br />One place to work.</h1>
-				<p class="mt-6 max-w-[50ch] text-lg text-ink-2 md:text-xl">Share the conversation, the tools, and the cloud bill. Give your engineering team a workspace where anyone with access can pick up the next task.</p>
+				<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Zuse for teams · Early access</p>
+				<h1 class="mt-6 max-w-[17ch] text-5xl md:text-[72px]">The engineering teammate you tag in Slack.</h1>
+				<p class="mt-6 max-w-[50ch] text-lg text-ink-2 md:text-xl">Tell Zuse what needs fixing. It runs Claude Code, Codex or Grok on its own cloud computer, then comes back with changes for your team to review.</p>
 				<div class="mt-8 flex flex-wrap items-center gap-4">
 					<a class="btn btn-primary" href={TEAM_SETUP_URL} target="_blank" rel="noopener noreferrer">Book a team setup call <span aria-hidden="true">↗</span></a>
 					<a class="btn btn-secondary" href="/teams/faq">Read the CTO FAQ <span aria-hidden="true">→</span></a>
 				</div>
 				<p class="mt-4 text-sm text-muted">15 minutes with the founder. Bring a repository and a teammate.</p>
+			</div>
+		</section>
+
+		<section class="container-page relative py-10 md:py-16" aria-labelledby="slack-title">
+			<p class="font-mono text-xs uppercase tracking-widest text-accent-text">From a message to a change</p>
+			<h2 id="slack-title" class="mt-4 max-w-xl text-3xl md:text-5xl">Ask in the channel. Review the result.</h2>
+			<div class="tiles mt-8 md:grid-cols-2">
+				{TEAM_STORIES.map((story) => <Story story={story} />)}
+			</div>
+			<div class="tiles mt-6 md:grid-cols-2">
+				{[
+					{ title: "In preview now", items: TEAM_ROLLOUT.now, mark: "✓" },
+					{ title: "Coming in early access", items: TEAM_ROLLOUT.next, mark: "→" },
+				].map((group) => (
+					<article class="tile p-7 md:p-9">
+						<h3 class="text-2xl">{group.title}</h3>
+						<ul class="mt-6 space-y-3">
+							{group.items.map((item) => (
+								<li class="flex gap-3 text-sm leading-6"><span class="text-accent-text" aria-hidden="true">{group.mark}</span>{item}</li>
+							))}
+						</ul>
+					</article>
+				))}
 			</div>
 		</section>
 

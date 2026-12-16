@@ -664,7 +664,10 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
     .execute(&f.control.pool)
     .await
     .unwrap();
-    let ids = vec!["zapper-release-0".to_owned(), "zapper-worker-a".to_owned()];
+    let ids: Vec<(String, Option<i64>)> = vec![
+        ("zapper-release-0".to_owned(), Some(t - 5_000)),
+        ("zapper-worker-a".to_owned(), None),
+    ];
     assert!(
         f.control
             .runtime_register_sessions("ws-bob", "wrong", &ids, t)
@@ -673,7 +676,12 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
     );
     assert!(
         f.control
-            .runtime_register_sessions("ws-bob", "fixture-credential", &["bad\nid".into()], t)
+            .runtime_register_sessions(
+                "ws-bob",
+                "fixture-credential",
+                &[("bad\nid".into(), None)],
+                t
+            )
             .await
             .is_err()
     );
@@ -694,6 +702,24 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
         .await
         .unwrap();
     assert_eq!(threads, ["chat-bob", "chat-bob"]);
+    // A conversation keeps the start the computer gave it; one without
+    // takes the server's time.
+    let started: Vec<i64> = sqlx::query_scalar("SELECT created_at FROM zuse_rust_task_command_sessions WHERE workspace_id='ws-bob' ORDER BY session_id")
+        .fetch_all(&f.control.pool)
+        .await
+        .unwrap();
+    assert_eq!(started, [t - 5_000, t]);
+    assert!(
+        f.control
+            .runtime_register_sessions(
+                "ws-bob",
+                "fixture-credential",
+                &[("from-the-future".into(), Some(t + 3_600_000))],
+                t
+            )
+            .await
+            .is_err()
+    );
     let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_account_event_outbox WHERE workspace_id='ws-bob' AND payload->>'sessionsChanged'='true'")
         .fetch_one(&f.control.pool)
         .await
@@ -702,7 +728,11 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
     // At capacity, known IDs and duplicate entries consume no new slots.
     sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) SELECT 'ws-bob','filler-' || n,'chat-bob','active',$1 FROM generate_series(1,253) n")
         .bind(t).execute(&f.control.pool).await.unwrap();
-    let mixed = vec!["last-session".into(), ids[0].clone(), "last-session".into()];
+    let mixed = vec![
+        ("last-session".into(), None),
+        ids[0].clone(),
+        ("last-session".into(), None),
+    ];
     let result = f
         .control
         .runtime_register_sessions("ws-bob", "fixture-credential", &mixed, t)
@@ -724,7 +754,7 @@ async fn computer_started_turns_keep_it_awake_and_register_their_conversations()
             .runtime_register_sessions(
                 "ws-bob",
                 "fixture-credential",
-                &["new-a".into(), "new-b".into()],
+                &[("new-a".into(), None), ("new-b".into(), None)],
                 t
             )
             .await

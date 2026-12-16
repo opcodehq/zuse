@@ -1161,10 +1161,12 @@ mod tests {
     #[test]
     fn every_method_constant_has_a_row() {
         // Values spelled like methods that are not.
-        const OTHER: [&str; 3] = [
+        const OTHER: [&str; 4] = [
             crate::cloud_assets::DISCARD,
             crate::workflow::WORKFLOW_TOOL,
             crate::cloud_handoff::CLOUD_NAME,
+            // Answered by the computer's relay itself, never an engine method.
+            crate::zapper_relay::PAGE_METHOD,
         ];
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {

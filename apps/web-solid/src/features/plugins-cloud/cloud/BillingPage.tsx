@@ -9,7 +9,7 @@ export function BillingPage() {
   createEffect(() => cloud.billing.loaded, loaded => { if (!loaded) void loadBilling(); });
   return (
     <div class="pc-page">
-      <PageTitle title="Billing" subtitle="The workspace's Cloud plan, machine minutes and model credits." />
+      <PageTitle title="Billing" subtitle="The workspace's Cloud plan, usage and model credits." />
       <Hosting />
       <Usage />
       <ImageStorage />

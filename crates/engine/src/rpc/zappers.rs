@@ -1,9 +1,13 @@
 use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
+/// A new Zapper's first turn, for its computer to admit.
+type Introduction = (String, zuse_doc::SessionCommandEntry);
+
 impl EngineRpc {
-    /// Provision through the account authority, then use the computer's engine.
-    /// Stable create and command identities let retries repair a partial launch.
+    /// Provision through the account authority, then call the computer's
+    /// engine through the server's relay. Stable create and command
+    /// identities let retries repair a partial launch.
     pub(super) async fn cloud_zapper(
         &self,
         method: &str,
@@ -78,7 +82,9 @@ impl EngineRpc {
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or_else(|| RpcError::BadParams("Select a cloud computer".into()))?;
-        let mut value = crate::cloud::environment::call_when_ready(
+        // Relayed by the server, which decides who may make the call; this
+        // engine never connects to the computer for it.
+        let mut value = crate::cloud::zapper_call(
             crate::cloud::CloudApi::shared().map_err(failed)?,
             &auth,
             workspace,
@@ -251,8 +257,21 @@ impl EngineRpc {
 
     pub(super) async fn zapper_command(
         &self,
-        mut params: serde_json::Value,
+        params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        let rpc = self.clone();
+        let (result, introduction) =
+            super::blocking_zappers(move || rpc.zapper_command_blocking(params)).await?;
+        self.admit_introduction(introduction).await?;
+        RpcReply::value(&result)
+    }
+
+    /// The command itself. It takes the Zappers locks and may wait on the
+    /// Drive, so it never runs on a runtime worker.
+    fn zapper_command_blocking(
+        &self,
+        mut params: serde_json::Value,
+    ) -> Result<(serde_json::Value, Option<Introduction>), RpcError> {
         let initialize = params["cloudInitialize"] == true;
         if let Some(object) = params.as_object_mut() {
             object.remove("cloudInitialize");
@@ -287,8 +306,9 @@ impl EngineRpc {
         }
 
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
-            self.repair_zapper_conversation(&command.command_id, introduce)?;
-            return RpcReply::value(&result);
+            let introduction = self.repair_zapper_conversation(&command.command_id, introduce)?;
+            let result = serde_json::to_value(&result).map_err(|e| failed(e.into()))?;
+            return Ok((result, introduction));
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
         if let ZapperAction::Create { config } = &mut command.action {
@@ -436,14 +456,20 @@ impl EngineRpc {
             }
             _ => {}
         }
-        self.repair_zapper_conversation(&command.command_id, introduce)?;
-        RpcReply::value(&result)
+        let introduction = self.repair_zapper_conversation(&command.command_id, introduce)?;
+        let result = serde_json::to_value(&result).map_err(|e| failed(e.into()))?;
+        Ok((result, introduction))
     }
-    fn repair_zapper_conversation(&self, id: &str, introduce: bool) -> Result<(), RpcError> {
+    fn repair_zapper_conversation(
+        &self,
+        id: &str,
+        introduce: bool,
+    ) -> Result<Option<Introduction>, RpcError> {
         let zappers = self
             .zappers
             .as_ref()
             .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
+        let mut introduction = None;
         zappers
             .repair_receipt(id, |zapper, apply_model, expected| {
                 let chat = &zapper.coordinator_chat_id;
@@ -487,26 +513,42 @@ impl EngineRpc {
                     );
                 }
                 if introduce && zapper.previous_coordinator_chats.is_empty() {
-                    self.introduce_zapper(zappers, zapper)?;
+                    introduction = self.introduce_zapper(zappers, zapper)?;
                 }
                 Ok(())
             })
-            .map_err(|error| RpcError::Failed(error.to_string()))
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        Ok(introduction)
+    }
+
+    /// A cloud computer starts the introduction itself, through the same
+    /// durable admission as its mailbox, once the Zapper is stored.
+    async fn admit_introduction(&self, introduction: Option<Introduction>) -> Result<(), RpcError> {
+        if let Some((chat, entry)) = introduction {
+            self.doc_host
+                .admit_computer_command(&chat, entry)
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+        }
+        Ok(())
     }
 }
 
 impl EngineRpc {
     /// Queue the new Zapper's own first turn. Creation may retry: the saved
     /// text and the command id keep it one message, and an owner who already
-    /// wrote keeps the floor.
+    /// wrote keeps the floor. A cloud computer runs only admitted commands:
+    /// there this returns the turn for [`DocHost::admit_computer_command`].
+    ///
+    /// [`DocHost::admit_computer_command`]: crate::doc_host::DocHost::admit_computer_command
     fn introduce_zapper(
         &self,
         zappers: &crate::zappers::Zappers,
         zapper: &zuse_protocol::zappers::Zapper,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<(String, zuse_doc::SessionCommandEntry)>> {
         let chat = &zapper.coordinator_chat_id;
         if !self.doc_host.open(chat)?.doc().read_entries()?.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let owner = self
             .account
@@ -535,16 +577,29 @@ impl EngineRpc {
             .request_from_chat_row(chat, &notice)
             .ok_or_else(|| anyhow::anyhow!("The new conversation can't start yet"))?;
         request.plan = false;
-        self.doc_host.queue_identified_command(
-            chat,
-            zuse_doc::SessionCommandPayload::Run {
-                request,
-                message_id: id.clone(),
-            },
-            vec![],
-            id,
-        )?;
-        Ok(())
+        let payload = zuse_doc::SessionCommandPayload::Run {
+            request,
+            message_id: id.clone(),
+        };
+        if self.doc_host.canonical_cloud_commands() {
+            let now = crate::now_ms();
+            return Ok(Some((
+                chat.clone(),
+                zuse_doc::SessionCommandEntry {
+                    id,
+                    payload,
+                    issued_by: format!("zapper:{}", zapper.id),
+                    issued_at: now,
+                    based_on: None,
+                    expires_at: Some(now + zuse_doc::COMMAND_DEFAULT_TTL_MS),
+                    status: zuse_doc::SessionCommandStatus::Pending,
+                    resolution: None,
+                },
+            )));
+        }
+        self.doc_host
+            .queue_identified_command(chat, payload, vec![], id)?;
+        Ok(None)
     }
 }
 

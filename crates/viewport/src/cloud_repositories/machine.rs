@@ -561,41 +561,28 @@ impl RepositoryPanel {
             self.save_personal_skills(skills, cx);
         }
     }
-    /// The machine's size: the default every plan starts chats on, and the
-    /// larger Cloud Max size. Choosing a size per chat isn't offered yet, so
-    /// the larger option shows what unlocks it instead of a control.
+    /// Explain the sizes offered in the cloud computer picker.
     fn machine_size(&self) -> Div {
-        use super::plan::{DEFAULT_MACHINE, LARGE_MACHINE, SLEEP_AFTER_MINUTES, Tier};
+        use super::plan::{DEFAULT_MACHINE, LARGE_MACHINE, SLEEP_AFTER_MINUTES};
         use crate::cloud_settings::kit::{self, Choice, Tone};
-        let tier = self.plan_tier.map(|(tier, _)| tier);
-        let large_note: SharedString = match tier {
-            Some(Tier::CloudMax) => "Coming soon".into(),
-            _ => "Cloud Max".into(),
-        };
         let cards = kit::choice_cards(vec![
             Choice {
                 title: DEFAULT_MACHINE.into(),
-                detail: "Default".into(),
-                selected: true,
+                detail: "Standard · 4 vCPU-hours per hour".into(),
+                selected: false,
                 locked: None,
                 action: None,
             },
             Choice {
                 title: LARGE_MACHINE.into(),
-                detail: "Uses minutes twice as fast".into(),
+                detail: "Large · 8 vCPU-hours per hour".into(),
                 selected: false,
-                locked: Some(large_note),
+                locked: None,
                 action: None,
             },
         ]);
-        let help = match tier {
-            Some(Tier::CloudMax) => {
-                "Your plan includes machines up to 8 vCPU · 32 GB. Choosing a larger size for a chat is coming soon."
-            }
-            _ => {
-                "Cloud Max runs machines up to 8 vCPU · 32 GB. Change plans in Plan & usage → Billing."
-            }
-        };
+        let help =
+            "Choose Standard or Large when creating a cloud computer, even during the trial.";
         kit::section(
             "Your cloud computer",
             help,

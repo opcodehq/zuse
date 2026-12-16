@@ -1,6 +1,7 @@
 // A stateful stand-in for the hosted controller: enough of one account to walk sign-up, onboarding and settings
 // without a service. Every reply has the wire shape of crates/engine/src/cloud/hosted.rs.
 import { M } from "@/core/methods";
+import { FALLBACK_CATALOG } from "@/features/plugins-cloud/cloud/plans";
 import { setState } from "@/core/store";
 import { flush } from "solid-js";
 
@@ -48,20 +49,17 @@ export function publishAccount() {
   flush();
 }
 const project = (slug: string) => ({ projectId: `p-${slug.replace("/", "-")}`, repositoryIdentity: `github.com/${slug}`, repositoryUrl: `https://github.com/${slug}`, displayName: slug, defaultBranch: "main", visibility: "private", state: "ready", createdAt: now() - DAY, updatedAt: now() });
-const plans = [
-  { offerId: "cloud-workspace-standard-v1", planId: "cloud", name: "Cloud", priceMicros: 20_000_000, includedMachineMinutes: 33_600, maxVcpus: 4, maxMemoryMib: 16384, payAsYouGo: true, available: true },
-  { offerId: "cloud-max-v1", planId: "cloud-max", name: "Cloud Max", priceMicros: 50_000_000, includedMachineMinutes: 84_000, maxVcpus: 8, maxMemoryMib: 32768, payAsYouGo: true, available: true },
-];
+const plans = FALLBACK_CATALOG.plans;
 const recipe = { version: 1, setupScript: world.revision ? "corepack enable\n" : "", skills: [], instructions: "", files: [], setupTimeoutSeconds: 1800 };
 const machine = () => ({ revision: world.revision, recipe, createdAt: now() - DAY, imageState: world.image.state, imageError: world.image.error ?? null, image: world.image.state === "none" ? null : { phase: world.image.phase ?? null }, lastGoodImage: null, canEdit: world.role !== "member", history: [] });
-const planUsage = () => ({ planId: "cloud", planName: "Cloud", priceMicros: 20_000_000, trial: false, trialEndsAt: null, renewsAt: now() + 20 * DAY, includedMachineMinutes: 33_600, usedMachineMinutes: 12_480, remainingMachineMinutes: 21_120, extraMachineMinutes: 0, extraChargeMicros: 0, overageCapMicros: 25_000_000, payAsYouGo: true, usageHold: false, holdReason: null, defaultMachineRate: 4, maxVcpus: 4, maxMemoryMib: 16384 });
+const planUsage = () => ({ planId: "cloud", planName: "Cloud", priceMicros: 20_000_000, trial: false, trialEndsAt: null, renewsAt: now() + 20 * DAY, includedMachineMinutes: 9_600, usedMachineMinutes: 3_600, remainingMachineMinutes: 6_000, extraMachineMinutes: 0, extraChargeMicros: 0, overageCapMicros: 25_000_000, payAsYouGo: true, usageHold: false, holdReason: null, defaultMachineRate: 4, maxVcpus: 8, maxMemoryMib: 32768 });
 const agentCatalog = { providers: [
   { id: "claude", name: "Claude Code", defaultModel: "claude-opus-5-5", models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5" }] },
   { id: "codex", name: "Codex", defaultModel: "gpt-5.3-codex", models: [{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" }] },
 ] };
 /** What a ready account can launch: each connected subscription's models on a computer that is up. */
 const cloudMachine = { id: "boxd", configured: true, managedBaseReady: true, preservesDisk: true, commandAdmissionVersion: 2, sizes: [{ id: "default", label: "Standard" }] };
-const computerSizes = [{ id: "default", label: "Standard · 4 vCPU · 16 GB", vcpus: 4, memoryMib: 16384, machineRate: 4, available: true, requiresPlan: null }, { id: "large", label: "Large · 8 vCPU · 32 GB", vcpus: 8, memoryMib: 32768, machineRate: 8, available: false, requiresPlan: "cloud-max" }];
+const computerSizes = [{ id: "default", label: "Standard · 4 vCPU · 16 GB", vcpus: 4, memoryMib: 16384, machineRate: 4, available: true, requiresPlan: null }, { id: "large", label: "Large · 8 vCPU · 32 GB", vcpus: 8, memoryMib: 32768, machineRate: 8, available: true, requiresPlan: null }];
 const offers = () => world.agents.flatMap((agent, i) => {
   const provider = agentCatalog.providers.find(row => row.id === agent);
   return provider ? [{ id: `${agent}:c${i}`, agent, name: provider.name, payer: { kind: "connection", connectionId: `c${i}`, owner: "personal", label: EMAIL }, models: provider.models, defaultModel: provider.defaultModel }] : [];
@@ -120,7 +118,7 @@ export async function reply(method: string, raw: unknown): Promise<unknown> {
     case M.CLOUD_AGENT_LOGIN_STATUS: return ok(world.login);
     case M.CLOUD_AGENT_LOGIN_CANCEL: world.login = null; return ok({});
     case M.CLOUD_AGENT_CONFIGURE: world.agents = [...world.agents, String(params.agent)]; return ok({ connectionId: "c9", agent: params.agent, state: "connected" });
-    case M.CLOUD_BILLING_ENTITLEMENTS: return ok({ entitlements: world.subscribed ? [{ offerId: "cloud-workspace-standard-v1", status: "active", paidThrough: now() + 20 * DAY }] : [], catalog: { plans, trialAvailable: world.trial, trialDays: 7, trialPriceMicros: 1_000_000, trialMachineMinutes: 8_400, enterpriseContactUrl: "https://www.zuse.sh/enterprise" } });
+    case M.CLOUD_BILLING_ENTITLEMENTS: return ok({ entitlements: world.subscribed ? [{ offerId: "cloud-starter-v1", status: "active", paidThrough: now() + 20 * DAY }] : [], catalog: { plans, trialAvailable: world.trial, trialDays: 7, trialPriceMicros: 1_000_000, trialMachineMinutes: 480, enterpriseContactUrl: "https://www.zuse.sh/enterprise" } });
     case M.CLOUD_BILLING_CHECKOUT: if (world.checkoutFails) throw new Error("The payment provider didn't answer. Try again."); return ok({ checkoutUrl: "https://checkout.example.test/session" });
     case M.CLOUD_BILLING_SUMMARY: if (!world.subscribed) throw new Error("An active cloud billing period is required."); return ok({ currency: "usd", status: "active", periodStart: now() - 10 * DAY, periodEnd: now() + 20 * DAY, basePriceMicros: 20_000_000, includedProviderCostMicros: 20_000_000, providerCostMicros: 7_400_000, storageCostMicros: 0, includedUsedMicros: 7_400_000, includedRemainingMicros: 12_600_000, overageProviderCostMicros: 0, overageChargeMicros: 0, overageCapMicros: 25_000_000, markupBasisPoints: 0, currentInvoiceEstimateMicros: 20_000_000, usageProvisional: false, plan: planUsage() });
     case M.CLOUD_BILLING_USAGE: return ok({ items: [], nextCursor: null });

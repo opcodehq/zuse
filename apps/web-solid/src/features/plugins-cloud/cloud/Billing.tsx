@@ -12,8 +12,11 @@ import {
   extraLine,
   FALLBACK_CATALOG,
   holdNotice,
-  machineMinutesLabel,
-  meterHint,
+  planRoute,
+  vcpuHours,
+  vcpuHourUnit,
+  vcpuHoursLabel,
+  METER_HINT,
   meterLine,
   offerAllowance,
   offerMachines,
@@ -47,8 +50,8 @@ import type { BillingSummary, BillingUsageItem, PhoneSettings, PlanOffer, PlanUs
 const catalog = () => cloud.billing.catalog ?? FALLBACK_CATALOG;
 const plan = () => cloud.billing.summary?.plan ?? null;
 const CAP_INPUT = "pc-cloud-cap";
-const MACHINE_MINUTE_HELP =
-  "A machine minute is one minute of a 1 vCPU / 4 GB machine. A 4 vCPU / 16 GB computer uses 4 per awake minute and an 8 vCPU / 32 GB computer uses 8. Asleep computers use none, and their storage is included.";
+const VCPU_HOUR_HELP =
+  "One vCPU-hour is one virtual CPU allocated for one awake hour. Standard (4 vCPU / 16 GB) uses 4 per hour and Large (8 vCPU / 32 GB) uses 8. Asleep computers use none, and their storage is included.";
 
 function openContact(url: string) {
   if (url.startsWith("https://")) openExternal(url);
@@ -62,28 +65,28 @@ function raiseCap() {
   input?.select();
 }
 
-/** A checkout action. During a trial Cloud starts at once; a plan change opens the billing portal. */
-function Checkout(props: { offer: string; primary?: boolean; disabled?: boolean; children: JSX.Element }) {
+function PlanAction(props: { offer: string; primary?: boolean; disabled?: boolean; children: JSX.Element }) {
+  const portal = () => planRoute(cloud.billing.subscribed === true, !!plan()?.trial, props.offer) === "portal";
   return (
     <Action
       primary={props.primary}
       busy={cloud.billing.checkoutBusy === props.offer}
-      disabled={props.disabled || !!cloud.billing.checkoutBusy}
-      onClick={() => void checkout(props.offer)}
+      disabled={props.disabled || !!cloud.billing.checkoutBusy || cloud.billing.portalBusy}
+      onClick={() => void (portal() ? openBilling() : checkout(props.offer))}
     >
       {props.children}
     </Action>
   );
 }
 const StartCloud = (props: { primary?: boolean }) => (
-  <Checkout offer={CLOUD_OFFER} primary={props.primary ?? true}>
+  <PlanAction offer={CLOUD_OFFER} primary={props.primary ?? true}>
     Start Cloud now
-  </Checkout>
+  </PlanAction>
 );
 const UpgradeMax = (props: { primary?: boolean }) => (
-  <Checkout offer={CLOUD_MAX_OFFER} primary={props.primary}>
+  <PlanAction offer={CLOUD_MAX_OFFER} primary={props.primary}>
     Upgrade to Cloud Max
-  </Checkout>
+  </PlanAction>
 );
 
 export function Hosting() {
@@ -145,28 +148,27 @@ export function Hosting() {
 }
 
 /**
- * Cloud, Cloud Max and Enterprise side by side, with the $1 trial above them when the server offers it.
+ * Catalog plans and Enterprise, with the $1 trial above them when the server offers it.
  * Before subscribing every action opens checkout; afterwards the current plan is marked and the others switch to it.
  */
 function Plans() {
   const subscribed = () => cloud.billing.subscribed === true;
   const tier = () => (subscribed() ? (tierOf(plan()?.planId) ?? "cloud") : null);
   const trialing = () => !!plan()?.trial;
-  const offer = (id: "cloud" | "cloud-max") => catalog().plans.find((p) => p.planId === id) ?? FALLBACK_CATALOG.plans.find((p) => p.planId === id)!;
   const showTrial = () => catalog().trialAvailable && !subscribed();
-  const cloudAction = () => {
-    if (!subscribed()) return <Checkout offer={CLOUD_OFFER} primary={!showTrial()} disabled={!offer("cloud").available}>Choose Cloud</Checkout>;
-    if (trialing()) return <StartCloud />;
-    if (tier() === "cloud-max") return <Checkout offer={CLOUD_OFFER}>Switch to Cloud</Checkout>;
-    return null;
-  };
-  const maxAction = () => {
-    if (!subscribed()) return <Checkout offer={CLOUD_MAX_OFFER} disabled={!offer("cloud-max").available}>Choose Cloud Max</Checkout>;
-    if (tier() === "cloud-max") return null;
-    return <UpgradeMax />;
+  const current = (offer: PlanOffer) => tier() === offer.planId && !trialing();
+  const action = (offer: PlanOffer) => {
+    if (current(offer)) return null;
+    if (trialing() && offer.planId === "cloud") return <StartCloud />;
+    const verb = !subscribed() ? "Choose" : offer.priceMicros > (plan()?.priceMicros ?? 0) ? "Upgrade to" : "Switch to";
+    return (
+      <PlanAction offer={offer.offerId} primary={!subscribed() && !showTrial() && offer.planId === "cloud"} disabled={!offer.available}>
+        {verb} {offer.name}
+      </PlanAction>
+    );
   };
   return (
-    <Group title={subscribed() ? "Change plan" : "Plans"} help={MACHINE_MINUTE_HELP}>
+    <Group title={subscribed() ? "Change plan" : "Plans"} help={VCPU_HOUR_HELP}>
       <Show when={showTrial()}>
         <div class="pc-trial-offer">
           <div class="pc-trial-copy">
@@ -174,14 +176,15 @@ function Plans() {
             <span class="pc-trial-text">{trialCopy(catalog())}</span>
             <span class="pc-row-description">Once per card and account. No pay as you go during the trial.</span>
           </div>
-          <Checkout offer={CLOUD_TRIAL_OFFER} primary>
+          <PlanAction offer={CLOUD_TRIAL_OFFER} primary>
             Start trial · {dollars(catalog().trialPriceMicros)}
-          </Checkout>
+          </PlanAction>
         </div>
       </Show>
       <div class="pc-plans">
-        <PlanCard offer={offer("cloud")} current={tier() === "cloud" && !trialing()} action={cloudAction()} />
-        <PlanCard offer={offer("cloud-max")} current={tier() === "cloud-max"} action={maxAction()} featured />
+        <For each={catalog().plans}>
+          {(offer) => <PlanCard offer={offer} current={current(offer)} action={action(offer)} featured={offer.planId === "cloud-max"} />}
+        </For>
         <div class="pc-plan-card">
           <div class="pc-plan-card-head">
             <span class="pc-plan-kicker">Enterprise</span>
@@ -190,7 +193,7 @@ function Plans() {
             <strong>Custom</strong>
           </div>
           <ul class="pc-plan-points">
-            <li>Machine minutes sized to your team</li>
+            <li>vCPU-hours sized to your team</li>
             <li>Larger computers on request</li>
             <li>Invoicing and priority support</li>
           </ul>
@@ -219,7 +222,7 @@ function PlanCard(props: { offer: PlanOffer; current: boolean; action: JSX.Eleme
       <ul class="pc-plan-points">
         <li>{offerAllowance(props.offer)}</li>
         <li>{offerMachines(props.offer)}</li>
-        <li>{props.offer.payAsYouGo ? "Then pay as you go at the same rate, up to a cap you set" : "Machine minutes reset each month"}</li>
+        <li>{props.offer.payAsYouGo ? "Then pay as you go at the same rate, up to a cap you set" : "vCPU-hours reset each month"}</li>
       </ul>
       <div class="pc-plan-card-action">{props.action}</div>
     </div>
@@ -269,9 +272,10 @@ export function Usage() {
   );
 }
 
-/** The current plan: allowance, a large meter of machine minutes, renewal or trial, holds and the pay-as-you-go cap. */
+/** The current plan: allowance, a large meter of vCPU-hours, renewal or trial, holds and the pay-as-you-go cap. */
 function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
   const p = () => props.plan;
+  const remaining = () => vcpuHours(p().remainingMachineMinutes);
   const hold = () => holdNotice(p());
   const paused = () => p().usageHold || props.summary.status === "billing-hold";
   const fraction = () => usedFraction(p());
@@ -289,7 +293,7 @@ function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
   return (
     <Group
       title="Plan"
-      help={MACHINE_MINUTE_HELP}
+      help={VCPU_HOUR_HELP}
       action={<Badge tone={paused() ? "warn" : p().trial ? "outline" : "ok"}>{paused() ? "Paused" : p().trial ? "Trial" : "Active"}</Badge>}
     >
       <Show when={hold()}>
@@ -324,44 +328,43 @@ function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
           </div>
         </Show>
         <div class="pc-plan-meter">
-          <div class="pc-plan-meter-figures" title={meterHint(p())}>
-            <strong>{count(p().remainingMachineMinutes)}</strong>
-            <span>machine minutes left</span>
+          <div class="pc-plan-meter-figures" title={METER_HINT}>
+            <strong>{remaining()}</strong>
+            <span>{vcpuHourUnit(remaining())} left</span>
           </div>
           <DitherMeter
             class="pc-plan-meter-bar"
             fraction={fraction()}
             tone={tone()}
             height={20}
-            label="Machine minutes used this month"
+            label="vCPU-hours used this month"
             valueText={meterLine(p())}
-            title={meterHint(p())}
+            title={METER_HINT}
           />
           <div class="pc-plan-meter-caption">
-            <span title={meterHint(p())}>{meterLine(p())}</span>
-            <span class="pc-muted">{meterHint(p())}</span>
+            <span title={METER_HINT}>{meterLine(p())}</span>
+            <span class="pc-muted">{METER_HINT}</span>
           </div>
           <Show when={extraLine(p())}>{(line) => <div class="pc-plan-extra">{line()}</div>}</Show>
         </div>
       </div>
       <Show when={p().payAsYouGo}>
-        <CapRow title="Monthly pay-as-you-go cap" description="After the included machine minutes, use is billed at the same rate. Cloud computers pause when it reaches this pre-tax limit." />
+        <CapRow title="Monthly pay-as-you-go cap" description="After the included vCPU-hours, use is billed at the same rate. Cloud computers pause when it reaches this pre-tax limit." />
       </Show>
       <Show when={cloud.billing.notice}>{(notice) => <Note>{notice()}</Note>}</Show>
     </Group>
   );
 }
 
-/** Machine minutes this period by day, computer size and chat, from the loaded usage entries. */
+/** vCPU-hours this period by day, computer size and chat, from the loaded usage entries. */
 function UsageBreakdown(props: { summary: BillingSummary; plan: PlanUsage }) {
   const items = () => cloud.billing.usage;
   const days = createMemo(() => byDay(items(), props.summary.periodStart, Math.min(Date.now(), props.summary.periodEnd)));
-  const rate = () => props.plan.defaultMachineRate;
   const columns = createMemo(() =>
     days().map((day) => ({
       label: day.label,
       value: day.machineMinutes,
-      title: `${day.label} · ${machineMinutesLabel(day.machineMinutes)} · ${usageHint(day.machineMinutes, rate())}`,
+      title: `${day.label} · ${vcpuHoursLabel(day.machineMinutes)}`,
     })),
   );
   const titleOf = (workspaceId: string) => {
@@ -372,16 +375,16 @@ function UsageBreakdown(props: { summary: BillingSummary; plan: PlanUsage }) {
   const chats = createMemo(() => byChat(items(), titleOf));
   const used = () => days().some((day) => day.machineMinutes > 0);
   return (
-    <Group title="Usage this month" help={MACHINE_MINUTE_HELP}>
+    <Group title="Usage this month" help={VCPU_HOUR_HELP}>
       <Show
         when={used()}
-        fallback={<Row title="No cloud computer use yet this month" description="Machine minutes appear here by day, computer and chat once a cloud computer has been awake." />}
+        fallback={<Row title="No cloud computer use yet this month" description="vCPU-hours appear here by day, computer and chat once a cloud computer has been awake." />}
       >
         <div class="pc-usage-chart">
           <DitherColumns
-            label="Machine minutes by day"
+            label="vCPU-hours by day"
             columns={columns()}
-            idle={`${machineMinutesLabel(props.plan.usedMachineMinutes)} this month · ${usageHint(props.plan.usedMachineMinutes, rate())}`}
+            idle={`${vcpuHoursLabel(props.plan.usedMachineMinutes)} this month`}
           />
         </div>
         <div class="pc-breakdown">
@@ -411,7 +414,7 @@ function Breakdown(props: { title: string; buckets: Bucket[] }) {
           {(bucket) => (
             <DitherShare
               label={bucket.label}
-              value={machineMinutesLabel(bucket.machineMinutes)}
+              value={vcpuHoursLabel(bucket.machineMinutes)}
               title={usageHint(bucket.machineMinutes, bucket.rate)}
               fraction={bucket.machineMinutes / max()}
             />
@@ -670,7 +673,7 @@ function Credits() {
           </Action>
         </div>
         <p class="pc-muted pc-relaxed">
-          Applies automatically to future Zuse invoices, including subscriptions. Unused credit rolls forward. Your machine minutes and spending cap stay the same.
+          Applies automatically to future Zuse invoices, including subscriptions. Unused credit rolls forward. Your vCPU-hours and spending cap stay the same.
         </p>
         <Show when={cloud.billing.credits && !cloud.billing.credits.available}>
           <p class="pc-muted">Credit purchases are not enabled for this workspace yet.</p>

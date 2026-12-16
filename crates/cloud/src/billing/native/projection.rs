@@ -68,10 +68,7 @@ impl BillingControl {
                     + i128::from(terms.seat_price_micros.unwrap_or(0)) * i128::from(seats);
                 let price = i64::try_from(price)
                     .map_err(|_| ApiError::unavailable("invalid_billing_result"))?;
-                let minutes = zuse_protocol::cloud_billing::plans::machine_minutes_micros(
-                    terms.period_machine_minutes(),
-                );
-                Some((minutes, price))
+                Some((terms.period_machine_minutes(), price))
             };
             let provider = value["provider"].as_str().unwrap_or("stripe");
             let sub = project(owner, value)?;
@@ -92,14 +89,16 @@ impl BillingControl {
                 .await?;
             // Embedded billing has no metered overage: its periods stop at the
             // allowance (cap 0), and the hold is recomputed from the ledger.
-            let period: Option<String> = sqlx::query_scalar("UPDATE api_cloud_billing_periods SET price_catalog_version=$4,plan_id=COALESCE($5,plan_id),included_provider_cost_micros=COALESCE($6,included_provider_cost_micros),base_price_micros=COALESCE($7,base_price_micros),markup_basis_points=0,overage_cap_micros=0 WHERE account_id=$1 AND provider_subscription_id=$2 AND period_start=$3 RETURNING period_id")
+            let period: Option<String> = sqlx::query_scalar("UPDATE api_cloud_billing_periods SET price_catalog_version=CASE WHEN price_catalog_version=$8 THEN $8 ELSE $4 END,plan_id=COALESCE($5,plan_id),included_provider_cost_micros=COALESCE(CASE WHEN price_catalog_version=$8 THEN $9::bigint ELSE $6::bigint END,included_provider_cost_micros),base_price_micros=COALESCE($7,base_price_micros),markup_basis_points=0,overage_cap_micros=0 WHERE account_id=$1 AND provider_subscription_id=$2 AND period_start=$3 RETURNING period_id")
                 .bind(owner)
                 .bind(&sub.id)
                 .bind(sub.period_start)
                 .bind(crate::billing::plans::CATALOG_VERSION)
                 .bind(agreement.map(|_| zuse_protocol::cloud_billing::plans::PlanId::Agreement.as_str()))
-                .bind(agreement.map(|(minutes, _)| minutes))
+                .bind(agreement.map(|(minutes, _)| zuse_protocol::cloud_billing::plans::machine_minutes_micros(minutes)))
                 .bind(agreement.map(|(_, price)| price))
+                .bind(crate::billing::plans::LEGACY_CATALOG_VERSION)
+                .bind(agreement.map(|(minutes, _)| zuse_protocol::cloud_billing::plans::MachineRate::V1.machine_minutes_micros(minutes)))
                 .fetch_optional(&mut *tx)
                 .await?;
             if let Some(period) = period {

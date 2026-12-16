@@ -164,3 +164,57 @@ async fn thread_conversations_persist_and_archive_with_their_checkout() {
     );
     reopened.shutdown().await;
 }
+
+/// A conversation the computer started itself (a Zapper's coordinator) is
+/// registered with the server in milliseconds. A message to it later carries
+/// that registration, and it must bind to the existing conversation even
+/// though the computer recorded its start more precisely.
+#[tokio::test]
+async fn a_conversation_registered_in_milliseconds_binds_to_the_one_this_computer_started() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("project");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let core = EngineCore::assemble(
+        &temp.path().join("profile"),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Mock,
+        None,
+    )
+    .unwrap();
+    let client = zuse_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            methods::MUTATE,
+            json!({"op":"createChat","chatId":"thread","deviceId":core.device_id,"cwd":checkout}),
+        )
+        .await
+        .unwrap();
+    let root = core.workspace.chat("thread").unwrap().unwrap();
+    core.workspace
+        .create_thread_session(&root, "zapper-coordinator")
+        .unwrap();
+    let started = core.workspace.chat("zapper-coordinator").unwrap().unwrap();
+    let config: zuse_protocol::ChatConfig = serde_json::from_value(
+        json!({"harness":"mock","model":null,"reasoning":null,"sandbox":"workspace-write"}),
+    )
+    .unwrap();
+    let mut registration = zuse_protocol::cloud_task_commands::RuntimeSession {
+        session_id: started.id.clone(),
+        thread_id: "thread".into(),
+        title: None,
+        created_at: started.created_at.timestamp_millis(),
+    };
+    let bound = core
+        .workspace
+        .install_registered_thread_session(&root, &registration, &config)
+        .unwrap();
+    assert_eq!(bound.id, started.id);
+    assert_eq!(bound.created_at, started.created_at);
+    // A different start is a different conversation.
+    registration.created_at -= 1;
+    assert!(
+        core.workspace
+            .install_registered_thread_session(&root, &registration, &config)
+            .is_err()
+    );
+}

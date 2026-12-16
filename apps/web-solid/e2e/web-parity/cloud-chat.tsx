@@ -25,7 +25,7 @@ const offers = [
   { id: "zuse:credits", agent: "zuse", name: "Zuse", payer: { kind: "credits" }, models: [{ id: "managed/glm-5", label: "GLM 5", reasoningLevels: ["low", "high"] }], defaultModel: null },
 ];
 const machine = { id: "boxd", configured: true, managedBaseReady: true, preservesDisk: true, commandAdmissionVersion: 2, sizes: [{ id: "default", label: "Standard" }] };
-const sizes = [{ id: "default", label: "Standard · 4 vCPU · 16 GB", vcpus: 4, memoryMib: 16384, machineRate: 4, available: true, requiresPlan: null }, { id: "large", label: "Large · 8 vCPU · 32 GB", vcpus: 8, memoryMib: 32768, machineRate: 8, available: false, requiresPlan: "cloud-max" }];
+const sizes = [{ id: "default", label: "Standard · 4 vCPU · 16 GB", vcpus: 4, memoryMib: 16384, machineRate: 4, available: true, requiresPlan: null }, { id: "large", label: "Large · 8 vCPU · 32 GB", vcpus: 8, memoryMib: 32768, machineRate: 8, available: true, requiresPlan: null }];
 
 Object.assign(world, { signedIn: true, org: "org_acme", subscribed: true, github: true, projects: ["acme/storefront", "acme/api"], workspaces: [{ id: "org_acme", name: "Acme", role: "owner" }] });
 const ACCOUNT = "user_ada";

@@ -81,7 +81,7 @@ try {
   await shot("work-from-anywhere");
   await press("Continue");
   await page.waitFor(title("Choose a plan for Cloud"));
-  await page.waitFor("document.querySelectorAll('.ob-plan').length === 3");
+  await page.waitFor("document.querySelectorAll('.ob-plan').length === 5");
   await shot("choose-plan");
   await page.eval("hosted.change({ checkoutFails: true })");
   await press("Start for $1");
@@ -137,7 +137,7 @@ try {
   await press("Continue");
   await press("Continue");
   await page.waitFor(title("Choose a plan for Cloud"));
-  await page.waitFor("document.querySelectorAll('.ob-plan').length === 3");
+  await page.waitFor("document.querySelectorAll('.ob-plan').length === 5");
   await shot("choose-plan-no-trial");
   await press("Not now");
   await page.waitFor(title("Give your agent its first job"));

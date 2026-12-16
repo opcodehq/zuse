@@ -17,10 +17,10 @@ import { accountError, accountLoaded, accountSession, login, openExternal, owner
 import { AgentDialog, AGENTS, GithubDialog, type CloudAgentKind } from "./ConnectDialogs";
 import { STARTER_TASKS, workspaceSuggestion } from "./flow";
 import { baseBuild, buildBaseComputer, loadMachine, machine, rebuildMachine, repositorySlug, setupChatPrompt } from "./machine";
-import { CLOUD_MAX_OFFER, CLOUD_OFFER, CLOUD_TRIAL_OFFER, count, dollars } from "./money";
+import { CLOUD_TRIAL_OFFER, dollars } from "./money";
 import { buyPlan, canGoBack, currentStep, goBack, joinWorkspace, leadsToBaseComputer, nameWorkspace, next, onboardingReady, otherPlan, planActive, skipStep } from "./onboarding";
 import { Connected, Dialog, ErrorLine, Footer, IconTile, ListRow, Note, Numbered, Primary, Step, Waiting } from "./OnboardingParts";
-import { FALLBACK_CATALOG, offerFeatures } from "./plans";
+import { FALLBACK_CATALOG, offerFeatures, vcpuHoursLabel } from "./plans";
 import {
   agentConnected, agentState, cancelAgentLogin, canManageRepositories, checkoutPhase, checkoutSlow, clearAgentError, cloud, connectGithub, connectRepositories,
   loadAgents, loadBilling, loadContext, loadRepositories, loadSubscription, loadWorkspaces, reopenCheckout, startAgentLogin, type AgentId,
@@ -353,7 +353,8 @@ function AnywhereStep() {
 // Plan and base computer ---------------------------------------------------------------------------------------------
 
 const choosingPlan = () => !planActive() && checkoutPhase().kind !== "waiting";
-const offerName = (offerId: string) => (offerId === CLOUD_MAX_OFFER ? "Cloud Max" : offerId === CLOUD_TRIAL_OFFER ? "Cloud trial" : "Cloud");
+const offerName = (offerId: string) =>
+  offerId === CLOUD_TRIAL_OFFER ? "Cloud trial" : (cloud.billing.catalog ?? FALLBACK_CATALOG).plans.find(plan => plan.offerId === offerId)?.name ?? "Cloud";
 
 function PlanStep() {
   // Paying can finish in another tab; look again on return.
@@ -386,7 +387,6 @@ function PlanStep() {
 function ChoosePlan() {
   const catalog = () => cloud.billing.catalog ?? FALLBACK_CATALOG;
   const failed = () => { const phase = checkoutPhase(); return phase.kind === "failed" ? phase : null; };
-  const offers = () => catalog().plans.filter(plan => plan.planId === "cloud" || plan.planId === "cloud-max");
   const contact = () => { const url = catalog().enterpriseContactUrl; if (url.startsWith("mailto:")) location.href = url; else openExternal(url); };
   return (
     <Step wide title="Choose a plan for Cloud" sub="Cloud agents work on their own computers and keep going after you close this tab." footer={<Footer back={canGoBack() ? goBack : undefined} />}>
@@ -401,13 +401,13 @@ function ChoosePlan() {
           )}
         </Show>
         <div class="ob-plans">
-          <For each={offers()}>{offer => <PlanCard offer={offer} />}</For>
+          <For each={catalog().plans}>{offer => <PlanCard offer={offer} />}</For>
           <div class="ob-plan">
             <div class="ob-plan-head"><span>Enterprise</span></div>
             <p class="ob-plan-price"><strong>Custom</strong></p>
             <p class="ob-plan-note">For your team</p>
             <button type="button" class="ob-plan-action" onClick={contact}>Contact us</button>
-            <ul><li>Machine minutes sized to your team</li><li>Larger computers on request</li><li>Invoicing and priority support</li></ul>
+            <ul><li>vCPU-hours sized to your team</li><li>Larger computers on request</li><li>Invoicing and priority support</li></ul>
           </div>
         </div>
         <div class="ob-plan-foot">
@@ -421,18 +421,18 @@ function ChoosePlan() {
 
 function PlanCard(props: { offer: PlanOffer }) {
   const catalog = () => cloud.billing.catalog ?? FALLBACK_CATALOG;
-  const max = () => props.offer.planId === "cloud-max";
-  const trial = () => !max() && catalog().trialAvailable && cloud.billing.subscribed === false;
-  const offerId = () => (trial() ? CLOUD_TRIAL_OFFER : max() ? CLOUD_MAX_OFFER : CLOUD_OFFER);
+  const starter = () => props.offer.planId === "cloud";
+  const trial = () => starter() && catalog().trialAvailable && cloud.billing.subscribed === false;
+  const offerId = () => (trial() ? CLOUD_TRIAL_OFFER : props.offer.offerId);
   const monthly = () => dollars(props.offer.priceMicros);
   const first = () => (catalog().trialDays === 7 ? "first week" : `first ${catalog().trialDays} days`);
   const opening = () => cloud.billing.checkoutBusy === offerId();
   return (
-    <div class="ob-plan" data-featured={max() ? undefined : "true"}>
-      <div class="ob-plan-head"><span>{props.offer.name}</span><Show when={!max()}><span class="ob-tag">{trial() ? `${dollars(catalog().trialPriceMicros)} ${first()}` : "Recommended"}</span></Show></div>
+    <div class="ob-plan" data-featured={starter() ? "true" : undefined}>
+      <div class="ob-plan-head"><span>{props.offer.name}</span><Show when={starter()}><span class="ob-tag">{trial() ? `${dollars(catalog().trialPriceMicros)} ${first()}` : "Recommended"}</span></Show></div>
       <p class="ob-plan-price"><strong>{trial() ? dollars(catalog().trialPriceMicros) : monthly()}</strong><span>{trial() ? first() : "/mo"}</span></p>
-      <p class="ob-plan-note">{trial() ? `${count(catalog().trialMachineMinutes)} machine minutes, then ${monthly()}/mo. Once per card and account.` : "Billed monthly"}</p>
-      <button type="button" class="ob-plan-action" data-primary={max() ? undefined : "true"} disabled={!props.offer.available || !!cloud.billing.checkoutBusy} onClick={() => buyPlan(offerId())}>
+      <p class="ob-plan-note">{trial() ? `${vcpuHoursLabel(catalog().trialMachineMinutes)}, then ${monthly()}/mo. Once per card and account.` : "Billed monthly"}</p>
+      <button type="button" class="ob-plan-action" data-primary={starter() ? "true" : undefined} disabled={!props.offer.available || !!cloud.billing.checkoutBusy} onClick={() => buyPlan(offerId())}>
         {opening() ? "Opening checkout…" : trial() ? `Start for ${dollars(catalog().trialPriceMicros)}` : `Choose ${props.offer.name}`}
       </button>
       <ul><For each={offerFeatures(props.offer)}>{line => <li>{line}</li>}</For></ul>

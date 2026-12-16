@@ -35,13 +35,13 @@ pub(crate) fn computer_sizes(
     else {
         return vec![];
     };
-    let limit = plan.unwrap_or(PlanId::Cloud).plan();
     [plans::DEFAULT_SIZE, plans::LARGE_SIZE]
         .into_iter()
         .filter_map(|id| provider.sizes.iter().find(|s| s.id == id))
         .filter_map(|size| {
             let (vcpus, memory) = size_resources(size)?;
-            let available = limit.allows(vcpus, memory);
+            let available = crate::billing::plans::size_allowed(plan, &size.id).is_ok()
+                && plan.unwrap_or(PlanId::Cloud).plan().allows(vcpus, memory);
             Some(plans::SizeOption {
                 id: size.id.clone(),
                 label: size_label(&size.id, vcpus, memory)?,
@@ -49,7 +49,7 @@ pub(crate) fn computer_sizes(
                 memory_mib: memory,
                 machine_rate: plans::machine_rate(memory),
                 available,
-                requires_plan: (!available).then_some(PlanId::CloudMax),
+                requires_plan: (!available && plan.is_none()).then_some(PlanId::Cloud),
             })
         })
         .collect()

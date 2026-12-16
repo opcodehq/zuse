@@ -37,7 +37,7 @@ try {
     await shot("01-launch-models");
     await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(r => r.textContent.includes('GPT-5.5 Mini')).click()");
     await press("Computer size");
-    await page.waitFor(has("Upgrade to Cloud Max"));
+    await page.waitFor(has("8 vCPU · 32 GB"));
     await shot("02-launch-size");
     await page.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
     await press("Start from branch");

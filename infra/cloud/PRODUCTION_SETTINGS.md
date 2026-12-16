@@ -133,9 +133,16 @@ those follow the billing workspace cutover's operator procedure.
 ## Stripe objects to create (live mode)
 
 1. Products with monthly recurring prices for the public plans: Cloud at $20
-   (`cloud-starter-v1`, `STRIPE_PRICE_CLOUD_STARTER_V1`, 33,600 machine minutes)
-   and Cloud Max at $50 (`cloud-pro-v1`, `STRIPE_PRICE_CLOUD_PRO_V1`, 84,000
-   machine minutes), plus the one-time $1 trial fee (`STRIPE_PRICE_CLOUD_TRIAL_FEE_V1`).
+   (`cloud-starter-v1`, `STRIPE_PRICE_CLOUD_STARTER_V1`, 9,600 machine minutes)
+   and Cloud Max at $50 (`cloud-pro-v1`, `STRIPE_PRICE_CLOUD_PRO_V1`, 24,000
+   machine minutes). Configure Cloud Max 2x at $100 (`cloud-max-2x-v1`,
+   `STRIPE_PRICE_CLOUD_MAX_2X_V1`, 48,000 machine minutes) and Cloud Max 4x at
+   $200 (`cloud-max-4x-v1`, `STRIPE_PRICE_CLOUD_MAX_4X_V1`, 96,000 machine minutes).
+   The one-time $1 trial fee covers 480 machine minutes (`STRIPE_PRICE_CLOUD_TRIAL_FEE_V1`).
+   These allowances are 160, 400, 800, 1,600 and 8 vCPU-hours respectively. Each awake hour
+   consumes 4 vCPU-hours on Standard or 8 on Large, available on all plans.
+   New periods use `machine-minutes-v2` ($0.125 per vCPU-hour); do not rewrite
+   existing v1 periods. Upgrade all billing workers before issuing v2 periods.
    A workspace has one subscription; all members draw from its machine minutes.
    Past the allowance, usage is pay as you go up to the monthly cap (default $25).
 2. A billing meter with event name `zuse_cloud_overage_cent`, summing values and

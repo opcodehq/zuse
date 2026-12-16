@@ -58,7 +58,7 @@ impl RuntimeControl {
             .get()
             .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
             .authorize(owner)?;
-        crate::inference::require_paid_subscription(tx, owner, now).await
+        crate::inference::require_credit_eligible(tx, owner, now).await
     }
 
     pub(super) async fn issue_inference_token(
@@ -122,6 +122,10 @@ fn lifecycle_operation(config: &Value) -> Option<&str> {
 }
 
 impl InferenceGrant {
+    /// The computer creator's workspace membership, for per-member limits.
+    pub(crate) fn member(&self) -> Option<&str> {
+        self.member.as_deref()
+    }
     pub(crate) async fn validate_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -140,7 +144,7 @@ impl InferenceGrant {
         {
             return Err(rejected_grant());
         }
-        crate::inference::require_paid_subscription(tx, &self.owner, now).await?;
+        crate::inference::require_credit_eligible(tx, &self.owner, now).await?;
         crate::billing::require_creator_capacity(tx, &row, now).await
     }
 }

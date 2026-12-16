@@ -119,14 +119,13 @@ function Image(props: { value: MachineVersion }) {
 }
 
 function Computer() {
-  const max = () => (cloud.billing.summary?.plan?.maxVcpus ?? 4) >= 8;
   return (
-    <Group title="Your cloud computer" help={max() ? "Your plan includes machines up to 8 vCPU · 32 GB. Choosing a larger size for a chat is coming soon." : "Cloud Max runs machines up to 8 vCPU · 32 GB. Change plans in Billing."}>
+    <Group title="Your cloud computer" help="Choose Standard or Large when creating a cloud computer, even during the trial.">
       <div class="cs-sizes">
-        <div class="cs-size" data-current="true"><span><strong>4 vCPU · 16 GB</strong><Badge>Default</Badge></span><span>Every cloud chat</span></div>
-        <div class="cs-size"><span><strong>8 vCPU · 32 GB</strong><Badge tone="outline">{max() ? "Coming soon" : "Cloud Max"}</Badge></span><span>Uses minutes twice as fast</span></div>
+        <div class="cs-size"><span><strong>4 vCPU · 16 GB</strong></span><span>Standard · 4 vCPU-hours per hour</span></div>
+        <div class="cs-size"><span><strong>8 vCPU · 32 GB</strong></span><span>Large · 8 vCPU-hours per hour</span></div>
       </div>
-      <Row title={<Tooltip content="A sleeping computer uses no minutes and wakes as soon as you reply."><span tabindex={0}>Sleeps when quiet</span></Tooltip>} description="After 10 min" action={<Badge tone="outline">Automatic</Badge>} />
+      <Row title={<Tooltip content="A sleeping computer uses no vCPU-hours and wakes as soon as you reply."><span tabindex={0}>Sleeps when quiet</span></Tooltip>} description="After 10 min" action={<Badge tone="outline">Automatic</Badge>} />
     </Group>
   );
 }

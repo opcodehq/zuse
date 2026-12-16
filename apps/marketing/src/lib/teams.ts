@@ -1,4 +1,54 @@
+import type { Story } from "@/lib/pages";
+
 export const TEAM_SETUP_URL = "https://cal.com/swaraj/15min";
+
+/**
+ * One task from a Slack mention to a merge-ready change, as two pictures.
+ * Cloud Zappers are private to their creator, so a Zapper the whole team
+ * shares stays in TEAM_ROLLOUT.next until sharing ships.
+ */
+export const TEAM_STORIES: Story[] = [
+	{
+		title: "Ask where the work comes up.",
+		body: "Tag @Zuse in a Slack channel with the task. It starts a cloud chat on your repository and replies in the same thread.",
+		scene: {
+			kind: "thread",
+			title: "#checkout",
+			people: ["Maya", "Jun"],
+			messages: [
+				{ who: "Jun", time: "10:02", text: "Customers see a blank page when a coupon has expired." },
+				{ who: "Maya", time: "10:04", text: "@Zuse fix the expired coupon crash and add a test." },
+				{ who: "Zuse", time: "10:19", text: "Fixed, with a test for expired codes. The changes are ready to review.", tone: "ok" },
+			],
+		},
+	},
+	{
+		title: "It works on its own computer.",
+		body: "Each task gets an isolated cloud computer and the coding agent you chose. Close your laptop and it keeps going.",
+		scene: {
+			kind: "list",
+			title: "Running now",
+			rows: [
+				{ label: "Fix expired coupon crash", detail: "Claude Code", value: "Ready", tone: "ok", brand: "claude" },
+				{ label: "Speed up the search page", detail: "Codex", value: "Running", tone: "work", brand: "codex" },
+			],
+		},
+	},
+];
+
+/** What a team can use now in the preview release, and what is still being built. Keep both lists true. */
+export const TEAM_ROLLOUT = {
+	now: [
+		"Tag @Zuse in Slack to start a cloud task, and get the answer in the thread",
+		"Run each task with your own connected agent account",
+		"Share a chat so a teammate can review it or continue it",
+		"One pool of machine minutes, with a cap for each member",
+	],
+	next: [
+		"One Zapper the whole team can message in its Slack channel",
+		"A shared view of its plan, its tasks and the questions it needs answered",
+	],
+};
 
 export const TEAM_FEATURES = [
 	{
@@ -24,6 +74,14 @@ export const TEAM_FEATURES = [
 ];
 
 export const TEAM_FAQ = [
+	{
+		id: "slack",
+		question: "How does Zuse work in Slack?",
+		answer:
+			"An owner or admin connects your Slack workspace, then each teammate connects their own Slack user. Mention @Zuse with a task and it starts a cloud chat and replies in the thread. The task belongs to the person who asked and uses the agent account they connected. Questions and approvals that need a person are answered in Zuse. Slack tasks are in the preview release for now. A Zapper that the whole team can message is in early access.",
+		href: "https://docs.zuse.sh/how-to/slack-start-task",
+		linkLabel: "Set up Slack",
+	},
 	{
 		id: "execution",
 		question: "Where does our code run?",
@@ -76,7 +134,7 @@ export const TEAM_FAQ = [
 		id: "trial",
 		question: "How does the $1 trial work?",
 		answer:
-			"Eligible accounts can start Cloud at $1 for the first seven days with 8,400 machine minutes. It then renews at $20/month with 33,600 machine minutes. Cloud Max is $50/month with 84,000 machine minutes. The trial has no pay as you go; check eligibility and the renewal price at checkout.",
+			"Eligible accounts can start Cloud at $1 for the first seven days with 8 vCPU-hours. It then renews at $20/month with 160 vCPU-hours (40 hours on Standard or 20 on Large). Cloud Max is $50/month with 400 vCPU-hours (100 hours on Standard or 50 on Large). Both sizes share one allowance, including during the trial. Extra time costs $0.50 per Standard hour or $1 per Large hour. The trial has no pay as you go; check eligibility and the renewal price at checkout.",
 		href: "/pricing",
 		linkLabel: "Compare the plans",
 	},

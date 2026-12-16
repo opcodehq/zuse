@@ -120,7 +120,7 @@
 
 /* Steps that own their width */
 .ob[data-art="false"] { grid-template-columns: minmax(0, 1fr); }
-.ob-column[data-wide="true"] { width: min(760px, 100%); }
+.ob-column[data-wide="true"] { width: min(1120px, 100%); }
 .ob-arrival { display: flex; align-items: center; gap: 6px; margin: 0 0 14px; font-size: 13px; line-height: 18px; color: var(--text-muted); }
 .ob-arrival > [data-icon] { color: var(--success); }
 .ob-input-lg { height: 44px; padding: 0 14px; border-radius: 11px; font-size: 14px; }
@@ -140,7 +140,7 @@
 .ob-email > button:hover { background: var(--hover); color: var(--text); }
 
 /* Plan cards */
-.ob-plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ob-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .ob-plan { display: flex; flex-direction: column; min-width: 0; padding: 16px; border: 1px solid var(--card-border); border-radius: 12px; background: var(--card); }
 .ob-plan[data-featured="true"] { border-color: var(--border-strong); }
 .ob-plan-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; font-size: 13px; font-weight: 500; color: var(--text-strong); }

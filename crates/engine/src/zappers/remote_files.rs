@@ -169,12 +169,14 @@ impl Zappers {
     /// wait. Before the switch, failure leaves the live files retryable.
     /// Without a Drive fence, even successful confirmations cannot authorize
     /// discarding the original data in the recovery tables.
+    ///
+    /// The one command that holds the admission across Drive calls: local
+    /// files must not change while they move. It runs once, at startup and
+    /// off the async workers, and every wait on it is off them too: a
+    /// command meanwhile waits for the move, never the runtime. Confirming
+    /// the copies afterwards holds nothing.
     pub fn use_remote_files(&self, remote: Arc<dyn RemoteFiles>) -> Result<usize> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let admission = self.admission()?;
         if self.files_are_remote() {
             return Ok(0);
         }
@@ -205,6 +207,7 @@ impl Zappers {
         tx.commit()?;
         let _ = self.inner.remote_files.set(remote.clone());
         drop(db);
+        drop(admission);
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         for snapshot in verified {
             if let Err(error) = snapshot.confirm(remote.as_ref()) {
@@ -254,11 +257,13 @@ impl Zappers {
     /// A file or folder action of a cloud Zapper, applied on the Drive. The
     /// rules match the local store: the Zapper's own files can be edited and
     /// restored, never moved or deleted.
+    /// A file command's change on the Drive. Returns the Zapper's folders
+    /// after it; a purpose write also updates `zapper`'s purpose line.
     pub(super) fn apply_remote(
         remote: &dyn RemoteFiles,
         zapper: &mut Zapper,
         command: &ZapperCommand,
-    ) -> Result<()> {
+    ) -> Result<RemoteListing> {
         let id = zapper.id.clone();
         let change = command.command_id.as_str();
         let guide = |path: &str| {
@@ -337,8 +342,7 @@ impl Zappers {
             }
             _ => bail!("not a file action"),
         }
-        remote.list(&id)?.set_folders(zapper);
-        Ok(())
+        remote.list(&id)
     }
 
     /// The Drive's version of [`Zappers::files`]. History opens the newest

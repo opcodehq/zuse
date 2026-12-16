@@ -137,7 +137,7 @@ def billing():
                lambda status, body: status == 200 and body.get("ok") is True and "deferred" not in body)
         verify(f"Chen sees billing after {state}", as_person("chen", "/v1/cloud/billing/summary"),
                lambda status, body: status == 200 and body.get("plan", {}).get("includedMachineMinutes")
-               == (8400 if state == "trialing" else 33600))
+               == (480 if state == "trialing" else 9600))
 
 
 def prepaid():

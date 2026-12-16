@@ -74,6 +74,7 @@ pub(crate) fn steps(rows: &Value) -> Vec<Step> {
 /// Machine time not settled yet in a machine-minute period.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unsettled {
+    pricing: plans::MachineRate,
     /// Credit at the list rate (awake time × machine rate), like settled
     /// machine time.
     pub micros: i64,
@@ -82,7 +83,7 @@ pub(crate) struct Unsettled {
 }
 impl Unsettled {
     pub fn minutes(&self) -> i64 {
-        plans::credit_machine_minutes(self.micros)
+        self.pricing.credit_machine_minutes(self.micros)
     }
 }
 
@@ -133,7 +134,10 @@ LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_array(x.action,x.phase,x.created
 WHERE w.account_id=$3 AND w.provider='boxd' AND ($4::text IS NULL OR w.workspace_id=$4) AND w.created_at<$5 AND (w.deleted_at IS NULL OR w.deleted_at>$2) AND jsonb_typeof(w.request_config->'providerConnectionId') IS DISTINCT FROM 'string'")
         .bind(id).bind(start).bind(owner).bind(workspace).bind(until)
         .fetch_all(&mut *db).await?;
-    let mut result = Unsettled::default();
+    let mut result = Unsettled {
+        pricing: super::plans::period_rate(period),
+        ..Default::default()
+    };
     for row in rows {
         let created: i64 = row.try_get("created_at")?;
         let state: String = row.try_get("state")?;
@@ -156,10 +160,11 @@ WHERE w.account_id=$3 AND w.provider='boxd' AND ($4::text IS NULL OR w.workspace
             through,
             stopped.map_or(until, |at| at.min(until)),
         );
-        result.micros = result.micros.saturating_add(plans::machine_time_micros(
-            awake,
-            plans::machine_rate(memory),
-        ));
+        result.micros = result.micros.saturating_add(
+            result
+                .pricing
+                .machine_time_micros(awake, plans::machine_rate(memory)),
+        );
         result.settled_through = result.settled_through.max(settled);
     }
     Ok(Some(result))

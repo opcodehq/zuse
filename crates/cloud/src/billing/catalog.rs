@@ -22,6 +22,9 @@ pub struct BillingControl {
         Arc<crate::github::native::NativeGithub>,
         crate::access::Access,
     )>,
+    /// Credit per provider-cost micro of credit-model usage, in basis points;
+    /// `None` when its setting is invalid, which refuses model requests.
+    pub(super) model_usage_rate: Option<i64>,
 }
 impl BillingControl {
     pub fn from_pool(pool: PgPool, accounts: impl Into<crate::access_policy::Accounts>) -> Self {
@@ -35,7 +38,13 @@ impl BillingControl {
             cutover_github: None,
             follow_ups: None,
             accounts: accounts.into(),
+            model_usage_rate: super::model_usage::rate_from_lookup(|name| std::env::var(name).ok()),
         }
+    }
+    /// Price credit-model usage at `basis_points` of provider cost.
+    pub fn with_model_usage_rate(mut self, basis_points: i64) -> Self {
+        self.model_usage_rate = Some(basis_points);
+        self
     }
     /// Billing on separate control and receipt pools. Receipts must commit
     /// while the control transaction keeps its ownership fence, so a separate
@@ -180,6 +189,15 @@ impl Store {
         if super::plans::period_plan(&p).is_some() {
             let (used, charged) = super::plans::usage_totals(&mut *tx, id).await?;
             plan_summary(&mut result, &p, used, charged)?;
+            let models: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_micros),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1 AND kind=$2")
+                .bind(id)
+                .bind(super::model_usage::MODEL_USAGE)
+                .fetch_one(&mut *tx)
+                .await?;
+            if let Some(plan) = result.plan.as_mut() {
+                plan.model_usage_micros = models.max(0);
+                plan.machine_usage_micros = (used - models).max(0);
+            }
         }
         // Billing settles whole days; until a day settles, its time is estimated.
         let unsettled = super::unsettled::unsettled(&mut tx, &p, None, now).await?;
@@ -278,7 +296,7 @@ impl Store {
                     .filter(|r| *r > 0),
                 machine_minutes: row["machine_time"]["amount_micros"]
                     .as_i64()
-                    .map(zuse_protocol::cloud_billing::plans::credit_machine_minutes),
+                    .map(|amount| super::plans::period_rate(&p).credit_machine_minutes(amount)),
             });
         }
         let next_cursor = has_next.then(|| items.last().unwrap().entry_id.clone());

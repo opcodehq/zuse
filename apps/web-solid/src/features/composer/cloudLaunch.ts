@@ -203,14 +203,14 @@ export function selectedSize(context: LaunchContext | null | undefined, preferre
   const sizes = launchSizes(context).filter(size => size.available);
   return sizes.find(size => size.id === preferred) ?? sizes.find(size => size.id === "default") ?? sizes[0] ?? null;
 }
-export const SIZE_REQUIRES_CLOUD_MAX = "Large cloud computers need Cloud Max. Upgrade in Settings → Billing, or choose Standard.";
+export const SIZE_UNAVAILABLE = "This computer size is unavailable. Choose another size.";
 /** The size to send. */
 export function launchSize(context: LaunchContext | null | undefined, provider: string, preferred: string | null): { sizeId: string } | { reason: string } {
   const reason = "No cloud computer size is available right now. Refresh Cloud setup.";
   const offered = launchSizes(context);
   if (offered.length) {
     const wanted = offered.find(size => size.id === preferred);
-    if (wanted && !wanted.available) return { reason: SIZE_REQUIRES_CLOUD_MAX };
+    if (wanted && !wanted.available) return { reason: SIZE_UNAVAILABLE };
     const size = selectedSize(context, preferred);
     return size ? { sizeId: size.id } : { reason };
   }

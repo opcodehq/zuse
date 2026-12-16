@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { attachmentLimit, chooseLaunch, FILE_TOO_LARGE, filesRefusal, launchFields, launchSize, offersIn, pickerCatalog, preferenceFor, refusalMessage, selectProvider, serverAdmits, serverRefusal, SIZE_REQUIRES_CLOUD_MAX, sizeName, sizeResources, sizeUpgrade, type LaunchContext, type Offer } from "./cloudLaunch";
+import { attachmentLimit, chooseLaunch, FILE_TOO_LARGE, filesRefusal, launchFields, launchSize, offersIn, pickerCatalog, preferenceFor, refusalMessage, selectProvider, serverAdmits, serverRefusal, SIZE_UNAVAILABLE, sizeName, sizeResources, sizeUpgrade, type LaunchContext, type Offer } from "./cloudLaunch";
 
 const model = (id: string, extra: Partial<Model> = {}): Model => ({ id, label: id, ...extra });
 const codex = (connectionId: string, label: string): Offer => ({ id: `codex:${connectionId}`, agent: "codex", name: "Codex", payer: { kind: "connection", connectionId, owner: "personal", label }, models: [model("gpt", { reasoningLevels: ["low", "high"], options: [{ id: "tier", label: "Tier", defaultChoice: "a", choices: [{ id: "a", label: "A" }] }] }), model("chatgpt/gpt")], defaultModel: "gpt" });
@@ -69,7 +69,7 @@ test("new computers run where the server says and the plan allows", () => {
   assert.deepEqual(selectProvider(context), { provider: "e2b" });
   assert.match((selectProvider({}) as { reason: string }).reason, /not ready for this account/);
   assert.deepEqual(launchSize(context, "e2b", null), { sizeId: "default" });
-  assert.deepEqual(launchSize(context, "e2b", "large"), { reason: SIZE_REQUIRES_CLOUD_MAX });
+  assert.deepEqual(launchSize(context, "e2b", "large"), { reason: SIZE_UNAVAILABLE });
   const large = context.computerCapabilities!.computerSizes![1]!;
   assert.deepEqual([sizeName(large), sizeResources(large), sizeUpgrade(large)], ["Large", "8 vCPU · 32 GB", "Upgrade to Cloud Max"]);
   assert.equal(serverAdmits(context, "e2b"), true);

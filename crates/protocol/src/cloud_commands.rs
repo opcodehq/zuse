@@ -134,7 +134,9 @@ impl CommandEnvelope {
     }
     pub fn eligible(&self) -> bool {
         self.protocol_version == PROTOCOL_VERSION
-            && (self.kind == "messages.send" || is_session_command_kind(&self.kind))
+            && (self.kind == "messages.send"
+                || is_session_command_kind(&self.kind)
+                || self.kind == crate::zapper_relay::KIND)
             && self.schema_version == 1
             && self.key_version == 1
             && self.dependencies.is_empty()
