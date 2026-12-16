@@ -412,18 +412,20 @@ impl Authority {
         let request = self
             .client
             .request(method, url)
-            // Native OAuth refresh may take fifteen seconds plus checkpoint writes.
+            // A provider grant may wait for a full server-side refresh plus
+            // checkpoint writes; its budget comes from the refresh bound.
             // A command lease may long-poll for the server's 25s maximum.
             // A Git grant may refresh the user's GitHub token and read pull
             // requests; it stays under the credential helper's 30s deadline.
             // Keep unrelated control calls at the original ten-second budget.
             .timeout(Duration::from_secs(
-                if (suffix.len() == 4
+                if suffix.len() == 4
                     && suffix[0] == "runtime"
                     && suffix[1] == "providers"
-                    && suffix[3] == "grant")
-                    || suffix == ["runtime", "commands", "lease"]
+                    && suffix[3] == "grant"
                 {
+                    zuse_protocol::cloud_auth::refresh_timing::GRANT_REQUEST.as_secs()
+                } else if suffix == ["runtime", "commands", "lease"] {
                     35
                 } else if suffix == ["runtime", "publications", "commit"] {
                     180

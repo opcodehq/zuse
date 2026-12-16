@@ -19,7 +19,7 @@ impl ConnectionControl {
         &self,
         owner: &str,
         connection: &str,
-        driver: &dyn AuthDriver,
+        driver: std::sync::Arc<dyn AuthDriver>,
     ) -> Result<RenewalReceipt, ApiError> {
         self.allowed(owner)?;
         if self.accounts.single() != Some(owner) {

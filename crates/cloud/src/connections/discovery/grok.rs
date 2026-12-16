@@ -47,7 +47,7 @@ impl GrokCredentialSource for SelectedGrok {
                 &self.connection,
                 "grok",
                 expired,
-                self.driver.as_ref(),
+                self.driver.clone(),
             )
             .await
             .map_err(|_| anyhow::anyhow!("selected_grok_connection_unavailable"))?;
@@ -110,7 +110,7 @@ impl ConnectionControl {
             return Err(failed());
         }
         let credential = self
-            .credential(owner, connection, "grok", false, driver.as_ref())
+            .credential(owner, connection, "grok", false, driver.clone())
             .await?;
         let epoch = credential.authority_epoch;
         let source = SelectedGrok {

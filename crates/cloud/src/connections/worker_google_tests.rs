@@ -435,7 +435,7 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
             &login.connection_id,
             "antigravity",
             false,
-            &PasteDriver,
+            Arc::new(PasteDriver),
         )
         .await
         .unwrap();
@@ -458,7 +458,7 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
             &login.connection_id,
             "antigravity",
             true,
-            &PasteDriver,
+            Arc::new(PasteDriver),
         )
         .await
     else {

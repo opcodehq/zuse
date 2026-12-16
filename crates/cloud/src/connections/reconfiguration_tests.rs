@@ -349,7 +349,7 @@ async fn existing_non_device_credentials_verify_before_promotion_and_fence_refre
         if before_dispatch {
             assert!(
                 authority
-                    .credential("owner", id, "claude", true, driver.as_ref())
+                    .credential("owner", id, "claude", true, driver.clone())
                     .await
                     .is_err()
             );
@@ -381,7 +381,7 @@ async fn existing_non_device_credentials_verify_before_promotion_and_fence_refre
             } else {
                 assert!(
                     authority
-                        .credential("owner", id, "claude", true, driver.as_ref())
+                        .credential("owner", id, "claude", true, driver.clone())
                         .await
                         .is_err()
                 );

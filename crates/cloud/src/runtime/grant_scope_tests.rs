@@ -197,7 +197,7 @@ async fn organization_departure_during_refresh_commits_rotation_but_denies_grant
                     previous_chatgpt_account_id: None,
                 },
                 now,
-                Some(taskdriver.as_ref()),
+                Some(taskdriver),
             )
             .await
     });
@@ -268,7 +268,7 @@ async fn a_failed_credential_closes_the_grant_receipt_as_uncertain() {
             CloudAuthProvider::Codex,
             grant_request(&fixture.public),
             fixture.now,
-            Some(&RefreshFails),
+            Some(std::sync::Arc::new(RefreshFails)),
         )
         .await
         .err()

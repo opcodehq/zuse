@@ -116,6 +116,10 @@ async fn write_to_driver(
 /// come after the driver read the request and handed the refresh token to the
 /// provider, and keeps its own code.
 pub const AUTH_DRIVER_NOT_STARTED: &str = "auth_driver_not_started";
+/// Time a driver gets past its own limit to report and exit. With the
+/// refresh limit this is the server's refresh bound, which every wait on a
+/// computer is derived from (`zuse_protocol::cloud_auth::refresh_timing`).
+const DRIVER_GRACE_SECONDS: u64 = zuse_protocol::cloud_auth::refresh_timing::DRIVER_GRACE_SECONDS;
 pub struct VerifiedConnection {
     pub credential: Zeroizing<String>,
     pub account_label: Option<String>,
@@ -376,7 +380,7 @@ impl AuthDriver for CommandDriver {
         let stdin =
             std::fs::File::from(stdin.into_owned_fd().map_err(|_| AUTH_DRIVER_NOT_STARTED)?);
         let stdin = tokio::time::timeout(
-            Duration::from_secs(job.timeout_seconds + 5),
+            Duration::from_secs(job.timeout_seconds + DRIVER_GRACE_SECONDS),
             write_to_driver(stdin, input),
         )
         .await
@@ -455,10 +459,13 @@ impl AuthDriver for CommandDriver {
             group.finished = true;
             result.ok_or("auth_credentials_missing")
         };
-        let outcome = tokio::time::timeout(Duration::from_secs(job.timeout_seconds + 5), execution)
-            .await
-            .map_err(|_| "auth_operation_timeout")
-            .and_then(|result| result);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(job.timeout_seconds + DRIVER_GRACE_SECONDS),
+            execution,
+        )
+        .await
+        .map_err(|_| "auth_operation_timeout")
+        .and_then(|result| result);
         // Stop the whole process group before deleting its temporary home,
         // so nothing can write a token into the folder after it is removed.
         drop(group);

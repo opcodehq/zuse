@@ -3,12 +3,13 @@
 use crate::grants::{Credential, ProviderBroker};
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
 };
 use zeroize::Zeroizing;
+use zuse_protocol::cloud_auth::refresh_timing;
 use zuse_providers::{
     HarnessError,
     credentials::{ChildEnvironment, CredentialResolver},
@@ -160,7 +161,10 @@ async fn serve(listener: UnixListener, source: Arc<dyn GrokCredentialSource>) {
         let source = source.clone();
         requests.spawn(async move {
             let _permit = permit;
-            let _ = tokio::time::timeout(Duration::from_secs(4), respond(stream, source)).await;
+            // Long enough for a grant that refreshes the token on the server;
+            // a shorter wait failed the turn while the refresh still ran.
+            let _ = tokio::time::timeout(refresh_timing::CREDENTIAL_WAIT, respond(stream, source))
+                .await;
         });
         while requests.try_join_next().is_some() {}
     }
@@ -243,7 +247,7 @@ impl CredentialResolver for GrokAuth {
 
 /// Called by the installed helper before runtime tracing/CLI initialization.
 pub async fn helper(socket: PathBuf, expired: bool) -> Result<Zeroizing<Vec<u8>>> {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(refresh_timing::HELPER_WAIT, async {
         let mut stream = UnixStream::connect(socket).await?;
         stream.write_u8(u8::from(expired)).await?;
         stream.shutdown().await?;
@@ -263,4 +267,53 @@ pub async fn helper(socket: PathBuf, expired: bool) -> Result<Zeroizing<Vec<u8>>
     })
     .await
     .map_err(|_| anyhow::anyhow!("grok_auth_timeout"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Answers like a grant whose token the server had to refresh first.
+    struct SlowRefresh(Duration);
+    #[async_trait]
+    impl GrokCredentialSource for SlowRefresh {
+        async fn token(&self, _expired: bool) -> Result<Credential> {
+            tokio::time::sleep(self.0).await;
+            Ok(Credential {
+                method: "subscription".into(),
+                kind: "oauth-token".into(),
+                secret: Zeroizing::new("fixture-access".into()),
+                expires_at: crate::now_ms() + 3_600_000,
+                account_id: None,
+                plan_type: None,
+                proxy_base_url: None,
+            })
+        }
+    }
+
+    /// The bridge and helper used to give up after 4 s and 5 s, so the first
+    /// Grok call after a token expired failed while the server was still
+    /// refreshing it. A refresh slower than that is now answered.
+    #[tokio::test]
+    async fn the_helper_waits_for_a_refresh_slower_than_the_old_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let helper_path = directory.path().join("zuse-grok-auth");
+        std::fs::write(&helper_path, "").unwrap();
+        let auth = GrokAuth::start_with_source(
+            Arc::new(SlowRefresh(Duration::from_secs(6))),
+            helper_path,
+            directory.path().join("profile"),
+        )
+        .unwrap();
+        let bytes = super::helper(auth.socket.clone(), true).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["access_token"], "fixture-access");
+    }
+
+    #[test]
+    fn bridge_waits_cover_a_full_server_refresh() {
+        assert!(refresh_timing::CREDENTIAL_WAIT > refresh_timing::GRANT_REQUEST);
+        assert!(refresh_timing::HELPER_WAIT > refresh_timing::CREDENTIAL_WAIT);
+    }
 }

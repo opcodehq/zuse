@@ -626,9 +626,11 @@ async fn main() -> Result<()> {
                 master,
                 accounts,
             );
-            let driver = zuse_cloud::connections::worker::CommandDriver::new(&driver)?;
+            let driver = std::sync::Arc::new(zuse_cloud::connections::worker::CommandDriver::new(
+                &driver,
+            )?);
             let receipt = control
-                .renew_codex_connection(&owner, &connection, &driver)
+                .renew_codex_connection(&owner, &connection, driver)
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e.code))?;
             println!("{}", serde_json::to_string(&receipt)?);
