@@ -27,8 +27,11 @@ class RuntimeSupervisorTest(unittest.TestCase):
         self.status=self.root/'status';self.status.mkdir(mode=0o700);self.checkout=self.root/'repo';self.checkout.mkdir()
         (self.checkout/'dirty').write_text('retained uncommitted work')
         self.launcher=self.root/'launch';self.launcher.write_text('''#!/usr/bin/env python3
-import json,os,signal,time
+import json,os,signal,sys,time
 from pathlib import Path
+# A requested shutdown: the real runtime exits 0 on a signal it was sent.
+signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+signal.signal(signal.SIGUSR1,lambda *_:sys.exit(1))
 assert not any(k in os.environ for k in ('BOXD_API_KEY','BOAT_API_KEY','ANTHROPIC_API_KEY','OPENAI_API_KEY','CLOUD_DATA_ENCRYPTION_KEY'))
 assert __import__('sys').argv[1:]==['--foreground']
 p=Path(os.environ['ZUSE_USER_DATA']);(p/'child.json').write_text(json.dumps({'pid':os.getpid(),'retained':os.environ['ZUSE_RUNTIME_RETAINED']}))
@@ -93,6 +96,56 @@ while True:time.sleep(.1)
         self.assertEqual((self.checkout/'dirty').read_text(),'retained uncommitted work')
         invalid=self.request('op-bad',True);invalid['prompt']='must never be replayed'
         with self.assertRaises(helper.Rejected):helper.rpc(self.data,invalid)
+    def wait_child(self,other,timeout=8):
+        """The next runtime the supervisor starts after `other` (a pid)."""
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            try:
+                child=json.loads((self.data/'child.json').read_text())
+                if child['pid']!=other:return child
+            except (OSError,ValueError):pass
+            time.sleep(.05)
+        self.fail('runtime not relaunched')
+    def test_a_killed_runtime_rejoins_with_its_stored_identity(self):
+        # An agent's command (pkill, a test fixture) or the OOM killer takes the
+        # runtime down: the server never relaunches an awake computer's runtime.
+        helper.rpc(self.data,self.request());first=self.child()
+        os.kill(first['pid'],signal.SIGKILL)
+        second=self.wait_child(first['pid'])
+        self.assertEqual(second['retained'],'true')
+        ping=helper.rpc(self.data,{'version':1,'action':'ping'})
+        self.assertEqual((ping['childAlive'],ping['childPid'],ping['relaunchVersion']),(True,second['pid'],1))
+    def test_a_runtime_that_exits_on_its_own_stays_down(self):
+        # Exit 0 is a requested shutdown (pause, repair, capture's SIGINT and
+        # SIGTERM); any other status is the runtime refusing (fenced, revoked).
+        helper.rpc(self.data,self.request());first=self.child()
+        (self.data/'child.json').unlink();os.kill(first['pid'],signal.SIGTERM)
+        time.sleep(2.5)
+        self.assertFalse((self.data/'child.json').exists())
+        helper.rpc(self.data,self.request('op-error',True));second=self.child()
+        (self.data/'child.json').unlink();os.kill(second['pid'],signal.SIGUSR1)
+        time.sleep(2.5)
+        self.assertFalse((self.data/'child.json').exists())
+        self.assertFalse(helper.rpc(self.data,{'version':1,'action':'ping'})['childAlive'])
+        self.assertFalse((self.data/'.runtime-supervision'/helper.RELAUNCH_MARKER).exists())
+    def test_a_killed_supervisor_restarted_in_the_same_boot_relaunches_its_runtime(self):
+        # The 2026-12-16 incident: everything in the service died, systemd
+        # restarted the supervisor, and nothing launched the runtime again.
+        helper.rpc(self.data,self.request());first=self.child()
+        self.server.kill();self.server.wait(timeout=5)
+        os.kill(first['pid'],signal.SIGKILL)
+        self.start();second=self.wait_child(first['pid'])
+        self.assertEqual(second['retained'],'true')
+    def test_a_supervisor_started_after_a_reboot_waits_for_the_server(self):
+        helper.rpc(self.data,self.request());first=self.child()
+        self.server.kill();self.server.wait(timeout=5);os.kill(first['pid'],signal.SIGKILL)
+        marker=self.data/'.runtime-supervision'/helper.RELAUNCH_MARKER
+        value=json.loads(marker.read_text());value['bootId']='another-boot';marker.write_text(json.dumps(value))
+        (self.data/'child.json').unlink();self.start();time.sleep(2)
+        self.assertFalse((self.data/'child.json').exists());self.assertFalse(marker.exists())
+    def test_a_signalled_supervisor_with_a_bound_runtime_asks_to_be_restarted(self):
+        helper.rpc(self.data,self.request());self.child()
+        self.server.terminate();self.assertEqual(self.server.wait(timeout=8),helper.SIGNALLED_EXIT)
     def test_memory_resume_wakes_same_child_and_is_idempotent(self):
         helper.rpc(self.data,self.request());first=self.child()
         request=self.request('op-memory-wake',True)
@@ -267,10 +320,44 @@ while True:time.sleep(.1)
         self.assertEqual(self.alive_pid(),second['pid'])
         record=json.loads((self.data/'cloud-runtime-supervisor-update-rollbacks.json').read_text())['update-1']
         self.assertEqual((record['phase'],record['layout'],record['exitCode']),('relaunched','root',1))
-        # The restored runtime also dying is left to normal recovery.
+        # The restored runtime also dying is relaunched like any killed runtime,
+        # without another rollback.
         os.kill(second['pid'],signal.SIGKILL)
-        self.assert_no_further_relaunch(2)
+        self.wait_for(lambda:len(self.launches())==3 and self.alive_pid())
+        third=self.launches()[2]
+        self.assertEqual((third['new'],third['retained'],third['token']),(False,'true',None))
         self.assertFalse((self.updates/'rollback.json').exists())
+
+class RelaunchBoundsTest(unittest.TestCase):
+    """A runtime that keeps dying (fenced, broken) is left to the server."""
+    def test_relaunches_are_bounded_and_wait_for_repairs_and_rollbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);data=root/'data'
+            supervisor=helper.Supervisor(data,root/'repo',root/'status',root/'launch',root/'runtime',root/'recovery',root/'none',root/'state',root/'none','root')
+            supervisor.repair_module=type('Repair',(),{'retire_owned':staticmethod(lambda pid:0)})
+            supervisor.record=dict(version=1,identity=dict(version=1,workspaceId='task',generation=2,storageIncarnationId='disk',apiUrl='http://127.0.0.1'),receipts={'op-first':'x'})
+            (data/'cloud-runtime-identity.json').write_text('{}')
+            spawned=[]
+            class Dead:
+                returncode=-9
+                pid=1
+                def poll(self):return self.returncode
+            def spawn(env):spawned.append(env);supervisor.child=Dead()
+            supervisor.spawn=spawn;supervisor.child=Dead()
+            saved=helper.RELAUNCH_DELAYS;helper.RELAUNCH_DELAYS=(0,0,0)
+            try:
+                for _ in range(10):supervisor.watch_runtime()
+            finally:helper.RELAUNCH_DELAYS=saved
+            self.assertEqual(len(spawned),3)
+            self.assertEqual({(e['ZUSE_RUNTIME_RETAINED'],e['ZUSE_RUNTIME_OPERATION_ID'],e['ZUSE_RUNTIME_GENERATION']) for e in spawned},{('true','op-first','2')})
+            self.assertTrue(all('ZUSE_RUNTIME_BOOT_TOKEN_FILE' not in e for e in spawned))
+            supervisor.relaunches=[];supervisor.child=Dead()
+            supervisor.repairs={'repair-1':{'phase':'stopping'}}
+            self.assertEqual(supervisor.relaunch_blocked(),'repair')
+            supervisor.repairs={};supervisor.update_owned=supervisor.child
+            self.assertEqual(supervisor.relaunch_blocked(),'update-rollback')
+            supervisor.update_owned=None;supervisor.record=None
+            self.assertEqual(supervisor.relaunch_blocked(),'unbound')
 
 class AgentWarmupTest(unittest.TestCase):
     def test_boot_reads_only_the_recorded_agent_inside_harness_releases(self):

@@ -40,6 +40,19 @@ def service_members(cgroup_file=Path('/proc/self/cgroup'),root=Path('/sys/fs/cgr
     except (OSError,ValueError):pass
     return None
 
+# The runtime moves every agent CLI (and so everything it starts) into its own
+# scope here (zuse_providers::process::scope), outside the service's cgroup.
+AGENT_SLICE=('zuse.slice','zuse-agents.slice')
+
+def agent_members(root=Path('/sys/fs/cgroup')):
+    """Every PID in this computer's agent scopes (empty without them)."""
+    members=set()
+    try:
+        for membership in root.joinpath(*AGENT_SLICE).glob('**/cgroup.procs'):
+            members.update(int(value) for value in membership.read_text().split())
+    except (OSError,ValueError):pass
+    return members
+
 def owned_processes(supervisor,cgroup_file=Path('/proc/self/cgroup'),root=Path('/sys/fs/cgroup')):
     processes={}
     for entry in Path('/proc').iterdir():
@@ -61,6 +74,10 @@ def owned_processes(supervisor,cgroup_file=Path('/proc/self/cgroup'),root=Path('
     top=supervisor in processes and processes[supervisor]['parent'] not in (members or ())
     if members and supervisor in members and top:
         owned.update(pid for pid in members if pid in processes)
+        # Agent scopes outlive a killed supervisor (their processes reparent
+        # to init, not to its replacement), so the service's top process owns
+        # them too. An agent's own process is never top, so it never sweeps.
+        owned.update(pid for pid in agent_members(root) if pid in processes)
     return [processes[p] for p in owned if p!=supervisor and p in processes and not processes[p]['zombie']]
 
 def signal_fenced(info,sig):

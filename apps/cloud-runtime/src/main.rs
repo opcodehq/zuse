@@ -447,6 +447,10 @@ async fn run() -> Result<()> {
     // A build that runs the computer out of memory must not take the runtime
     // (and the turn) down with it.
     tokio::spawn(zuse_cloud_runtime::out_of_memory::maintain());
+    // Agent work runs in its own systemd scopes, outside the supervisor's
+    // service: nothing an agent runs can kill or OOM-stop the runtime with it.
+    #[cfg(target_os = "linux")]
+    zuse_providers::process::scope::use_system_manager();
     let authority = Authority::new(
         &args
             .api_url
@@ -588,6 +592,8 @@ async fn run() -> Result<()> {
         zuse_cloud_runtime::workspace_wait::publish(&directory, &bootstrap, "pending")?;
     }
     let lock = InstanceLock::acquire(&directory)?;
+    #[cfg(target_os = "linux")]
+    zuse_providers::process::scope::retire_stale().await;
     let ipc = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, args.ipc_port)).await?;
     let choice = launch_choice(&bootstrap);
     let selected_agent = choice
