@@ -1,7 +1,9 @@
 // General: account, language, theme, notifications, thread naming, worktrees and the engine version
 // (crates/ui/src/settings/general.rs and the groups shortcuts.rs composes around it).
 import { useUsageResume } from "@/features/composer/usageResume";
+import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
+import { startTour } from "@/features/tour/Tour";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/core/analytics";
@@ -33,10 +35,16 @@ export function General() {
         <EnterKey />
         <Notices />
         <Analytics />
-        <UsageResume />
-        <ThreadNaming />
-        <Worktrees />
-        <About />
+        {/* These are kept on a computer, which the hosted app doesn't have. */}
+        <Show when={!hostedBrowser()}>
+          <UsageResume />
+          <ThreadNaming />
+          <Worktrees />
+          <About />
+        </Show>
+        <Show when={hostedBrowser()}>
+          <Group title="Help"><Card><Row title="Tour" description="A quick look at where things are."><ActionButton onClick={() => startTour()}>Replay tour</ActionButton></Row></Card></Group>
+        </Show>
       </div>
     </>
   );

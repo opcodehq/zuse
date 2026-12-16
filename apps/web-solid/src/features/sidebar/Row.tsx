@@ -5,6 +5,7 @@ import { EntriesMenu } from "./menus";
 import { attentionSupported, changeAttention, chatTarget, openSnoozeDialog, snoozeDialog } from "./attention";
 import { linkedPrCounts, ownedPullRequests, workspace } from "@/features/workspace/store";
 import { compactDeadline } from "@/core/attention-model";
+import { archiveWorkspace } from "@/features/plugins-cloud/cloud/state";
 // One session row (crates/ui shell.rs render_chat_row, sidebar branch): one line under a project
 // heading, or the two-line card with avatar, title, age, location and diff size.
 import type { Chat } from "@/core/protocol";
@@ -477,6 +478,12 @@ export function CloudRow(props: { item: Extract<Item, { kind: "cloudThread" }> }
       <span class="sb-row-trail">
         <Show when={diff()}>{d => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
         <Show when={props.item.label}>{label => <span class="sb-row-time" style={{ color: props.item.indicator === "errored" ? statusColor("errored") : undefined }}>{label()}</span>}</Show>
+        <Show when={!props.item.label && !diff() && props.item.at}>{at => <span class="sb-row-time">{timeAgo(at(), now())}</span>}</Show>
+        <Show when={!props.item.pending}>
+          <button type="button" class="sb-row-archive" aria-label={`Archive ${props.item.title}`} title="Archive session" onClick={() => archiveWorkspace(props.item.workspaceId)}>
+            <Icon name="archive-minimalistic" size={13} />
+          </button>
+        </Show>
       </span>
     </div>
   );

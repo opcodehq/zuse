@@ -162,6 +162,10 @@ export interface GithubInstallation {
 export interface GithubCatalog {
   configured: boolean;
   canManageInstallations?: boolean | null;
+  /** The person's own GitHub authorization, which they can revoke here. */
+  nativeAuthority?: boolean;
+  /** "connected" | "revoking" */
+  connectionState?: string | null;
   user?: { login: string; name: string; email: string } | null;
   installations: GithubInstallation[];
   repositories: GithubRepository[];
@@ -239,6 +243,8 @@ export interface Workspace {
   localMirrorCleanup?: { state: string; removed: number; preserved: number; error?: string | null } | null;
   archiveStatus?: ArchiveStatus | null;
   projectId?: string;
+  /** Who shares this chat, in an organization workspace. */
+  sharing?: unknown;
   /** True for a setup chat, whose agent configures the machine image. */
   machineSetup?: boolean;
 }

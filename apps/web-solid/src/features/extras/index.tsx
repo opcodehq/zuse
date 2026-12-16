@@ -3,6 +3,7 @@
 import { registerShortcut } from "@/core/keys";
 import { state } from "@/core/store";
 import { navigate, setSidebarVisible, sidebarVisible } from "@/core/view";
+import { newProject } from "@/features/sidebar/actions";
 import { lazy, Match, onCleanup, onSettled, Switch } from "solid-js";
 import "./extras.css";
 import { watchUncaughtErrors } from "./feedback";
@@ -44,7 +45,7 @@ function registerAppShortcuts() {
       label: "Open project",
       run: when(() => {
         closeOverlay(false);
-        navigate({ kind: "newProject" });
+        newProject();
       }),
     }),
     registerShortcut({

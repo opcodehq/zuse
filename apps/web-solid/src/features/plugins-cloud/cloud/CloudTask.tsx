@@ -1,15 +1,25 @@
 // A cloud chat opened from the hosted sidebar: the regular chat view of its workspace, in a frame that runs the
 // same app against that workspace (#cloud=) with its own sidebar hidden.
-import { view } from "@/core/view";
+import { hostedBrowser } from "@/core/auth";
+import { navigate, view } from "@/core/view";
+import { TrayPill } from "@/features/composer/Tray";
+import { removeFailedUpload } from "@/features/composer/cloud";
+import { preparationIssue, preparationProgress, RECOVERY, rejectedStart } from "@/features/composer/cloudPreparation";
+import { launchUpload, retryUpload } from "@/features/composer/launchUploads";
 import { FRAME_PARAM } from "@/features/connection/multi/model";
-import { createMemo, Show } from "solid-js";
+import { GlyphSpinner } from "@/ui/loaders";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { owner } from "../account";
 import { History } from "./History";
+import { followFrameRequests } from "./pages";
+import { viewOnlyNote } from "./chat-sharing";
+import { ChatShare } from "./ChatShare";
 import { cloud, openHistory } from "./state";
+import { NOT_STARTED, recheck, retryStart, task } from "./taskStatus";
 import "./cloud-task.css";
 
 /** The frame restores its selected chat from tab storage, so it opens on this workspace's conversation. */
-function frameUrl(workspaceId: string, chatId: string | null) {
+export function frameUrl(workspaceId: string, chatId: string | null) {
   const account = owner();
   if (!account) return null;
   const frame = `task-${workspaceId}`;
@@ -24,24 +34,80 @@ function frameUrl(workspaceId: string, chatId: string | null) {
   return url.toString();
 }
 
+/** What the computer is doing while it starts, and the first message's files on their way to it. */
+function Starting(props: { workspaceId: string }) {
+  const upload = () => launchUpload(props.workspaceId);
+  const progress = () => (task.workspaceId === props.workspaceId && task.status ? preparationProgress(task.status) : null);
+  return <>
+    <Show when={upload()}>{item => (
+      <TrayPill
+        role={item().state === "failed" ? "alert" : "status"} tone={item().state === "failed" ? "danger" : undefined} icon="alert-circle"
+        iconElement={item().state === "failed" ? undefined : <GlyphSpinner box={14} cell={1.5} decorative />} title={item().title} subtitle={item().state === "failed" ? undefined : item().detail}
+      >
+        <Show when={item().state === "failed"}>
+          <button type="button" class="cmp-text-action" onClick={() => retryUpload(props.workspaceId)}>Retry</button>
+          <button type="button" class="cmp-text-action" onClick={() => removeFailedUpload(props.workspaceId)}>Remove</button>
+        </Show>
+      </TrayPill>
+    )}</Show>
+    <Show when={task.late && task.workspaceId === props.workspaceId} fallback={
+      <Show when={progress()?.busy ? progress() : null}>{item => <TrayPill iconElement={<GlyphSpinner box={14} cell={1.5} decorative />} title={item().title} subtitle={item().next} />}</Show>
+    }>
+      <TrayPill role="alert" tone="warning" icon="alert-circle" title={NOT_STARTED}><button type="button" class="cmp-text-action" onClick={recheck}>Retry</button></TrayPill>
+    </Show>
+  </>;
+}
+
+const STEP_STATE = { pending: "Waiting", running: "In progress", completed: "Done", failed: "Needs attention" };
+/** Why the computer can't run this chat, and the one place that can change it. */
+function Stopped(props: { workspaceId: string; state?: string; statusCode?: string; sessionId: string | null }) {
+  const status = () => (task.workspaceId === props.workspaceId ? task.status : null);
+  const issue = () => preparationIssue(status()?.statusCode ?? props.statusCode);
+  const recovery = () => (issue() ? RECOVERY[issue()!.recovery] : null);
+  const steps = () => (status()?.state === "failed" ? preparationProgress(status()!).steps.filter(step => step.state !== "pending") : []);
+  const operation = () => status() && rejectedStart(status()!);
+  return (
+    <div class="ct-ended">
+      <Show when={issue()} fallback={<p>This chat's cloud computer {props.state === "blocked" ? "is blocked" : "stopped"}. Its saved history is still available.</p>}>
+        {item => <><h2>{item().title}</h2><p>{item().detail}</p></>}
+      </Show>
+      <Show when={steps().length > 1}><ul class="ct-steps"><For each={steps()}>{step => <li data-state={step.state}><span>{step.title}</span><span>{STEP_STATE[step.state]}</span></li>}</For></ul></Show>
+      <Show when={task.workspaceId === props.workspaceId && task.error}><p class="ct-error" role="alert">{task.error}</p></Show>
+      <div class="ct-actions">
+        <Show when={operation()}><button type="button" class="ct-link" disabled={task.retrying} onClick={() => void retryStart()}>{task.retrying ? "Retrying original start…" : "Retry original start"}</button></Show>
+        <Show when={recovery()}>{action => <button type="button" class="ct-link" onClick={() => navigate({ kind: "settings", section: hostedBrowser() ? action().section : "cloud" })}>{action().label}</button>}</Show>
+        <button type="button" class="ct-link" onClick={() => void openHistory(props.workspaceId, props.sessionId)}>View history</button>
+      </div>
+    </div>
+  );
+}
+
 export function CloudTask() {
+  let frame: HTMLIFrameElement | undefined;
+  onSettled(() => followFrameRequests(() => frame));
   const workspaceId = () => (view.route.kind === "cloudTask" ? view.route.workspaceId : "");
   const row = createMemo(() => cloud.workspaces.rows.find(item => item.workspaceId === workspaceId()) ?? null);
   const ended = () => !!row() && ["failed", "blocked", "deleting", "deleted"].includes(row()!.state);
   const src = createMemo(() => frameUrl(workspaceId(), row()?.chatId ?? null));
   return (
     <div class="ct">
+      <Show when={cloud.history.workspaceId !== workspaceId() && !ended()}>
+        <div class="ct-strip">
+          <div class="ct-strip-notes">
+            <Show when={viewOnlyNote(row()?.sharing)}>{note => <TrayPill icon="eye" title={note()} />}</Show>
+            <Starting workspaceId={workspaceId()} />
+          </div>
+          <Show when={owner()?.organizationId && row()?.chatId}><ChatShare workspaceId={workspaceId()} chatId={row()!.chatId} /></Show>
+        </div>
+      </Show>
       <Show when={cloud.history.workspaceId !== workspaceId()} fallback={<History />}>
         <Show
           when={!ended() && src()}
           fallback={
-            <div class="ct-ended">
-              <p>This chat's cloud computer {row()?.state === "blocked" ? "is blocked" : "stopped"}. Its saved history is still available.</p>
-              <button type="button" class="ct-link" onClick={() => void openHistory(workspaceId(), row()?.initialSessionId || null)}>View history</button>
-            </div>
+            <Stopped workspaceId={workspaceId()} state={row()?.state} statusCode={row()?.statusCode} sessionId={row()?.initialSessionId || null} />
           }
         >
-          {url => <iframe class="ct-frame" title="Cloud chat" src={url()} />}
+          {url => <iframe ref={frame} class="ct-frame" title="Cloud chat" src={url()} onLoad={event => { event.currentTarget.dataset.loaded = ""; }} />}
         </Show>
       </Show>
     </div>

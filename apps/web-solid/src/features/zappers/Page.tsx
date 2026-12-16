@@ -6,7 +6,7 @@ import { panelFor, pageKey, showPage, closePage } from "./panel";
 import { workerStatus } from "./threads-model";
 import { createEffect, createMemo, createSignal, For, Show, lazy } from "solid-js";
 import { state } from "@/core/store";
-import { navigate, narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
+import { navigate, narrowLayout, openChat, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
 import type { Zapper, ZapperAction } from "@/core/zapper-types";
 import { Decision } from "./Decision";
 import { Composer } from "@/features/composer";
@@ -37,12 +37,31 @@ import {
   type Tab,
 } from "./state";
 import { CommandAlert } from "./Alert";
+import { clearCloudZapperError, cloudZappers, computerOf, deleteCloudZapper, hostedZappers, inCloudComputer, tellHost } from "./cloud";
+import { overviewStatus } from "./cloud-model";
+import { CloudZapperPage } from "./CloudZapper";
+import { Automations } from "./Automations";
 import "./zappers.css";
 const Agents=lazy(()=>import("@/features/workspace/AgentsPanel").then(module=>({default:module.Agents})));
 const Changes=lazy(()=>import("@/features/workspace/Changes").then(module=>({default:module.Changes})));
 const PullRequest=lazy(()=>import("@/features/workspace/PullRequest").then(module=>({default:module.PullRequest})));
 
+/** In the hosted app a Zapper's page is its cloud computer's; there this component shows the Zapper itself. */
 export function ZapperPage() {
+  return <Show when={hostedZappers()} fallback={<LocalZapperPage />}><CloudZapperPage /></Show>;
+}
+function LocalZapperPage() {
+  // A cloud Zapper's threads run on computers of their own, which only the app around this frame can open.
+  createEffect(() => {
+    const z = inCloudComputer() ? selectedZapper() : undefined;
+    const worker = z?.workers.find(w => w.chatId === view.selectedChatId && w.queuePosition === undefined && !state.chats[w.chatId]);
+    return z && worker && z.coordinatorChatId && !z.workers.some(w => w.chatId === z.coordinatorChatId) ? `${z.id}\u0000${worker.chatId}\u0000${z.coordinatorChatId}` : "";
+  }, key => {
+    if (!key) return;
+    const [zapperId, chatId, home] = key.split("\u0000") as [string, string, string];
+    tellHost({ kind: "thread", zapperId, chatId });
+    openChat(home);
+  });
   createEffect(()=>[selectedZapper()?.id,view.selectedChatId,view.rightPanel] as const,([id,chatId,panel])=>{
     if(!id || !chatId) return;
     const url=workspace.changeRequests[chatId]?.changeRequest?.url;
@@ -202,7 +221,13 @@ function Inspector(props: { zapper: Zapper }) {
       /* shared alert */
     }
   };
+  const cloud = () => computerOf(props.zapper.id) !== null;
   const finish = async () => {
+    // A cloud Zapper goes with its computer, so the service deletes both.
+    if (confirm() === "delete" && cloud()) {
+      if (await deleteCloudZapper(props.zapper.id)) { setConfirm(null); navigate({ kind: "zappers", zapperId: "" }); }
+      return;
+    }
     const action: ZapperAction =
       confirm() === "delete"
         ? { type: "delete" }
@@ -309,12 +334,12 @@ function Inspector(props: { zapper: Zapper }) {
       <Dialog
         open={!!confirm()}
         onOpenChange={(open) => {
-          if (!open) setConfirm(null);
+          if (!open) { setConfirm(null); clearCloudZapperError(); }
         }}
         title={confirm() === "delete" ? "Delete Zapper?" : "Archive Zapper?"}
         description={
           confirm() === "delete"
-            ? "Its conversations and files remain available. The Zapper will no longer coordinate work."
+            ? cloud() ? "Delete this Zapper? Its cloud computer is deleted with it." : "Delete this Zapper? Its threads and documents are kept."
             : "The Zapper and all its worker threads will be archived."
         }
         footer={
@@ -322,25 +347,29 @@ function Inspector(props: { zapper: Zapper }) {
             <Button onClick={() => setConfirm(null)}>Cancel</Button>
             <Button
               variant="danger"
-              disabled={commandState.busy}
+              disabled={commandState.busy || !!cloudZappers.deleting}
               onClick={() => void finish()}
             >
-              Confirm
+              {confirm() === "delete" ? "Delete Zapper" : "Archive Zapper"}
             </Button>
           </>
         }
-      />
+      >
+        <Show when={cloudZappers.deleteError}>{text => <p class="zp-error" role="alert">{text()}</p>}</Show>
+      </Dialog>
     </aside>
   );
 }
 function Overview(props: { zapper: Zapper; onOpenIssue: (id:string)=>void }) {
   const [decision,setDecision]=createSignal<string|null>(null);
   const working=()=>props.zapper.workers.filter(worker=>worker.queuePosition === undefined && state.sessions[worker.chatId]?.status === "working").length;
+  const line=()=>overviewStatus(props.zapper,working(),statusLabel(props.zapper.status),computerOf(props.zapper.id));
   return <>
-    <div class="zp-overview-hero"><Avatar avatar={avatarOf(props.zapper)} image={props.zapper.config.avatarImage} size={40} mood={moodOf(props.zapper, now())} /><div><h2>{props.zapper.config.name}</h2><span class="zp-overview-status" data-status={props.zapper.status}><i />{props.zapper.status === "active" && working() ? `${working()} ${working()===1?"thread":"threads"} working` : statusLabel(props.zapper.status)}</span></div><Show when={["active","paused"].includes(props.zapper.status)}><Button size="sm" onClick={()=>act(props.zapper.id,{type:"setStatus",status:props.zapper.status === "active" ? "paused":"active"})}>{props.zapper.status === "active" ? "Pause":"Resume"}</Button></Show></div>
+    <div class="zp-overview-hero"><Avatar avatar={avatarOf(props.zapper)} image={props.zapper.config.avatarImage} size={40} mood={moodOf(props.zapper, now())} /><div><h2>{props.zapper.config.name}</h2><span class="zp-overview-status" data-status={props.zapper.status} data-danger={line().danger?"true":undefined}><i />{line().text}</span></div><Show when={["active","paused"].includes(props.zapper.status)}><Button size="sm" onClick={()=>act(props.zapper.id,{type:"setStatus",status:props.zapper.status === "active" ? "paused":"active"})}>{props.zapper.status === "active" ? "Pause":"Resume"}</Button></Show></div>
     <Show when={props.zapper.config.purpose.trim()}><p class="zp-purpose">{props.zapper.config.purpose}</p></Show>
     <OverviewSections zapper={props.zapper} onOpenIssue={props.onOpenIssue} onOpenDecision={setDecision} />
-    <h3>Repositories</h3><div class="zp-repository-chips"><For each={props.zapper.config.repositories}>{repo=><span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For></div>
+    <Automations zapper={props.zapper} />
+    <Show when={props.zapper.config.repositories.length}><h3>Repositories</h3><div class="zp-repository-chips"><For each={props.zapper.config.repositories}>{repo=><span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For></div></Show>
     <Show when={props.zapper.decisions.find(item=>item.id===decision() && item.answer===null)}>{item=><Dialog open onOpenChange={open=>{if(!open)setDecision(null);}} title="Your decision"><Decision zapper={props.zapper} decision={item()} onDone={()=>setDecision(null)} /></Dialog>}</Show>
   </>;
 }

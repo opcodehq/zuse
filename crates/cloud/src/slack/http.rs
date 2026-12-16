@@ -208,10 +208,7 @@ fn cookie(value: &str) -> Result<HeaderValue, ApiError> {
     .map_err(|_| invalid())
 }
 pub(super) fn public_base(s: &Slack) -> String {
-    s.config
-        .redirect_uri
-        .trim_end_matches("/slack/oauth/callback")
-        .into()
+    s.config.public_base().into()
 }
 
 pub(super) async fn connections(

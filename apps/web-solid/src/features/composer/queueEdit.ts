@@ -7,11 +7,14 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { createEffect, createRoot, createSignal } from "solid-js";
+import { rowRevision } from "./cloudSend";
 import { draftFor, fail, holdPersistedDraft, setDraft, snapshotDraft, type Draft } from "./drafts";
 
 export interface QueuedMessage {
   id: string;
   text: string;
+  /** The row's version on hosts that check it before a change. */
+  revision?: number;
   attachments?: string[];
   holdForTurnEnd?: boolean;
   issuedBy?: string;
@@ -23,6 +26,8 @@ interface Lease { id: string; baseTextHash: string; attachments: string[] }
 interface Edit {
   chatId: string;
   id: string;
+  /** The version this edit started from, so saving never overwrites someone else's change. */
+  revision?: number;
   lease?: Lease;
   previous?: Draft;
   finishing: boolean;
@@ -69,12 +74,12 @@ export function queueTitle(row: QueuedMessage) {
 export async function beginQueueEdit(chatId: string, row: QueuedMessage) {
   if (edit()) return;
   // Snapshot before the request: the draft may change (or the chat be left) while it is in flight.
-  const pending: Edit = { chatId, id: row.id, previous: snapshotDraft(chatId), finishing: false };
+  const pending: Edit = { chatId, id: row.id, ...rowRevision(row), previous: snapshotDraft(chatId), finishing: false };
   setEdit(pending);
   try {
     const reply = await rpc.call<Record<string, unknown>>(
       M.BEGIN_QUEUED_MESSAGE_EDIT,
-      chatRequest(chatId, { id: row.id, editorDeviceId: state.localDeviceId ?? "web", editorInstanceId: instance }),
+      chatRequest(chatId, { id: row.id, ...rowRevision(row), editorDeviceId: state.localDeviceId ?? "web", editorInstanceId: instance }),
     );
     const leaseId = typeof reply?.leaseId === "string" ? reply.leaseId : "";
     const hash = typeof reply?.baseTextHash === "string" ? reply.baseTextHash : "";
@@ -133,6 +138,7 @@ async function finish(action: "commit" | "cancel" | "discard") {
         id: current.id,
         leaseId: current.lease.id,
         action,
+        ...(action === "cancel" ? {} : rowRevision(current)),
         expectedTextHash: current.lease.baseTextHash,
         ...(action === "commit" ? { text, attachments: current.lease.attachments } : {}),
       }),

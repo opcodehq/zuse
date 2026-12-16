@@ -1,11 +1,9 @@
-import { omit } from "solid-js";
-// Settings-frame building blocks shared by Plugins and Cloud (desktop settings_style and cloud_settings/style).
 // Settings-frame building blocks shared by Plugins and Cloud (desktop settings_style and cloud_settings/style).
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { Tooltip } from "@/ui/primitives";
+import { Dialog, Tooltip } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, omit, Show } from "solid-js";
 import { logoUrl } from "./plugins/catalog";
 
 export function Logo(props: { domain: string; name: string; size: number; radius?: number }) {
@@ -200,4 +198,19 @@ export function PageTitle(props: { title: string; subtitle?: string; children?: 
 export function formatDate(ms: number | null | undefined, withTime = false) {
   if (!ms || !Number.isFinite(ms)) return null;
   return new Date(ms).toLocaleString(undefined, withTime ? { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" } : { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** Asks before something that can't be undone. `children` can add a field the person fills in first. */
+export function ConfirmDialog(props: { title: string; description?: string; confirmLabel: string; busy?: boolean; disabled?: boolean; children?: JSX.Element; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <Dialog
+      open
+      onOpenChange={open => { if (!open) props.onCancel(); }}
+      title={props.title}
+      description={props.description}
+      footer={<><Action onClick={() => props.onCancel()}>Cancel</Action><Action primary busy={props.busy} disabled={props.disabled} onClick={() => props.onConfirm()}>{props.confirmLabel}</Action></>}
+    >
+      {props.children}
+    </Dialog>
+  );
 }

@@ -1,6 +1,7 @@
 // Settings → Devices: remote access to this computer, connect links, other computers, connected
 // and account devices, direct and relay routes, and the device registry. Mirrors crates/ui
 // settings/devices.rs, pairing.rs and managed_access.rs; browser-only rows come from the web client.
+import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import type { Device } from "@/core/protocol";
@@ -24,7 +25,7 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 export function DevicesSettings() {
   const [dialog, setDialog] = createSignal<DialogKind | null>(null);
   const [advanced, setAdvanced] = createSignal(false);
-  createEffect(() => [state.epoch, state.connection.kind === "connected", accountUser()?.id] as const, () => { void (void refresh()); });
+  createEffect(() => [state.epoch, state.connection.kind === "connected", accountUser()?.id] as const, () => { if (!hostedBrowser()) void refresh(); });
   const busy = () => remote.busy !== null;
   const open = (kind: DialogKind) => {
     if (busy()) return;
@@ -42,10 +43,11 @@ export function DevicesSettings() {
   return (
     <div class="cx cx-page">
       <header class="cx-head">
-        <h1 class="cx-title">Remote access</h1>
-        <p class="cx-subtitle">Use this computer from your phone, a browser, or another computer.</p>
+        <h1 class="cx-title">{hostedBrowser() ? "Your computers" : "Remote access"}</h1>
+        <p class="cx-subtitle">{hostedBrowser() ? "Open a computer that runs Zuse from this browser. Cloud chats don't need one." : "Use this computer from your phone, a browser, or another computer."}</p>
       </header>
       <div class="cx-stack">
+        <Show when={!hostedBrowser()} fallback={<><LinkedComputers open={open} /><BrowserCards /></>}>
         <Frame title="Remote access to this computer" help="Choose how other Zuse apps and browsers can reach this computer." first>
           <ServeMethod open={open} />
           <NetworkMethod open={open} />
@@ -66,14 +68,31 @@ export function DevicesSettings() {
           <RelayCard />
         </Show>
         <BrowserCards />
+        </Show>
         <Show when={dialog() === null && (remote.error ?? remote.loadError)}>{(text) => <ErrorStrip message={text()} />}</Show>
-        <Registry />
+        <Show when={!hostedBrowser()}><Registry /></Show>
       </div>
       <NetworkDialog open={dialog() === "network"} onClose={close} />
       <InvitationDialog open={dialog() === "invitation"} onClose={close} />
       <ComputerDialog open={dialog() === "computer"} onClose={close} />
       <ServeDialog kind={dialog() === "setup" ? "setup" : dialog() === "unlink" ? "unlink" : null} onClose={close} />
     </div>
+  );
+}
+
+/** The hosted app reaches a computer with that computer's own link, straight from this browser. */
+function LinkedComputers(props: { open: (kind: DialogKind) => void }) {
+  return (
+    <Frame title="Open a computer" help="On the computer, go to Settings → Remote access and create a connect link. Paste it here to use its projects and chats." first>
+      <div class="cx-row">
+        <span class="cx-glyph"><Icon name="monitor" size={16} /></span>
+        <Details title="Connect link" text="Opens the computer in this tab and saves it in this browser." />
+        <Btn size="add" onClick={() => props.open("computer")}>
+          <Icon name="plus" size={14} />
+          Add computer
+        </Btn>
+      </div>
+    </Frame>
   );
 }
 

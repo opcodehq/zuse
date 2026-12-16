@@ -9,6 +9,7 @@ import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
+import { newCloudChat } from "@/features/composer/cloud";
 import { newChat } from "./actions";
 import { dropHandlers, takeDropPoint, type DropTarget } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
@@ -124,7 +125,7 @@ function SectionHeader(props: { item: ItemOf<"section"> }) {
 
 function GroupHeader(props: { item: ItemOf<"group"> }) {
   const space = () => (props.item.spaceId ? state.spaces[props.item.spaceId] : undefined);
-  const showIcon = () => props.item.project && option("showProjectIcon") && !!space();
+  const showIcon = () => props.item.project && option("showProjectIcon") && (!!space() || !!props.item.cloud);
   const toggle = () => toggleCollapsed(props.item.groupKey);
   const header = (rest: Record<string, unknown>): JSX.Element => (
     <div {...rest} data-project={props.item.project ? "true" : undefined} {...dropHandlers(() => ({ kind: "regular" }), "sb-head")}>
@@ -141,12 +142,12 @@ function GroupHeader(props: { item: ItemOf<"group"> }) {
           }
         >
           <span class="sb-lead" data-icon={showIcon() ? "true" : undefined}>
-            <Show when={showIcon() && space()}>
-              {(s) => (
-                <span class="sb-lead-icon">
-                  <ProjectAvatar name={spaceName(representative(s()))} remotes={projectRemotes(s())} />
-                </span>
-              )}
+            <Show when={showIcon()}>
+              <span class="sb-lead-icon">
+                <Show when={space()} fallback={<ProjectAvatar name={props.item.label.split("/").pop()!} remotes={[props.item.cloud?.repository]} />}>
+                  {(s) => <ProjectAvatar name={spaceName(representative(s()))} remotes={projectRemotes(s())} />}
+                </Show>
+              </span>
             </Show>
             <span class="sb-lead-chev">
               <Chevron open={props.item.open} />
@@ -177,6 +178,15 @@ function GroupHeader(props: { item: ItemOf<"group"> }) {
               aria-label={`New chat in ${props.item.label}`}
               onClick={() => newChat(props.item.groupKey)}
             >
+              <Icon name="pen-new-square" size={14} />
+            </button>
+          </span>
+        )}
+      </Show>
+      <Show when={props.item.cloud}>
+        {(project) => (
+          <span class="sb-head-actions">
+            <button type="button" class="sb-act" title="New chat in project" aria-label={`New chat in ${props.item.label}`} onClick={() => newCloudChat(project().projectId)}>
               <Icon name="pen-new-square" size={14} />
             </button>
           </span>

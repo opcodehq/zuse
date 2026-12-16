@@ -10,7 +10,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Glyph } from "./assets";
 import { catalog, deviceOnline, draftSpace, setCatalog, spaceName, targetDeviceId } from "./catalog";
 import { focusComposer } from "./drafts";
-import { cloudAvailable, cloudChosen, CloudComputerChip, CloudProjectChip, cloudTarget, setCloudChosen } from "./cloud";
+import { cloudAvailable, CloudBranchChip, cloudChosen, CloudComputerChip, CloudProjectChip, cloudTarget, setCloudChosen } from "./cloud";
 import { hostedBrowser } from "@/core/auth";
 
 export interface PickOption {
@@ -276,7 +276,9 @@ export function ContextRow(props: { children?: JSX.Element }) {
     <div class="cmp-context-row">
       <Show when={cloudTarget()} fallback={<><ProjectChip /><ComputerChip /></>}>
         <CloudProjectChip />
-        <Show when={hostedBrowser()} fallback={<ComputerChip />}><CloudComputerChip /></Show>
+        <CloudBranchChip />
+        <Show when={!hostedBrowser()}><ComputerChip /></Show>
+        <CloudComputerChip />
       </Show>
       <Show when={!view.selectedChatId && !cloudTarget()}>
         <ImportChip />

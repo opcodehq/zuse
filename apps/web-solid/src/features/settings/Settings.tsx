@@ -3,6 +3,7 @@
 import { navigate, view } from "@/core/view";
 import { experimentScope, setZappersEnabled, zappersEnabled } from "@/core/experiments";
 import { DevicesSettings } from "@/features/connection";
+import { hostedBrowser } from "@/core/auth";
 import { CloudArchives, Plugins } from "@/features/plugins-cloud";
 import { ProjectArchive } from "@/features/projects";
 import { Icon } from "@/ui/Icon";
@@ -16,14 +17,24 @@ const Providers = lazy(() => import("./pages/Providers").then((m) => ({ default:
 const Defaults = lazy(() => import("./pages/Defaults").then((m) => ({ default: m.Defaults })));
 const Appearance = lazy(() => import("./pages/Appearance").then((m) => ({ default: m.Appearance })));
 const Notifications = lazy(() => import("./pages/Notifications").then((m) => ({ default: m.Notifications })));
+const WorkspaceSettings = lazy(() => import("@/features/team/WorkspaceSettings").then((m) => ({ default: m.WorkspaceSettings })));
+const SlackSettings = lazy(() => import("@/features/team/Slack").then((m) => ({ default: m.SlackSettings })));
+const BillingPage = lazy(() => import("@/features/plugins-cloud/cloud/BillingPage").then((m) => ({ default: m.BillingPage })));
+const MachineSettings = lazy(() => import("@/features/plugins-cloud/cloud/MachineSettings").then((m) => ({ default: m.MachineSettings })));
+const AgentAccounts = lazy(() => import("@/features/plugins-cloud/cloud/AgentAccounts").then((m) => ({ default: m.AgentAccounts })));
+const Environments = lazy(() => import("@/features/plugins-cloud/cloud/Environments").then((m) => ({ default: m.Environments })));
 const Shortcuts = lazy(() => import("./pages/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 
-export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived";
+export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived"
+  // Workspace and cloud pages of the hosted app, which has no computer of its own to set up.
+  | "workspace" | "billing" | "slack" | "machine" | "subscriptions" | "environments";
 
 interface Section {
   id: SectionId;
   icon: string;
   label: () => string;
+  /** Starts a titled group in the hosted app's navigation. */
+  group?: string;
 }
 
 const SECTIONS: Section[] = [
@@ -39,6 +50,26 @@ const SECTIONS: Section[] = [
   { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
   { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
 ];
+
+const HOSTED: Section[] = [
+  { id: "general", icon: "settings", label: () => t("settings-settings_page_general", "General") },
+  { id: "appearance", icon: "pen", label: () => t("settings-settings_page_appearance", "Appearance") },
+  { id: "notifications", icon: "bell", label: () => t("settings-settings_page_notifications", "Notifications") },
+  { id: "shortcuts", icon: "keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
+  { id: "workspace", icon: "home", label: () => "Workspace", group: "Workspace" },
+  { id: "billing", icon: "tag", label: () => "Billing" },
+  { id: "plugins", icon: "settings-plugins", label: () => t("plugins-plugins_title", "Plugins") },
+  { id: "slack", icon: "slack-mark", label: () => "Slack" },
+  { id: "cloud", icon: "cloud", label: () => "Cloud chats", group: "Cloud" },
+  { id: "machine", icon: "monitor", label: () => "Base computer" },
+  { id: "subscriptions", icon: "bot", label: () => "AI subscriptions" },
+  { id: "environments", icon: "key-minimalistic", label: () => "Environments" },
+  { id: "defaults", icon: "tuning", label: () => t("settings-settings_page_default_models", "Default models") },
+  { id: "devices", icon: "laptop", label: () => "Your computers", group: "More" },
+  { id: "archived", icon: "archive-minimalistic", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
+  { id: "experimental", icon: "flag", label: () => t("settings-experimental", "Experimental") },
+];
+const sections = () => (hostedBrowser() ? HOSTED : SECTIONS);
 
 /** Route slugs, including desktop's former page names. */
 const ALIASES: Record<string, SectionId> = {
@@ -60,10 +91,15 @@ const ALIASES: Record<string, SectionId> = {
   experimental: "experimental",
   archived: "archived",
 };
+const HOSTED_ALIASES: Record<string, SectionId> = {
+  workspace: "workspace", members: "workspace", team: "workspace", billing: "billing", usage: "billing", slack: "slack",
+  machine: "machine", "base-computer": "machine", subscriptions: "subscriptions", providers: "subscriptions", harnesses: "subscriptions", agents: "subscriptions", accounts: "subscriptions",
+  environments: "environments", secrets: "environments",
+};
 
 export const currentSection = (): SectionId => {
   const slug = view.route.kind === "settings" ? view.route.section : undefined;
-  return (slug && ALIASES[slug]) || "general";
+  return (slug && ((hostedBrowser() && HOSTED_ALIASES[slug]) || ALIASES[slug])) || "general";
 };
 
 export const openSection = (id: SectionId) => navigate({ kind: "settings", section: id });
@@ -112,6 +148,12 @@ export function Settings() {
             <Match when={section() === "experimental"}><Scroll><Experimental /></Scroll></Match>
             <Match when={section() === "devices"}><Scroll><DevicesSettings /></Scroll></Match>
             <Match when={section() === "plugins" || section() === "cloud"}><Plugins /></Match>
+            <Match when={section() === "workspace"}><Scroll><WorkspaceSettings /></Scroll></Match>
+            <Match when={section() === "billing"}><Scroll><BillingPage /></Scroll></Match>
+            <Match when={section() === "slack"}><Scroll><SlackSettings /></Scroll></Match>
+            <Match when={section() === "machine"}><Scroll><MachineSettings /></Scroll></Match>
+            <Match when={section() === "subscriptions"}><Scroll><AgentAccounts /></Scroll></Match>
+            <Match when={section() === "environments"}><Scroll><Environments /></Scroll></Match>
             <Match when={section() === "archived"}><Archived /></Match>
           </Switch>
         </div>
@@ -137,10 +179,10 @@ function Experimental() {
 
 /** Saved chats on the connected computers, and Cloud archives from the account. */
 function Archived() {
-  const [tab, setTab] = createSignal<"local" | "cloud">("local");
+  const [tab, setTab] = createSignal<"local" | "cloud">(hostedBrowser() ? "cloud" : "local");
   return (
     <div class="st-archived">
-      <div class="st-archived-tabs">
+      <Show when={!hostedBrowser()}><div class="st-archived-tabs">
         <Segmented
           label="Archive"
           size="sm"
@@ -151,7 +193,7 @@ function Archived() {
           ]}
           onChange={setTab}
         />
-      </div>
+      </div></Show>
       <Show when={tab() === "local"} fallback={<Scroll><CloudArchives /></Scroll>}>
         <ProjectArchive />
       </Show>
@@ -170,12 +212,12 @@ function Scroll(props: { children: JSX.Element }) {
 function Nav(props: { section: SectionId }) {
   const buttons: HTMLButtonElement[] = [];
   const move = (event: KeyboardEvent, index: number) => {
-    const last = SECTIONS.length - 1;
+    const last = sections().length - 1;
     const next =
       event.key === "ArrowDown" || event.key === "ArrowRight"
-        ? (index + 1) % SECTIONS.length
+        ? (index + 1) % sections().length
         : event.key === "ArrowUp" || event.key === "ArrowLeft"
-          ? (index + last) % SECTIONS.length
+          ? (index + last) % sections().length
           : event.key === "Home"
             ? 0
             : event.key === "End"
@@ -183,14 +225,14 @@ function Nav(props: { section: SectionId }) {
               : -1;
     if (next < 0) return;
     event.preventDefault();
-    openSection(SECTIONS[next]!.id);
+    openSection(sections()[next]!.id);
     buttons[next]?.focus();
   };
   return (
     <nav class="st-nav" role="tablist" aria-orientation="vertical" aria-label={t("native-settings_sections", "Settings sections")}>
-      <For each={SECTIONS}>
+      <For each={sections()}>
         {(item, index) => (
-          <button
+          <><Show when={item.group}><div class="st-nav-group" role="presentation">{item.group}</div></Show><button
             ref={(el) => (buttons[index()] = el)}
             type="button"
             role="tab"
@@ -206,7 +248,7 @@ function Nav(props: { section: SectionId }) {
           >
             <Icon name={item.icon} size={14} />
             <span class="st-tab-label">{item.label()}</span>
-          </button>
+          </button></>
         )}
       </For>
     </nav>

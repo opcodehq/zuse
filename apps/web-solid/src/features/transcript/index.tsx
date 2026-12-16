@@ -325,6 +325,7 @@ function ChatTranscript(props: { chatId: string }) {
     harness: () => chatProvider(chat()?.config) ?? undefined,
     last: () => index() === messages().length - 1,
     references,
+    previous: () => messages()[index() - 1],
   });
 
   // Prompts only arrive or leave with the list's length, so the outline rebuilds from plain rows then.

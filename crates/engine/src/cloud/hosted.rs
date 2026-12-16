@@ -12,11 +12,20 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::methods;
 use zuse_rpc::{RpcError, RpcReply, RpcService};
 
+mod plugins;
+
 type Scope = (Option<String>, Option<String>);
+/// Whether a call names the account and workspace this session has now. A page
+/// left open across a switch names the previous ones.
+fn names_scope(params: &Value, scope: &Scope) -> bool {
+    params["expectedAccountId"].as_str() == scope.0.as_deref()
+        && params["expectedOrganizationId"].as_str() == scope.1.as_deref()
+}
 pub struct Factory {
     api_origin: String,
     public_client_id: String,
     organizations: Arc<Vec<String>>,
+    slack_origin: Option<url::Origin>,
     login_slots: Arc<Semaphore>,
     shared_requests: Arc<Semaphore>,
     shared_controls: Arc<Semaphore>,
@@ -44,12 +53,21 @@ impl Factory {
             api_origin: api_origin.into(),
             public_client_id: public_client_id.into(),
             organizations: Arc::new(organizations),
+            slack_origin: None,
             login_slots: Arc::new(Semaphore::new(4)),
             shared_requests: Arc::new(Semaphore::new(32)),
             shared_controls: Arc::new(Semaphore::new(4)),
             #[cfg(any(test, feature = "test-support"))]
             identity_override: None,
         })
+    }
+    /// Slack sign-in returns to the one address registered with Slack, which
+    /// may not be the browser's. Only that exact deployment-owned origin joins
+    /// the API's own as a valid connection link.
+    pub fn with_slack_origin(mut self, origin: &str) -> anyhow::Result<Self> {
+        let _ = CloudApi::hosted(origin)?;
+        self.slack_origin = Some(url::Url::parse(origin)?.origin());
+        Ok(self)
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn fixture(
@@ -81,7 +99,9 @@ impl zuse_serve::hosted::Factory for Factory {
         };
         #[cfg(not(any(test, feature = "test-support")))]
         let account = Account::ephemeral(&self.api_origin, &self.public_client_id)?;
-        let api = Arc::new(CloudApi::hosted(&self.api_origin)?);
+        let mut api = CloudApi::hosted(&self.api_origin)?;
+        api.slack_origin = self.slack_origin.clone();
+        let api = Arc::new(api);
         let (scope, receiver) = watch::channel((None, None));
         let auth = CloudIdentity::hosted(account.clone(), receiver);
         let closed = CancellationToken::new();
@@ -98,6 +118,7 @@ impl zuse_serve::hosted::Factory for Factory {
             shared_controls: self.shared_controls.clone(),
             control_requests: Arc::new(Semaphore::new(2)),
             last_login: std::sync::Mutex::new(None),
+            plugins: Default::default(),
             closed: closed.clone(),
         });
         // A terminal account revocation closes this session's subscriptions; it
@@ -139,6 +160,8 @@ struct Controller {
     shared_requests: Arc<Semaphore>,
     shared_controls: Arc<Semaphore>,
     last_login: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Holds this session's credentials, so it is never shared between sessions.
+    plugins: tokio::sync::OnceCell<zuse_plugins::PluginClient>,
     closed: CancellationToken,
 }
 impl Controller {
@@ -327,9 +350,18 @@ impl RpcService for Controller {
             methods::WATCH_CHATS | methods::WATCH_SESSIONS | methods::WATCH_SPACES | methods::WATCH_DEVICES | methods::LIST_REPOS | methods::LIST_AGENT_ACCOUNTS | methods::LIST_HARNESSES | methods::LIST_MODELS | methods::LIST_PAIRINGS | methods::WATCH_HARNESS_UPDATES => RpcReply::value(&json!([]))?,
             methods::GET_TITLE_SETTINGS | methods::GET_WORKTREE_SETTINGS => RpcReply::value(&json!({"enabled":false}))?,
             methods::BROWSER_ACCESS_STATUS | methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running":false,"available":false}))?,
-            methods::PLUGINS => RpcReply::value(&json!({"plugins":[],"available":false}))?,
+            methods::PLUGINS | methods::SELECT_PLUGIN_WORKSPACE => {
+                scoped = true;
+                self.plugins(method, params, &before).await?
+            }
             _ if methods::spec(method).hosted => {
                 if before.0.is_none() { return Err(RpcError::Failed("Sign in to your Zuse account first.".into())); }
+                if !names_scope(&params, &before) { return Err(RpcError::Failed("Your account changed. Reopen this view.".into())); }
+                // The API would accept another of the account's workspaces here;
+                // a browser session only works in the one it selected.
+                if matches!(method, methods::SLACK_CONNECTIONS | methods::SLACK_CONNECT | methods::SLACK_CONFIRM | methods::SLACK_DISCONNECT)
+                    && params.get("workspaceId").is_some_and(|id| !id.is_null() && id.as_str() != Some(cloud::workspace_header(before.1.as_deref()).as_str()))
+                { return Err(RpcError::Failed("Your workspace changed. Refresh Slack settings.".into())); }
                 if params.get("targetDeviceId").is_some_and(|v| !v.is_null()) { return Err(RpcError::BadParams("Choose a cloud conversation on this controller.".into())); }
                 scoped = true;
                 match method {

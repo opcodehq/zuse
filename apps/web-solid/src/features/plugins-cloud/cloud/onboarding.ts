@@ -1,43 +1,125 @@
-// First-run setup for the hosted app. A step is complete only when account state says so; skipping moves on
-// without completing it. Finishing (or skipping past the last step) is saved per account.
-import { createSignal } from "solid-js";
+// First-run setup for the hosted app. The flow belongs to the account, so it survives the workspace switch it causes;
+// finishing is remembered per account, and an account set up elsewhere never sees it.
+import { createEffect, createRoot, createSignal, createStore, snapshot } from "solid-js";
+import { hostedBrowser } from "@/core/auth";
+import { canInvite, canPay, createWorkspace, hasWorkspace, respondToInvitation, team, teamReady } from "@/features/team/state";
 import { owner, ownerKey, signedIn } from "../account";
-import { agentConnected, agentState, cloud } from "./state";
+import * as rules from "./flow";
+import { cancelCheckout, checkout, checkoutPhase, cloud } from "./state";
 
-export type StepId = "plan" | "github" | "repositories" | "agents" | "configure";
-export const STEPS: { id: StepId; done: () => boolean }[] = [
-  { id: "plan", done: () => cloud.billing.subscribed === true },
-  { id: "github", done: () => !!cloud.repos.github?.installations.some(install => !install.suspended) },
-  { id: "repositories", done: () => cloud.repos.projects.length > 0 },
-  { id: "agents", done: () => agentConnected() },
-  // Configured once the account has a machine image, or a setup chat is already working on one.
-  { id: "configure", done: () => ["ready", "outdated", "building"].includes(cloud.image.value?.state ?? "") || cloud.workspaces.rows.some(row => row.machineSetup === true) },
-];
+export type { StepId } from "./flow";
+const account = () => owner()?.accountId ?? "";
 
-/** Every source a step reads has answered at least once. */
-export const setupLoaded = () =>
-  cloud.billing.subscribed !== null
-  && cloud.repos.loaded && !cloud.repos.listing && (cloud.repos.github !== null || !!cloud.repos.error)
-  && agentState.loaded && !agentState.loading
-  && (cloud.image.value !== null || !!cloud.image.error);
+export const facts = (): rules.Facts => ({
+  signedIn: signedIn(),
+  // A session that has not answered yet is neither: the step waits.
+  hasWorkspace: teamReady() && hasWorkspace(),
+  canInvite: canInvite(),
+  canPay: canPay(),
+  subscribed: cloud.billing.subscribed,
+  repositories: cloud.repos.projects.length,
+});
 
-const storageKey = (key: string) => `zuse.web.onboarding.v2:${key}`;
+const [state, setState] = createStore({ account: "", started: false, elsewhere: false, flow: rules.newFlow() });
+export const flow = () => state.flow;
+export const currentStep = () => state.flow.step;
+
+// A reload part-way continues where this tab was.
+const progressKey = (id: string) => `zuse.web.onboarding.progress:${id}`;
+function savedFlow(id: string): rules.Flow | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(progressKey(id)) ?? "null") as rules.Flow | null;
+    return value && rules.STEPS.includes(value.step) ? { ...rules.newFlow(), ...value } : null;
+  } catch { return null; }
+}
+function save(id: string, value: rules.Flow) {
+  try { if (id) sessionStorage.setItem(progressKey(id), JSON.stringify(value)); } catch { /* A reload starts at the first unfinished step. */ }
+}
+function apply(next: rules.Flow) {
+  const id = account();
+  setState(draft => { draft.flow = { ...next }; });
+  save(id, next);
+  if (next.finished) finishOnboarding();
+}
+
+/** Enough has answered to tell a new account from one that was set up elsewhere. */
+const known = () => teamReady() && (!hasWorkspace() || (cloud.billing.subscribed !== null && cloud.repos.loaded && !cloud.repos.listing) || !!cloud.billing.error || !!cloud.repos.error);
+export const onboardingReady = () => !signedIn() || state.started;
+
+createRoot(() => {
+  createEffect(account, id => {
+    if (id === state.account) return;
+    const saved = id ? savedFlow(id) : null;
+    setState(draft => { Object.assign(draft, { account: id, started: !!saved && !saved.finished, elsewhere: false, flow: saved && !saved.finished ? saved : rules.newFlow() }); });
+  });
+  createEffect(() => (hostedBrowser() && account() === state.account && signedIn() && !state.started ? known() : false), ready => {
+    if (!ready) return;
+    const now = facts();
+    setState(draft => { draft.started = true; draft.elsewhere = now.hasWorkspace && now.subscribed === true && now.repositories > 0; });
+  });
+  // Steps the account already did are walked past as their answers arrive.
+  createEffect(() => [state.started, snapshot(state.flow), facts()] as const, ([started, current, now]) => {
+    if (!started || current.finished || !now.signedIn) return;
+    const next = rules.sync(current, now);
+    if (next !== current) apply(next);
+  });
+});
+
+export const next = () => apply(rules.advance(snapshot(state.flow), facts()));
+export const skipStep = () => { if (state.flow.step === "plan") cancelCheckout(); apply(rules.skip(snapshot(state.flow), facts())); };
+export const goBack = () => apply(rules.back(snapshot(state.flow), facts()));
+export const canGoBack = () => rules.previous(state.flow, facts()) !== null;
+export const leadsToBaseComputer = () => rules.includes(state.flow, "base-computer", facts());
+
+/** Opens a workspace of this person's own; inviting comes next. */
+export async function nameWorkspace(name: string) {
+  apply({ ...snapshot(state.flow), joined: false, created: true });
+  return createWorkspace(name);
+}
+/** Joins a workspace someone else already set up. */
+export async function joinWorkspace(invitation: string) {
+  const before = snapshot(state.flow);
+  apply({ ...before, joined: true, created: false });
+  if (await respondToInvitation(invitation, true)) return true;
+  if (state.flow.step === "workspace") apply({ ...snapshot(state.flow), joined: before.joined, created: before.created });
+  return false;
+}
+export function buyPlan(offerId: string) {
+  apply({ ...snapshot(state.flow), checkout: true, noPlan: false });
+  void checkout(offerId);
+}
+export function otherPlan() {
+  cancelCheckout();
+  apply({ ...snapshot(state.flow), checkout: false });
+}
+/** The plan is bought here and active, so the step shows it instead of the cards. */
+export const planActive = () => cloud.billing.subscribed === true && (state.flow.checkout || checkoutPhase().kind === "active");
+
+// Finishing ----------------------------------------------------------------------------------------------------------
+
+const storageKey = (key: string) => `zuse.web.onboarding.v3:${key}`;
 // Storage can be unavailable; this tab still remembers.
 const [finishedHere, setFinishedHere] = createSignal<string[]>([]);
 
 export const onboardingFinished = () => {
-  const key = ownerKey(owner());
-  if (!key) return false;
-  if (finishedHere().includes(key)) return true;
-  try { return localStorage.getItem(storageKey(key)) === "done"; } catch { return false; }
+  const id = account();
+  if (!id) return false;
+  if (finishedHere().includes(id)) return true;
+  // v2 remembered the account and its workspace.
+  try { return localStorage.getItem(storageKey(id)) === "done" || localStorage.getItem(`zuse.web.onboarding.v2:${ownerKey(owner())}`) === "done"; } catch { return false; }
 };
 
 export function finishOnboarding() {
-  const key = ownerKey(owner());
-  if (!key) return;
-  try { localStorage.setItem(storageKey(key), "done"); } catch { /* Kept for this tab below. */ }
-  setFinishedHere(keys => [...keys, key]);
+  const id = account();
+  if (!id) return;
+  try { localStorage.setItem(storageKey(id), "done"); sessionStorage.removeItem(progressKey(id)); } catch { /* Kept for this tab below. */ }
+  setFinishedHere(list => [...list, id]);
 }
 
-/** Accounts that already finished setup elsewhere never see the flow. */
-export const onboardingOpen = () => signedIn() && !onboardingFinished() && !(setupLoaded() && STEPS.every(step => step.done()));
+/** Someone who finished before still names a workspace when their account has none. */
+const needsWorkspace = () => teamReady() && !hasWorkspace();
+const running = () => signedIn() && !state.elsewhere && (!onboardingFinished() || needsWorkspace());
+/** The first task is a dialog over the app; every step before it takes the whole window. */
+export const firstTaskOpen = () => running() && state.started && state.flow.step === "first-task" && !state.flow.finished;
+export const onboardingOpen = () => running() && !firstTaskOpen();
+export { team };

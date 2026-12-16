@@ -304,7 +304,34 @@ mod hosted_session_tests {
         assert_eq!(html_res.status(), StatusCode::OK);
         assert_eq!(html_res.headers()[header::CACHE_CONTROL], "no-cache");
 
-        // 4. Session check remains uncached
+        // 4. The root leads to the browser's own origin and keeps its query
+        for (uri, location) in [
+            ("/", "https://cloud.example/app/"),
+            (
+                "/?plugin_ticket=ticket&plugin_tenant=personal%3Aa",
+                "https://cloud.example/app/?plugin_ticket=ticket&plugin_tenant=personal%3Aa",
+            ),
+            ("//foreign.example/", ""),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::HOST, "api.example")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let found = response
+                .headers()
+                .get(header::LOCATION)
+                .map_or("", |value| value.to_str().unwrap());
+            assert_eq!(found, location, "{uri}");
+        }
+
+        // 5. Session check remains uncached
         let session_res = call(
             &server(Arc::new(AtomicUsize::new(0)), 2),
             "POST",

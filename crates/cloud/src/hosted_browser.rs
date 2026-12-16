@@ -31,6 +31,9 @@ pub fn from_env(config: &Config) -> Result<Option<Extension>> {
             PathBuf::from(assets),
             &config.workos_client_id,
             config.organization_ids.clone(),
+            crate::slack::Config::from_env()?
+                .as_ref()
+                .map(crate::slack::Config::public_base),
         )
         .map(Some),
         _ => anyhow::bail!("Hosted browser origin and assets must be configured together"),
@@ -42,6 +45,7 @@ fn configured(
     assets: PathBuf,
     public_client: &str,
     organizations: Vec<String>,
+    slack: Option<&str>,
 ) -> Result<Extension> {
     let api = reqwest::Url::parse(public_api).context("Invalid hosted public API origin")?;
     ensure!(
@@ -61,7 +65,11 @@ fn configured(
         assets.is_dir() && assets.join("index.html").is_file(),
         "Hosted browser requires a compiled client directory"
     );
-    let factory = zuse_engine::hosted_cloud::Factory::new(origin, public_client, organizations)?;
+    let mut factory =
+        zuse_engine::hosted_cloud::Factory::new(origin, public_client, organizations)?;
+    if let Some(slack) = slack {
+        factory = factory.with_slack_origin(slack)?;
+    }
     let shutdown = CancellationToken::new();
     let browser = zuse_serve::hosted::HostedBrowser::new(
         origin,

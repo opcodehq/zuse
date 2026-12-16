@@ -107,14 +107,31 @@ starts, then redeemed once over the authenticated controller RPC. The controller
 stores refresh credentials only in memory. Controller restarts/expiry require
 sign-in again.
 
-`controllerReady` from `/api/session/check` enables separate web onboarding:
-welcome, account, plan, GitHub/repository image setup, first cloud chat. Completion
-is keyed by account and organization in browser storage. Local and paired clients
-keep their normal startup. Choosing a workspace opens `#cloud=` public metadata
-in an isolated tab. `CloudTransport` holds a `CloudEnvironment` subscription and
-forwards engine requests through `CloudRpc`; account/cloud settings remain on the
-controller. The normal chat, Zapper, thread, workspace and transcript surfaces
-therefore run against the selected cloud engine. Account changes close access.
+`controllerReady` from `/api/session/check` enables the hosted app. The controller
+serves only methods marked `.hosted()` in `crates/protocol/src/methods/spec.rs`,
+and each call names the account and workspace it expects (`bound()` on the
+client); a mismatch is refused. There is no computer behind it, so anything
+read from a computer (local Git pull requests, voice, usage, chat import,
+worktrees, account computers) is hidden when `hostedBrowser()` is true. A person
+can still open their own computer with its connect link.
+
+Onboarding lives in `plugins-cloud/cloud/onboarding.ts`, with a path for a new
+workspace and one for an accepted invitation, followed by `features/tour`. The
+sidebar's `features/checklist` lists what is left, and `features/switcher`
+changes workspaces. Completion is keyed by account and organization in browser
+storage. Settings adds Workspace, Billing, Slack, Base computer, AI
+subscriptions and Environments (`HOSTED` in `settings/Settings.tsx`). Default
+models come from the cloud catalog under `CLOUD_DEVICE`.
+
+Plugin sign-in leaves the page and returns with `plugin_ticket` and
+`plugin_tenant`; `takePluginReturn()` removes both from the address before
+analytics starts.
+
+A cloud chat opens `#cloud=` public metadata in its own frame. `CloudTransport`
+holds a `CloudEnvironment` subscription and forwards engine requests through
+`CloudRpc`; account and cloud settings remain on the controller. The normal chat,
+Zapper, thread, workspace and transcript surfaces therefore run against the
+selected cloud engine. Account changes close access.
 
 Subagent chips open the Agents surface. It tries the frozen transcript blob first,
 then watches the original subagent doc, preserving the source chat's device route
@@ -134,9 +151,11 @@ a 344px list with a full-height provider rail and a separate 240px hover/keyboar
 detail card. The card has a dither header, pill reasoning slider, pixel-icon
 fast/favorite/default toggles, and a catalog-gated 200K/1M context switch.
 
-`node e2e/capture-preview.mjs` captures onboarding, sign-in, the complete
-workspace/Agents pane and the composer picker using fixture data in the actual
-app shell. Set `ZUSE_PREVIEW_OUT` to choose the output directory.
+These scripts walk the real interface over stand-in services and save
+screenshots. Each takes `dark` or `light`; `ZUSE_PREVIEW_OUT` sets the folder:
+`e2e/capture-onboarding.mjs`, `capture-hosted-app.mjs`, `capture-cloud-settings.mjs`,
+`cloud-chat.mjs` and `capture-cloud-zappers.mjs`. `workspace-settings.mjs` checks
+the Workspace page.
 
 Zapper forms use execution-device model catalogs through `zappers/Controls.tsx`;
 worker/coordinator models are selected from the same provider menu as Cloud.

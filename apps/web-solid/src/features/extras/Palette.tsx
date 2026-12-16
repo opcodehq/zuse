@@ -3,11 +3,14 @@ import { zappersEnabled } from "@/core/experiments";
 // Global search over commands, threads and the selected chat's workspace, grouped in sections.
 // Mirrors crates/ui/src/shell/command_palette.rs: tabs narrow to one kind, rows keep identity across refreshes.
 import { chatRequest } from "@/core/chat";
+import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { formatKeys, listShortcuts } from "@/core/keys";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
+import { newProject } from "@/features/sidebar/actions";
+import { startTour } from "@/features/tour/Tour";
 import { FileIcon } from "@/features/workspace/parts";
 import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
@@ -157,7 +160,7 @@ export function Palette() {
     const live = voiceCall();
     const list: Command[] = [
       { id: "new-chat", label: "New chat", icon: "pen-new-square", run: () => openChat(null) },
-      { id: "new-project", label: "New project", icon: "folder", shortcutLabel: "Open project", run: () => navigate({ kind: "newProject" }) },
+      { id: "new-project", label: "New project", icon: "folder", shortcutLabel: "Open project", run: newProject },
       { id: "settings", label: "Open settings", icon: "settings", shortcutLabel: "Settings", run: () => navigate({ kind: "settings" }) },
       {
         id: "theme",
@@ -175,9 +178,12 @@ export function Palette() {
       list.push({ id: "theme-system", label: "Switch to system theme", icon: "monitor", stayOpen: true, run: () => setView(draft => { draft["preferences"]!["theme"] = "system"; }) });
     if (archivableChat())
       list.push({ id: "archive", label: "Archive thread", icon: "archive-minimalistic", run: () => void archiveSelectedChat() });
-    list.push(
-      { id: "import", label: "Import chat", icon: "history", run: () => openOverlay("import") },
-      { id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", shortcutLabel: "Show keyboard shortcuts", run: () => openOverlay("shortcuts") },
+    // The hosted app has no computer with chats to import.
+    if (hostedBrowser()) list.push({ id: "tour", label: "Take the tour", icon: "global", run: () => startTour() });
+    else list.push({ id: "import", label: "Import chat", icon: "history", run: () => openOverlay("import") });
+    list.push({ id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", shortcutLabel: "Show keyboard shortcuts", run: () => openOverlay("shortcuts") });
+    // Voice runs on a computer.
+    if (!hostedBrowser()) list.push(
       live
         ? { id: "voice", label: "End voice call", icon: "phone-hang-up", run: () => endVoice() }
         : { id: "voice", label: "Start voice call", icon: "microphone", run: () => startVoice() },

@@ -160,3 +160,13 @@ export function defaultProvider(capabilities: CloudCapabilities | null | undefin
   const ready = capabilities.providers?.find((p) => p.configured && p.managedBaseReady && p.preservesDisk !== false && (p.sizes?.length ?? 1) > 0);
   return ready?.id ?? null;
 }
+
+/** Feature lines of a plan card (crates/viewport cloud_billing_view/plans.rs `plan_features`). */
+export function offerFeatures(offer: Pick<PlanOffer, "includedMachineMinutes" | "maxVcpus" | "maxMemoryMib" | "payAsYouGo">): string[] {
+  return [
+    `${machineMinutesLabel(offer.includedMachineMinutes)} a month, ${approxHours(offer.includedMachineMinutes)} on 4 vCPU / 16 GB`,
+    offer.maxVcpus > 4 ? offerMachines(offer) : "Standard 4 vCPU / 16 GB computers",
+    ...(offer.payAsYouGo ? ["Pay as you go after, up to your cap"] : []),
+    "Asleep computers use nothing",
+  ];
+}

@@ -1,0 +1,368 @@
+/* Sidebar footer workspace switcher and account menu (crates/viewport/src/workspace_team/switcher.rs). */
+
+.sw-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  padding: 0 6px 0 3px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sw-trigger:hover:not(:disabled),
+.sw-trigger[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.sw-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sw-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.sw-badge {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.sw-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-alpha);
+  background: var(--raised);
+  color: var(--text-strong);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.sw-avatar[data-size="trigger"] {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-alpha));
+}
+
+.sw-avatar[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--raised));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border-alpha));
+}
+
+.sw-avatar[data-shape="person"] {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 10px;
+}
+
+.sw-avatar[data-size="invite"] {
+  width: 26px;
+  height: 26px;
+  font-size: 10px;
+}
+
+.sw-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 1px solid var(--shell);
+}
+
+.sw-trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sw-chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+/* Menu surface extends .menu from ui/primitives.css without adding shadows. */
+.sw-menu {
+  width: 248px;
+  max-height: min(480px, var(--kb-popper-content-available-height, 80vh));
+  padding: 4px;
+  background: var(--popup-bg);
+  border: 1px solid var(--popup-border);
+  border-radius: var(--radius);
+}
+
+.sw-menu[data-wide="true"] {
+  width: 312px;
+}
+
+.sw-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.sw-account-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sw-account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.sw-account-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--settings-row-description);
+  line-height: 15px;
+  color: var(--text-muted);
+}
+
+.sw-caption {
+  padding: 4px 8px 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--settings-row-description);
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.sw-sep {
+  height: 1px;
+  margin: 4px 2px;
+  border: 0;
+  background: var(--hairline);
+}
+
+/* Workspace list items */
+.sw-workspace.menu-item {
+  height: auto;
+  min-height: 36px;
+  padding: 4px 8px;
+  gap: 8px;
+}
+
+.sw-workspace-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sw-workspace-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  line-height: 15px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.sw-workspace-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--settings-row-description);
+  line-height: 14px;
+  color: var(--text-muted);
+}
+
+.sw-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
+/* Pending invitations card */
+.sw-invites {
+  margin: 0 2px 4px;
+  border-radius: var(--radius);
+  border: 1px solid var(--hairline);
+  background: var(--wash);
+  overflow: hidden;
+}
+
+.sw-invite {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 8px;
+}
+
+.sw-invite + .sw-invite {
+  border-top: 1px solid var(--hairline);
+}
+
+.sw-invite-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sw-invite-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.sw-invite-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--settings-row-description);
+  line-height: 15px;
+  color: var(--text-muted);
+}
+
+.sw-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* Empty, loading, and error states inside the menu */
+.sw-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.sw-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+.sw-error-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.sw-error-retry {
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sw-error-retry:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.sw-error-retry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sw-action.menu-item {
+  height: 28px;
+  font-size: var(--text-xs);
+  color: var(--text);
+}
+
+.sw-action.menu-item > [data-icon] {
+  color: var(--text-muted);
+}
+
+/* Create workspace dialog form */
+.sw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sw-field > span {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.sw-field > small {
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.sw-form-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
