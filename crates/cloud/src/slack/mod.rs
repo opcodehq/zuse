@@ -3,6 +3,7 @@
 mod channel;
 mod http;
 mod links;
+mod questions;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -356,6 +357,8 @@ impl Slack {
     ) -> Result<Result<Value, String>, ApiError> {
         let url = format!("{}/{method}", self.api_origin);
         let request = if (method.starts_with("chat.") && method != "chat.getPermalink")
+            || method.starts_with("reactions.")
+            || method.starts_with("assistant.")
             || method == "conversations.join"
         {
             self.http.post(url).json(&body)
@@ -375,9 +378,13 @@ impl Slack {
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(60)
                 .clamp(1, 3600);
-            // Slack limits reading history far below everything else; that
-            // must not hold back replies people wait for.
-            if !matches!(method, "conversations.history" | "conversations.replies") {
+            // Slack limits reading history far below everything else, and
+            // reactions and loading status are decoration; neither may hold
+            // back replies people wait for.
+            if !matches!(method, "conversations.history" | "conversations.replies")
+                && !method.starts_with("reactions.")
+                && !method.starts_with("assistant.")
+            {
                 self.retry_after
                     .fetch_max(now() + seconds * 1000, std::sync::atomic::Ordering::Relaxed);
             }
@@ -473,6 +480,20 @@ struct Event {
     context: Vec<String>,
     #[serde(default)]
     context_cursor: Option<String>,
+    /// Slack shows this request as received with a reaction and a loading
+    /// status, so no interim progress messages are posted in the thread.
+    #[serde(default)]
+    acknowledged: bool,
+    /// When the thread's loading status was last set; Slack clears it on its
+    /// own after a while.
+    #[serde(default)]
+    status_at: Option<i64>,
+    /// The agent finished the turn without an error.
+    #[serde(default)]
+    succeeded: bool,
+    /// The agent's question already posted in the thread, by input request.
+    #[serde(default)]
+    asked: Option<String>,
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()

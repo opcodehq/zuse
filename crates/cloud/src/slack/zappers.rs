@@ -95,6 +95,15 @@ impl Slack {
         bot: &str,
     ) -> Result<Option<Event>, ApiError> {
         let candidate = http::event(body, bot).or_else(|| {
+            // A mention in a thread also arrives as its own `app_mention`
+            // event; taking both would send the request twice.
+            if body["event"]["type"] != "app_mention"
+                && body["event"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(&format!("<@{bot}>")))
+            {
+                return None;
+            }
             let reply = links::linked_reply(body, bot)?;
             let mut mention = body.clone();
             mention["event"]["type"] = json!("app_mention");
@@ -149,7 +158,7 @@ impl Slack {
                 .result
                 .clone()
                 .unwrap_or_else(|| "The task ended without a result.".into());
-            self.progress(e, token, &result).await?;
+            self.deliver(e, token, &result).await?;
             return self.save(e, "done", 0).await;
         }
         if phase != "finish"
@@ -173,6 +182,45 @@ impl Slack {
             if e.text.trim().is_empty() {
                 e.result = Some("Mention Zuse with a request.".into());
                 return self.save(e, "finish", 0).await;
+            }
+            // While the coordinator waits on a question, a reply in a thread
+            // it is working in answers it instead of queueing behind it.
+            let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND workspace_id=$4 AND zapper_id=$5)")
+                .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&workspace).bind(&zapper_id).fetch_one(&self.pool).await?;
+            let mut pending = if working {
+                self.pending_question(access, &workspace, &zapper.coordinator_chat_id)
+                    .await
+            } else {
+                None
+            };
+            // The coordinator serves the whole channel: answer only a
+            // question its turn for a request in this thread asked.
+            if let Some(turn) = pending.as_ref().and_then(|p| p.turn.clone()) {
+                let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4")
+                    .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).fetch_all(&self.pool).await?;
+                if !events.iter().any(|event| {
+                    turn == format!(
+                        "cloud-slack-{}-message",
+                        hash(&format!("{}:{event}", e.team))
+                    )
+                }) {
+                    pending = None;
+                }
+            } else {
+                pending = None;
+            }
+            if let Some(pending) = pending {
+                let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
+                self.submit_answer(
+                    &workspace,
+                    access,
+                    &zapper.coordinator_chat_id,
+                    &command,
+                    pending,
+                    &e.text,
+                )
+                .await?;
+                return self.answered(e, token).await;
             }
             let author = self
                 .api(token, "users.info", json!({"user":e.user}))
@@ -239,8 +287,13 @@ impl Slack {
             runtime
                 .task_command_submit(&workspace, access, request, now())
                 .await?;
-            self.progress(e, token, "Task accepted. I’ll post the result here.")
-                .await?;
+            self.note(
+                e,
+                token,
+                super::worker::WORKING,
+                "Task accepted. I’ll post the result here.",
+            )
+            .await?;
             return self.save(e, "poll", 3000).await;
         }
         let status_command = e
@@ -251,13 +304,7 @@ impl Slack {
         let status = runtime
             .task_command_status(&workspace, access, status_command)
             .await?;
-        if matches!(
-            status["executionState"].as_str(),
-            Some("failed" | "cancelled" | "outcome-unknown")
-        ) || matches!(
-            status["deliveryState"].as_str(),
-            Some("rejected" | "expired" | "cancelled")
-        ) {
+        if super::worker::task_failed(&status) {
             e.result =
                 Some("The task could not finish. Open Zuse to inspect it before retrying.".into());
             return self.save(e, "finish", 0).await;
@@ -265,6 +312,7 @@ impl Slack {
         self.poll_result(
             e,
             access,
+            token,
             &workspace,
             &e.session.clone().ok_or_else(unavailable)?,
             &message,
@@ -401,6 +449,11 @@ pub(crate) async fn queue_worker_reply(
         event.replacement_for = None;
         event.result = None;
         event.result_message = Some(message.to_owned());
+        // A worker update has no Slack message of its own to react to.
+        event.acknowledged = false;
+        event.status_at = None;
+        event.succeeded = false;
+        event.asked = None;
         let payload = master
             .seal(
                 job_context(&team, &event.id).as_bytes(),

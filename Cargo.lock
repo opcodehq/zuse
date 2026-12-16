@@ -14816,6 +14816,7 @@ dependencies = [
  "zuse-cloud-runtime",
  "zuse-doc",
  "zuse-engine",
+ "zuse-model",
  "zuse-protocol",
  "zuse-providers",
  "zuse-revyl",

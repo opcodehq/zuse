@@ -20,6 +20,7 @@ brokeboy = { git = "https://github.com/opcodehq/brokeboy", rev = "1e35dc7925f7b4
 tracing.workspace = true
 zuse-automations.workspace = true
 zuse-cloud-projection.workspace = true
+zuse-model.workspace = true
 zuse-engine.workspace = true
 zuse-serve = { workspace = true, optional = true }
 zuse-cloud-runtime = { path = "../cloud-runtime", features = ["engine"] }
