@@ -1058,6 +1058,55 @@ impl Shell {
         self.send_zapper_command(id, revision, action, after, cx);
     }
 
+    /// Create waits, busy, while the Cloud offers a new cloud Zapper
+    /// launches on are still being read, then goes ahead with what they say
+    /// (a real refusal is shown then). A list still loading is no error.
+    fn create_once_cloud_offers_load(
+        &mut self,
+        id: String,
+        expected_revision: Option<u32>,
+        action: ZapperAction,
+        after: ZapperAfter,
+        cx: &mut Context<Self>,
+    ) {
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        self.zapper_ui.pending = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(60)
+                && cx.update(|cx| pickers.read(cx).cloud_offers_loading())
+            {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.zapper_ui.pending = false;
+                // The member left the draft meanwhile: nothing to create.
+                if this
+                    .zapper_ui
+                    .page
+                    .as_ref()
+                    .is_none_or(|page| page.id != id)
+                {
+                    cx.notify();
+                    return;
+                }
+                if pickers.read(cx).cloud_offers_loading() {
+                    this.show_notice(
+                        crate::toast::ToastKind::Error,
+                        "Cloud is taking long to answer. Try again.",
+                        cx,
+                    );
+                    return;
+                }
+                this.send_zapper_command(id, expected_revision, action, after, cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn send_zapper_command(
         &mut self,
         id: String,
@@ -1135,8 +1184,12 @@ impl Shell {
                     };
                     Some(create)
                 }
-                Err(error) => {
+                Err(crate::pickers::CloudZapperRequestError::Refused(error)) => {
                     self.show_notice(crate::toast::ToastKind::Error, error, cx);
+                    return;
+                }
+                Err(crate::pickers::CloudZapperRequestError::Loading) => {
+                    self.create_once_cloud_offers_load(id, expected_revision, action, after, cx);
                     return;
                 }
             }
