@@ -12456,34 +12456,36 @@ impl Shell {
         };
         let lead = if downloading {
             match percent {
+                // A slim ring around the download arrow: the arc reads at a
+                // glance and the exact figure lives in the hover card, since
+                // a percentage inside a 20px ring is too small to read.
                 Some(percent) => div()
                     .relative()
-                    .size(px(24.0))
+                    .size(px(20.0))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::loaders::upload_progress_arc(
-                        percent,
-                        24.0,
-                        theme.accent.opacity(0.2),
-                        theme.accent,
-                    ))
                     .child(
                         div()
                             .absolute()
                             .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(4.0))
-                            .line_height(px(6.0))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
-                                "tnum".into(),
-                                1,
-                            )])))
-                            .text_color(theme.accent)
-                            .child(format!("{percent}%")),
+                            .child(crate::loaders::progress_ring(
+                                percent,
+                                20.0,
+                                1.75,
+                                theme.text_muted.opacity(0.18),
+                                theme.accent,
+                            )),
+                    )
+                    .child(
+                        icon(if percent >= 100 {
+                            icons::CHECK
+                        } else {
+                            icons::ARROW_DOWN
+                        })
+                        .size(px(10.0))
+                        .text_color(theme.accent),
                     )
                     .into_any_element(),
                 None => crate::loaders::mini_mono_spinner(
