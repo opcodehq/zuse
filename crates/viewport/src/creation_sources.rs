@@ -2,9 +2,10 @@
 use crate::localization::message as tr;
 use crate::{
     assets::icon,
+    creation_style,
     input::TextInput,
     palette, settings_style as s,
-    shell::{BORDER, MUTED, TEXT},
+    shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -340,7 +341,7 @@ impl Render for SourcePicker {
         if self.search.is_none() {
             let search = cx.new(|cx| {
                 TextInput::new("Search by title, number, or author", window, cx)
-                    .with_single_line_metrics(14., 20.)
+                    .with_single_line_metrics(12., 16.2)
             });
             cx.observe(&search, |this, _, cx| {
                 this.active = 0;
@@ -479,162 +480,83 @@ impl Render for SourcePicker {
         );
         if self.open {
             let bounds = self.bounds.clone();
-            let mut card = div()
-                .id("creation-source-menu")
+            let search_focused = self
+                .search
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            let rows = self.filtered(cx);
+            let mut card = creation_style::menu_card("creation-source-menu", window)
                 .debug_selector(|| "creation-source-menu".into())
-                .relative()
                 .role(Role::Dialog)
                 .aria_label(tr(cx, msg::chat::create_from_menu_create_from))
-                .occlude()
                 .key_context("CreationSourcePicker")
                 .on_action(cx.listener(|this, _: &DismissSourceMenu, _, cx| {
                     this.close(None, cx);
                     cx.stop_propagation();
                 }))
-                .w(px(340.).min(window.viewport_size().width - px(32.)))
-                .h(px(256.).min(window.viewport_size().height - px(16.)))
-                .rounded(px(14.))
-                .bg(palette::tone(hsla(132. / 360., 0.05, 0.105, 0.72), white()))
-                .shadow_lg()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .text_color(palette::rgb(TEXT))
-                .text_size(px(14.))
-                .line_height(px(18.9))
-                .when(!palette::is_light(), |view| {
-                    view.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(14.))
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(white().opacity(0.043), 0.),
-                                linear_color_stop(white().opacity(0.008), 1.),
-                            ))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(14.))
-                                    .border_1()
-                                    .border_color(white().opacity(0.065)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(8.))
-                                    .right(px(8.))
-                                    .h(px(1.))
-                                    .bg(white().opacity(0.09)),
-                            ),
-                    )
-                })
                 .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key(e, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if !bounds.get().is_some_and(|b| b.contains(&e.position)) {
                         this.close(Some(e.position), cx)
                     }
-                }));
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.5))
-                    .child(icon("palette-search").size(px(16.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(14.))
-                            .child(self.search.clone().unwrap()),
-                    ),
-            );
-            card = card.child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.5))
-                    .children(Tab::ALL.into_iter().enumerate().map(|(i, tab)| {
+                }))
+                .child(
+                    creation_style::menu_search(self.search.clone().unwrap(), search_focused)
+                        .pt(px(8.)),
+                )
+                .child(div().flex().gap(px(4.)).px(px(8.)).pb(px(6.)).children(
+                    Tab::ALL.into_iter().enumerate().map(|(i, tab)| {
                         div()
                             .id(("source-tab", i))
                             .role(Role::Tab)
                             .aria_label(tab.label())
                             .aria_selected(tab == self.tab)
                             .cursor_pointer()
-                            .px(px(10.))
-                            .py(px(4.))
+                            .h(px(22.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
                             .rounded(px(7.))
-                            .text_size(px(13.))
-                            .line_height(px(17.55))
+                            .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette::rgb(if tab == self.tab { TEXT } else { MUTED }))
-                            .when(tab == self.tab, |v| v.bg(source_accent()))
+                            .when(tab == self.tab, |v| v.bg(creation_style::menu_highlight()))
+                            .hover(|v| v.text_color(palette::rgb(TEXT)))
                             .child(tab.label())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tab = tab;
                                 this.focus_search = true;
                                 this.load(cx)
                             }))
-                    })),
-            );
-            let rows = self.filtered(cx);
-            let mut list = div()
-                .id("creation-source-list")
-                .flex_1()
-                .min_h_0()
-                .py(px(4.))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll);
+                    }),
+                ))
+                .child(creation_style::menu_divider());
+            let mut list = creation_style::menu_list("creation-source-list", &self.scroll);
             if self.loading {
-                list = list.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(24.))
-                        .text_center()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .child(tr(cx, msg::common::loading)),
+                list = list.aria_label(tr(cx, msg::common::loading)).children(
+                    (0..4).map(|i| creation_style::menu_skeleton("creation-source-skeleton", i)),
                 );
             } else if let Some(error) = self.error.clone() {
-                list = list
-                    .child(div().p(px(12.)).text_size(px(13.)).child(error))
-                    .child(
-                        div()
-                            .id("source-list-retry")
-                            .role(Role::Button)
-                            .aria_label(tr(cx, msg::native::retry_source_list))
-                            .cursor_pointer()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .text_size(px(13.))
-                            .child(tr(cx, msg::chat::attempts_retry))
-                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                    );
-            } else if rows.is_empty() {
                 list = list.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(24.))
-                        .text_center()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(palette::rgb(MUTED))
-                        .child(match self.tab {
-                            Tab::Branches => "No other branches",
-                            Tab::PullRequests => "No open PRs found",
-                            Tab::Issues => "No open issues found",
-                        }),
+                    creation_style::menu_note(error).child(
+                        creation_style::menu_retry(
+                            "source-list-retry",
+                            tr(cx, msg::chat::attempts_retry),
+                        )
+                        .aria_label(tr(cx, msg::native::retry_source_list))
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    ),
                 );
+            } else if rows.is_empty() {
+                list = list.child(creation_style::menu_note(match self.tab {
+                    Tab::Branches => "No other branches",
+                    Tab::PullRequests => "No open PRs found",
+                    Tab::Issues => "No open issues found",
+                }));
             } else {
                 list = list.children(rows.into_iter().enumerate().map(|(i, row)| {
                     let glyph = match row.source {
@@ -642,17 +564,10 @@ impl Render for SourcePicker {
                         Source::Pr { .. } => "pull-request",
                         Source::Issue { .. } => "info-circle",
                     };
-                    let mut item = div()
-                        .id(("creation-source", i))
+                    let active = i == self.active;
+                    creation_style::menu_row(("creation-source", i), active)
                         .role(Role::Button)
                         .aria_label(format!("{} {}", row.lead, row.title).trim().to_owned())
-                        .cursor_pointer()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .when(i == self.active, |v| v.bg(source_accent()))
                         .on_hover(cx.listener(move |this, hover, _, cx| {
                             if *hover {
                                 this.active = i;
@@ -661,59 +576,47 @@ impl Render for SourcePicker {
                         }))
                         .child(if matches!(row.source, Source::Issue { .. }) {
                             div()
-                                .size(px(16.))
+                                .size(px(14.))
                                 .flex_none()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .child(
                                     div()
-                                        .size(px(11.66667))
+                                        .size(px(10.))
                                         .rounded_full()
                                         .border_1()
                                         .border_color(palette::rgb(MUTED)),
                                 )
                                 .into_any_element()
                         } else {
-                            icon(glyph).size(px(16.)).flex_none().into_any_element()
-                        });
-                    if !row.lead.is_empty() {
-                        item = item.child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(palette::rgb(MUTED))
-                                .font_family("Geist Mono")
-                                .child(row.lead.clone()),
-                        );
-                    }
-                    item.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .child(row.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(palette::rgb(MUTED))
-                            .child(if row.in_use {
-                                crate::localization::text("chat-create_from_menu_in_use", cx)
-                            } else if i == self.active {
-                                crate::localization::text("chat-create_from_menu_select", cx)
-                            } else {
-                                ("").to_string()
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(row.clone(), cx)))
+                            icon(glyph).size(px(14.)).into_any_element()
+                        })
+                        .when(!row.lead.is_empty(), |item| {
+                            item.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(palette::rgb(MUTED))
+                                    .font_family("Geist Mono")
+                                    .child(row.lead.clone()),
+                            )
+                        })
+                        .child(creation_style::menu_title(row.title.clone()))
+                        .child(creation_style::menu_trailing().child(if row.in_use {
+                            crate::localization::text("chat-create_from_menu_in_use", cx)
+                        } else if active {
+                            crate::localization::text("chat-create_from_menu_select", cx)
+                        } else {
+                            String::new()
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(row.clone(), cx)))
                 }));
             }
             card = card.child(list);
-            let height = px(256.).min(window.viewport_size().height - px(16.));
+            // Search and tabs above a full list.
+            let height = px(creation_style::MENU_LIST_HEIGHT + 80.)
+                .min(window.viewport_size().height - px(16.));
             let below = self
                 .bounds
                 .get()
@@ -731,19 +634,12 @@ impl Render for SourcePicker {
                             } else {
                                 Anchor::BottomRight
                             })
-                            .offset(point(px(0.), px(if below { 6. } else { -6. })))
+                            .offset(point(px(0.), px(if below { 4. } else { -4. })))
                             .snap_to_window_with_margin(px(8.))
-                            .child(crate::glass::menu_with_radius(card, 14.)),
+                            .child(card),
                     )),
             );
         }
         view
     }
-}
-
-fn source_accent() -> Hsla {
-    palette::tone(
-        hsla(130. / 360., 0.06, 0.165, 1.),
-        hsla(106. / 360., 0.16, 0.89, 1.),
-    )
 }

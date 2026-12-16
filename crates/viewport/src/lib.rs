@@ -96,6 +96,7 @@ mod settings_view;
 mod shell;
 pub mod sidebar_controls;
 mod sidebar_host;
+mod skeleton;
 pub mod slack_settings;
 pub mod styling;
 mod terminals;
