@@ -27,6 +27,15 @@ pub(super) trait Source: Send + Sync {
     fn legacy_identity(&self) -> bool {
         false
     }
+    /// Whether the far side already retries this connection on its own
+    /// timer (a cloud computer's controller). Then this side keeps no
+    /// backoff of its own: `connect` waits for the next usable connection,
+    /// and a failed attempt asks that owner to `retry` instead.
+    fn owns_retry(&self) -> bool {
+        false
+    }
+    /// Ask the owner of the retries to try again now.
+    fn retry(&self) {}
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError>;
     async fn connected(&self, _origin: &str) {}
     fn link_status(&self) -> Option<LinkWatch> {
@@ -80,6 +89,9 @@ impl EngineBackend for RemoteEngine {
         if self.source.cancellation().is_cancelled() || self.control.stopped().is_cancelled() {
             return false;
         }
+        // One retry, the owner's: a cloud computer's controller tries again
+        // and this side follows it.
+        self.source.retry();
         self.retry.notify_one();
         true
     }
@@ -206,10 +218,18 @@ async fn reconnect(
         let lost_at = tokio::time::Instant::now();
         tracing::info!("remote connection lost; reconnecting");
         let mut attempt = 0u32;
+        let owned = source.owns_retry();
         loop {
-            let delay = std::time::Duration::from_millis(
-                zuse_protocol::browser_link::retry_delay_ms(attempt) as u64,
-            );
+            // A source whose owner retries keeps no backoff here: its
+            // `connect` waits for the owner's next connection.
+            let delay = if owned {
+                // Never a spin while an old socket retires.
+                std::time::Duration::from_millis(if attempt == 0 { 0 } else { 250 })
+            } else {
+                std::time::Duration::from_millis(zuse_protocol::browser_link::retry_delay_ms(
+                    attempt,
+                ) as u64)
+            };
             kicks.drain();
             let kicked = tokio::select! {biased;
                 _=stopped.cancelled()=>return,
@@ -272,6 +292,11 @@ async fn reconnect(
                         tracing::info!(%error, "remote connection blocked");
                         status.send_replace(Status::Blocked(error.to_string()));
                         return;
+                    }
+                    if owned {
+                        // That connection could not be used: the owner
+                        // replaces it, on its own backoff.
+                        source.retry();
                     }
                     if attempt % LOG_EVERY == 0 {
                         tracing::warn!(

@@ -366,7 +366,7 @@ impl RpcService for Controller {
                 scoped = true;
                 match method {
                     methods::CLOUD_EVENTS => cloud::events::handle_with_api(&self.auth, params, self.api.clone()).await?,
-                    methods::CLOUD_ENVIRONMENT | methods::CLOUD_RPC => {
+                    methods::CLOUD_ENVIRONMENT | methods::CLOUD_ENVIRONMENT_RETRY | methods::CLOUD_RPC => {
                         if method == methods::CLOUD_ENVIRONMENT && params.get("interactiveResume").is_none() { params["interactiveResume"] = json!(false); }
                         cloud::environment::handle_with_api(&self.auth, method, params, self.api.clone()).await?
                     }

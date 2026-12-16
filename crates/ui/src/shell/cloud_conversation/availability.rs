@@ -7,7 +7,7 @@
 //!
 //! Facts the machine does not own (the computer's row, the computer menu's
 //! operations, the attached tools) are read afresh with every event.
-use super::reconnect::{self, Backoff};
+use super::reconnect;
 use crate::state::{Access, CloudAvailability, Controls, Lifecycle, Tools};
 use gpui::SharedString;
 use serde_json::Value;
@@ -80,9 +80,9 @@ pub(super) enum Event<'a> {
     },
     /// The attached connection cannot retry: open a new one.
     LinkStopped,
+    /// Watch the computer again after its watch could not open.
     RetryDue,
-    NoticeDue,
-    /// The strip's Reconnect.
+    /// The strip's Reconnect: the same retry the controller's timer runs.
     Reconnect,
     Wake(Wake),
     /// The computer menu's sleep or wake.
@@ -111,12 +111,15 @@ pub(super) enum Command {
     ReadRow,
     /// Ask the attached connection to retry now; `LinkStopped` if it can't.
     RetryLink,
+    /// Ask the controller's connection to try again now (`CLOUD_ENVIRONMENT_RETRY`):
+    /// the one retry, owned by the controller. Resumes compute when
+    /// `interactive`.
+    Retry { interactive: bool },
     /// Drop the attached tools.
     Detach,
-    /// `RetryDue` after the delay (sooner when this machine wakes).
+    /// `RetryDue` after the delay (sooner when this machine wakes). Only a
+    /// watch that could not open is retried here: nothing else is.
     RetryAfter(Duration),
-    /// `NoticeDue` after the delay.
-    NoticeAfter(Duration),
     /// Ask for the sleep to be confirmed.
     AskSleep,
     /// Call `CLOUD_PAUSE`, then `SleepFinished`.
@@ -130,8 +133,23 @@ enum Environment {
     Waiting,
     Starting,
     Ready,
+    /// The controller is retrying on its own timer.
+    Reconnecting,
     Paused,
 }
+
+/// What the chat's strip says about the computer's connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Notice {
+    /// The controller is retrying; it comes back on its own.
+    Reconnecting,
+    /// The controller stopped trying, for this typed reason.
+    Stopped(SharedString),
+}
+
+/// A watch that could not open (the controller itself did not answer) is
+/// opened again after this long.
+const WATCH_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct Machine {
@@ -139,11 +157,18 @@ pub(super) struct Machine {
     environment: Environment,
     watching: bool,
     connecting: bool,
-    backoff: Backoff,
+    /// A watch that could not open waits to be opened again.
     retry_pending: bool,
-    notice_pending: bool,
-    /// The attempt in flight was asked for with Reconnect.
-    manual: bool,
+    /// The controller's connection was ready once: a later wait for it is a
+    /// reconnect, not a start.
+    ever_ready: bool,
+    /// Opening the tools failed on a ready connection; the controller was
+    /// asked to replace it.
+    connect_failed: bool,
+    /// The typed reason the controller stopped trying, if it did.
+    stop: Option<SharedString>,
+    /// Since when the strip would say "Reconnecting".
+    unsettled_since: Option<Instant>,
     /// A wake asked for while a sleep or computer action was running.
     wake_after_sleep: bool,
     /// The user asked a sleeping computer to wake: it shows as waking until
@@ -174,9 +199,8 @@ impl Machine {
                 self.waking = false;
                 self.watching = false;
                 self.connecting = false;
-                self.backoff = Backoff::default();
                 self.retry_pending = false;
-                self.notice_pending = false;
+                self.connect_failed = false;
             }
             Event::Row => {
                 if !self.facts.row.sleeping() {
@@ -193,7 +217,7 @@ impl Machine {
                     && (!self.watching || self.environment == Environment::Paused)
                     && !self.retry_pending
                 {
-                    self.retry();
+                    self.retry(false);
                 }
             }
             Event::Observed => {
@@ -202,7 +226,7 @@ impl Machine {
                 // than leave the tools disconnected.
                 if self.owner() && !self.connecting && self.facts.link == Link::Stopped {
                     self.detach();
-                    self.retry();
+                    self.retry(false);
                 }
             }
             Event::HistoryApplied => {
@@ -229,7 +253,12 @@ impl Machine {
                 if interactive {
                     self.fail("Couldn't reach the computer.");
                 }
-                self.reconnect_later(false, now);
+                // The controller did not answer: no connection exists to
+                // retry, so the watch itself is opened again.
+                if self.owner() && !self.retry_pending {
+                    self.retry_pending = true;
+                    self.commands.push(Command::RetryAfter(WATCH_RETRY));
+                }
             }
             Event::EnvironmentEnded { interactive } => {
                 self.watching = false;
@@ -241,14 +270,13 @@ impl Machine {
             }
             Event::ConnectFinished { connected } => {
                 self.connecting = false;
-                let manual = std::mem::take(&mut self.manual);
                 if self.owner() {
-                    if connected {
-                        self.backoff.succeeded();
-                        self.retry_pending = false;
-                        self.notice_pending = false;
-                    } else {
-                        self.reconnect_later(manual, now);
+                    self.connect_failed = !connected;
+                    if !connected {
+                        // The controller's connection said ready but could
+                        // not be used: it replaces it on its own backoff,
+                        // and its next ready status connects again.
+                        self.retry(false);
                     }
                 }
             }
@@ -258,19 +286,12 @@ impl Machine {
             }
             Event::RetryDue => {
                 self.retry_pending = false;
-                self.retry();
-            }
-            Event::NoticeDue => {
-                self.notice_pending = false;
-                if self.backoff.failing() && !self.backoff.visible() {
-                    self.backoff.show();
-                    self.fail("Couldn't connect to the computer.");
-                }
+                self.retry(false);
             }
             Event::Reconnect => {
                 self.retry_pending = false;
-                self.manual = true;
-                self.retry();
+                self.failure = None;
+                self.retry(false);
             }
             Event::Wake(wake) => {
                 self.failure = None;
@@ -313,9 +334,9 @@ impl Machine {
                     self.detach();
                     // A sleeping computer is not reconnected; waking it
                     // starts afresh.
-                    self.backoff = Backoff::default();
                     self.retry_pending = false;
-                    self.notice_pending = false;
+                    self.connect_failed = false;
+                    self.ever_ready = false;
                     self.environment = Environment::Waiting;
                     self.commands.push(Command::Pause);
                 }
@@ -340,7 +361,51 @@ impl Machine {
             }
             Event::RuntimeReplaced => self.connecting = false,
         }
+        self.track_unsettled(now);
         std::mem::take(&mut self.commands)
+    }
+
+    /// Note when the strip started saying "Reconnecting" (the conversation
+    /// paints again once the grace has passed).
+    fn track_unsettled(&mut self, now: Instant) {
+        let unsettled = self.unsettled(self.facts);
+        match (unsettled, self.unsettled_since) {
+            (true, None) => self.unsettled_since = Some(now),
+            (false, Some(_)) => self.unsettled_since = None,
+            _ => {}
+        }
+    }
+    /// Since when the controller has been retrying a connection this chat had.
+    pub(super) fn unsettled_since(&self) -> Option<Instant> {
+        self.unsettled_since
+    }
+    /// The controller is retrying a connection this chat had.
+    fn unsettled(&self, facts: Facts) -> bool {
+        self.owner()
+            && self.stop.is_none()
+            && !facts.row.sleeping()
+            && self.environment != Environment::Paused
+            && self.ever_ready
+            && !(facts.link == Link::Connected && self.environment == Environment::Ready)
+            && (self.environment != Environment::Ready
+                || facts.link == Link::Down
+                || self.connect_failed)
+    }
+    /// What the strip says, if anything: a typed stop at once, a reconnect
+    /// once it has outlasted the grace. Never shown on a sleeping computer
+    /// (its own state says so) or for another account's.
+    pub(super) fn notice(&self, facts: Facts, now: Instant) -> Option<Notice> {
+        if !self.owner() || facts.row.sleeping() {
+            return None;
+        }
+        if let Some(stop) = &self.stop {
+            return Some(Notice::Stopped(stop.clone()));
+        }
+        (self.unsettled(facts)
+            && self
+                .unsettled_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= reconnect::GRACE))
+        .then_some(Notice::Reconnecting)
     }
 
     pub(super) fn value_with(&self, facts: Facts) -> CloudAvailability {
@@ -394,13 +459,6 @@ impl Machine {
     pub(super) fn retry_pending(&self) -> bool {
         self.retry_pending
     }
-    pub(super) fn notice_pending(&self) -> bool {
-        self.notice_pending
-    }
-    /// The tools' failure has lasted (or a Reconnect failed): the strip shows.
-    pub(super) fn notice_shown(&self) -> bool {
-        self.backoff.visible()
-    }
 
     fn environment(&mut self, status: &Value, interactive: bool) {
         let state = status["state"].as_str();
@@ -433,12 +491,29 @@ impl Machine {
         }
         // Retired transport says blocked, not paused: only the row and a
         // paused status put the computer to sleep.
+        // A typed stop (or, from an older controller, a refusal) is shown as
+        // is; a sleep is the computer's own state, never the strip.
+        let stopped = status.get("reason").is_some_and(|reason| !reason.is_null())
+            || matches!(state, Some("blocked" | "failed" | "error"));
+        self.stop = (stopped && state != Some("paused")).then(|| {
+            status["message"]
+                .as_str()
+                .filter(|message| !message.is_empty())
+                .unwrap_or("Couldn't reach the computer.")
+                .to_owned()
+                .into()
+        });
+        if ready {
+            self.ever_ready = true;
+            self.connect_failed = false;
+        }
         let before = std::mem::replace(
             &mut self.environment,
             match state {
                 Some("ready") => Environment::Ready,
                 Some("starting") => Environment::Starting,
                 Some("paused") => Environment::Paused,
+                Some("reconnecting" | "connecting") => Environment::Reconnecting,
                 _ => Environment::Waiting,
             },
         );
@@ -524,40 +599,26 @@ impl Machine {
         self.commands.push(Command::Detach);
     }
 
-    /// Try the tools again. The environment is watched afresh, which asks a
-    /// connection that gave up to try again; its ready status then opens the
-    /// tools. Never resumes a sleeping computer.
-    fn retry(&mut self) {
+    /// Try the tools again: the controller's connection retries now (the
+    /// same retry its timer runs), and its ready status then opens the
+    /// tools. A computer not watched yet is watched, which starts one.
+    /// Never resumes a sleeping computer.
+    fn retry(&mut self, interactive: bool) {
         if !self.owner()
             || self.connecting
             || self.facts.row.sleeping()
-            || self.facts.link == Link::Connected
+            || self.facts.link == Link::Connected && !self.connect_failed
         {
             return;
         }
-        if !self.facts.operation {
-            self.watch(false);
+        if self.facts.operation {
+            return;
         }
-    }
-
-    /// The tools did not connect: try again after a backoff. Only a failure
-    /// that lasts is shown.
-    fn reconnect_later(&mut self, manual: bool, now: Instant) {
-        let first = !self.backoff.failing();
-        let shown = self.backoff.visible();
-        let delay = self.backoff.failed(now, manual);
-        if self.backoff.visible() && !shown {
-            self.fail("Couldn't connect to the computer.");
+        if self.watching {
+            self.commands.push(Command::Retry { interactive });
+        } else {
+            self.watch(interactive);
         }
-        if first && !self.backoff.visible() {
-            // Shown once the failure has lasted, even while an attempt or a
-            // wait is still running.
-            self.notice_pending = true;
-            self.commands
-                .push(Command::NoticeAfter(reconnect::SHOW_AFTER));
-        }
-        self.retry_pending = true;
-        self.commands.push(Command::RetryAfter(delay));
     }
 
     fn fail(&mut self, message: impl Into<SharedString>) {
@@ -814,9 +875,22 @@ mod tests {
         assert_eq!(machine.value_with(asleep).failure, None);
     }
 
-    /// 7b667194: a brief failure retries quietly; Reconnect tries at once.
+    fn status(machine: &mut Machine, status: Value, facts: Facts, now: Instant) -> Vec<Command> {
+        machine.handle(
+            Event::Environment {
+                status: &status,
+                interactive: false,
+            },
+            facts,
+            now,
+        )
+    }
+
+    /// A ready connection the tools could not use is the controller's to
+    /// replace, on its own backoff; its next ready status connects again.
+    /// No timer of this chat's own, and nothing blames the computer.
     #[test]
-    fn failed_tools_retry_after_a_backoff_and_reconnect_skips_it() {
+    fn a_failed_connect_asks_the_controller_to_replace_it() {
         let mut machine = owner();
         let now = Instant::now();
         let row = facts("ready");
@@ -826,27 +900,196 @@ mod tests {
         );
         assert_eq!(
             machine.handle(Event::ConnectFinished { connected: false }, row, now),
-            vec![
-                Command::NoticeAfter(reconnect::SHOW_AFTER),
-                Command::RetryAfter(Duration::from_secs(1))
-            ]
+            vec![Command::Retry { interactive: false }]
         );
-        assert_eq!(machine.value_with(row).failure, None, "silent at first");
-        // Waiting out the backoff: a new ready status does not connect.
-        assert_eq!(environment(&mut machine, "ready", row), vec![]);
+        assert_eq!(machine.value_with(row).failure, None);
+        assert_eq!(machine.notice(row, now), None, "a short drop shows nothing");
         assert_eq!(
-            machine.handle(Event::Reconnect, row, now),
-            vec![Command::Watch { interactive: false }]
+            status(&mut machine, json!({"state": "reconnecting"}), row, now),
+            vec![]
         );
         assert_eq!(
-            environment(&mut machine, "ready", row),
+            machine.notice(row, now + reconnect::GRACE),
+            Some(Notice::Reconnecting),
+            "a lasting one says it is reconnecting"
+        );
+        assert_eq!(
+            status(
+                &mut machine,
+                json!({"state": "ready", "epoch": 2}),
+                row,
+                now
+            ),
             vec![Command::Connect]
         );
-        machine.handle(Event::ConnectFinished { connected: false }, row, now);
-        assert!(machine.notice_shown(), "a failed Reconnect shows at once");
+        let mut connected = row;
+        connected.link = Link::Connected;
+        machine.handle(Event::ConnectFinished { connected: true }, connected, now);
+        assert_eq!(machine.notice(connected, now + reconnect::GRACE), None);
+    }
+
+    /// Every way the computer's connection goes down comes back with no
+    /// user action: the controller retries and its ready status reconnects
+    /// the tools. Reconnect is never needed.
+    #[test]
+    fn every_failure_class_recovers_without_the_user() {
+        let now = Instant::now();
+        let later = now + reconnect::GRACE;
+        let ready = facts("ready");
+        let mut connected = ready;
+        connected.link = Link::Connected;
+        let mut down = ready;
+        down.link = Link::Down;
+        let mut stopped_link = ready;
+        stopped_link.link = Link::Stopped;
+        let start = || {
+            let mut machine = owner();
+            environment(&mut machine, "ready", ready);
+            machine.handle(Event::ConnectFinished { connected: true }, connected, now);
+            machine
+        };
+
+        // The live socket dropped; the attached link reconnects itself.
+        let mut machine = start();
+        assert_eq!(machine.handle(Event::Observed, down, now), vec![]);
+        assert_eq!(machine.notice(down, later), Some(Notice::Reconnecting));
+        machine.handle(Event::Observed, connected, now);
+        assert_eq!(machine.notice(connected, later), None, "socket drop");
+
+        // The controller's connection dropped and is retrying.
+        let mut machine = start();
+        status(&mut machine, json!({"state": "reconnecting"}), down, now);
+        assert_eq!(machine.notice(down, later), Some(Notice::Reconnecting));
+        // An older controller's transient blocked state still reconnects
+        // when it turns ready.
+        status(
+            &mut machine,
+            json!({"state": "ready", "epoch": 3}),
+            down,
+            now,
+        );
+        machine.handle(Event::Observed, connected, now);
+        assert_eq!(machine.notice(connected, later), None, "controller retry");
+
+        // The tools could not be opened on a ready connection.
+        let mut machine = owner();
+        environment(&mut machine, "ready", ready);
         assert_eq!(
-            machine.value_with(row).failure.as_deref(),
-            Some("Couldn't connect to the computer.")
+            machine.handle(Event::ConnectFinished { connected: false }, ready, now),
+            vec![Command::Retry { interactive: false }]
+        );
+        status(&mut machine, json!({"state": "reconnecting"}), ready, now);
+        assert_eq!(
+            status(
+                &mut machine,
+                json!({"state": "ready", "epoch": 4}),
+                ready,
+                now
+            ),
+            vec![Command::Connect]
+        );
+        machine.handle(Event::ConnectFinished { connected: true }, connected, now);
+        assert_eq!(machine.notice(connected, later), None, "failed connect");
+
+        // The attached link ended for good (the runtime was replaced).
+        let mut machine = start();
+        assert_eq!(
+            machine.handle(Event::Observed, stopped_link, now),
+            vec![Command::Detach, Command::Retry { interactive: false }]
+        );
+        assert_eq!(
+            status(
+                &mut machine,
+                json!({"state": "ready", "epoch": 5}),
+                ready,
+                now
+            ),
+            vec![Command::Connect]
+        );
+        machine.handle(Event::ConnectFinished { connected: true }, connected, now);
+        assert_eq!(machine.notice(connected, later), None, "replaced runtime");
+
+        // The controller itself did not answer the watch.
+        let mut machine = start();
+        assert_eq!(
+            machine.handle(
+                Event::EnvironmentUnavailable { interactive: false },
+                down,
+                now
+            ),
+            vec![Command::RetryAfter(WATCH_RETRY)]
+        );
+        assert_eq!(
+            machine.handle(Event::RetryDue, down, now),
+            vec![Command::Watch { interactive: false }]
+        );
+        status(
+            &mut machine,
+            json!({"state": "ready", "epoch": 6}),
+            down,
+            now,
+        );
+        machine.handle(Event::Observed, connected, now);
+        assert_eq!(machine.notice(connected, later), None, "watch unavailable");
+    }
+
+    /// A typed stop shows its reason at once, and clears when the
+    /// controller connects again (signing in, switching back).
+    #[test]
+    fn a_typed_stop_shows_its_reason_until_it_lifts() {
+        let mut machine = owner();
+        let now = Instant::now();
+        let row = facts("ready");
+        environment(&mut machine, "ready", row);
+        machine.handle(Event::ConnectFinished { connected: true }, row, now);
+        status(
+            &mut machine,
+            json!({"state": "blocked", "reason": "signedOut",
+                   "message": "Sign in to connect to cloud workspaces."}),
+            row,
+            now,
+        );
+        assert_eq!(
+            machine.notice(row, now),
+            Some(Notice::Stopped(
+                "Sign in to connect to cloud workspaces.".into()
+            ))
+        );
+        assert_eq!(
+            status(
+                &mut machine,
+                json!({"state": "ready", "epoch": 2}),
+                row,
+                now
+            ),
+            vec![Command::Connect]
+        );
+        assert_eq!(machine.notice(row, now), None);
+        // A sleep is the computer's own state, never the strip.
+        status(
+            &mut machine,
+            json!({"state": "paused", "reason": "asleep", "message": "asleep"}),
+            facts("paused"),
+            now,
+        );
+        assert_eq!(
+            machine.notice(facts("paused"), now + reconnect::GRACE),
+            None
+        );
+    }
+
+    /// The strip's Reconnect is the controller's retry, not a new watch.
+    #[test]
+    fn reconnect_is_the_controllers_retry() {
+        let mut machine = owner();
+        let now = Instant::now();
+        let mut row = facts("ready");
+        environment(&mut machine, "ready", row);
+        machine.handle(Event::ConnectFinished { connected: true }, row, now);
+        row.link = Link::Down;
+        assert_eq!(
+            machine.handle(Event::Reconnect, row, now),
+            vec![Command::Retry { interactive: false }]
         );
     }
 
@@ -864,7 +1107,7 @@ mod tests {
         row.link = Link::Stopped;
         assert_eq!(
             machine.handle(Event::Observed, row, Instant::now()),
-            vec![Command::Detach, Command::Watch { interactive: false }]
+            vec![Command::Detach, Command::Retry { interactive: false }]
         );
         row.link = Link::Down;
         assert_eq!(

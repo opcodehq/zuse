@@ -769,7 +769,7 @@ impl SessionRoom {
                         };
                         // Keep the byte-budget permit alive until the write completes.
                         if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(message)).await, Ok(Ok(()))) {
-                            tracing::debug!(reason = "write_timeout_or_error", "Gateway socket closed");
+                            tracing::info!(workspace = %workspace, role, reason = "write_timeout_or_error", "Gateway socket closed");
                             return;
                         }
                         continue;
@@ -779,7 +779,9 @@ impl SessionRoom {
                     tokio::time::timeout(Duration::from_secs(2), sink.send(message)).await,
                     Ok(Ok(()))
                 ) {
-                    tracing::debug!(
+                    tracing::info!(
+                        workspace = %workspace,
+                        role,
                         reason = "control_write_timeout_or_error",
                         "Gateway socket closed"
                     );
@@ -799,7 +801,7 @@ impl SessionRoom {
                 changed = closed.changed() => { if changed.is_err() { break; } },
                 _ = heartbeat.tick() => {
                     if last_received.elapsed() >= Duration::from_secs(45) {
-                        tracing::debug!(reason = "heartbeat_timeout", "Gateway socket closed");
+                        tracing::info!(workspace = %self.0.workspace, role, reason = "heartbeat_timeout", "Gateway socket closed");
                         break;
                     }
                     if controls.try_send(Message::Ping(Vec::new().into())).is_err() { break; }
@@ -814,7 +816,7 @@ impl SessionRoom {
                                     Ok(Some(payload)) => payload,
                                     Ok(None) => Payload::Binary(bytes.to_vec()),
                                     Err(()) => {
-                                        tracing::debug!(reason = "invalid_compressed_frame", "Gateway socket closed");
+                                        tracing::info!(workspace = %self.0.workspace, role, reason = "invalid_compressed_frame", "Gateway socket closed");
                                         break;
                                     }
                                 }
@@ -827,9 +829,14 @@ impl SessionRoom {
                         // Sending another from the independent writer duplicates it.
                         Some(Ok(Message::Ping(_))) => {},
                         Some(Ok(Message::Pong(_))) => {},
-                        Some(Ok(Message::Close(_))) => break,
+                        Some(Ok(Message::Close(frame))) => {
+                            // The peer's close code only; its reason text is the peer's.
+                            let code = frame.map(|frame| u16::from(frame.code));
+                            tracing::info!(workspace = %self.0.workspace, role, reason = "peer_closed", code = ?code, "Gateway socket closed");
+                            break;
+                        }
                         _ => {
-                            tracing::debug!(reason = "read_error_or_eof", "Gateway socket closed");
+                            tracing::info!(workspace = %self.0.workspace, role, reason = "read_error_or_eof", "Gateway socket closed");
                             break;
                         }
                     }

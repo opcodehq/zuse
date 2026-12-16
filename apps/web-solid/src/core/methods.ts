@@ -62,6 +62,7 @@ export const M = {
   CLOUD_CREATE: "CloudCreate",
   CLOUD_DELETE: "CloudDelete",
   CLOUD_ENVIRONMENT: "CloudEnvironment",
+  CLOUD_ENVIRONMENT_RETRY: "CloudEnvironmentRetry",
   CLOUD_EVENTS: "CloudEvents",
   CLOUD_GITHUB: "CloudGithubCatalog",
   CLOUD_GITHUB_INSTALL: "CloudGithubInstall",

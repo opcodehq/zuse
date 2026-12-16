@@ -1,57 +1,22 @@
-//! When a cloud chat's live connection to its computer (files, terminal and
-//! the live transcript) cannot be opened. Failures retry quietly with
-//! backoff; only a failure that lasts is shown, with a Reconnect that tries
-//! at once. The chat itself is saved on the server and its work keeps running
-//! on the computer either way.
-use std::time::{Duration, Instant, SystemTime};
+//! What a cloud chat shows while its live connection to its computer (files,
+//! terminal and the live transcript) is down. The controller owns every
+//! retry; this only words the wait and paces saved-history reads. The chat
+//! itself is saved on the server and its work keeps running on the computer
+//! either way.
+use std::time::{Duration, SystemTime};
 
-/// The strip shown once the connection has stayed down.
-pub(super) const NOTICE: &str =
-    "Can't reach the computer right now. The chat is saved and work keeps running there.";
-/// A failure is shown only after the connection has been failing this long.
-pub(super) const SHOW_AFTER: Duration = Duration::from_secs(20);
-const FIRST_DELAY: Duration = Duration::from_secs(1);
-const MAX_DELAY: Duration = Duration::from_secs(30);
+/// The strip while the controller retries the computer's connection. It
+/// never blames the computer: work keeps running there either way.
+pub(super) const RECONNECTING: &str =
+    "Reconnecting to the computer… The chat is saved and work keeps running there.";
+/// A drop shorter than this shows nothing: most reconnect at once.
+pub(super) const GRACE: Duration = Duration::from_secs(5);
 /// How often a wait checks the wall clock for a sleep of the machine.
 const TICK: Duration = Duration::from_secs(1);
 /// A tick that lands this much later on the wall clock means the machine
 /// slept (or its network was down long enough to stall it): try at once.
 const WAKE_GAP: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
-pub(super) struct Backoff {
-    failures: u32,
-    failing_since: Option<Instant>,
-    shown: bool,
-}
-impl Backoff {
-    /// Record a failed attempt; returns how long to wait before the next.
-    /// A failed Reconnect the user asked for is shown at once.
-    pub(super) fn failed(&mut self, now: Instant, manual: bool) -> Duration {
-        self.failures = self.failures.saturating_add(1);
-        let since = *self.failing_since.get_or_insert(now);
-        if manual || now.saturating_duration_since(since) >= SHOW_AFTER {
-            self.shown = true;
-        }
-        delay(self.failures)
-    }
-    pub(super) fn succeeded(&mut self) {
-        *self = Self::default();
-    }
-    pub(super) fn visible(&self) -> bool {
-        self.shown
-    }
-    /// Show the strip: the failure has lasted.
-    pub(super) fn show(&mut self) {
-        self.shown = true;
-    }
-    pub(super) fn failing(&self) -> bool {
-        self.failures > 0
-    }
-}
-fn delay(failures: u32) -> Duration {
-    (FIRST_DELAY * (1u32 << failures.saturating_sub(1).min(5))).min(MAX_DELAY)
-}
 /// Whether a tick scheduled for `scheduled` took `wall` on the wall clock
 /// because the machine slept in between.
 fn woke(scheduled: Duration, wall: Option<Duration>) -> bool {
