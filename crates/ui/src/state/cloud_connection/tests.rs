@@ -265,3 +265,154 @@ async fn a_connect_follows_the_controllers_retries() {
         .expect("a typed stop cannot connect");
     assert!(source.blocked_error(&error), "{error}");
 }
+
+/// The controller holds one connection per computer and every link to it
+/// shares that connection. It replaces it on a retry only when it is broken:
+/// never when it answers, never for a failure on an older connection.
+struct SharedConnection {
+    status: watch::Sender<Value>,
+    retries: std::sync::Mutex<Vec<Value>>,
+    replacements: std::sync::atomic::AtomicUsize,
+}
+impl SharedConnection {
+    fn epoch(&self) -> u64 {
+        self.status.borrow()["epoch"].as_u64().unwrap()
+    }
+    /// The API restarted: the connection drops and the controller opens the
+    /// next one on its own.
+    fn restart(&self) {
+        let next = self.epoch() + 1;
+        self.status
+            .send_replace(json!({"state":"reconnecting","epoch":next - 1,
+            "message":"Cloud connection interrupted. Accepted work continues in the runtime."}));
+        self.status
+            .send_replace(json!({"state":"ready","epoch":next}));
+    }
+}
+#[async_trait]
+impl RpcService for SharedConnection {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        match method {
+            methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                stream::once(async { json!({"user":{"id":"owner"}}) }).chain(stream::pending()),
+            ))),
+            methods::CLOUD_ENVIRONMENT => {
+                let rx = self.status.subscribe();
+                let initial = rx.borrow().clone();
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async move { initial }).chain(stream::unfold(
+                        rx,
+                        |mut rx| async move {
+                            rx.changed().await.ok()?;
+                            let value = rx.borrow().clone();
+                            Some((value, rx))
+                        },
+                    )),
+                )))
+            }
+            methods::CLOUD_RPC => {
+                assert_eq!(params["method"], methods::ENGINE_INFO);
+                let id = params["requestId"].clone();
+                // The computer's own reply frame, forwarded as it is.
+                Ok(RpcReply::Stream(Box::pin(stream::iter([
+                    json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}),
+                ]))))
+            }
+            methods::CLOUD_ENVIRONMENT_RETRY => {
+                self.retries.lock().unwrap().push(params.clone());
+                let current = self.status.borrow().clone();
+                // The shared connection answers: a ready one is never replaced.
+                if current["state"] != "ready" {
+                    self.replacements
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+                RpcReply::value(&json!({"retrying": current["state"] != "ready"}))
+            }
+            _ => Err(RpcError::UnknownMethod(method.into())),
+        }
+    }
+}
+
+/// After a staging API restart with a cloud chat open, the chat's two links
+/// each asked the controller to replace the connection the other had just
+/// opened: "restored", then "lost", about every 180 ms for minutes, with the
+/// strip on "Reconnecting…" the whole time. Both links now come back on the
+/// controller's next connection and stay there, and their retries (the
+/// chat's nudge when its link is down while the controller is ready) never
+/// replace it.
+#[tokio::test]
+async fn two_links_share_one_connection_across_a_restart() {
+    let (status, _) = watch::channel(json!({"state":"ready","epoch":1}));
+    let controller = Arc::new(SharedConnection {
+        status,
+        retries: Default::default(),
+        replacements: Default::default(),
+    });
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    };
+    let first = bootstrap(target.clone()).await.unwrap();
+    let second = bootstrap(target).await.unwrap();
+    let mut links = [
+        first.inner.remote_status().unwrap(),
+        second.inner.remote_status().unwrap(),
+    ];
+    let ready = |links: &mut [watch::Receiver<super::super::remote_connection::Status>; 2]| {
+        links
+            .iter_mut()
+            .all(|link| *link.borrow_and_update() == super::super::remote_connection::Status::Ready)
+    };
+    assert!(ready(&mut links));
+
+    controller.restart();
+    // The chat nudges each link whose computer reads ready while it is down.
+    for _ in 0..3 {
+        assert!(first.retry_connection());
+        assert!(second.retry_connection());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !ready(&mut links) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both links come back on the controller's next connection");
+
+    // And stay there: nothing replaces the shared connection, and no link
+    // drops again.
+    let epoch = controller.epoch();
+    let mut flips = 0;
+    let watch_for = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < watch_for {
+        for link in links.iter_mut() {
+            if link.has_changed().unwrap_or(false) {
+                flips += 1;
+                link.borrow_and_update();
+            }
+        }
+        assert!(first.retry_connection() && second.retry_connection());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(flips, 0, "no link drops once both are back");
+    assert_eq!(controller.epoch(), epoch, "the shared connection is kept");
+    assert_eq!(
+        controller
+            .replacements
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+    // A nudge never claims the shared connection failed.
+    assert!(
+        controller
+            .retries
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|retry| retry.get("failedEpoch").is_none()),
+    );
+}

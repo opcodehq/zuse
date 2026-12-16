@@ -34,8 +34,10 @@ pub(super) trait Source: Send + Sync {
     fn owns_retry(&self) -> bool {
         false
     }
-    /// Ask the owner of the retries to try again now.
-    fn retry(&self) {}
+    /// Ask the owner of the retries to try again now. `failed`: this side
+    /// could not use the connection it last got (its failure names that
+    /// connection, so the owner never replaces a newer or healthy one).
+    fn retry(&self, _failed: bool) {}
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError>;
     async fn connected(&self, _origin: &str) {}
     fn link_status(&self) -> Option<LinkWatch> {
@@ -90,8 +92,8 @@ impl EngineBackend for RemoteEngine {
             return false;
         }
         // One retry, the owner's: a cloud computer's controller tries again
-        // and this side follows it.
-        self.source.retry();
+        // (keeping a connection that answers) and this side follows it.
+        self.source.retry(false);
         self.retry.notify_one();
         true
     }
@@ -223,8 +225,9 @@ async fn reconnect(
             // A source whose owner retries keeps no backoff here: its
             // `connect` waits for the owner's next connection.
             let delay = if owned {
-                // Never a spin while an old socket retires.
-                std::time::Duration::from_millis(if attempt == 0 { 0 } else { 250 })
+                // Never a spin while an old socket retires, nor on a shared
+                // connection this side keeps failing to use.
+                owned_delay(attempt)
             } else {
                 std::time::Duration::from_millis(zuse_protocol::browser_link::retry_delay_ms(
                     attempt,
@@ -295,8 +298,10 @@ async fn reconnect(
                     }
                     if owned {
                         // That connection could not be used: the owner
-                        // replaces it, on its own backoff.
-                        source.retry();
+                        // replaces it if it is really broken, on its own
+                        // backoff. Every link shares it, so one that answers
+                        // is kept.
+                        source.retry(true);
                     }
                     if attempt % LOG_EVERY == 0 {
                         tracing::warn!(
@@ -311,6 +316,14 @@ async fn reconnect(
             }
         }
     }
+}
+/// The wait before attempt `attempt` (from 0) of a link whose owner retries:
+/// at once, then 250 ms doubling to 4 s.
+fn owned_delay(attempt: u32) -> std::time::Duration {
+    if attempt == 0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_millis(250u64 << (attempt - 1).min(4))
 }
 /// One attempt may never outlive this. Each step inside has its own timeout,
 /// but an attempt that hangs must not leave the connection "reconnecting"
