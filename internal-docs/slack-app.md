@@ -266,7 +266,7 @@ not whichever Slack conversation happened most recently. No tool streams are
 posted. Unlinking stops outstanding deliveries. One Zapper currently binds one
 channel. Delivery jobs expire after 48 hours (status polling times out at 24).
 
-Multiple cloud Zappers can share a channel. Apply **0108_slack_channel_zappers.sql**
+Multiple cloud Zappers can share a channel. Apply **0109_slack_channel_zappers.sql**
 after 0106 and before deploying the new Slack worker. Drain old workers before
 adding a second binding: they assume one Zapper per channel. `@Zuse Name task`
 or `@Zuse 2 task` chooses a binding; ambiguous mentions return a numbered list.

@@ -129,7 +129,7 @@ impl Slack {
         let routes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='zuse_rust_slack_zappers'::regclass AND conname='slack_zapper_routes_pkey')").fetch_one(&pool).await?;
         anyhow::ensure!(
             routes,
-            "Apply 0108_slack_channel_zappers.sql before enabling Slack"
+            "Apply 0109_slack_channel_zappers.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")

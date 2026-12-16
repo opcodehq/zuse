@@ -126,7 +126,7 @@ async fn fixture() -> (
         include_str!("../../migrations/0092_zapper_snapshots.sql"),
         include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
         include_str!("../../migrations/0106_slack_zapper_posts.sql"),
-        include_str!("../../migrations/0108_slack_channel_zappers.sql"),
+        include_str!("../../migrations/0109_slack_channel_zappers.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
