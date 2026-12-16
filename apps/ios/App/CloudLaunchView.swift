@@ -133,7 +133,8 @@ struct CloudLaunchView: View {
                 .foregroundStyle(.secondary)
             }
             ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(agent: agent, access: Binding(get: { runtimeMode }, set: chooseAccess))
+              AccessMenu(
+                agent: agent, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
             }
             if sizeChoices.count > 1 {
               ChatOptionRow(icon: "cpu", title: "Computer") { sizeMenu }

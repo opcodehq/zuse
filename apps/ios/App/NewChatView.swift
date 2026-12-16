@@ -199,7 +199,8 @@ struct NewChatView: View {
               sourceMenu { OptionValue(title: sourceLabel) }
             }
             ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(agent: provider, access: Binding(get: { runtimeMode }, set: chooseAccess))
+              AccessMenu(
+                agent: provider, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
             }
             PlanModeRow(draft: draft)
           }
