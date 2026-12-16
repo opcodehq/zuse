@@ -79,10 +79,16 @@ impl Shell {
         params["zapperId"] = serde_json::json!(zapper.id);
         params["targetDeviceId"] = serde_json::json!(zapper.config.home_device_id);
         let own = self.state.read(cx);
-        if let Some(workspace) = own.cloud_zapper_workspaces.get(&zapper.id) {
-            params["cloudWorkspaceId"] = serde_json::json!(workspace);
-            params["expectedAccountId"] = serde_json::json!(own.cloud_user_id());
-            params["expectedOrganizationId"] = serde_json::json!(own.cloud_organization_id());
+        if let Some(cloud) = own
+            .cloud_zapper_workspaces
+            .get(&zapper.id)
+            .and_then(|workspace| zuse_protocol::zappers::CloudZapperTarget::computer(workspace))
+        {
+            cloud.attach(
+                &mut params,
+                own.cloud_user_id(),
+                own.cloud_organization_id(),
+            );
         }
         cx.spawn(async move |this, cx| {
             let result = engine

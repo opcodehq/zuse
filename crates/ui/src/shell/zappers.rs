@@ -1900,13 +1900,20 @@ impl Shell {
                 let requested_history = self.zapper_history_view();
                 let requested_zapper = zapper.id.clone();
                 let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
-                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id)
+                let state = self.state.read(cx);
+                if let Some(cloud) =
+                    state
+                        .cloud_zapper_workspaces
+                        .get(&zapper.id)
+                        .and_then(|workspace| {
+                            zuse_protocol::zappers::CloudZapperTarget::computer(workspace)
+                        })
                 {
-                    request["cloudWorkspaceId"] = serde_json::json!(workspace);
-                    request["expectedAccountId"] =
-                        serde_json::json!(self.state.read(cx).cloud_user_id());
-                    request["expectedOrganizationId"] =
-                        serde_json::json!(self.state.read(cx).cloud_organization_id());
+                    cloud.attach(
+                        &mut request,
+                        state.cloud_user_id(),
+                        state.cloud_organization_id(),
+                    );
                 }
                 cx.spawn(async move |this, cx| {
                     let result = engine

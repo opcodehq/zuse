@@ -3215,7 +3215,7 @@ impl EngineRpc {
                 | zuse_protocol::control::ZAPPER_EVENTS
                 | zuse_protocol::control::ZAPPER_ISSUE
                 | zuse_protocol::control::ZAPPER_AUTOMATIONS
-        ) && (params.get("cloudWorkspaceId").is_some() || params.get("cloudCreate").is_some())
+        ) && zuse_protocol::zappers::CloudZapperTarget::addressed(&params)
         {
             return self.cloud_zapper(method, params).await;
         }
