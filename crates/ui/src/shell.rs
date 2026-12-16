@@ -2640,6 +2640,8 @@ pub struct Shell {
     devices_page: Option<Entity<DevicesPage>>,
     setup_cloud: Option<setup_checklist::CloudState>,
     setup_plugins_observation: Option<(Entity<settings::plugins::PluginsCard>, Subscription)>,
+    /// The checklist last drawn, by workspace, so refreshes don't blink it.
+    setup_checklist_shown: std::cell::RefCell<Option<(String, setup_checklist::Shown)>>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
     archive_project: Option<String>,
@@ -3501,6 +3503,7 @@ impl Shell {
             devices_page: None,
             setup_cloud: None,
             setup_plugins_observation: None,
+            setup_checklist_shown: Default::default(),
             cloud_computers_page: None,
             archived_page: None,
             archive_project: None,

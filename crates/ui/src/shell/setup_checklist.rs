@@ -4,7 +4,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SetupTask {
+pub(super) enum SetupTask {
     LinkGithub,
     BaseComputer,
     Project,
@@ -57,6 +57,25 @@ struct Signals {
     zapper: Option<bool>,
     invite: Option<bool>,
     plugin: Option<bool>,
+}
+
+/// The tasks the checklist last drew.
+pub(super) type Shown = Vec<(SetupTask, bool)>;
+
+/// Keeps the list steady while its inputs refresh: a task drawn before stays,
+/// with its last state, while its signal is briefly unknown. A known signal
+/// always wins, so a base computer whose build fails becomes undone again.
+fn steady(previous: Option<&Shown>, mut now: Shown) -> Shown {
+    let Some(previous) = previous else {
+        return now;
+    };
+    for (task, done) in previous {
+        if !now.iter().any(|(t, _)| t == task) {
+            now.push((*task, *done));
+        }
+    }
+    now.sort_by_key(|(task, _)| *task as u8);
+    now
 }
 
 fn tasks(signals: Signals) -> Vec<(SetupTask, bool)> {
@@ -467,17 +486,35 @@ impl Shell {
     ) -> Option<AnyElement> {
         let profile = self.active_sidebar_pin_profile_key(&self.own_rows(), cx)?;
         let state = self.state.read(cx);
-        // Do not enroll an existing workspace while its project list is loading.
-        if !state.spaces_synced || !state.chats_synced || state.cloud_sidebar_loading() {
-            return None;
-        }
-        let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
         let enrolled = self.settings.setup_checklists.get(&profile).copied();
-        let enrolls_now = enrolls(has_project, self.setup_checklist_onboarded(cx));
-        let tasks = tasks(self.setup_signals(has_project, cx));
-        if !visible(enrolled, enrolls_now, &tasks) {
-            return None;
-        }
+        let previous = self
+            .setup_checklist_shown
+            .borrow()
+            .as_ref()
+            .filter(|(shown, _)| *shown == profile)
+            .map(|(_, tasks)| tasks.clone());
+        let loading = !state.spaces_synced || !state.chats_synced || state.cloud_sidebar_loading();
+        let tasks = if loading {
+            // Do not enroll an existing workspace while its project list is
+            // loading; one already showing keeps what it last drew.
+            if enrolled == Some(true) {
+                return None;
+            }
+            previous?
+        } else {
+            let has_project = !state.spaces.is_empty() || state.has_cloud_sidebar_projects(cx);
+            let enrolls_now = enrolls(has_project, self.setup_checklist_onboarded(cx));
+            let tasks = steady(
+                previous.as_ref(),
+                tasks(self.setup_signals(has_project, cx)),
+            );
+            if !visible(enrolled, enrolls_now, &tasks) {
+                *self.setup_checklist_shown.borrow_mut() = None;
+                return None;
+            }
+            tasks
+        };
+        *self.setup_checklist_shown.borrow_mut() = Some((profile.clone(), tasks.clone()));
         let done = tasks.iter().filter(|(_, done)| *done).count();
         let total = tasks.len();
         let next = tasks.iter().find(|(_, done)| !done)?.0;
@@ -626,6 +663,26 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_keeps_drawn_tasks_while_their_signals_reload() {
+        let before = vec![
+            (SetupTask::BaseComputer, false),
+            (SetupTask::Chat, true),
+            (SetupTask::Plugin, false),
+        ];
+        // Mid-refresh the base computer and plugin signals are unknown.
+        let now = vec![(SetupTask::Chat, true)];
+        assert_eq!(steady(Some(&before), now), before);
+        // A real change still lands.
+        let now = vec![
+            (SetupTask::BaseComputer, true),
+            (SetupTask::Chat, true),
+            (SetupTask::Plugin, false),
+        ];
+        assert_eq!(steady(Some(&before), now.clone()), now);
+        assert_eq!(steady(None, now.clone()), now);
+    }
 
     fn order(signals: Signals) -> Vec<SetupTask> {
         tasks(signals).into_iter().map(|(task, _)| task).collect()
