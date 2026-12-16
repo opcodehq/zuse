@@ -118,6 +118,9 @@ struct Source {
     used: std::sync::atomic::AtomicU64,
     /// The message of the typed stop the last connect ended on.
     stopped: std::sync::Mutex<Option<String>>,
+    /// The runtime this source was opened on. Sync methods (a retry from a
+    /// UI click) spawn on it, since the calling thread may have none.
+    runtime: tokio::runtime::Handle,
     _watch: AbortOnDropHandle<()>,
 }
 /// The controller's connection stopped trying on its own: a typed reason,
@@ -188,6 +191,7 @@ impl Source {
             status,
             used: std::sync::atomic::AtomicU64::new(0),
             stopped: std::sync::Mutex::new(None),
+            runtime: tokio::runtime::Handle::current(),
             _watch: AbortOnDropHandle::new(task),
         }))
     }
@@ -216,7 +220,7 @@ impl super::remote_connection::Source for Source {
         if failed {
             params["failedEpoch"] = json!(self.used.load(std::sync::atomic::Ordering::Acquire));
         }
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             if let Err(error) = controller
                 .client()
                 .call_scoped(methods::CLOUD_ENVIRONMENT_RETRY, params)
