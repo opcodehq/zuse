@@ -15,6 +15,15 @@ use zeroize::{Zeroize, Zeroizing};
 /// hours; expired ones are dropped, so this bounds the live ones.
 pub const MAX_SECRETS: usize = 1024;
 const MAX_SECRET_BYTES: usize = 2 * 1024 * 1024;
+/// Shortest value the filter hides, in characters (surrounding whitespace
+/// excluded). Every filter matches anywhere in agent output, so a tiny value
+/// rewrites ordinary text: an environment value of `e` turned the reply
+/// `e2e-ok` into `e2[redacted]-ok`, and `true`, `prod` or `8080` would mangle
+/// code and logs the same way. Real credentials (API keys, OAuth and GitHub
+/// tokens) are far longer, and 8 is the usual floor for a password (NIST SP
+/// 800-63B), so anything shorter is configuration, not a secret worth
+/// corrupting every reply for.
+pub const MIN_SECRET_CHARS: usize = 8;
 struct Secret {
     value: Zeroizing<String>,
     /// Unix milliseconds after which the value is useless everywhere; `None`
@@ -39,7 +48,7 @@ impl Secrets {
         self.record_at(value, Some(until), now_ms())
     }
     fn record_at(&self, value: &str, until: Option<i64>, now: i64) -> Result<(), HarnessError> {
-        if value.is_empty() {
+        if value.trim().chars().count() < MIN_SECRET_CHARS {
             return Ok(());
         }
         let mut candidates = vec![Zeroizing::new(value.to_owned())];
@@ -218,10 +227,16 @@ impl Text {
         self.pending.drain(..at);
         out
     }
-    /// A final possible secret prefix is conservatively hidden, not flushed raw.
+    /// The held tail is only ever the start of some secret. One long enough
+    /// to reveal part of a secret is hidden, not flushed raw. A shorter one
+    /// is ordinary text: every secret starting with `e` used to turn a reply
+    /// cut after `e2e` by another event into `e2[redacted]-ok`, and any
+    /// masked string ending in `e` lost its last letter the same way.
     pub fn finish(&mut self) -> Vec<u8> {
         let out = if self.pending.is_empty() {
             vec![]
+        } else if String::from_utf8_lossy(&self.pending).chars().count() < MIN_SECRET_CHARS {
+            self.pending.to_vec()
         } else {
             b"[redacted]".to_vec()
         };

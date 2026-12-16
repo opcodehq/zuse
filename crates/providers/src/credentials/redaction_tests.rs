@@ -49,7 +49,7 @@ fn secrets_filter_split_rotated_escaped_and_operational_input_boundaries() {
 #[test]
 fn expiring_secrets_make_room_and_never_fill_a_long_lived_filter() {
     let secrets = Secrets::default();
-    secrets.record_for_test("agent-key", None, 0).unwrap();
+    secrets.record_for_test("agent-key-value", None, 0).unwrap();
     let hour = 3_600_000;
     for minute in 0..3_000i64 {
         let now = minute * 60_000;
@@ -60,7 +60,7 @@ fn expiring_secrets_make_room_and_never_fill_a_long_lived_filter() {
     // Only the last eight hours of tokens, plus the lifetime value, remain.
     assert_eq!(secrets.len(), 8 * 60 + 1);
     let secrets = Arc::new(secrets);
-    assert!(secrets.mask("key agent-key").contains("[redacted]"));
+    assert!(secrets.mask("key agent-key-value").contains("[redacted]"));
     assert!(!secrets.mask("ghu_token002999").contains("ghu_token"));
 
     // Values without a deadline still fill it, and it says so.
@@ -70,20 +70,78 @@ fn expiring_secrets_make_room_and_never_fill_a_long_lived_filter() {
             .record_for_test(&format!("forever-{index}"), None, 0)
             .unwrap();
     }
-    assert!(lifetime.record_for_test("one-more", None, 0).is_err());
+    assert!(lifetime.record_for_test("one-more-value", None, 0).is_err());
     // Recording a value already held never needs room.
     lifetime.record_for_test("forever-7", Some(1), 0).unwrap();
-    assert!(lifetime.record_for_test("one-more", None, 10).is_err());
+    assert!(
+        lifetime
+            .record_for_test("one-more-value", None, 10)
+            .is_err()
+    );
 
     // An expiring value seen again stays hidden for the longer deadline, and
     // one recorded for good is never dropped.
     let renewed = Secrets::default();
-    renewed.record_for_test("same", Some(100), 0).unwrap();
-    renewed.record_for_test("same", Some(500), 0).unwrap();
-    renewed.record_for_test("other", None, 200).unwrap();
+    renewed.record_for_test("same-value", Some(100), 0).unwrap();
+    renewed.record_for_test("same-value", Some(500), 0).unwrap();
+    renewed.record_for_test("other-value", None, 200).unwrap();
     assert_eq!(renewed.len(), 2);
-    renewed.record_for_test("kept", Some(100), 0).unwrap();
-    renewed.record_for_test("same", None, 0).unwrap();
-    renewed.record_for_test("later", None, 10_000).unwrap();
+    renewed.record_for_test("kept-value", Some(100), 0).unwrap();
+    renewed.record_for_test("same-value", None, 0).unwrap();
+    renewed
+        .record_for_test("later-value", None, 10_000)
+        .unwrap();
     assert_eq!(renewed.len(), 3);
+}
+
+/// Tiny values are configuration, not secrets: hiding them would rewrite
+/// ordinary replies (an environment value `e` turned `e2e-ok` into
+/// `e2[redacted]-ok`). Values at the minimum are still hidden.
+#[test]
+fn trivially_short_values_are_never_hidden() {
+    let secrets = Arc::new(Secrets::default());
+    for tiny in ["e", "x", "true", "8080", "prod", "1234567", "  short  "] {
+        secrets.record(tiny).unwrap();
+    }
+    assert_eq!(secrets.len(), 0);
+    let reply = "e2e-ok: true on prod:8080 with 1234567 and short";
+    assert_eq!(secrets.mask(reply), reply);
+    secrets.record("12345678").unwrap();
+    assert_eq!(secrets.mask("pin 12345678 here"), "pin [redacted] here");
+    // Characters, not bytes: eight multi-byte characters are long enough.
+    secrets.record("éééééééé").unwrap();
+    assert_eq!(secrets.mask("éééééééé"), "[redacted]");
+    assert_eq!(MIN_SECRET_CHARS, 8);
+}
+
+/// The filter holds back text that could start a secret until it knows. When
+/// the text ends there (a whole string, or a reply cut by another event), a
+/// held tail too short to reveal a secret is ordinary text and stays. With a
+/// token starting `e`, a reply cut after `e2e` used to read `e2[redacted]-ok`.
+#[test]
+fn a_short_held_tail_is_text_not_a_secret() {
+    let secrets = Arc::new(Secrets::default());
+    secrets.record("eyJhbGciOiJ-session-token").unwrap();
+    assert_eq!(secrets.mask("update the file"), "update the file");
+    let mut events = Events::new(secrets.clone());
+    let mut out = events.push(AgentEvent::TextDelta { text: "e2e".into() });
+    out.extend(events.push(AgentEvent::RequestUsage {
+        details: serde_json::json!({}),
+    }));
+    out.extend(events.push(AgentEvent::TextDelta { text: "-ok".into() }));
+    out.extend(events.finish());
+    let text = out
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(text, "e2e-ok");
+    // A tail long enough to reveal part of a secret is still hidden.
+    assert_eq!(secrets.mask("cut eyJhbGciOi"), "cut [redacted]");
+    assert_eq!(
+        secrets.mask("whole eyJhbGciOiJ-session-token"),
+        "whole [redacted]"
+    );
 }
