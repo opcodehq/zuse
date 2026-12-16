@@ -7,7 +7,8 @@
 //!
 //! Facts the machine does not own (the computer's row, the computer menu's
 //! operations, the attached tools) are read afresh with every event.
-use super::reconnect;
+pub(super) use crate::state::connection_health::Notice;
+use crate::state::connection_health::{ConnectionHealth, Fault, Observation};
 use crate::state::{Access, CloudAvailability, Controls, Lifecycle, Tools};
 use gpui::SharedString;
 use serde_json::Value;
@@ -138,15 +139,6 @@ enum Environment {
     Paused,
 }
 
-/// What the chat's strip says about the computer's connection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Notice {
-    /// The controller is retrying; it comes back on its own.
-    Reconnecting,
-    /// The controller stopped trying, for this typed reason.
-    Stopped(SharedString),
-}
-
 /// A watch that could not open (the controller itself did not answer) is
 /// opened again after this long.
 const WATCH_RETRY: Duration = Duration::from_secs(2);
@@ -167,8 +159,10 @@ pub(super) struct Machine {
     connect_failed: bool,
     /// The typed reason the controller stopped trying, if it did.
     stop: Option<SharedString>,
-    /// Since when the strip would say "Reconnecting".
-    unsettled_since: Option<Instant>,
+    /// Which side the controller last said was down.
+    fault: Fault,
+    /// The one connection-health value every surface of this chat reads.
+    health: ConnectionHealth,
     /// A wake asked for while a sleep or computer action was running.
     wake_after_sleep: bool,
     /// The user asked a sleeping computer to wake: it shows as waking until
@@ -361,51 +355,51 @@ impl Machine {
             }
             Event::RuntimeReplaced => self.connecting = false,
         }
-        self.track_unsettled(now);
+        self.track_health(now);
         std::mem::take(&mut self.commands)
     }
 
-    /// Note when the strip started saying "Reconnecting" (the conversation
-    /// paints again once the grace has passed).
-    fn track_unsettled(&mut self, now: Instant) {
-        let unsettled = self.unsettled(self.facts);
-        match (unsettled, self.unsettled_since) {
-            (true, None) => self.unsettled_since = Some(now),
-            (false, Some(_)) => self.unsettled_since = None,
-            _ => {}
+    /// Feed what the connection is doing now to its health.
+    fn track_health(&mut self, now: Instant) {
+        let observation = self.observation(self.facts);
+        self.health.observe(observation, now);
+    }
+    /// When the strip may next change with no new event; the conversation
+    /// repaints then.
+    pub(super) fn next_change(&self, now: Instant) -> Option<Instant> {
+        self.health.next_change(now)
+    }
+    /// What the connection is doing, as its health reads it. Asleep, paused
+    /// or another account's has nothing to report: its own state says so.
+    fn observation(&self, facts: Facts) -> Observation {
+        if !self.owner() || facts.row.sleeping() || self.environment == Environment::Paused {
+            return Observation::Healthy;
+        }
+        if let Some(stop) = &self.stop {
+            return Observation::GaveUp(stop.clone());
+        }
+        if !self.ever_ready
+            || (facts.link == Link::Connected && self.environment == Environment::Ready)
+        {
+            return Observation::Healthy;
+        }
+        if self.environment != Environment::Ready {
+            Observation::Retrying(self.fault)
+        } else if facts.link == Link::Down || self.connect_failed {
+            // The connection to Zuse cloud is up; the computer's side is not.
+            Observation::Retrying(Fault::Computer)
+        } else {
+            Observation::Healthy
         }
     }
-    /// Since when the controller has been retrying a connection this chat had.
-    pub(super) fn unsettled_since(&self) -> Option<Instant> {
-        self.unsettled_since
-    }
-    /// The controller is retrying a connection this chat had.
-    fn unsettled(&self, facts: Facts) -> bool {
-        self.owner()
-            && self.stop.is_none()
-            && !facts.row.sleeping()
-            && self.environment != Environment::Paused
-            && self.ever_ready
-            && !(facts.link == Link::Connected && self.environment == Environment::Ready)
-            && (self.environment != Environment::Ready
-                || facts.link == Link::Down
-                || self.connect_failed)
-    }
-    /// What the strip says, if anything: a typed stop at once, a reconnect
-    /// once it has outlasted the grace. Never shown on a sleeping computer
-    /// (its own state says so) or for another account's.
+    /// What the strip (and the header and computer menu) say, if anything:
+    /// a typed stop at once, a retry only once it has lasted. Never shown on
+    /// a sleeping computer (its own state says so) or for another account's.
     pub(super) fn notice(&self, facts: Facts, now: Instant) -> Option<Notice> {
         if !self.owner() || facts.row.sleeping() {
             return None;
         }
-        if let Some(stop) = &self.stop {
-            return Some(Notice::Stopped(stop.clone()));
-        }
-        (self.unsettled(facts)
-            && self
-                .unsettled_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= reconnect::GRACE))
-        .then_some(Notice::Reconnecting)
+        self.health.notice(now)
     }
 
     pub(super) fn value_with(&self, facts: Facts) -> CloudAvailability {
@@ -479,6 +473,7 @@ impl Machine {
             }
         }
         let ready = state == Some("ready");
+        self.fault = Fault::of_status(status);
         // The connection came back on its own (a network change): try the
         // tools now rather than wait out the backoff.
         if ready && self.environment != Environment::Ready {
@@ -886,6 +881,68 @@ mod tests {
         )
     }
 
+    /// REGRESSION GUARD (2026-12-16): every staging deploy dropped each open
+    /// cloud and Zapper chat's connection and the strip said "Reconnecting
+    /// to the computer" with a Reconnect button. A restart-length outage
+    /// now shows nothing; a long one says calmly that Zuse cloud is out of
+    /// reach (not the computer), without a button, and clears on recovery.
+    #[test]
+    fn a_deploy_restart_is_silent_and_a_long_outage_is_calm() {
+        use crate::state::connection_health::SETTLE;
+        let start = Instant::now();
+        let secs = Duration::from_secs;
+        let ready = facts("ready");
+        let mut connected = ready;
+        connected.link = Link::Connected;
+        let mut down = ready;
+        down.link = Link::Down;
+        let mut machine = owner();
+        environment(&mut machine, "ready", ready);
+        machine.handle(Event::ConnectFinished { connected: true }, connected, start);
+
+        // A 3 s restart.
+        status(
+            &mut machine,
+            json!({"state":"reconnecting","fault":"cloud"}),
+            down,
+            start,
+        );
+        for at in 0..=3 {
+            assert_eq!(machine.notice(down, start + secs(at)), None, "{at}s");
+        }
+        status(
+            &mut machine,
+            json!({"state":"ready","epoch":2}),
+            down,
+            start + secs(3),
+        );
+        machine.handle(Event::Observed, connected, start + secs(3));
+        for at in 3..=20 {
+            assert_eq!(machine.notice(connected, start + secs(at)), None, "{at}s");
+        }
+
+        // A 15 s outage.
+        let start = start + secs(60);
+        status(
+            &mut machine,
+            json!({"state":"reconnecting","fault":"cloud"}),
+            down,
+            start,
+        );
+        assert_eq!(machine.notice(down, start + secs(9)), None);
+        let notice = machine.notice(down, start + secs(15)).unwrap();
+        assert_eq!(notice, Notice::Retrying(Fault::Cloud));
+        assert!(!notice.offers_reconnect(), "no Reconnect while retrying");
+        status(
+            &mut machine,
+            json!({"state":"ready","epoch":3}),
+            down,
+            start + secs(15),
+        );
+        machine.handle(Event::Observed, connected, start + secs(15));
+        assert_eq!(machine.notice(connected, start + secs(15) + SETTLE), None);
+    }
+
     /// A ready connection the tools could not use is the controller's to
     /// replace, on its own backoff; its next ready status connects again.
     /// No timer of this chat's own, and nothing blames the computer.
@@ -909,8 +966,8 @@ mod tests {
             vec![]
         );
         assert_eq!(
-            machine.notice(row, now + reconnect::GRACE),
-            Some(Notice::Reconnecting),
+            machine.notice(row, now + crate::state::connection_health::SHOW_AFTER),
+            Some(Notice::Retrying(Fault::Cloud)),
             "a lasting one says it is reconnecting"
         );
         assert_eq!(
@@ -925,7 +982,10 @@ mod tests {
         let mut connected = row;
         connected.link = Link::Connected;
         machine.handle(Event::ConnectFinished { connected: true }, connected, now);
-        assert_eq!(machine.notice(connected, now + reconnect::GRACE), None);
+        assert_eq!(
+            machine.notice(connected, now + crate::state::connection_health::SHOW_AFTER),
+            None
+        );
     }
 
     /// Every way the computer's connection goes down comes back with no
@@ -934,7 +994,7 @@ mod tests {
     #[test]
     fn every_failure_class_recovers_without_the_user() {
         let now = Instant::now();
-        let later = now + reconnect::GRACE;
+        let later = now + crate::state::connection_health::SHOW_AFTER;
         let ready = facts("ready");
         let mut connected = ready;
         connected.link = Link::Connected;
@@ -952,14 +1012,20 @@ mod tests {
         // The live socket dropped; the attached link reconnects itself.
         let mut machine = start();
         assert_eq!(machine.handle(Event::Observed, down, now), vec![]);
-        assert_eq!(machine.notice(down, later), Some(Notice::Reconnecting));
+        assert_eq!(
+            machine.notice(down, later),
+            Some(Notice::Retrying(Fault::Computer))
+        );
         machine.handle(Event::Observed, connected, now);
         assert_eq!(machine.notice(connected, later), None, "socket drop");
 
         // The controller's connection dropped and is retrying.
         let mut machine = start();
         status(&mut machine, json!({"state": "reconnecting"}), down, now);
-        assert_eq!(machine.notice(down, later), Some(Notice::Reconnecting));
+        assert_eq!(
+            machine.notice(down, later),
+            Some(Notice::Retrying(Fault::Cloud))
+        );
         // An older controller's transient blocked state still reconnects
         // when it turns ready.
         status(
@@ -1051,7 +1117,7 @@ mod tests {
         );
         assert_eq!(
             machine.notice(row, now),
-            Some(Notice::Stopped(
+            Some(Notice::GaveUp(
                 "Sign in to connect to cloud workspaces.".into()
             ))
         );
@@ -1073,7 +1139,10 @@ mod tests {
             now,
         );
         assert_eq!(
-            machine.notice(facts("paused"), now + reconnect::GRACE),
+            machine.notice(
+                facts("paused"),
+                now + crate::state::connection_health::SHOW_AFTER
+            ),
             None
         );
     }

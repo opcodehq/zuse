@@ -135,6 +135,7 @@ mod cloud_availability;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+pub(crate) mod connection_health;
 mod overlay;
 mod pull_request_route;
 pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};

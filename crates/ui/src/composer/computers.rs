@@ -330,12 +330,8 @@ struct Fetched {
 }
 
 /// The local engine or the network dropped the call, so it never reached
-/// the cloud.
-fn unreachable(reason: &str) -> bool {
-    reason == "connection closed"
-        || reason.starts_with("transport: ")
-        || reason.ends_with(zuse_protocol::cloud_task_commands::TASK_UNREACHABLE)
-}
+/// the cloud: the same test every cloud surface uses.
+use crate::state::connection_health::unreachable_error as unreachable;
 
 async fn fetch(scope: Scope, slow: bool, requests: bool) -> Fetched {
     let client = scope.controller.client();
