@@ -7465,7 +7465,7 @@ impl Render for Pickers {
         let model_chip = model_chip
             .w(px(chip_width))
             // An automation editor field: the form's select trigger, full width.
-            .when(self.is_automation(), |view| {
+            .when(self.is_automation() && !self.is_cloud_choice(), |view| {
                 let fill = crate::settings::widgets::select_fill(&theme, automation_open);
                 let lifted = crate::settings::widgets::select_fill(&theme, true);
                 view.w_full()
@@ -7482,6 +7482,38 @@ impl Render for Pickers {
                     .role(gpui::Role::Button)
                     .focus_visible(|view| view.border_1().border_color(theme.border_strong))
                     .aria_label("Automation model")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if this.settings_model.trigger.is_focused(window)
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            window.prevent_default();
+                            this.toggle(PickerKind::HarnessModel, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
+            // A settings row's select (Slack's agent): the settings select
+            // look, filling the row's control column.
+            .when(self.is_cloud_choice(), |view| {
+                view.w_full()
+                    .max_w_full()
+                    .h(px(28.))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(zuse_viewport::palette::tone(
+                        gpui::hsla(128. / 360., 0.05, 0.17, 1.),
+                        gpui::hsla(112. / 360., 0.12, 0.82, 1.),
+                    ))
+                    .bg(zuse_viewport::settings_style::card_bg())
+                    .hover(|view| view.bg(theme.settings_frame_bg()))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_size(px(12.))
+                    .track_focus(&self.settings_model.trigger)
+                    .role(gpui::Role::ComboBox)
+                    .aria_label("Agent for Slack tasks")
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if this.settings_model.trigger.is_focused(window)
                             && matches!(event.keystroke.key.as_str(), "enter" | "space")

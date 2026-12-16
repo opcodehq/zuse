@@ -64,7 +64,7 @@ export async function loadSlack() {
     draft.available = data.executionAvailable === true;
     draft.connections = data.connections;
     draft.pending = data.pending ?? [];
-    draft.projects = (data.projects ?? []).filter(project => project.prepared === true && project.state === "ready" && project.supportsSlack === true);
+    draft.projects = (data.projects ?? []).filter(project => project.prepared === true && project.supportsSlack === true);
     draft.agents = data.catalog?.providers ?? [];
     if (!draft.projects.some(project => project.projectId === draft.projectId)) draft.projectId = draft.projects[0]?.projectId ?? "";
     const agent = draft.agents[0];

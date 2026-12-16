@@ -428,11 +428,16 @@ impl Store {
                 }
             }
         }
+        // `supportsSlack` means a Slack task can start on the project now.
+        // Under a connection authority every project boots from a managed
+        // base, so its `state` (only the legacy per-account image builds set
+        // it to `ready`) does not matter; legacy launches need a ready
+        // project and build. See `zuse_protocol::slack::project_ready`.
         Ok(rows.into_iter().map(|r| {
             let row: Value = r.get("data");
             let runtime: Option<Value> = r.get("runtime");
             let model_configuration = managed || runtime.as_ref().is_some_and(|value| value["modelConfigurationVersion"] == 1);
-            json!({"projectId":row["project_id"],"repositoryIdentity":row["repository_identity"],"displayName":row["display_name"].as_str().or(row["repository_url"].as_str()).or(row["project_id"].as_str()),"repositoryUrl":row["repository_url"],"defaultBranch":row["default_branch"].as_str().unwrap_or("main"),"state":row["state"],"prepared":runtime.is_some()||managed_slack,"supportsSlack":managed_slack||runtime.as_ref().is_some_and(|v|v["slackVersion"].as_u64().unwrap_or(0)>=if owner.starts_with("organization:"){2}else{1}),"supportsModelConfiguration":model_configuration,"providerId":"boxd"})
+            json!({"projectId":row["project_id"],"repositoryIdentity":row["repository_identity"],"displayName":row["display_name"].as_str().or(row["repository_url"].as_str()).or(row["project_id"].as_str()),"repositoryUrl":row["repository_url"],"defaultBranch":row["default_branch"].as_str().unwrap_or("main"),"state":row["state"],"prepared":runtime.is_some()||managed_slack,"supportsSlack":managed_slack||(row["state"]=="ready"&&runtime.as_ref().is_some_and(|v|v["slackVersion"].as_u64().unwrap_or(0)>=if owner.starts_with("organization:"){2}else{1})),"supportsModelConfiguration":model_configuration,"providerId":"boxd"})
         }).collect())
     }
 

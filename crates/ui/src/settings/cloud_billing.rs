@@ -107,6 +107,8 @@ pub struct CloudBillingPage {
     usage_pages: usize,
     repository_panel: Entity<zuse_viewport::cloud_repositories::RepositoryPanel>,
     slack_panel: Entity<zuse_viewport::slack_settings::SlackPanel>,
+    /// The app's model picker, lent to the Slack panel's agent row.
+    _slack_agent_picker: Entity<crate::pickers::Pickers>,
     slack_tasks: std::collections::HashMap<u64, Task<()>>,
     repository_tasks: std::collections::HashMap<u64, Task<()>>,
     state: Entity<AppState>,
@@ -220,6 +222,7 @@ impl CloudBillingPage {
         zuse_viewport::input::bind_keys(cx);
         let slack_panel = cx.new(|cx| zuse_viewport::slack_settings::SlackPanel::new(window, cx));
         cx.observe(&slack_panel, |_, _, cx| cx.notify()).detach();
+        let slack_agent_picker = slack_agent_picker(&state, &slack_panel, cx);
         cx.subscribe(
             &slack_panel,
             |this, panel, event: &zuse_viewport::cloud_repositories::Request, cx| match event {
@@ -350,6 +353,7 @@ impl CloudBillingPage {
             view: CloudView::Overview,
             usage_pages: 0,
             slack_panel,
+            _slack_agent_picker: slack_agent_picker,
             slack_tasks: Default::default(),
             repository_panel,
             repository_tasks: Default::default(),
@@ -1290,6 +1294,74 @@ impl CloudBillingPage {
                 ))
             })
             .collect()
+    }
+}
+
+/// Slack's agent row uses the app's model picker, bound to the cloud offers
+/// (connected agents and credit models). Picks go to the panel; the panel's
+/// saved choice goes back to the picker.
+fn slack_agent_picker(
+    state: &Entity<AppState>,
+    panel: &Entity<zuse_viewport::slack_settings::SlackPanel>,
+    cx: &mut Context<CloudBillingPage>,
+) -> Entity<crate::pickers::Pickers> {
+    let picker = cx.new(|cx| {
+        crate::pickers::Pickers::new_for_cloud_choice(
+            state.clone(),
+            slack_chat_config(&Default::default()),
+            cx,
+        )
+    });
+    cx.subscribe(
+        &picker,
+        |this, _, picked: &crate::pickers::AutomationModelPicked, cx| {
+            let choice = slack_choice(&picked.0);
+            this.slack_panel
+                .update(cx, |panel, cx| panel.set_agent_choice(choice, cx));
+        },
+    )
+    .detach();
+    let bound = picker.clone();
+    cx.observe(panel, move |_, panel, cx| {
+        if let Some(choice) = panel.read(cx).choice().cloned() {
+            bound.update(cx, |picker, cx| {
+                picker.set_automation_target(slack_chat_config(&choice), None, cx)
+            });
+        }
+    })
+    .detach();
+    let view: AnyView = picker.clone().into();
+    panel.update(cx, |panel, cx| panel.set_agent_picker(Some(view), cx));
+    picker
+}
+
+/// A Slack agent choice as the picker's bound config. Older Slack links
+/// saved Claude Code as `claude`.
+fn slack_chat_config(
+    choice: &zuse_viewport::slack_settings::AgentChoice,
+) -> zuse_protocol::ChatConfig {
+    let agent = if choice.agent == "claude" {
+        "claude-code"
+    } else {
+        choice.agent.as_str()
+    };
+    zuse_protocol::ChatConfig {
+        harness: zuse_protocol::HarnessId::try_from(agent.to_owned())
+            .unwrap_or(zuse_protocol::HarnessId::ClaudeCode),
+        model: Some(choice.model.clone()).filter(|m| !m.is_empty()),
+        reasoning: None,
+        model_options: Default::default(),
+        sandbox: Default::default(),
+        plan: false,
+    }
+}
+
+/// A pick as the agent and model Slack saves; the server turns them into
+/// a Launch choice from the member's offers.
+fn slack_choice(config: &zuse_protocol::ChatConfig) -> zuse_viewport::slack_settings::AgentChoice {
+    zuse_viewport::slack_settings::AgentChoice {
+        agent: String::from(config.harness),
+        model: config.model.clone().unwrap_or_default(),
     }
 }
 

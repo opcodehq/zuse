@@ -477,6 +477,36 @@ fn cloud_context() -> Value {
         "agentConnections": [{"agent": "codex", "state": "connected", "connectionId": "codex"}]})
 }
 
+/// Slack settings as production answers them: managed projects stay
+/// `connected` and support Slack. `FIXTURE_SLACK=connected` adds a link.
+fn slack() -> Value {
+    let projects: Vec<Value> = projects()["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            json!({
+        "projectId": p["projectId"], "displayName": p["displayName"], "state": "connected",
+        "prepared": true, "supportsSlack": true})
+        })
+        .collect();
+    let connections = if std::env::var("FIXTURE_SLACK").as_deref() == Ok("connected") {
+        json!([{"teamId": "T1", "teamName": "Opcode", "slackUserId": "U1",
+            "projectId": "p-web", "agent": "codex", "model": "gpt-5.5"}])
+    } else {
+        json!([])
+    };
+    let workspace = if organization().is_null() {
+        "personal".to_owned()
+    } else {
+        "organization:fixture-team".to_owned()
+    };
+    json!({"workspaceId": workspace, "executionAvailable": true,
+        "workspaces": [{"id": "personal", "name": "Personal"}, {"id": workspace, "name": "Fixture"}],
+        "connections": connections, "pending": [], "projects": projects,
+        "catalog": cloud_context()["providerAgentCatalogs"]["boxd"].clone()})
+}
+
 struct Controller {
     start: i64,
     /// `FIXTURE_IMAGE`.
@@ -645,6 +675,7 @@ impl RpcService for Controller {
                 bound(building)
             }
             methods::CLOUD_CONTEXT => RpcReply::value(&cloud_context()),
+            methods::SLACK_CONNECTIONS => bound(slack()),
             methods::CLOUD_WORKSPACE_TEAM => bound(json!({"role": "owner"})),
             methods::CLOUD_MODEL_PREFERENCES => bound(json!({"connections": []})),
             methods::CLOUD_MODEL_POLICY => {

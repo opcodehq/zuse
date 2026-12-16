@@ -547,6 +547,8 @@ pub const CLOUD_TASK_ASSET: &str = "CloudTaskAsset";
 pub const SLACK_CONNECTIONS: &str = "SlackConnections";
 pub const SLACK_CONNECT: &str = "SlackConnect";
 pub const SLACK_DISCONNECT: &str = "SlackDisconnect";
+/// Change the repository, agent and model new Slack threads use.
+pub const SLACK_UPDATE: &str = "SlackUpdate";
 /// Accept or decline a Slack sign-in that is waiting for confirmation in Zuse.
 pub const SLACK_CONFIRM: &str = "SlackConfirm";
 /// Slack channels the connected Slack workspaces offer for linking a chat.

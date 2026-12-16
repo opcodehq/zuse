@@ -209,54 +209,9 @@ pub(super) fn offers_in(
     serde_json::from_value(value.clone()).unwrap_or_default()
 }
 
-/// The picker's per-harness catalog of `offers`. Credit and native
-/// subscription models run in Zuse's own harness, so they list under it
-/// (each still shows who pays); everything else lists under its agent.
+/// The picker's per-harness catalog of `offers` (see [`Offers::picker_catalog`]).
 pub(super) fn picker_catalog(offers: &Offers) -> Option<CloudAgentCatalog> {
-    use zuse_protocol::cloud_catalog::CloudAgentModels;
-    let mut providers: Vec<CloudAgentModels> = Vec::new();
-    for offer in offers.usable() {
-        for model in &offer.models {
-            let native = Billing::of(offer.agent, &model.id)
-                .is_some_and(|billing| billing.harness() == HarnessId::Zuse);
-            let id = if native { HarnessId::Zuse } else { offer.agent };
-            let entry = match providers.iter_mut().position(|p| p.id == id) {
-                Some(index) => &mut providers[index],
-                None => {
-                    providers.push(CloudAgentModels {
-                        id,
-                        name: if native {
-                            "Zuse".into()
-                        } else {
-                            offer.name.clone()
-                        },
-                        default_model: String::new(),
-                        models: vec![],
-                    });
-                    providers.last_mut().expect("pushed")
-                }
-            };
-            if !entry.models.iter().any(|m| m.id == model.id) {
-                entry.models.push(model.clone());
-            }
-            if entry.default_model.is_empty() && offer.default_model.as_deref() == Some(&model.id) {
-                entry.default_model = model.id.clone();
-            }
-        }
-    }
-    providers.retain(|p| !p.models.is_empty());
-    for provider in &mut providers {
-        // Credits are never a default; a subscription model always is.
-        if provider.default_model.is_empty()
-            && let Some(model) = provider
-                .models
-                .iter()
-                .find(|m| !super::super::is_billed_by_zuse(&m.id))
-        {
-            provider.default_model = model.id.clone();
-        }
-    }
-    (!providers.is_empty()).then_some(CloudAgentCatalog { providers })
+    offers.picker_catalog()
 }
 
 /// A preference from a picked harness and model.
