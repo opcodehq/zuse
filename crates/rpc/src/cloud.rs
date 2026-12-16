@@ -187,6 +187,9 @@ async fn dial(
         == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1);
     Ok((socket, compressed))
 }
+/// The gateway answered but the computer's runtime did not join in time:
+/// the computer is down, not the connection to Zuse cloud.
+pub const RUNTIME_UNAVAILABLE: &str = "Cloud runtime did not become available";
 /// Opens one verified channel. A new grant/connection is required after failure;
 /// canonical RPC frames are never automatically resent on another socket.
 pub async fn connect_channel(
@@ -238,7 +241,7 @@ pub async fn connect_channel(
             }
         }
     };
-    tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),ready=tokio::time::timeout(Duration::from_secs(35),ready)=>ready.map_err(|_|RpcError::Transport("Cloud runtime did not become available".into()))??}
+    tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),ready=tokio::time::timeout(Duration::from_secs(35),ready)=>ready.map_err(|_|RpcError::Transport(RUNTIME_UNAVAILABLE.into()))??}
     let (outgoing, out) = mpsc::channel::<String>(8);
     let (input, incoming) = mpsc::channel::<String>(8);
     let closed = cancel.child_token();

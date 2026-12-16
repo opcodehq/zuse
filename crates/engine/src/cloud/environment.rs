@@ -59,6 +59,21 @@ pub struct Status {
     /// Set only when the connection stopped trying on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<StopReason>,
+    /// While it retries on its own: which side is down, so the app never
+    /// blames the computer for its own lost connection to Zuse cloud.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fault: Option<Fault>,
+}
+/// Which side of a connection that is retrying is down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Fault {
+    /// This app cannot reach Zuse cloud (no network, the service restarting,
+    /// a proxy answering for it). The computer keeps working meanwhile.
+    Cloud,
+    /// Zuse cloud answers, but the computer's runtime is not connected to it:
+    /// starting, restarting or updating.
+    Computer,
 }
 pub struct Environment {
     client: Arc<RpcClient>,
@@ -184,6 +199,7 @@ impl Manager {
                 epoch: environment.control.generation(),
                 message: PAUSING_MESSAGE.into(),
                 reason: Some(StopReason::Asleep),
+                fault: None,
             });
             environment.cancel.cancel();
             environment.control.close();
@@ -225,6 +241,7 @@ impl Manager {
                     epoch: old.control.generation(),
                     message: "Connecting to cloud workspace…".into(),
                     reason: None,
+                    fault: None,
                 });
                 old.retry.notify_one();
             }
@@ -240,6 +257,7 @@ impl Manager {
             epoch: 0,
             message: "Connecting to cloud workspace…".into(),
             reason: None,
+            fault: None,
         });
         let task = tokio::spawn(run(
             api,
@@ -273,6 +291,8 @@ fn scope_key(account: &str, organization: Option<&str>) -> String {
 struct Failure {
     state: &'static str,
     message: String,
+    /// Which side is down; read only while the connection retries.
+    fault: Fault,
     /// Set when the connection must stop trying on its own.
     stop: Option<StopReason>,
 }
@@ -281,7 +301,21 @@ fn transient(state: &'static str, message: impl Into<String>) -> Failure {
     Failure {
         state,
         message: message.into(),
+        // A computer that is starting is the computer; anything else that
+        // fails on the way to it is the connection to Zuse cloud.
+        fault: if state == "starting" {
+            Fault::Computer
+        } else {
+            Fault::Cloud
+        },
         stop: None,
+    }
+}
+/// A transient failure of the computer itself, with Zuse cloud answering.
+fn computer_down(message: impl Into<String>) -> Failure {
+    Failure {
+        fault: Fault::Computer,
+        ..transient("reconnecting", message)
     }
 }
 /// A failure only an explicit retry or an account change can lift.
@@ -289,6 +323,7 @@ fn stopped(reason: StopReason, message: impl Into<String>) -> Failure {
     Failure {
         state: reason.state(),
         message: message.into(),
+        fault: Fault::Cloud,
         stop: Some(reason),
     }
 }
@@ -331,7 +366,7 @@ async fn grant(
     resume: &str,
     interactive_resume: bool,
     organization: Option<&str>,
-) -> Result<zuse_rpc::cloud::Grant, Failure> {
+) -> Result<(zuse_rpc::cloud::Grant, bool), Failure> {
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
         return Err(stopped(
             StopReason::AccountChanged,
@@ -366,12 +401,14 @@ async fn grant(
     }
     let metadata = value.get("workspace").unwrap_or(&value);
     let diagnostics_ready = metadata["runtimeIngressReady"] == true;
+    // The computer's runtime is not connected to Zuse cloud right now (it is
+    // restarting or updating): a wait for it is the computer's, not ours.
+    let runtime_offline = metadata["runtimeState"] == "offline";
     let row: Workspace = serde_json::from_value(metadata.clone())
         .map_err(|_| transient("reconnecting", "Invalid cloud workspace metadata."))?;
     if row.rpc_protocol.as_deref() != Some(zuse_protocol::cloud_gateway::RUST_RPC) {
         // The runtime updates in place; its row then names the protocol.
-        return Err(transient(
-            "reconnecting",
+        return Err(computer_down(
             "This workspace requires a runtime update before connecting.",
         ));
     }
@@ -458,7 +495,7 @@ async fn grant(
             "The controller account or organization changed. Select the workspace again.",
         ));
     }
-    Ok(grant)
+    Ok((grant, runtime_offline))
 }
 async fn run(
     api: Arc<CloudApi>,
@@ -484,12 +521,22 @@ async fn run(
         }
         let result = tokio::select! {biased;_=cancel.cancelled()=>return,result=grant(&api,&auth,&account,&workspace,&resume,interactive_resume,organization.as_deref())=>result};
         let failure = match result {
-            Ok(grant) => {
+            Ok((grant, runtime_offline)) => {
                 interactive_resume = false;
                 resume_requested.store(false, Ordering::Release);
                 // This connection alone: replacing it never stops the
                 // environment, whose client outlives every socket.
                 let link = cancel.child_token();
+                // The gateway holds the connection until the runtime joins:
+                // say now that the wait is the computer's.
+                if runtime_offline && status.borrow().state != "ready" {
+                    status.send_modify(|status| {
+                        status.state = "reconnecting";
+                        status.message = COMPUTER_RECONNECTING.into();
+                        status.reason = None;
+                        status.fault = Some(Fault::Computer);
+                    });
+                }
                 let channel =
                     zuse_rpc::cloud::connect_channel(grant, &workspace, link.clone()).await;
                 match channel {
@@ -506,6 +553,7 @@ async fn run(
                                 epoch: control.generation(),
                                 message: String::new(),
                                 reason: None,
+                                fault: None,
                             });
                             resume_requested.store(false, Ordering::Release);
                             // A retry asked for before this connection opened
@@ -538,6 +586,7 @@ async fn run(
                                         epoch: control.generation(),
                                         message: "Reconnecting to the cloud workspace…".into(),
                                         reason: None,
+                                        fault: Some(Fault::Cloud),
                                     });
                                     continue;
                                 }
@@ -548,6 +597,10 @@ async fn run(
                         // The environment closed (dropped or retired).
                         Err(_) => return,
                     },
+                    // The runtime never joined, or was already gone.
+                    Err(e) if runtime_offline || runtime_never_joined(&e) => {
+                        computer_down(e.to_string())
+                    }
                     Err(e) => transient("reconnecting", e.to_string()),
                 }
             }
@@ -573,6 +626,7 @@ async fn run(
             epoch: control.generation(),
             message: failure.message,
             reason: failure.stop,
+            fault: failure.stop.is_none().then_some(failure.fault),
         });
         let backoff = async {
             match wait {
@@ -684,10 +738,21 @@ impl Kicks {
     }
 }
 
+/// What a wait for the computer's own runtime says.
+const COMPUTER_RECONNECTING: &str = "The computer is reconnecting to Zuse cloud…";
+/// The gateway answered but the runtime did not join within its wait.
+fn runtime_never_joined(error: &RpcError) -> bool {
+    matches!(error, RpcError::Transport(message) if message == zuse_rpc::cloud::RUNTIME_UNAVAILABLE)
+}
 /// A repeated failure reason is logged once per this many attempts.
 const LOG_EVERY: u32 = 20;
-/// Consecutive failures after which retries slow to `SLOW_RETRY`.
-const SLOW_AFTER: u32 = 8;
+/// Consecutive failures after which retries slow to `SLOW_RETRY`: about a
+/// minute of fast retries, longer than a deploy's restart.
+const SLOW_AFTER: u32 = 16;
+/// The longest wait between fast retries. A restarted service is back within
+/// a few seconds; a longer wait only added to how long a chat said
+/// "Reconnecting" after it was back.
+const FAST_RETRY_MAX: Duration = Duration::from_secs(4);
 /// How often a long outage is still retried on its own. A gateway outage (a
 /// runtime restarting, a network change) outlives the fast retries; the
 /// connection must come back without anyone reopening it.
@@ -704,7 +769,7 @@ fn after_failure(failure: &Failure, failures: u32) -> Option<Duration> {
         Some(_) => None,
         None if failure.state == "starting" => Some(Duration::from_millis(500)),
         None if failures < SLOW_AFTER => Some(Duration::from_millis(
-            (500u64 << failures.min(5)).min(10000),
+            (500u64 << failures.min(5)).min(FAST_RETRY_MAX.as_millis() as u64),
         )),
         None => Some(SLOW_RETRY),
     }
@@ -963,6 +1028,7 @@ mod tests {
             epoch: 1,
             message: String::new(),
             reason: None,
+            fault: None,
         });
         let environment = Arc::new(Environment {
             client: Arc::new(client),
@@ -1011,10 +1077,13 @@ mod tests {
             after_failure(&interrupted, 1),
             Some(Duration::from_millis(1000))
         );
-        assert_eq!(
-            after_failure(&interrupted, 7),
-            Some(Duration::from_millis(10000))
-        );
+        // A restarting service is back within seconds: the next attempt
+        // is never more than a few seconds after it returns.
+        assert_eq!(after_failure(&interrupted, 7), Some(FAST_RETRY_MAX));
+        let fast: Duration = (1..SLOW_AFTER)
+            .map(|n| after_failure(&interrupted, n).unwrap())
+            .sum();
+        assert!(fast >= Duration::from_secs(45), "{fast:?}");
         // A sustained outage keeps trying on its own, so it recovers when
         // the gateway does without anyone reopening the chat.
         for failures in [SLOW_AFTER, SLOW_AFTER + 1, 1000] {
@@ -1025,6 +1094,28 @@ mod tests {
             after_failure(&transient("starting", "starting"), 50),
             Some(Duration::from_millis(500))
         );
+    }
+    /// The status says which side is down, so the app can tell "can't reach
+    /// Zuse cloud" from "the computer is restarting".
+    #[test]
+    fn a_retrying_status_names_the_side_that_is_down() {
+        assert_eq!(transient("reconnecting", "x").fault, Fault::Cloud);
+        assert_eq!(transient("starting", "x").fault, Fault::Computer);
+        assert_eq!(computer_down("x").fault, Fault::Computer);
+        assert!(runtime_never_joined(&RpcError::Transport(
+            zuse_rpc::cloud::RUNTIME_UNAVAILABLE.into()
+        )));
+        assert!(!runtime_never_joined(&RpcError::Closed));
+        let status = serde_json::to_value(Status {
+            workspace_id: "w".into(),
+            state: "reconnecting",
+            epoch: 1,
+            message: String::new(),
+            reason: None,
+            fault: Some(Fault::Computer),
+        })
+        .unwrap();
+        assert_eq!(status["fault"], "computer");
     }
     /// Only a typed stop waits for an explicit retry or an account change;
     /// it says which, and keeps the state older readers match on.
@@ -1047,6 +1138,7 @@ mod tests {
             epoch: 1,
             message: String::new(),
             reason: Some(StopReason::SignedOut),
+            fault: None,
         })
         .unwrap();
         assert_eq!(status["reason"], "signedOut");
@@ -1056,6 +1148,7 @@ mod tests {
             epoch: 1,
             message: String::new(),
             reason: None,
+            fault: None,
         })
         .unwrap();
         assert!(status.get("reason").is_none());
@@ -1210,6 +1303,7 @@ mod tests {
             epoch,
             message: String::new(),
             reason: None,
+            fault: None,
         });
         Arc::new(Environment {
             client: Arc::new(client),
