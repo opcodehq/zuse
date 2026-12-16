@@ -480,16 +480,27 @@ fn cloud_context() -> Value {
 /// Slack settings as production answers them: managed projects stay
 /// `connected` and support Slack. `FIXTURE_SLACK=connected` adds a link.
 fn slack() -> Value {
-    let projects: Vec<Value> = projects()["projects"].as_array().unwrap().iter().map(|p| json!({
+    let projects: Vec<Value> = projects()["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            json!({
         "projectId": p["projectId"], "displayName": p["displayName"], "state": "connected",
-        "prepared": true, "supportsSlack": true})).collect();
+        "prepared": true, "supportsSlack": true})
+        })
+        .collect();
     let connections = if std::env::var("FIXTURE_SLACK").as_deref() == Ok("connected") {
         json!([{"teamId": "T1", "teamName": "Opcode", "slackUserId": "U1",
             "projectId": "p-web", "agent": "codex", "model": "gpt-5.5"}])
     } else {
         json!([])
     };
-    let workspace = if organization().is_null() { "personal".to_owned() } else { "organization:fixture-team".to_owned() };
+    let workspace = if organization().is_null() {
+        "personal".to_owned()
+    } else {
+        "organization:fixture-team".to_owned()
+    };
     json!({"workspaceId": workspace, "executionAvailable": true,
         "workspaces": [{"id": "personal", "name": "Personal"}, {"id": workspace, "name": "Fixture"}],
         "connections": connections, "pending": [], "projects": projects,

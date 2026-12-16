@@ -249,9 +249,11 @@ impl Slack {
                     .map_err(|refusal| ApiError::conflict(refusal.code()))?;
             }
             None => {
-                if !crate::model_catalog::launch_catalog().providers.iter().any(|p| {
-                    String::from(p.id) == agent && p.resolve_model(model).is_some()
-                }) {
+                if !crate::model_catalog::launch_catalog()
+                    .providers
+                    .iter()
+                    .any(|p| String::from(p.id) == agent && p.resolve_model(model).is_some())
+                {
                     return Err(ApiError::bad_request("slack_model_unavailable"));
                 }
             }
@@ -406,7 +408,11 @@ const SLACK_PROVIDER: &str = "boxd";
 /// links saved Claude Code as `claude`; an empty model is the agent's
 /// default.
 fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preference {
-    let agent = if agent == "claude" { "claude-code" } else { agent };
+    let agent = if agent == "claude" {
+        "claude-code"
+    } else {
+        agent
+    };
     let model = Some(model).filter(|m| !m.is_empty());
     let payer = model
         .filter(|m| zuse_protocol::cloud_launch::is_credit_model(m))
