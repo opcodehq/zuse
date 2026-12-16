@@ -500,7 +500,7 @@ struct WorkspaceView: View {
         }
       }
   }
-  private var observedWorkspace: some View {
+  private var navigatedWorkspace: some View {
     routedWorkspace
       .onChange(of: workspace.selectedSession?.id) {
         dictation.end()
@@ -545,6 +545,10 @@ struct WorkspaceView: View {
         if route == nil, case .zapper = section { section = .chats }
       }
       .onChange(of: scenePhase) { _, phase in workspace.sceneChanged(active: phase == .active) }
+  }
+  // Split from the navigation above: one longer chain is more than the compiler can type-check.
+  private var observedWorkspace: some View {
+    navigatedWorkspace
       .onChange(of: workspace.account.generation) {
         if !workspace.account.signedIn && newChat != nil { closeNewChat() }
         connectionMethod = nil
