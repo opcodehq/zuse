@@ -88,6 +88,9 @@ impl RepositoryPanel {
             Some(_) => return None,
             None => self.connected_card(self.agents.connected?, cx),
         };
+        // In place, the card takes the form column's width outright, so
+        // wrapped lines are measured at the width they are drawn at.
+        let card = card.when(over == Over::InPlace, |v| v.w_full());
         Some(dialog::modal(
             "agent-connect-scrim",
             self.viewport,

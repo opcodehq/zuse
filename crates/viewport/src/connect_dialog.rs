@@ -168,6 +168,8 @@ pub fn footer(leading: Option<AnyElement>, actions: Vec<AnyElement>) -> Div {
         .gap(px(8.))
         .border_t_1()
         .border_color(look::hairline())
+        // The card clips square; round the fill to its inner corners.
+        .rounded_b(px(13.))
         .bg(s::frame_bg().opacity(0.5))
         .child(
             div()
@@ -315,9 +317,7 @@ fn copy_chip(copied: bool) -> Div {
         .items_center()
         .gap(px(6.))
         .rounded(px(7.))
-        .border_1()
-        .border_color(look::hairline())
-        .bg(look::surface())
+        .bg(look::muted().opacity(0.14))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if copied {
@@ -382,18 +382,13 @@ pub fn button(
                 .text_color(look::on_ink())
                 .cursor_pointer()
                 .hover(move |v| v.bg(fill.opacity(0.86))),
-            Kind::Primary => v
-                .border_1()
-                .border_color(look::hairline())
-                .bg(s::frame_bg())
-                .text_color(look::muted()),
+            Kind::Primary => v.bg(look::muted().opacity(0.14)).text_color(look::muted()),
             Kind::Secondary => v
-                .border_1()
-                .border_color(look::hairline())
-                .bg(look::surface())
+                .bg(look::muted().opacity(0.12))
                 .text_color(if enabled { look::text() } else { look::muted() })
                 .when(enabled, |v| {
-                    v.cursor_pointer().hover(|v| v.bg(s::frame_bg()))
+                    v.cursor_pointer()
+                        .hover(|v| v.bg(look::muted().opacity(0.2)))
                 }),
             Kind::Quiet => v.px(px(10.)).text_color(look::muted()).when(enabled, |v| {
                 v.cursor_pointer()
