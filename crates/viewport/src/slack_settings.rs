@@ -5,6 +5,7 @@ use crate::{
     cloud_repositories::{Owner, Request},
     cloud_settings::kit,
     palette, settings_style as s,
+    tooltip::TooltipExt as _,
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ pub struct SlackPanelSummary {
     pub agents: Vec<String>,
     pub choice: Option<AgentChoice>,
     pub connections: usize,
+    /// Connections whose Slack permissions are out of date.
+    pub needs_reconnect: usize,
     /// "Connect Slack" is on the panel (no Slack workspace linked yet).
     pub connect_shown: bool,
     pub connect_enabled: bool,
@@ -68,6 +71,10 @@ pub struct SlackPanel {
     loaded: bool,
     execution_available: bool,
     confirm: Option<(String, String)>,
+    /// The connection (team, Slack user) whose "…" menu is open.
+    connection_menu: Option<(String, String)>,
+    /// The connection a Reconnect is finishing for in the browser.
+    reconnecting: Option<(String, String)>,
     /// The host's model picker, bound to [`Self::choice`]. Without one the
     /// agent row lists the server's catalog itself.
     agent_picker: Option<AnyView>,
@@ -95,6 +102,8 @@ impl SlackPanel {
             loaded: false,
             execution_available: false,
             confirm: None,
+            connection_menu: None,
+            reconnecting: None,
             agent_picker: None,
             awaiting_browser: None,
         }
@@ -118,6 +127,8 @@ impl SlackPanel {
         self.choice = None;
         self.menu = None;
         self.confirm = None;
+        self.connection_menu = None;
+        self.reconnecting = None;
         self.error = None;
         self.notice = None;
         self.loaded = false;
@@ -161,6 +172,11 @@ impl SlackPanel {
                 .collect(),
             choice: self.choice.clone(),
             connections: self.connections.len(),
+            needs_reconnect: self
+                .connections
+                .iter()
+                .filter(|c| c.needs_reconnect)
+                .count(),
             connect_shown: self.connections.is_empty(),
             connect_enabled: self.connections.is_empty() && !busy && blocker.is_none(),
             blocker,
@@ -245,6 +261,22 @@ impl SlackPanel {
             cx,
         );
     }
+    /// Sign in to Slack again for a linked member, keeping its repository,
+    /// agent and model. The server applies it without a Confirm step.
+    fn reconnect(&mut self, team: String, user: String, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .connections
+            .iter()
+            .find(|c| c.team_id == team && c.slack_user_id == user)
+        else {
+            return;
+        };
+        let params = json!({"projectId":connection.project_id,"agent":connection.agent,"model":connection.model});
+        self.connection_menu = None;
+        self.confirm = None;
+        self.reconnecting = Some((team, user));
+        self.call("reconnect", methods::SLACK_CONNECT, params, cx);
+    }
     pub fn receive(&mut self, id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
         let Some((kind, owner)) = self.pending.remove(&id) else {
             return;
@@ -262,6 +294,9 @@ impl SlackPanel {
         });
         match result {
             Err(error) => {
+                if kind == "reconnect" {
+                    self.reconnecting = None;
+                }
                 if kind != "list" {
                     // Refresh first: it clears `error`, and the failed action's
                     // message must survive it.
@@ -317,15 +352,18 @@ impl SlackPanel {
                     }
                 }
             }
-            Ok(data) if kind == "connect" => {
+            Ok(data) if kind == "connect" || kind == "reconnect" => {
                 if let Some(url) = data["url"].as_str().filter(|u| safe_oauth_url(u)) {
                     cx.open_url(url);
-                    self.notice = Some(
+                    self.notice = Some(if kind == "reconnect" {
+                        "Finish in the browser. This updates when Slack is done.".into()
+                    } else {
                         "Finish in the browser, then come back and confirm the connection here."
-                            .into(),
-                    );
+                            .into()
+                    });
                     self.await_browser_sign_in(cx);
                 } else {
+                    self.reconnecting = None;
                     self.error = Some("Slack returned an invalid sign-in link.".into());
                 }
             }
@@ -351,7 +389,8 @@ impl SlackPanel {
         cx.notify();
     }
     /// Poll the server until the browser sign-in arrives as a pending
-    /// confirmation (or ten minutes pass, the sign-in's own expiry).
+    /// confirmation or, for a reconnect, the connection's permissions are
+    /// current (or ten minutes pass, the sign-in's own expiry).
     fn await_browser_sign_in(&mut self, cx: &mut Context<Self>) {
         let waiting_for = self.pending_links.len();
         self.awaiting_browser = Some(cx.spawn(async move |this, cx| {
@@ -361,6 +400,13 @@ impl SlackPanel {
                     .await;
                 let more = this.update(cx, |this, cx| {
                     if this.pending_links.len() > waiting_for {
+                        this.reconnecting = None;
+                        return false;
+                    }
+                    if this.reconnect_finished() {
+                        this.reconnecting = None;
+                        this.notice = Some("Slack reconnected.".into());
+                        cx.notify();
                         return false;
                     }
                     if this.pending.is_empty() {
@@ -372,8 +418,19 @@ impl SlackPanel {
                     break;
                 }
             }
-            let _ = this.update(cx, |this, _| this.awaiting_browser = None);
+            let _ = this.update(cx, |this, _| {
+                this.awaiting_browser = None;
+                this.reconnecting = None;
+            });
         }));
+    }
+    /// The reconnect in progress was for out-of-date permissions, and the
+    /// latest list shows them current.
+    fn reconnect_finished(&self) -> bool {
+        let Some((team, user)) = &self.reconnecting else {
+            return false;
+        };
+        reconnect_done(&self.connections, team, user)
     }
     fn project_label(&self, id: &str) -> Option<String> {
         self.projects
@@ -397,6 +454,15 @@ fn scope(owner: &Owner) -> String {
         .as_ref()
         .map(|id| format!("organization:{id}"))
         .unwrap_or_else(|| "personal".into())
+}
+
+/// Whether the listed connection for `team` and `user` has current Slack
+/// permissions. A connection that left the list is not "done".
+fn reconnect_done(connections: &[Connection], team: &str, user: &str) -> bool {
+    connections
+        .iter()
+        .find(|c| c.team_id == team && c.slack_user_id == user)
+        .is_some_and(|c| !c.needs_reconnect)
 }
 
 /// Projects new Slack threads can start on.
@@ -550,7 +616,7 @@ fn row(
     first: bool,
     title: impl Into<SharedString>,
     tip: impl Into<SharedString>,
-    note: Option<SharedString>,
+    note: Option<AnyElement>,
     control: impl IntoElement,
 ) -> Div {
     s::row(first)
@@ -563,7 +629,7 @@ fn row(
                 .min_w_0()
                 .gap(px(2.))
                 .child(kit::title_with_tip(title, tip))
-                .when_some(note, |v, note| v.child(s::description_text(note))),
+                .when_some(note, |v, note| v.child(note)),
         )
         .child(
             div()
@@ -670,7 +736,7 @@ impl SlackPanel {
                 rows.is_empty(),
                 format!("Confirm {who}"),
                 "Tasks from this Slack user will use this workspace's repositories and cloud usage.",
-                Some(link.team_name.clone().into()),
+                Some(s::description_text(link.team_name.clone()).into_any_element()),
                 div()
                     .flex()
                     .gap(px(6.))
@@ -699,32 +765,48 @@ impl SlackPanel {
             ));
         }
         for (index, connection) in self.connections.iter().enumerate() {
-            let confirm = self.confirm.as_ref()
-                == Some(&(connection.team_id.clone(), connection.slack_user_id.clone()));
-            let team = connection.team_id.clone();
-            let user = connection.slack_user_id.clone();
+            let key = (connection.team_id.clone(), connection.slack_user_id.clone());
+            let confirm = self.confirm.as_ref() == Some(&key);
+            let note = if connection.needs_reconnect {
+                kit::status("Needs updated permissions", kit::Tone::Attention).into_any_element()
+            } else {
+                s::description_text("Connected").into_any_element()
+            };
+            let mut controls = div().flex().items_center().gap(px(6.));
+            if confirm {
+                let (team, user) = key.clone();
+                controls = controls.child(
+                    kit::quiet_button(("slack-disconnect", index), "Confirm disconnect").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.call(
+                                "disconnect",
+                                methods::SLACK_DISCONNECT,
+                                json!({"teamId":team,"slackUserId":user}),
+                                cx,
+                            );
+                        }),
+                    ),
+                );
+            } else if connection.needs_reconnect {
+                let (team, user) = key.clone();
+                let enabled = !busy;
+                controls = controls.child(
+                    kit::primary_button(("slack-reconnect", index), "Reconnect", enabled)
+                        .tip("Grant the Slack permissions Zuse added. Your settings stay.")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if enabled {
+                                this.reconnect(team.clone(), user.clone(), cx);
+                            }
+                        })),
+                );
+            }
+            controls = controls.child(self.connection_menu(index, key, busy, cx));
             rows.push(row(
                 rows.is_empty(),
                 connection.team_name.clone(),
                 "Each member connects their own Slack account. Threads already started keep their settings.",
-                Some("Connected".into()),
-                kit::quiet_button(
-                    ("slack-disconnect", index),
-                    if confirm { "Confirm disconnect" } else { "Disconnect" },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if confirm {
-                        this.call(
-                            "disconnect",
-                            methods::SLACK_DISCONNECT,
-                            json!({"teamId":team,"slackUserId":user}),
-                            cx,
-                        );
-                    } else {
-                        this.confirm = Some((team.clone(), user.clone()));
-                        cx.notify();
-                    }
-                })),
+                Some(note),
+                controls,
             ));
         }
         if self.connections.is_empty() {
@@ -733,7 +815,9 @@ impl SlackPanel {
                 rows.is_empty(),
                 "Slack workspace",
                 "Mention Zuse in a channel or message it to start a cloud task. Results reply in the thread.",
-                blocker.filter(|_| self.loaded && !busy).map(SharedString::from),
+                blocker
+                    .filter(|_| self.loaded && !busy)
+                    .map(|text| s::description_text(text).into_any_element()),
                 kit::primary_button(
                     "slack-connect",
                     if busy { "Working…" } else { "Connect Slack" },
@@ -747,6 +831,86 @@ impl SlackPanel {
             ));
         }
         rows
+    }
+}
+
+impl SlackPanel {
+    /// A connection's "…" menu: Reconnect (any time, to repair it) and
+    /// Disconnect, which asks again on the row.
+    fn connection_menu(
+        &self,
+        index: usize,
+        key: (String, String),
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let open = !busy && self.connection_menu.as_ref() == Some(&key);
+        let toggle = key.clone();
+        let mut trigger = div().id(("slack-connection-menu", index)).relative().child(
+            kit::icon_button(
+                ("slack-connection-more", index),
+                "more-horizontal",
+                "Slack connection options",
+                busy,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.connection_menu =
+                    (this.connection_menu.as_ref() != Some(&toggle)).then(|| toggle.clone());
+                cx.notify();
+            })),
+        );
+        if !open {
+            return trigger;
+        }
+        let (reconnect, disconnect) = (key.clone(), key);
+        let menu = kit::menu_surface()
+            .id(("slack-connection-menu-list", index))
+            .role(Role::Menu)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.connection_menu = None;
+                cx.notify();
+            }))
+            .child(
+                kit::menu_item(
+                    ("slack-menu-reconnect", index),
+                    "restart",
+                    "Reconnect",
+                    false,
+                )
+                .tip("Sign in to Slack again. Your settings stay.")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let (team, user) = reconnect.clone();
+                    this.reconnect(team, user, cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                kit::menu_item(
+                    ("slack-menu-disconnect", index),
+                    "close",
+                    "Disconnect",
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.connection_menu = None;
+                    this.confirm = Some(disconnect.clone());
+                    cx.notify();
+                })),
+            );
+        trigger = trigger.child(
+            div()
+                .absolute()
+                .right(px(0.))
+                .top(relative(1.))
+                .child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .offset(point(px(0.), px(4.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(menu),
+                )),
+        );
+        trigger
     }
 }
 
@@ -804,8 +968,9 @@ impl Render for SlackPanel {
             rows.is_empty(),
             "Repository",
             "New Slack threads start a cloud chat on this repository.",
-            (self.loaded && self.projects.is_empty())
-                .then(|| "Connect a repository to Cloud above.".into()),
+            (self.loaded && self.projects.is_empty()).then(|| {
+                s::description_text("Connect a repository to Cloud above.").into_any_element()
+            }),
             repository,
         ));
 
@@ -850,8 +1015,9 @@ impl Render for SlackPanel {
             false,
             "Agent",
             "Your connected agents and Zuse credit models. New Slack threads run on this one.",
-            (self.loaded && self.catalog.is_some() && !has_agents)
-                .then(|| "Connect an agent or add credits first.".into()),
+            (self.loaded && self.catalog.is_some() && !has_agents).then(|| {
+                s::description_text("Connect an agent or add credits first.").into_any_element()
+            }),
             agent,
         ));
 
@@ -895,7 +1061,7 @@ mod tests {
     // Not `super::*`: gpui's glob would shadow `#[test]` with `gpui::test`.
     use super::{
         AgentChoice, CloudAgentCatalog, Connection, choice_label, connect_blocker, error_text,
-        ready_projects, settle,
+        ready_projects, reconnect_done, settle,
     };
     use serde_json::{Value, json};
     use zuse_protocol::{HarnessId, Model, cloud_catalog::CloudAgentModels};
@@ -970,6 +1136,8 @@ mod tests {
             project_id: "a".into(),
             agent: "codex".into(),
             model: "mini".into(),
+            needs_reconnect: false,
+            missing_scopes: vec![],
         };
         let (project, choice) = settle(
             &projects,
@@ -1024,5 +1192,25 @@ mod tests {
             "That repository can't start Slack tasks yet. Choose another."
         );
         assert_eq!(error_text("boom"), "boom");
+    }
+
+    #[test]
+    fn reconnect_finishes_when_the_listed_link_has_current_permissions() {
+        let link = |needs_reconnect| Connection {
+            team_id: "T".into(),
+            team_name: "Team".into(),
+            slack_user_id: "U".into(),
+            project_id: "a".into(),
+            agent: "codex".into(),
+            model: "mini".into(),
+            needs_reconnect,
+            missing_scopes: vec![],
+        };
+        let old: Connection = serde_json::from_value(json!({"teamId":"T","teamName":"Team","slackUserId":"U","projectId":"a","agent":"codex","model":"mini"})).unwrap();
+        assert!(!old.needs_reconnect);
+        assert!(!reconnect_done(&[link(true)], "T", "U"));
+        assert!(reconnect_done(&[link(false)], "T", "U"));
+        assert!(!reconnect_done(&[link(false)], "T", "OTHER"));
+        assert!(!reconnect_done(&[], "T", "U"));
     }
 }
