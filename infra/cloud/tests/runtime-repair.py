@@ -95,4 +95,20 @@ class RuntimeRepairTest(unittest.TestCase):
   cgroup,root=self.service_cgroup([os.getpid(),1])
   owned={p['pid'] for p in repair.owned_processes(os.getpid(),cgroup,root)}
   self.assertIn(1,owned)
+ def agent_scope(self,root,members):
+  scope=root.joinpath(*repair.AGENT_SLICE,'zuse-agent-1-abcd.scope');scope.mkdir(parents=True)
+  (scope/'cgroup.procs').write_text('\n'.join(map(str,members))+'\n')
+ def test_the_service_supervisor_claims_agent_scopes_left_by_its_predecessor(self):
+  # A killed supervisor's agents live on in zuse-agents.slice, reparented to
+  # init; its systemd-restarted successor retires them before relaunching.
+  cgroup,root=self.service_cgroup([os.getpid()]);self.agent_scope(root,[1])
+  owned={p['pid'] for p in repair.owned_processes(os.getpid(),cgroup,root)}
+  self.assertIn(1,owned)
+ def test_an_agent_never_claims_agent_scopes_or_the_service(self):
+  # The same fixture run by an agent in its scope: not in the service, so it
+  # owns only its own descendants (none here).
+  root=self.data/'cgroup';self.agent_scope(root,[os.getppid(),os.getpid()])
+  (root/'system.slice'/repair.SERVICE).mkdir(parents=True);(root/'system.slice'/repair.SERVICE/'cgroup.procs').write_text('1\n')
+  cgroup=self.data/'self-cgroup';cgroup.write_text('0::/zuse.slice/zuse-agents.slice/zuse-agent-1-abcd.scope\n')
+  self.assertEqual(repair.owned_processes(os.getpid(),cgroup,root),[])
 if __name__=='__main__':unittest.main()

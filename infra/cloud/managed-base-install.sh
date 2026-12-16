@@ -332,8 +332,18 @@ UMask=0077
 Environment=HOME=/home/zuse
 ExecStart=/usr/bin/python3 /usr/local/lib/zuse/runtime-supervisor.py serve
 Restart=on-failure
+RestartSec=1
+# 75: the supervisor ended on a stray signal (an agent's pkill) with a runtime
+# bound; come back and relaunch it. A systemctl stop is never restarted.
+RestartForceExitStatus=75
+SuccessExitStatus=75
 KillMode=mixed
 TimeoutStopSec=10
+# Agent work runs in zuse-agents.slice scopes. An OOM kill there, or one of a
+# stray process still here, must not stop this unit (the default OOMPolicy),
+# and the kernel picks agent work first (the runtime marks it 800).
+OOMPolicy=continue
+OOMScoreAdjust=-500
 [Install]
 WantedBy=multi-user.target
 EOF
