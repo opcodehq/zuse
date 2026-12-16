@@ -79,8 +79,10 @@ impl Updater {
                 return;
             }
             self.poll(&authority, &boot, &cancel, generation).await;
-            // Adopt staged bundles at the first boundary before the next poll.
-            let deadline = Instant::now() + POLL_INTERVAL;
+            // Adopt staged bundles at the first boundary before the next poll,
+            // which comes soon when this check failed.
+            let deadline =
+                Instant::now() + crate::updates::agent::next_poll(authority.update_retry_after());
             let mut retry = crate::updates::retry::SwapRetry::default();
             while Instant::now() < deadline {
                 if cancel.is_cancelled() || authority.update_wake.generation() != generation {

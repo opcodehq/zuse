@@ -66,8 +66,17 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<(), ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
+        Self::launcher_verification_on(&mut *self.pool.acquire().await?, id, verified).await
+    }
+    /// Record whether the computer's launcher verified the runtime at boot.
+    /// Writes only when that changes, so a routine check is one read.
+    pub(super) async fn launcher_verification_on(
+        conn: &mut sqlx::PgConnection,
+        id: &str,
+        verified: bool,
+    ) -> Result<(), ApiError> {
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=(CASE WHEN $2 THEN request_config ELSE request_config-'rustVerifiedRuntimeGate' END)||jsonb_build_object('rustRuntimeGateBootVerified',$2::boolean)||CASE WHEN NOT $2 AND request_config->>'rustRuntimeGateStatus'='verified' THEN jsonb_build_object('rustRuntimeGateStatus','unconfirmed','rustRuntimeGateError','launcher_verification_missing','rustRuntimeGateRetryAfter',0) ELSE '{}'::jsonb END WHERE workspace_id=$1 AND ((request_config->'rustRuntimeGateBootVerified') IS DISTINCT FROM to_jsonb($2::boolean) OR (NOT $2 AND request_config ? 'rustVerifiedRuntimeGate'))")
-            .bind(id).bind(verified).execute(&self.pool).await?;
+            .bind(id).bind(verified).execute(conn).await.map_err(super::lock_busy)?;
         Ok(())
     }
     pub async fn update_progress(
@@ -126,7 +135,7 @@ impl RuntimeControl {
             return Ok(None);
         }
         let token = uuid::Uuid::new_v4().to_string();
-        let expires_at = now + 5_000;
+        let expires_at = now + zuse_protocol::cloud_runtime_updates::SWAP_LEASE_MS;
         let held=sqlx::query("INSERT INTO zuse_rust_update_swaps(workspace_id,token,expires_at) VALUES($1,$2,$3) ON CONFLICT(workspace_id) DO UPDATE SET token=EXCLUDED.token,expires_at=EXCLUDED.expires_at WHERE zuse_rust_update_swaps.expires_at<=$4")
             .bind(id).bind(&token).bind(expires_at).bind(now).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;

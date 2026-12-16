@@ -21,6 +21,11 @@ use zuse_protocol::{
 };
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// The wait before the next check: the poll interval after an answer, or
+/// the retry a failed check asked for.
+pub(crate) fn next_poll(retry: Option<Duration>) -> Duration {
+    retry.map_or(POLL_INTERVAL, |retry| retry.min(POLL_INTERVAL))
+}
 /// Without a completed turn, a Background download waits this long after wake.
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
@@ -220,7 +225,8 @@ impl Updater {
                 _ = cancel.cancelled() => return,
                 _ = self.poll.notified() => {}
                 _ = nudges.notified() => {}
-                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                // A failed check is tried again soon, not a poll interval later.
+                _ = tokio::time::sleep(next_poll(authority.update_retry_after())) => {}
             }
         }
     }
