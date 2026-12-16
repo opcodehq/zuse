@@ -195,6 +195,7 @@ impl RuntimeControl {
         request_id: &str,
         prompt: &str,
         branch: Option<String>,
+        zapper_thread: bool,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
         self.require_workspace_plan(&access.owner_id, now).await?;
@@ -218,7 +219,13 @@ impl RuntimeControl {
             session,
             prompt
         );
-        let body = inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
+        let mut body =
+            inherited_request(row, &policy, source, request_id, &attributed_prompt, branch)?;
+        // A Zapper's thread runs on its Zapper's access ("Approve for me"),
+        // also when the Zapper's computer was created asking for everything.
+        if zapper_thread {
+            body.runtime_mode = Some(zuse_protocol::cloud::CloudRuntimeMode::Auto);
+        }
         let fence = SourceFence {
             snapshot: row,
             session,

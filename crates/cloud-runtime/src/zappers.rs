@@ -55,6 +55,55 @@ pub async fn run(
     sessions.and(copies)
 }
 
+/// Register this computer's checkout as its project (`cloud-project:<id>`).
+/// A Zapper here works in it: creating or configuring one with no
+/// repositories names this project. Idempotent; returns the project's id.
+pub fn register_checkout(
+    core: &EngineCore,
+    bootstrap: &CloudRuntimeBootstrap,
+    checkout: &std::path::Path,
+) -> Result<String> {
+    let id = format!("cloud-project:{}", bootstrap.workspace_id);
+    core.workspace.create_space(
+        &id,
+        &core.device_id,
+        checkout
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid checkout path"))?,
+        Some("Cloud project".into()),
+        true,
+    )?;
+    Ok(id)
+}
+
+/// Zappers made here before the checkout was registered have no
+/// repository, so their coordinator answers that it has no code. Configure
+/// each with its own settings: the computer fills in its checkout.
+pub async fn link_checkout(core: &EngineCore) -> Result<usize> {
+    use zuse_rpc::RpcService as _;
+    let mut linked = 0;
+    for zapper in core.zappers.list()? {
+        if !zapper.config.repositories.is_empty()
+            || zapper.config.home_device_id != core.device_id
+            || zapper.status == zuse_protocol::zappers::ZapperStatus::Archived
+        {
+            continue;
+        }
+        let command = json!({
+            "commandId": format!("cloud-checkout-{}-{}", zapper.id, zapper.revision),
+            "zapperId": zapper.id,
+            "expectedRevision": zapper.revision,
+            "action": {"type": "configure", "config": zapper.config},
+        });
+        core.rpc_service()
+            .handle(zuse_protocol::control::ZAPPER_COMMAND, command)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        linked += 1;
+    }
+    Ok(linked)
+}
+
 /// A Zapper computer's launch carries its Zapper
 /// ([`zuse_protocol::zappers::LAUNCH_KEY`]): create it here, through the same
 /// command the app used to send once the computer was up. The command id

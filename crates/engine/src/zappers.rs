@@ -661,6 +661,13 @@ impl Zappers {
         if let Some((_, body)) = &attributed {
             request.prompt = body.clone();
         }
+        // One access policy for every Zapper chat, wherever it runs and
+        // whatever the message carried: "Approve for me". Routine work goes
+        // ahead; what is hard to take back still asks (`autonomy::asks_owner`).
+        if self.runs_chat(chat) {
+            request.sandbox = zuse_protocol::SandboxLevel::Auto;
+            request.auto_approve = false;
+        }
         if let Some((zapper, home)) = self.worker_home(chat)? {
             let name = self
                 .list()?
@@ -2897,6 +2904,47 @@ mod purpose_tests {
             .into_iter()
             .find(|f| f.path == PURPOSE_FILE)
             .unwrap()
+    }
+
+    /// However a message reached the coordinator (a cloud chat's own access
+    /// mode, Full access), its turn runs on the Zapper's "Approve for me".
+    #[test]
+    fn coordinator_turns_run_on_the_zapper_access_policy() {
+        let (_dir, store) = store();
+        create_with(&store, "Ship releases");
+        let zapper = store.get("release").unwrap();
+        for (sandbox, auto) in [
+            ("workspace-write", false),
+            ("danger-full-access", true),
+            ("auto", false),
+        ] {
+            let mut request: zuse_protocol::RunRequest = serde_json::from_value(
+                serde_json::json!({"prompt": "hi", "cwd": "/tmp", "sandbox": sandbox, "autoApprove": auto}),
+            )
+            .unwrap();
+            store
+                .prepare_request(
+                    &zapper.coordinator_chat_id,
+                    zuse_protocol::HarnessId::Codex,
+                    &mut request,
+                )
+                .unwrap();
+            assert_eq!(request.sandbox, zuse_protocol::SandboxLevel::Auto);
+            assert!(!request.auto_approve);
+        }
+        // An ordinary chat keeps the mode it was sent with.
+        let mut request: zuse_protocol::RunRequest = serde_json::from_value(
+            serde_json::json!({"prompt": "hi", "cwd": "/tmp", "sandbox": "workspace-write"}),
+        )
+        .unwrap();
+        store
+            .prepare_request(
+                "someone-else",
+                zuse_protocol::HarnessId::Codex,
+                &mut request,
+            )
+            .unwrap();
+        assert_eq!(request.sandbox, zuse_protocol::SandboxLevel::WorkspaceWrite);
     }
 
     #[test]
