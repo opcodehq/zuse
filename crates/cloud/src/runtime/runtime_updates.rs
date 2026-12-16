@@ -476,7 +476,7 @@ impl RuntimeControl {
             .await
             .map_err(busy_on_lock_timeout)?;
         mailbox::runtime_auth(&row, credential, now)?;
-        if !runtime_capable(&row, wire::CAPABILITY) {
+        if !super::capabilities::RuntimeCapabilities::recorded(&row).has(wire::CAPABILITY) {
             return Ok(wire::UpdateOffer { directive: None });
         }
         let resolution = self.runtime_resolution(&mut tx, &row).await?;
@@ -807,7 +807,12 @@ impl RuntimeControl {
             state,
             error_code,
         };
-        if !runtime_capable(row, wire::CAPABILITY) {
+        let mut conn = self.pool.acquire().await?;
+        // A computer that has not started yet updates from its base's runtime.
+        if !super::capabilities::RuntimeCapabilities::of(&mut conn, row)
+            .await?
+            .has(wire::CAPABILITY)
+        {
             return Ok(status(
                 wire::UpdateState::Unavailable,
                 None,
@@ -815,7 +820,6 @@ impl RuntimeControl {
             ));
         }
         let id = required(row, "workspace_id")?;
-        let mut conn = self.pool.acquire().await?;
         let prior = offer(&mut conn, id, false).await?;
         let resolution = self.runtime_resolution(&mut conn, row).await?;
         let Some(target) = resolution.target else {

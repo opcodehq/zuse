@@ -11,7 +11,7 @@ use std::{
 pub mod git_output;
 use git_output::GitFailure;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CheckoutPlan {
     #[serde(default, skip_serializing_if = "is_false")]
     pub fetch_remote: bool,

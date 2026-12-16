@@ -1012,6 +1012,12 @@ impl RuntimeControl {
                 sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-queue',$2,$3,'{\"commandAdmissionVersion\":2,\"paused\":true}'::jsonb,$4)").bind(owner).bind(session).bind(id).bind(now).execute(&mut **tx).await?;
             }
         }
+        // The runtime that reads this command: the started one, or the one
+        // a computer that has not started yet boots from its base.
+        let live_catalog = revision > 1
+            && crate::runtime::capabilities::RuntimeCapabilities::of(&mut **tx, row)
+                .await?
+                .has(zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY);
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
@@ -1022,12 +1028,7 @@ impl RuntimeControl {
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
-                model_catalog: (revision > 1
-                    && super::super::runtime_capable(
-                        row,
-                        zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
-                    ))
-                .then(|| Self::catalog_update(&policy, revision)),
+                model_catalog: live_catalog.then(|| Self::catalog_update(&policy, revision)),
                 interrupt_command_id: interrupt.as_ref().map(|target| target.command_id.clone()),
                 interrupt_message_id: interrupt.as_ref().map(|target| target.message_id.clone()),
                 cwd_relative: match payload {

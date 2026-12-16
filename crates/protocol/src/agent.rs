@@ -456,9 +456,10 @@ pub struct Model {
     /// mirroring the Electron app's `ModelInfo.description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    /// A level a newer peer added is dropped, never the whole catalog.
+    #[serde(default, deserialize_with = "crate::skew::known_items")]
     pub reasoning_levels: Vec<ReasoningLevel>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::skew::known_items")]
     pub options: Vec<ModelOption>,
 }
 
@@ -796,8 +797,31 @@ pub enum WorktreeProgress {
 /// life of a run.
 pub const LIVE_PLAN_TOOL_ID: &str = "acp-plan";
 
+impl Serialize for ToolCall {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ToolCall::serialize(self, serializer)
+    }
+}
+impl<'de> Deserialize<'de> for ToolCall {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match ToolCall::deserialize(&value) {
+            Ok(call) => Ok(call),
+            Err(_) if value["kind"].is_string() => Ok(ToolCall::Unknown {
+                name: value["kind"].as_str().unwrap_or_default().to_owned(),
+                input: Some(value),
+            }),
+            Err(error) => Err(serde::de::Error::custom(error)),
+        }
+    }
+}
+
 /// A decoded tool invocation, reduced to the fields each kind renders.
+///
+/// A kind this build can't read (a newer peer's) reads as
+/// [`ToolCall::Unknown`] named by that kind, so the chip still shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ToolCall {
     Exec {

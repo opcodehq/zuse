@@ -95,7 +95,7 @@ async fn call_status(
     ))
 }
 /// The caller's Zapper computers, each keyed by its Zapper. They are not
-/// chats: chat lists leave them out (`GET /v1/cloud/workspaces?chats=true`).
+/// chats: chat lists (`GET /v1/cloud/workspaces`) always leave them out.
 async fn computers(
     State(state): State<AppState>,
     headers: HeaderMap,

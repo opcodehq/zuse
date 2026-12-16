@@ -75,7 +75,7 @@ impl AgentId {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ComputerSize {
     pub id: String,
     pub label: String,
@@ -129,7 +129,7 @@ pub enum PreparationStepState {
 
 /// Guest preparation facts, bound to its admitted allocation and runtime credential.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimePreparationUpdate {
     pub operation_id: String,
     pub stage: PreparationStage,
@@ -207,7 +207,7 @@ pub fn repository_network_failure(stderr: &str) -> bool {
 /// Private setup output. Debug deliberately reports sizes rather than content.
 pub const MAX_PREPARATION_LOG_BYTES: usize = 16 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PreparationLog {
     pub stdout: String,
     pub stderr: String,
@@ -253,7 +253,7 @@ pub enum EnvironmentSource {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupCommands {
     #[serde(default)]
     pub initialize: Option<String>,
@@ -262,7 +262,7 @@ pub struct SetupCommands {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct StartupService {
     pub name: String,
     pub command: String,
@@ -283,7 +283,7 @@ fn version_one() -> u32 {
 
 /// Secret references are allowed; secret values are never recipe inputs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct EnvironmentRecipe {
     #[serde(default = "version_one")]
     pub version: u32,
@@ -449,7 +449,7 @@ pub struct SaveEnvironment {
 /// before any repository is checked out. Built into the account's image, so
 /// nothing here may be a secret; secrets stay in the secret store.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineRecipe {
     #[serde(default = "version_one")]
     pub version: u32,
@@ -471,7 +471,7 @@ pub struct MachineRecipe {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineSkill {
     pub name: String,
     /// The skill's SKILL.md.
@@ -479,7 +479,7 @@ pub struct MachineSkill {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineFile {
     /// Relative to the home directory, e.g. `.gitconfig`.
     pub path: String,

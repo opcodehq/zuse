@@ -13,12 +13,35 @@
 //! first bootstrap (staging 2026-12-16: every new cloud Zapper's first call).
 use super::*;
 
-/// One computer's runtime capabilities, resolved once per admission.
+/// One computer's runtime capabilities: the one place the server decides
+/// what a computer's runtime can do. Every feature that needs the runtime
+/// asks [`Self::has`] for a capability the runtime advertised, never a
+/// version number; a runtime without it gets the older behaviour, hidden or
+/// explained, never a failed request (`internal-docs/version-skew.md`).
 pub(crate) struct RuntimeCapabilities(Vec<String>);
 
 impl RuntimeCapabilities {
     pub(crate) fn has(&self, capability: &str) -> bool {
         self.0.iter().any(|name| name == capability)
+    }
+
+    /// What the started runtime advertised at its last bootstrap, or in its
+    /// last committed runtime update attestation (which replaces the stored
+    /// set); nothing before its first bootstrap. For calls a running runtime
+    /// makes and work only a started runtime does: a sleeping computer is
+    /// judged by this record. Admission of a call or message, which may run
+    /// on a runtime that has not started yet, uses [`Self::of`].
+    ///
+    /// Only the bootstrap receipt counts: it is replaced on every bootstrap,
+    /// while a storage enrollment can outlive a replaced guest.
+    pub(crate) fn recorded(row: &Value) -> Self {
+        Self(started(row).unwrap_or_default())
+    }
+
+    /// [`Self::recorded`] once the runtime has started; `None` before its
+    /// first bootstrap.
+    pub(crate) fn started(row: &Value) -> Option<Self> {
+        started(row).map(Self)
     }
 
     /// The started runtime's record when there is one, else the base
@@ -85,5 +108,26 @@ mod tests {
         let old = json!({"request_config":{"runtimeBootstrapReceipt":{"generation":1}}});
         assert_eq!(started(&old), Some(vec![]));
         assert_eq!(started(&json!({"request_config":{}})), None);
+    }
+
+    /// A newer server asking what an older runtime can do gets "not this",
+    /// never an error: the feature then degrades (no live catalog, no
+    /// additive fields), and a runtime that never started has nothing on
+    /// record for calls only a started runtime makes.
+    #[test]
+    fn an_older_runtime_lacks_newer_capabilities_without_failing() {
+        let old = json!({"request_config":{"runtimeBootstrapReceipt":{"capabilities":["rust-rpc-v1"]}}});
+        let recorded = RuntimeCapabilities::recorded(&old);
+        assert!(recorded.has("rust-rpc-v1"));
+        for newer in [
+            zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
+            zuse_protocol::skew::ADDITIVE_WIRE_CAPABILITY,
+        ] {
+            assert!(!recorded.has(newer), "{newer}");
+        }
+        let malformed = json!({"request_config":{"runtimeBootstrapReceipt":{"capabilities":[1,null,"rust-rpc-v1"]}}});
+        assert!(RuntimeCapabilities::recorded(&malformed).has("rust-rpc-v1"));
+        let never_started = json!({"request_config":{}});
+        assert!(!RuntimeCapabilities::recorded(&never_started).has("rust-rpc-v1"));
     }
 }

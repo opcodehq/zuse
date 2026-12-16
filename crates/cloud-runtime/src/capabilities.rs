@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CommandAdmissionReceipt {
     pub version: u32,
     pub runtime_sha256: String,

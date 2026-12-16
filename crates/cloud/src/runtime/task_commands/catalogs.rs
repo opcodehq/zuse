@@ -1,4 +1,5 @@
 //! Per-computer catalogs. Only trusted selected-account discovery may extend a policy.
+use crate::runtime::capabilities::RuntimeCapabilities;
 use super::*;
 use std::collections::BTreeMap;
 use zuse_protocol::{
@@ -106,11 +107,10 @@ impl RuntimeControl {
         let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
         let support = CliSupport::for_picker(&mut tx, id, &policy, &[]).await?;
         tx.commit().await?;
+        // Discovery asks the running runtime, so only its own record counts.
         let can_refresh = self.authorize_task_command_row(&row, access, true).is_ok()
-            && super::super::runtime_capable(
-                &row,
-                zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
-            );
+            && RuntimeCapabilities::recorded(&row)
+                .has(zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY);
         let mut discovered = Vec::new();
         if can_refresh {
             if let Some(control) = &self.authority {
@@ -186,10 +186,8 @@ impl RuntimeControl {
         if self
             .authorize_task_command_row(&current, access, true)
             .is_ok()
-            && super::super::runtime_capable(
-                &current,
-                zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
-            )
+            && RuntimeCapabilities::recorded(&current)
+                .has(zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY)
             && current["request_config"]["agentConnectionBindings"]
                 == row["request_config"]["agentConnectionBindings"]
         {

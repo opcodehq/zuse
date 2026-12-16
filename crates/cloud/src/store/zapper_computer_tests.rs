@@ -131,8 +131,9 @@ fn a_team_zapper_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
     assert!(zapper_computer_entry(&outsider, team).is_none());
 }
 
-/// Chat lists leave Zapper computers out only when asked, so released apps
-/// that find their Zappers in the full list keep working.
+/// Chat lists never hold a Zapper computer, and hold a Zapper thread
+/// computer only for apps that ask for chats only: an app from before them
+/// (which doesn't ask) would show either as a plain chat.
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
 async fn chat_lists_leave_zapper_computers_out() {
@@ -147,6 +148,9 @@ async fn chat_lists_leave_zapper_computers_out() {
             json!({"computerPurpose": "zapper", "zapperLaunch": launch("captain")}),
         ),
         zapper_row("bob", "bobs", "scout", json!({"computerPurpose": "zapper"})),
+        json!({"workspace_id": "thread", "account_id": "alice", "state": "ready", "created_at": 2,
+            "idempotency_key": "agent-thread:x", "request_config": {"computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "captain", "coordinatorChatId": "c", "workerChatId": "w", "name": "Audit"}}}),
     ] {
         sqlx::query("INSERT INTO api_cloud_workspaces SELECT * FROM jsonb_populate_record(NULL::api_cloud_workspaces, $1)")
             .bind(row)
@@ -162,11 +166,11 @@ async fn chat_lists_leave_zapper_computers_out() {
     };
     assert_eq!(
         ids(store.workspaces(&alice, None, true).await.unwrap()),
-        ["chat"]
+        ["chat", "thread"]
     );
     assert_eq!(
         ids(store.workspaces(&alice, None, false).await.unwrap()),
-        ["chat", "zapper-computer"]
+        ["chat"]
     );
     let computers = store.zapper_computers(&alice).await.unwrap();
     assert_eq!(computers.len(), 1);

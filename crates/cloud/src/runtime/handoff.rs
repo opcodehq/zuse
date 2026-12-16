@@ -273,7 +273,10 @@ impl RuntimeControl {
             }
             return record(&existing);
         }
-        if !runtime_capable(&row, wire::CAPABILITY) {
+        if !super::capabilities::RuntimeCapabilities::of(&mut *tx, &row)
+            .await?
+            .has(wire::CAPABILITY)
+        {
             return Err(ApiError::conflict(wire::RUNTIME_UPDATE_REQUIRED));
         }
         let session_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut *tx).await?;
@@ -792,8 +795,9 @@ impl RuntimeControl {
         }
         // A computer that is up says what it can do; one still starting
         // runs the newest runtime, and an older one never claims the move.
-        let receipt = &row["request_config"]["runtimeBootstrapReceipt"];
-        if receipt.is_object() && !runtime_capable(&row, wire::TO_CLOUD_CAPABILITY) {
+        if super::capabilities::RuntimeCapabilities::started(&row)
+            .is_some_and(|runtime| !runtime.has(wire::TO_CLOUD_CAPABILITY))
+        {
             return Err(ApiError::conflict(wire::RUNTIME_UPDATE_REQUIRED));
         }
         let session_active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')").bind(id).bind(&request.session_id).fetch_one(&mut *tx).await?;

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 const LIMIT: u64 = 2048;
 const DIRECTORY: &str = ".runtime-memory";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Wake {
     pub workspace_id: String,
     pub generation: i64,

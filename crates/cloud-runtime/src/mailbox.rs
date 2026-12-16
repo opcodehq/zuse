@@ -34,7 +34,7 @@ use zuse_protocol::{
 };
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageSend {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<zuse_protocol::slack::MessageSource>,
@@ -51,7 +51,7 @@ pub struct MessageSend {
     pub model_options: Option<BTreeMap<String, String>>,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ComposerInput {
     pub text: String,
     #[serde(default)]
@@ -917,6 +917,11 @@ impl Mailbox {
 /// Actor metadata is attached by the authority after authentication, not supplied
 /// by the encrypted command author. Retain it in the canonical queue receipt so
 /// recovery cannot attribute a collaborator's command to the computer owner.
+///
+/// Stays strict on purpose: an actor field this runtime doesn't know could
+/// narrow the sender's authority, and ignoring it would widen it. A server
+/// adds actor fields only for runtimes that advertise reading them
+/// (`internal-docs/version-skew.md`).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CommandActor {
