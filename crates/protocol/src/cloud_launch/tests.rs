@@ -212,6 +212,64 @@ fn a_default_never_spends_credits_on_its_own() {
 }
 
 #[test]
+fn a_local_sign_in_model_asks_for_the_same_model_on_cloud() {
+    assert_eq!(
+        cloud_candidates(HarnessId::Zuse, "local/codex/gpt-5.5"),
+        vec![
+            (HarnessId::Zuse, "chatgpt/gpt-5.5".to_owned()),
+            (HarnessId::Codex, "gpt-5.5".to_owned()),
+        ]
+    );
+    assert_eq!(
+        cloud_candidates(HarnessId::Zuse, "local/claude/claude-opus-5-5"),
+        vec![(HarnessId::ClaudeCode, "claude-opus-5-5".to_owned())]
+    );
+    assert_eq!(
+        cloud_candidates(HarnessId::ClaudeProxy, "opus"),
+        vec![(HarnessId::ClaudeCode, "opus".to_owned())]
+    );
+    assert!(cloud_candidates(HarnessId::Zuse, "local/other/x").is_empty());
+    // The first candidate the offers list wins.
+    let wanted: Vec<_> = cloud_candidates(HarnessId::Zuse, "local/codex/gpt-5.5")
+        .into_iter()
+        .map(|(harness, model)| {
+            Preference::from_pick(harness, Some(&model), None, Map::new(), None)
+        })
+        .collect();
+    let choice = team().choose_preferring(&wanted).unwrap();
+    assert_eq!(choice.model, "chatgpt/gpt-5.5");
+    assert_eq!(choice.connection_id(), Some("conn_codex"));
+}
+
+#[test]
+fn several_defaults_fall_through_in_order() {
+    let claude = Preference {
+        agent: Some(HarnessId::ClaudeCode),
+        model: Some("opus".into()),
+        ..Default::default()
+    };
+    let retired_codex = Preference {
+        agent: Some(HarnessId::Codex),
+        model: Some("retired".into()),
+        ..Default::default()
+    };
+    let credit = prefer("managed/z-ai/glm-5.3");
+    // A later default that fits beats an earlier one that doesn't.
+    let choice = team()
+        .choose_preferring(&[claude.clone(), credit, retired_codex.clone()])
+        .unwrap();
+    assert_eq!(choice.model, "managed/z-ai/glm-5.3");
+    // None fits: the first connected agent named keeps its default model.
+    let choice = team().choose_preferring(&[claude, retired_codex]).unwrap();
+    assert_eq!(
+        (choice.agent, choice.model.as_str()),
+        (HarnessId::Codex, "gpt-5.5")
+    );
+    // Nothing named: the offers' own pick.
+    assert_eq!(team().choose_preferring(&[]).unwrap().model, "gpt-5.5");
+}
+
+#[test]
 fn zapper_wording_never_mentions_handoff() {
     let empty = Offers::default();
     let message = empty

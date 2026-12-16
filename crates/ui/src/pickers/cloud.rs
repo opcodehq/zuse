@@ -97,6 +97,9 @@ pub(super) struct Cloud {
     local_checkout: Option<(Option<String>, CheckoutKind)>,
     connection_choices: std::cell::RefCell<ConnectionChoices>,
     pub(super) catalog: Option<zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+    /// The offers `catalog` was listed from, kept with it so a selection
+    /// resolves against the same server answer the menu shows.
+    pub(super) offers: zuse_protocol::cloud_launch::Offers,
     pub(super) harnesses: Loadable<Vec<HarnessDescriptor>>,
     pub(super) models: HashMap<HarnessId, Loadable<Vec<Model>>>,
     pub(super) model_error: Option<String>,
@@ -109,7 +112,7 @@ pub(super) struct TaskBinding {
     pub(super) managed_models: std::collections::HashSet<String>,
     pub(super) choice: Option<ChatConfig>,
     explicit_change: bool,
-    running_choice: Option<ChatConfig>,
+    pub(super) running_choice: Option<ChatConfig>,
 }
 impl Cloud {
     pub(super) fn model_read_pending(&self) -> bool {
@@ -248,10 +251,7 @@ impl Pickers {
             self.cloud.catalog = None;
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
-            self.receive_cloud_models(
-                self.cloud.context["providerAgentCatalogs"][provider].clone(),
-                cx,
-            );
+            self.load_cloud_catalog(&provider, cx);
         }
         if let Some(saved) = choice {
             // The picks belong to the canvas now in front: the selection
@@ -312,10 +312,9 @@ impl Pickers {
             }
             if binding.managed_models != managed_models {
                 binding.managed_models = managed_models;
-                let catalog =
-                    self.cloud.context["providerAgentCatalogs"][&binding.provider].clone();
-                if catalog.is_object() {
-                    self.receive_cloud_models(catalog, cx);
+                let provider = binding.provider.clone();
+                if !self.cloud.context.is_null() {
+                    self.load_cloud_catalog(&provider, cx);
                 }
             }
         }
@@ -516,15 +515,14 @@ impl Pickers {
         if let Ok(provider) = providers::select(&self.cloud.context) {
             row["providerId"] = json!(provider);
         }
-        let provider = row["providerId"].as_str().unwrap_or("");
-        if self.cloud.context["providerAgentCatalogs"].is_object() {
+        let provider = row["providerId"].as_str().unwrap_or("").to_owned();
+        if self.cloud.context["providerAgentCatalogs"].is_object()
+            || self.cloud.context["providerOffers"].is_object()
+        {
             self.cloud.catalog = None;
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
-            self.receive_cloud_models(
-                self.cloud.context["providerAgentCatalogs"][provider].clone(),
-                cx,
-            );
+            self.load_cloud_catalog(&provider, cx);
         }
         self.cloud
             .local_checkout
@@ -651,6 +649,14 @@ impl Pickers {
                 cx.notify();
             });
         }));
+    }
+    /// List `provider`'s models from the loaded context, the same way every
+    /// time: from the server's offers when it publishes them (credits
+    /// included), else its older per-provider catalogue.
+    pub(super) fn load_cloud_catalog(&mut self, provider: &str, cx: &mut Context<Self>) {
+        let context = self.cloud.context.clone();
+        let catalog = self.cloud_context_catalog(&context, provider, cx);
+        self.receive_cloud_models(catalog, cx);
     }
     /// Prefer this chat's task catalog, then its cached copy, then the provider.
     pub(super) fn cloud_context_catalog(

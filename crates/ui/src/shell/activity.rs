@@ -551,6 +551,7 @@ impl Shell {
             false,
             None,
             Some(compact),
+            None,
             theme,
             cx,
         );
