@@ -111,6 +111,9 @@ pub trait Extensions: Send + Sync {
 }
 pub struct NativeOptions {
     pub cwd: PathBuf,
+    /// Folders linked to the checkout that file tools may read and commands
+    /// may start in, such as a Zapper's repositories. Edits stay in `cwd`.
+    pub linked: Vec<PathBuf>,
     pub lock_directory: PathBuf,
     pub processes: ProcessOptions,
     pub runtime_mode: Arc<dyn Fn() -> RuntimeMode + Send + Sync>,
@@ -157,7 +160,11 @@ fn error(message: &str) -> Error {
 impl NativeTools {
     /// Call inside Engine::open_native_with, while the root lease is held.
     pub async fn open(options: NativeOptions) -> Result<Self, Error> {
-        let files = Arc::new(CheckoutFiles::open(&options.cwd, options.lock_directory)?);
+        let files = Arc::new(CheckoutFiles::open_linked(
+            &options.cwd,
+            &options.linked,
+            options.lock_directory,
+        )?);
         let directory = options.processes.directory.clone();
         let mut definitions = schema::definitions(
             options.callbacks.as_ref().is_some_and(|c| c.questions()),
@@ -261,7 +268,7 @@ impl NativeTools {
         let attached_file = if matches!(name, "read_file" | "read_pdf" | "read_image")
             && attached_image.is_none()
             // Checkout files stay fresh: only their current hash permits edits.
-            && !Path::new(text(&input, "path")).starts_with(self.files.root())
+            && !self.files.contains(Path::new(text(&input, "path")))
         {
             self.callbacks
                 .as_ref()

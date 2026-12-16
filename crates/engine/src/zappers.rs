@@ -116,7 +116,43 @@ impl Zappers {
         if lines.is_empty() {
             return "## Projects\nNone linked yet. list_projects shows what exists.\n\n".into();
         }
-        format!("## Projects\n{lines}\n")
+        format!(
+            "## Projects\n{lines}Your file tools and commands reach these folders: read them and run routine commands there (absolute paths, or cwd for a command). Changes still go through a thread in its own worktree.\n\n"
+        )
+    }
+
+    /// The folders a run in `checkout` reaches beside it. A Zapper's own
+    /// folder reaches its repositories on this computer, so the coordinator
+    /// reads the code it works on, wherever the Zapper runs. Anything else
+    /// reaches nothing more.
+    pub(crate) fn linked_folders(&self, checkout: &Path) -> Vec<PathBuf> {
+        let (Some(find), Ok(zappers)) = (self.inner.projects.get(), self.list()) else {
+            return Vec::new();
+        };
+        let canonical = |path: PathBuf| std::fs::canonicalize(path).ok();
+        let Some(checkout) = canonical(checkout.to_path_buf()) else {
+            return Vec::new();
+        };
+        let Some(zapper) = zappers.into_iter().find(|zapper| {
+            valid_id(&zapper.id).is_ok()
+                && self
+                    .inner
+                    .legacy_root
+                    .iter()
+                    .chain(std::iter::once(&self.inner.root))
+                    .any(|base| canonical(base.join(&zapper.id)).as_ref() == Some(&checkout))
+        }) else {
+            return Vec::new();
+        };
+        zapper
+            .config
+            .repositories
+            .iter()
+            .filter_map(|repository| find(&repository.space_id))
+            .filter(|space| space.device_id == self.inner.device)
+            .filter_map(|space| canonical(PathBuf::from(space.path)))
+            .filter(|path| path.is_dir())
+            .collect()
     }
 
     pub fn set_peers(&self, peers: Arc<zuse_rpc::LinkCache>) {
@@ -3026,6 +3062,35 @@ mod project_tests {
         assert!(remote.contains("- shop: on another computer") && !remote.contains("/code/shop"));
         known.lock().unwrap()["id"] = "gone".into();
         assert!(prompt().contains("None linked yet"));
+    }
+
+    #[test]
+    fn a_zapper_folder_reaches_its_repositories_on_this_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        tests::create(&store, "release");
+        let space = store.get("release").unwrap().config.repositories[0]
+            .space_id
+            .clone();
+        let code = dir.path().join("code/shop");
+        std::fs::create_dir_all(&code).unwrap();
+        let folder = store.workspace("release").unwrap();
+        assert!(store.linked_folders(&folder).is_empty());
+        let known = Arc::new(Mutex::new(serde_json::json!({
+            "id": space, "deviceId": "local", "path": code, "createdAt": "2026-01-01T00:00:00Z"
+        })));
+        let source = known.clone();
+        store.set_projects(Arc::new(move |id| {
+            let value = source.lock().unwrap().clone();
+            (value["id"] == id).then(|| serde_json::from_value(value).unwrap())
+        }));
+        let code = std::fs::canonicalize(code).unwrap();
+        assert_eq!(store.linked_folders(&folder), vec![code.clone()]);
+        // Other checkouts, including the repository itself, reach nothing more.
+        assert!(store.linked_folders(&code).is_empty());
+        // A repository on another computer has no path here.
+        known.lock().unwrap()["deviceId"] = "laptop".into();
+        assert!(store.linked_folders(&folder).is_empty());
     }
 }
 

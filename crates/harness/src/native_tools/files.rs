@@ -53,39 +53,101 @@ fn file(fd: i32) -> Result<File, Error> {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 }
+fn open_directory(path: &Path) -> Result<(PathBuf, File), Error> {
+    let path = std::fs::canonicalize(path).map_err(io)?;
+    let handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(io)?;
+    Ok((path, handle))
+}
+/// A folder the tools reach, held open so a swapped directory is noticed.
+struct Root {
+    path: PathBuf,
+    handle: File,
+}
+fn unchanged(path: &Path, handle: &File) -> Result<(), Error> {
+    let current = std::fs::metadata(path).map_err(io)?;
+    let held = handle.metadata().map_err(io)?;
+    if !current.is_dir() || current.dev() != held.dev() || current.ino() != held.ino() {
+        return Err(message(
+            "The checkout changed. Reopen this conversation before continuing.",
+        ));
+    }
+    Ok(())
+}
+/// The checkout, plus the folders linked to it that the tools may read and
+/// run commands in (a Zapper's repositories). Edits stay in the checkout.
 pub(super) struct CheckoutFiles {
     root: PathBuf,
     handle: File,
+    linked: Vec<Root>,
     locks: PathBuf,
 }
 impl CheckoutFiles {
+    #[cfg(test)]
     pub fn open(root: &Path, locks: PathBuf) -> Result<Self, Error> {
-        let root = std::fs::canonicalize(root).map_err(io)?;
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&root)
-            .map_err(io)?;
+        Self::open_linked(root, &[], locks)
+    }
+    /// `linked` folders that are missing or inside the checkout are skipped.
+    pub fn open_linked(root: &Path, linked: &[PathBuf], locks: PathBuf) -> Result<Self, Error> {
+        let (root, handle) = open_directory(root)?;
+        let mut roots: Vec<Root> = vec![];
+        for path in linked {
+            let Ok((path, handle)) = open_directory(path) else {
+                continue;
+            };
+            if path.starts_with(&root) || roots.iter().any(|r| r.path == path) {
+                continue;
+            }
+            roots.push(Root { path, handle });
+        }
         std::fs::create_dir_all(&locks).map_err(io)?;
         std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
         Ok(Self {
             root,
             handle,
+            linked: roots,
             locks,
         })
     }
     pub fn root(&self) -> &Path {
         &self.root
     }
-    fn current_root(&self) -> Result<(), Error> {
-        let current = std::fs::metadata(&self.root).map_err(io)?;
-        let held = self.handle.metadata().map_err(io)?;
-        if !current.is_dir() || current.dev() != held.dev() || current.ino() != held.ino() {
-            return Err(message(
-                "The checkout changed. Reopen this conversation before continuing.",
-            ));
+    /// Whether `path` is in the checkout or a linked folder (lexically).
+    pub fn contains(&self, path: &Path) -> bool {
+        self.root_of(path).is_some()
+    }
+    /// The closest folder holding `path`; `None` for the checkout itself.
+    fn root_of(&self, path: &Path) -> Option<Option<&Root>> {
+        std::iter::once((&self.root, None))
+            .chain(self.linked.iter().map(|r| (&r.path, Some(r))))
+            .filter(|(base, _)| path.starts_with(base))
+            .max_by_key(|(base, _)| base.as_os_str().len())
+            .map(|(_, root)| root)
+    }
+    fn outside(&self) -> Error {
+        if self.linked.is_empty() {
+            return message("Path is outside the checkout");
         }
-        Ok(())
+        let folders = std::iter::once(&self.root)
+            .chain(self.linked.iter().map(|r| &r.path))
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Error::Tool(format!(
+            "Path is outside the checkout and its linked repositories. Use a path under: {folders}"
+        ))
+    }
+    fn current_root(&self) -> Result<(), Error> {
+        unchanged(&self.root, &self.handle)
+    }
+    fn current(&self, root: Option<&Root>) -> Result<(), Error> {
+        match root {
+            None => self.current_root(),
+            Some(root) => unchanged(&root.path, &root.handle),
+        }
     }
     pub fn resolve(&self, input: &str) -> Result<PathBuf, Error> {
         self.current_root()?;
@@ -105,16 +167,15 @@ impl CheckoutFiles {
                 other => normalized.push(other.as_os_str()),
             }
         }
-        if !normalized.starts_with(&self.root) {
-            return Err(message("Path is outside the checkout"));
-        }
+        let root = self.root_of(&normalized).ok_or_else(|| self.outside())?;
+        self.current(root)?;
         let mut cursor = normalized.as_path();
         let mut missing: Vec<OsString> = vec![];
         loop {
             match std::fs::canonicalize(cursor) {
                 Ok(mut canonical) => {
-                    if !canonical.starts_with(&self.root) {
-                        return Err(message("Path is outside the checkout"));
+                    if !self.contains(&canonical) {
+                        return Err(self.outside());
                     }
                     for name in missing.into_iter().rev() {
                         canonical.push(name);
@@ -137,11 +198,14 @@ impl CheckoutFiles {
         }
     }
     fn directory(&self, path: &Path, create: bool) -> Result<File, Error> {
-        self.current_root()?;
-        let relative = path
-            .strip_prefix(&self.root)
-            .map_err(|_| message("Path is outside the checkout"))?;
-        let mut current = self.handle.try_clone().map_err(io)?;
+        let root = self.root_of(path).ok_or_else(|| self.outside())?;
+        self.current(root)?;
+        let (base, handle) = match root {
+            None => (&self.root, &self.handle),
+            Some(root) => (&root.path, &root.handle),
+        };
+        let relative = path.strip_prefix(base).map_err(|_| self.outside())?;
+        let mut current = handle.try_clone().map_err(io)?;
         for part in relative.components() {
             let Component::Normal(name) = part else {
                 return Err(message("Invalid resolved checkout path"));
@@ -166,7 +230,7 @@ impl CheckoutFiles {
         Ok(current)
     }
     fn parent(&self, path: &Path, create: bool) -> Result<(File, CString), Error> {
-        if path == self.root {
+        if path == self.root || self.linked.iter().any(|r| r.path == path) {
             return Err(message("Expected a file below the checkout root"));
         }
         let parent = self.directory(
@@ -318,6 +382,11 @@ impl CheckoutFiles {
         cancel: &CancellationToken,
     ) -> Result<Value, Error> {
         check(cancel)?;
+        if !matches!(self.root_of(path), Some(None)) {
+            return Err(message(
+                "This is a linked repository: read it and run commands there, but change its files through a thread in its own worktree.",
+            ));
+        }
         let _lock = self.edit_lock(path, cancel)?;
         if self.resolve(
             path.to_str()
@@ -485,5 +554,66 @@ mod creation_tests {
                 .to_string_lossy()
                 .starts_with(".zuse-")
         }));
+    }
+}
+
+#[cfg(test)]
+mod linked_tests {
+    use super::*;
+
+    #[test]
+    fn linked_folders_are_readable_but_edits_stay_in_the_checkout() {
+        let directory = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(directory.path()).unwrap();
+        let checkout = base.join("zapper");
+        let repository = base.join("repository");
+        let elsewhere = base.join("elsewhere");
+        for path in [&checkout, &repository, &elsewhere] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::write(repository.join("README.md"), "hello").unwrap();
+        std::fs::write(elsewhere.join("secret.txt"), "no").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("secret.txt"), repository.join("escape"))
+            .unwrap();
+        let locks = base.join("locks");
+        let only = CheckoutFiles::open(&checkout, locks.clone()).unwrap();
+        let readme = repository.join("README.md");
+        assert!(matches!(
+            only.resolve(readme.to_str().unwrap()),
+            Err(Error::Tool(m)) if m == "Path is outside the checkout"
+        ));
+
+        let files =
+            CheckoutFiles::open_linked(&checkout, &[repository.clone(), checkout.clone()], locks)
+                .unwrap();
+        let path = files.resolve(readme.to_str().unwrap()).unwrap();
+        assert_eq!(files.read(&path, true).unwrap(), b"hello");
+        let root = files.resolve(repository.to_str().unwrap()).unwrap();
+        assert_eq!(files.list(&root).unwrap().as_array().unwrap().len(), 2);
+        // Relative paths still mean the checkout.
+        assert!(files.resolve("notes.md").unwrap().starts_with(files.root()));
+        // A symlink out of a linked folder is still outside.
+        let escape = repository.join("escape");
+        assert!(matches!(
+            files.resolve(escape.to_str().unwrap()),
+            Err(Error::Tool(m)) if m.contains("linked repositories")
+        ));
+        assert!(
+            files
+                .resolve(elsewhere.join("secret.txt").to_str().unwrap())
+                .is_err()
+        );
+        let edit = files.change(
+            &path,
+            None,
+            |_| Ok("changed".into()),
+            &CancellationToken::new(),
+        );
+        assert!(matches!(edit, Err(Error::Tool(m)) if m.contains("linked repository")));
+        assert_eq!(std::fs::read_to_string(readme).unwrap(), "hello");
+        let own = files.resolve("notes.md").unwrap();
+        files
+            .change(&own, None, |_| Ok("mine".into()), &CancellationToken::new())
+            .unwrap();
     }
 }

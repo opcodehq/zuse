@@ -132,7 +132,11 @@ impl Shape {
                     .keys()
                     .find(|name| !fields.iter().any(|field| field.name == name.as_str()))
                 {
-                    return Err(error(&format!("{path}.{name}")));
+                    // Name what is accepted, so a guessed option costs one retry.
+                    let accepted = fields.iter().map(|f| f.name).collect::<Vec<_>>().join(", ");
+                    return Err(Error::Tool(format!(
+                        "Invalid native tool parameter: {path}.{name} is not a parameter. Accepted: {accepted}"
+                    )));
                 }
                 for field in fields {
                     if !values.contains_key(field.name) {

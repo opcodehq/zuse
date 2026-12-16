@@ -327,6 +327,12 @@ pub(super) async fn start(
     } else {
         attachments(&request.attachments).await?
     };
+    // A Zapper's coordinator reads the repositories it works on.
+    let linked = harness
+        .zappers
+        .as_ref()
+        .map(|zappers| zappers.linked_folders(&cwd))
+        .unwrap_or_default();
     let tools = host::tools(&request, &harness.device_id)?;
     let callbacks = host::callbacks(&mut controls);
     callbacks
@@ -387,6 +393,7 @@ pub(super) async fn start(
             NativeTools::open(NativeOptions {
                 extensions,
                 cwd: host_app.cwd.clone(),
+                linked,
                 lock_directory: profile.join("harness/file-locks"),
                 processes,
                 runtime_mode: Arc::new(move || *host::lock(&mode_source)),
