@@ -15188,7 +15188,40 @@ impl Render for Transcript {
         } else {
             list_el.into_any_element()
         };
-        let content = div().size_full().child(content).child(rail);
+        // The working line rides in the last row; a conversation with no
+        // rows yet (one whose agent is starting) shows it on its own, where
+        // its first row will be.
+        let empty_trailer = self
+            .row_model
+            .rows()
+            .is_empty()
+            .then(|| self.render_working_trailer(cx))
+            .flatten()
+            .map(|trailer| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(self.bottom_clearance
+                        + Theme::TRANSCRIPT_FADE_BAND
+                        + 8.0))
+                    .flex()
+                    .justify_center()
+                    .px(px(48.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.content_width))
+                            .min_w_0()
+                            .child(trailer),
+                    )
+            });
+        let content = div()
+            .relative()
+            .size_full()
+            .child(content)
+            .children(empty_trailer)
+            .child(rail);
         let content = if self.under_titlebar {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
