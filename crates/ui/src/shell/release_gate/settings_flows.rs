@@ -43,6 +43,12 @@ pub(super) fn slack_panel(gate: &mut Gate) -> Result<(), String> {
         "Slack: repositories {:?}; agents {:?}; choice {:?}; {} connected",
         summary.repositories, summary.agents, summary.choice, summary.connections
     ));
+    // Staging without Slack answers 404, which the panel shows as this.
+    if summary.error.as_deref() == Some("Slack is not enabled on this cloud service.") {
+        return Err(gate.skipped(
+            "Slack is not enabled on this cloud service (/v1/cloud/slack is 404); the Slack panel was not checked",
+        ));
+    }
     let seen = format!("{summary:?}");
     gate.expect(
         "the Slack panel shows no error",

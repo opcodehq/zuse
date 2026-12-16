@@ -108,7 +108,7 @@ pub(super) fn run(
     cx: &mut TestAppContext,
     body: impl FnOnce(&mut Gate) -> Result<(), String>,
 ) {
-    let access = Access::from_env().unwrap_or_else(|error| panic!("{flow}: {error}"));
+    let access = Access::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error)));
     // `ZUSE_GATE_LOG=zuse_ui=info,zuse_engine=info` shows the app's own log.
     if let Ok(filter) = std::env::var("ZUSE_GATE_LOG") {
         let _ = tracing_subscriber::fmt()
@@ -130,9 +130,11 @@ pub(super) fn run(
     let directory = tempfile::tempdir().expect("data directory");
     let token = access
         .token()
-        .unwrap_or_else(|error| panic!("{flow}: sign-in: {error}"));
+        .unwrap_or_else(|error| panic!("{}", infra(flow, &format!("minting a token: {error}"))));
     let account = zuse_engine::account::Account::release_gate_sign_in(directory.path(), token)
-        .unwrap_or_else(|error| panic!("{flow}: sign-in: {error}"));
+        .unwrap_or_else(|error| {
+            panic!("{}", infra(flow, &format!("installing the token: {error}")))
+        });
     let refresher = {
         let account = account.clone();
         let access = access.clone();
@@ -217,9 +219,34 @@ pub(super) fn run(
     }
     drop(account);
     match outcome {
-        Ok(()) => println!("DESKTOP RELEASE GATE PASSED: {flow}\n  {summary}"),
+        Ok(()) => println!("{PASSED}: {flow}\n  {summary}"),
+        // A flow staging can't run (a feature it has off) passes with a warning.
+        Err(skipped) if skipped.starts_with(SKIPPED) => println!("{skipped}\n  {summary}"),
         Err(failure) => panic!("{failure}"),
     }
+}
+
+/// Markers scripts/desktop-release-gate.sh reads. A FAILED flow blocks the
+/// release; an INFRA failure (staging or its access down) is reported but
+/// does not; a SKIPPED flow could not run on staging.
+const PASSED: &str = "DESKTOP RELEASE GATE PASSED";
+const FAILED: &str = "DESKTOP RELEASE GATE FAILED";
+const INFRA: &str = "DESKTOP RELEASE GATE INFRA FAILURE";
+const SKIPPED: &str = "DESKTOP RELEASE GATE SKIPPED";
+
+/// The gate could not reach staging: nothing about the app was tested.
+fn infra(flow: &str, cause: &str) -> String {
+    format!(
+        "{INFRA}\nflow: {flow}\nexpected: staging and the gate's access to it work\nUI state seen: {cause}"
+    )
+}
+
+/// Whether the staging API answers its health check right now.
+fn staging_up() -> bool {
+    Access::run(&format!(
+        "curl -sf -m 10 -o /dev/null {STAGING_API}/healthz"
+    ))
+    .is_ok()
 }
 
 fn free_port() -> u16 {
@@ -301,14 +328,22 @@ impl Gate<'_> {
         }
     }
 
+    /// The failure report. While staging itself is down it is labelled an
+    /// infra failure: the app was not what failed.
     pub(super) fn failure(&mut self, expected: &str, seen: &str) -> String {
         let ui = self.ui_state();
+        let kind = if staging_up() { FAILED } else { INFRA };
         format!(
-            "DESKTOP RELEASE GATE FAILED\nflow: {}\nexpected: {expected}\nUI state seen: {seen}\napp: {ui}\ntoasts shown: {:?}\ntimeline:\n  {}",
+            "{kind}\nflow: {}\nexpected: {expected}\nUI state seen: {seen}\napp: {ui}\ntoasts shown: {:?}\ntimeline:\n  {}",
             self.flow,
             self.toasts,
             self.timeline.join("\n  ")
         )
+    }
+
+    /// The flow can't run on staging: it passes with this warning.
+    pub(super) fn skipped(&mut self, reason: &str) -> String {
+        format!("{SKIPPED}: {}: {reason}", self.flow)
     }
 
     /// What the window shows, in one line.
@@ -417,9 +452,17 @@ impl Gate<'_> {
         while !task.is_finished() {
             self.tick();
         }
-        self.runtime
+        if let Err(error) = self
+            .runtime
             .block_on(task)
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())
+            .and_then(|restarted| restarted)
+        {
+            return Err(infra(
+                self.flow,
+                &format!("restarting the staging API: {error}"),
+            ));
+        }
         self.note("staging API restarted");
         Ok(())
     }
