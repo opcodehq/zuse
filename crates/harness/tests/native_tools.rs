@@ -114,6 +114,7 @@ impl Fixture {
         let current = mode.clone();
         let tools = Arc::new(
             NativeTools::open(NativeOptions {
+                linked: Vec::new(),
                 extensions,
                 cwd: checkout.clone(),
                 lock_directory: root.path().join("harness/file-locks"),
@@ -532,6 +533,7 @@ async fn concurrent_roots_share_file_locks_and_only_one_stale_hash_writer_commit
     )
     .unwrap();
     let second = NativeTools::open(NativeOptions {
+        linked: Vec::new(),
         extensions: None,
         cwd: fixture.checkout.clone(),
         lock_directory: fixture.root.path().join("harness/file-locks"),

@@ -64,6 +64,8 @@ pub(crate) struct NativeHarness {
     uploads: crate::Uploads,
     extensions: Arc<zuse_harness_extensions::Registry>,
     scheduling: zuse_harness::settings::Scheduling,
+    /// Says which folders a run reaches beside its checkout.
+    zappers: Option<crate::zappers::Zappers>,
 }
 /// A credit model was asked for but Zuse credits could not be reached.
 const CREDITS_UNREACHABLE: &str =
@@ -82,6 +84,7 @@ impl NativeHarness {
         device_id: String,
         models: HarnessModels,
         uploads: crate::Uploads,
+        zappers: crate::zappers::Zappers,
     ) -> Result<Self, HarnessError> {
         let extensions = zuse_harness_extensions::Registry::load(&profile).map_err(failure)?;
         let scheduling = zuse_harness::settings::Scheduling::load(&profile).map_err(failure)?;
@@ -93,6 +96,7 @@ impl NativeHarness {
             models: Arc::new(models),
             command_host: std::env::current_exe()?,
             uploads,
+            zappers: Some(zappers),
         })
     }
     async fn options(
