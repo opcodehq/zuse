@@ -83,7 +83,12 @@ impl RuntimeControl {
         if !task_commands::command_mode(&row) || row["wrapped_transcript_key"].is_null() {
             return Err(ApiError::conflict("cloud_command_runtime_update_required"));
         }
-        if !runtime_capable(&row, relay::CAPABILITY) {
+        // A new Zapper's computer takes its first call before its runtime
+        // has started; the base's runtime is the one that will answer it.
+        if !capabilities::RuntimeCapabilities::of(&mut *tx, &row)
+            .await?
+            .has(relay::CAPABILITY)
+        {
             let waiting = self
                 .demand_runtime_update(&mut tx, &row, relay::CAPABILITY, now)
                 .await;

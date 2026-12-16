@@ -888,8 +888,11 @@ impl RuntimeControl {
         now: i64,
     ) -> ApiError {
         let unavailable = || ApiError::conflict(wire::RUNTIME_UPDATE_UNAVAILABLE);
-        if !runtime_capable(row, wire::CAPABILITY) {
-            return unavailable();
+        // A computer whose runtime has not started updates from its base's.
+        match super::capabilities::RuntimeCapabilities::of(&mut **tx, row).await {
+            Ok(runtime) if runtime.has(wire::CAPABILITY) => {}
+            Ok(_) => return unavailable(),
+            Err(error) => return error,
         }
         let target = match self.runtime_target(tx, row).await {
             Ok(Some(target)) if !target.exhausted() && target.release.has(capability) => target,
