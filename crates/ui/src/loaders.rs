@@ -528,6 +528,23 @@ pub fn upload_progress_arc(
         .into_any_element()
 }
 
+/// [`upload_progress_arc`] with a caller-chosen stroke, for rings that wrap a
+/// glyph instead of standing alone.
+pub fn progress_ring(
+    percent: u8,
+    diameter: f32,
+    stroke: f32,
+    track: gpui::Hsla,
+    arc: gpui::Hsla,
+) -> AnyElement {
+    let frac = f32::from(percent.min(100)) / 100.0;
+    div()
+        .relative()
+        .size(px(diameter))
+        .child(arc_canvas(0.0, frac, diameter, stroke, track, arc))
+        .into_any_element()
+}
+
 /// A faint full track plus an arc growing clockwise from 12 o'clock, filling
 /// its parent.
 fn progress_arc(
