@@ -1493,7 +1493,11 @@ async fn agent_connections(
 ) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let connections = available_agent_connections(&state, &access).await?;
-    let payload = json!({"connections":connections,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true});
+    let failed = state
+        .store
+        .failed_sign_ins(&access.owner_id, &access.actor.account_id)
+        .await?;
+    let payload = json!({"connections":connections,"failedSignIns":failed,"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true});
     conditional_json_response(&headers, &payload)
 }
 

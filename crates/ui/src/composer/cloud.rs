@@ -959,6 +959,12 @@ impl Composer {
         }
         self.cloud.native_take.take()
     }
+    /// Where a cloud conversation's commands go: `None` for a chat on a
+    /// computer this app reaches directly.
+    pub(super) fn cloud_command_target(&self) -> Option<crate::state::CloudTarget> {
+        self.cloud.native.as_ref().map(|task| task.target.clone())
+    }
+
     pub(super) fn interrupt_cloud_task(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(task) = &self.cloud.native else {
             return false;

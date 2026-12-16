@@ -1,5 +1,5 @@
 //! Presentation follows durable preparation facts, never elapsed guesses.
-use crate::turn_activity::cloud::{REVIEW_FIRST, Report};
+use crate::turn_activity::cloud::{NEEDS_INPUT, REVIEW_FIRST, Report};
 use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Activity {
@@ -26,12 +26,15 @@ pub(super) fn status_line(
     agent: Option<&Report>,
 ) -> Option<(String, bool)> {
     // Messages held for review show under the messages; the composer's
-    // review prompt is the action.
+    // review prompt is the action. A question is its own card, as in any
+    // chat: no second line repeats that the agent waits on it.
     computer
         .filter(|stage| !stage.busy)
         .map(|stage| stage.label.clone())
         .or(agent
-            .filter(|report| !report.busy && report.label != REVIEW_FIRST)
+            .filter(|report| {
+                !report.busy && report.label != REVIEW_FIRST && report.label != NEEDS_INPUT
+            })
             .map(|report| report.label.clone()))
         .map(|label| (label, false))
 }
@@ -60,4 +63,28 @@ pub(super) fn pending_initial_prompt(
         .and_then(|row| row["text"].as_str())
         .or(first)
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod status_line_tests {
+    use super::*;
+
+    /// A question shows only as its card, like a chat on this computer; an
+    /// agent issue still reaches the status line.
+    #[test]
+    fn a_waiting_question_adds_no_status_line() {
+        let waiting = Report {
+            label: NEEDS_INPUT.into(),
+            busy: false,
+        };
+        assert_eq!(status_line(None, Some(&waiting)), None);
+        let issue = Report {
+            label: "Agent access expired".into(),
+            busy: false,
+        };
+        assert_eq!(
+            status_line(None, Some(&issue)),
+            Some(("Agent access expired".into(), false))
+        );
+    }
 }

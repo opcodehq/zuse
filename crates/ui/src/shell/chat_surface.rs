@@ -416,7 +416,7 @@ impl ChatSurface {
     pub(super) fn zapper_hosts_surfaces(&self, cx: &App) -> bool {
         matches!(self.chrome.route, Route::Chat)
             && self.local_state.read(cx).zappers_enabled(cx)
-            && zappers::selected_zapper(self.source().read(cx)).is_some()
+            && zappers::selected_zapper(self.conversation_state(cx).read(cx)).is_some()
     }
 
     pub(super) fn zapper_page_for(

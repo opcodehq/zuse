@@ -13359,10 +13359,6 @@ impl Composer {
         answers: Vec<UserInputAnswer>,
         cx: &mut Context<Self>,
     ) {
-        self.answered_requests.insert(request_id.clone());
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
             return;
         };
@@ -13370,15 +13366,30 @@ impl Composer {
             request_id: request_id.clone(),
             answers,
         };
-        let failure_chat = chat_id.clone();
-        let params = match serde_json::to_value(&command) {
-            Ok(value) => serde_json::json!({ "chatId": chat_id, "command": value }),
-            Err(_) => return,
+        let Ok(command) = serde_json::to_value(&command) else {
+            return;
         };
+        // One answer, whichever computer asked: a cloud conversation's goes
+        // through the server's command queue like its every other command
+        // (it reaches the computer attached or not); any other chat's goes to
+        // the engine running it.
+        let delivery = if let Some(target) = self.cloud_command_target() {
+            InputAnswerDelivery::Cloud(target, input_answer_cloud_request(&chat_id, command))
+        } else if let Some(engine) = self.state.read(cx).engine().cloned() {
+            InputAnswerDelivery::Engine(
+                engine,
+                serde_json::json!({ "chatId": chat_id, "command": command }),
+            )
+        } else {
+            return;
+        };
+        self.answered_requests.insert(request_id.clone());
+        let failure_chat = chat_id.clone();
         self.answers_in_flight
             .insert(request_id.clone(), failure_chat.clone());
+        let grace = delivery.grace();
         cx.spawn(async move |this, cx| {
-            let result = engine.client().call(methods::QUEUE_COMMAND, params).await;
+            let result = delivery.send().await;
             this.update(cx, |composer, _| {
                 composer.answers_in_flight.remove(&request_id);
             })
@@ -13400,7 +13411,7 @@ impl Composer {
             // once the host has had ample time to execute and the resolved
             // flag to sync back, the answer demonstrably didn't take —
             // un-hide the panel instead of leaving the question unanswerable.
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+            cx.background_executor().timer(grace).await;
             this.update(cx, |composer, cx| {
                 let transcript = composer.state.read(cx).transcript.clone();
                 let still_pending = pending_input_request(&transcript)
@@ -16721,5 +16732,94 @@ mod cloud_canvas_tests {
             assert_eq!(c.cloud.rejected_drafts[0].text(), "Original task");
             assert_eq!(c.cloud.rejected_drafts[0].files()[0].name, "notes.txt");
         });
+    }
+}
+
+/// How a question's answer reaches the computer that asked it.
+enum InputAnswerDelivery {
+    /// A chat this app reaches directly: its engine's command queue.
+    Engine(crate::state::EngineHandle, serde_json::Value),
+    /// A cloud conversation: the server's command queue, through this
+    /// computer's engine.
+    Cloud(crate::state::CloudTarget, serde_json::Value),
+}
+
+impl InputAnswerDelivery {
+    /// How long a delivered answer may take to resolve its question before
+    /// the question is offered again. The server queue may first wake the
+    /// cloud computer.
+    fn grace(&self) -> Duration {
+        match self {
+            Self::Engine(..) => Duration::from_secs(2),
+            Self::Cloud(..) => Duration::from_secs(45),
+        }
+    }
+
+    async fn send(self) -> Result<(), String> {
+        match self {
+            Self::Engine(engine, params) => engine
+                .client()
+                .call(methods::QUEUE_COMMAND, params)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            Self::Cloud(target, request) => {
+                let command = request["commandId"].clone();
+                let value = target
+                    .controller
+                    .client()
+                    .call_scoped(
+                        methods::CLOUD_TASK_COMMAND,
+                        serde_json::json!({"workspaceId": target.workspace,
+                            "expectedAccountId": target.subject,
+                            "expectedOrganizationId": target.organization,
+                            "request": request}),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let admitted = value["accountId"] == target.subject.as_str()
+                    && value["organizationId"].as_str() == target.organization.as_deref()
+                    && value["data"]["commandId"] == command
+                    && value["data"]["durablyAdmitted"] == true;
+                admitted
+                    .then_some(())
+                    .ok_or_else(|| "the server did not confirm it".to_owned())
+            }
+        }
+    }
+}
+
+/// A cloud conversation's answer as a server command: submitted to session
+/// `session` like a message, so the server delivers it to the computer.
+fn input_answer_cloud_request(session: &str, command: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "commandId": uuid::Uuid::new_v4().to_string(),
+        "sessionId": session,
+        "action": {"type": "submit", "messageId": uuid::Uuid::new_v4().to_string(), "payload": command},
+    })
+}
+
+#[cfg(test)]
+mod input_answer_tests {
+    /// The cloud answer is a well-formed server command the protocol reads
+    /// back as a RespondInput submit for the conversation's session.
+    #[test]
+    fn a_cloud_answer_is_a_respond_input_submit_for_its_session() {
+        use zuse_protocol::cloud_task_commands::{Action, Request};
+        use zuse_protocol::session_commands::SessionCommandPayload;
+        let command = serde_json::to_value(SessionCommandPayload::RespondInput {
+            request_id: "q1".into(),
+            answers: Vec::new(),
+        })
+        .unwrap();
+        let request: Request =
+            serde_json::from_value(super::input_answer_cloud_request("zapper-x-0", command))
+                .unwrap();
+        assert_eq!(request.session_id, "zapper-x-0");
+        assert!(matches!(
+            request.action,
+            Action::Submit { payload: SessionCommandPayload::RespondInput { ref request_id, .. }, .. }
+                if request_id == "q1"
+        ));
     }
 }

@@ -577,7 +577,7 @@ impl ChatSurface {
         max_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if reveal <= 0.001 || self.source().read(cx).selected_chat_is_zapper_coordinator() {
+        if reveal <= 0.001 || self.front_is_zapper_coordinator(cx) {
             return None;
         }
         let theme = Theme::of(cx).for_popup();

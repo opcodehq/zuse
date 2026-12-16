@@ -719,6 +719,7 @@ impl EngineCore {
                 device_id.clone(),
                 harness_models.clone(),
                 uploads.clone(),
+                zappers.clone(),
             )
             .map_err(|error| EngineError::Other(error.to_string()))?,
         ));
