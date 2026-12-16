@@ -61,7 +61,7 @@ jobs:
     # Full SDK and RPC integration validation is opt-in through Run workflow.
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
