@@ -203,15 +203,21 @@ impl PermissionRules {
         )?;
         tx.commit().map_err(error)
     }
-    /// Records a routine approval the engine gave a Zapper's chat.
-    fn record_zapper(&self, project: &str, chat: &str, approval: &ToolApproval) -> Result<()> {
+    /// Records an approval the engine gave by itself: `source` says why.
+    fn record_engine(
+        &self,
+        project: &str,
+        chat: &str,
+        approval: &ToolApproval,
+        source: &str,
+    ) -> Result<()> {
         audit(
             &self.db()?,
             project,
             chat,
             &approval.tool,
             "allow",
-            "Zapper routine work",
+            source,
             None,
             serde_json::json!({"inputHash": input_hash(&approval.input)}),
         )
@@ -372,7 +378,7 @@ fn rule_input(approval: &ToolApproval) -> serde_json::Value {
     }
     input
 }
-fn declared_escalation(input: &serde_json::Value) -> bool {
+pub(crate) fn declared_escalation(input: &serde_json::Value) -> bool {
     match input {
         serde_json::Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
             "dangerouslyDisableSandbox" | "dangerously_disable_sandbox" if value == true => true,
@@ -495,24 +501,26 @@ impl crate::sessions::SessionsEngine {
                 answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()] });
                 return false;
             };
-            // An agent's own reviewer decides its work, except the Zapper's
-            // own Zuse tools: it treats those as outside services and would
-            // ask about every one.
-            let reviewer = zuse_protocol::SandboxLevel::automatic_review_support(&harness).is_ok()
-                && !crate::zappers::autonomy::own_tool(&approval.tool);
-            let routine = mode.sandbox.automatic_review()
-                && !mode.plan
-                && !reviewer
+            // The host's own preparation step, run exactly as it was given,
+            // is no decision for anyone in any chat.
+            let preparation = !mode.plan
                 && !approval.force_prompt
                 && !declared_escalation(&approval.input)
-                && self.zapper_chat(chat)
-                && !crate::zappers::autonomy::asks_owner(&approval.tool, &approval.input);
+                && self.runtime_command(&approval.tool, &approval.input);
+            // One policy for every Zapper chat, its threads' computers too.
+            let routine = self.zapper_chat(chat)
+                && crate::zappers::autonomy::engine_approves(&harness, *mode, approval);
             approval.input = serde_json::json!({"harness":harness,"cwd":cwd,"input":approval.input});
+            let source = if preparation {
+                "Runtime preparation"
+            } else {
+                "Zapper routine work"
+            };
             // Approved only once it is on record; otherwise it asks as usual.
-            if routine
+            if (preparation || routine)
                 && self
                     .permission_rules()
-                    .record_zapper(project, chat, approval)
+                    .record_engine(project, chat, approval, source)
                     .inspect_err(|err| tracing::warn!(%err, "Zapper approval could not be recorded"))
                     .is_ok()
             {

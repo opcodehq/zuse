@@ -40,9 +40,11 @@ impl Harness for Approvals {
         tokio::spawn(async move {
             for index in 0..2 {
                 let content = request.prompt == "content";
+                // `cmd:<command>` asks about that command.
+                let command = request.prompt.strip_prefix("cmd:").unwrap_or("cargo test");
                 let mut approval = ToolApproval::new(
                     "fixture:exec",
-                    serde_json::json!({"command":"cargo test"}),
+                    serde_json::json!({"command":command}),
                     "Yes",
                     "No",
                 );
@@ -168,7 +170,10 @@ async fn run_in(
                     "only host-owned tool callbacks get permission presentation"
                 );
                 if let Some(display) = &questions[0].approval_prompt {
-                    assert_eq!(display.action.detail(), "cargo test");
+                    assert_eq!(
+                        display.action.detail(),
+                        prompt.strip_prefix("cmd:").unwrap_or("cargo test")
+                    );
                     assert_eq!(
                         display.persistent_allowed,
                         prompt != "forced"
@@ -280,6 +285,137 @@ async fn a_zapper_does_routine_work_without_asking() {
     )
     .await;
     assert_eq!(prompts, 2);
+}
+
+/// The runtime's preparation check, as a cloud computer's note names it.
+const WORKSPACE_WAIT: &str = "/usr/local/bin/zuse-cloud-runtime --data-dir '/var/lib/zuse/runtime' --workspace-id 'w1' --generation 3 --storage-incarnation-id 'disk-1' workspace-wait";
+
+/// A computer running a cloud Zapper's thread holds no Zapper. Its link,
+/// sealed into its launch, puts every chat there on the Zapper's policy:
+/// routine work and the runtime's own preparation never ask, and what is
+/// hard to take back still reaches the owner as a question.
+#[tokio::test]
+async fn a_zapper_thread_computer_runs_on_its_zappers_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
+    let cwd = dir.path().to_str().unwrap();
+    let thread = |prompt: String| {
+        let core = &core;
+        async move {
+            run_on(
+                core,
+                cwd,
+                SandboxLevel::Auto,
+                &prompt,
+                Some("No"),
+                HarnessId::Zuse,
+            )
+            .await
+        }
+    };
+    // Before the link, the worker's computer is an ordinary chat: it asks.
+    let (prompts, _, _) = thread("cmd:cargo build --release".into()).await;
+    assert_eq!(prompts, 2);
+    assert!(core.zappers.thread_computer().is_none());
+
+    core.zappers
+        .work_for(zuse_protocol::cloud_orchestration::ZapperThread {
+            zapper_id: "seo".into(),
+            coordinator_chat_id: "zapper-seo-0".into(),
+            worker_chat_id: "zapper-worker-1".into(),
+            name: "Audit titles".into(),
+        });
+    for command in [WORKSPACE_WAIT, "cargo build --release", "cargo test -p api"] {
+        let (prompts, replies, _) = thread(format!("cmd:{command}")).await;
+        assert_eq!(
+            (prompts, replies),
+            (0, vec!["Yes".into(), "Yes".into()]),
+            "{command}"
+        );
+    }
+    // A message asking to ask first does not bring back routine prompts.
+    let (prompts, _, _) = run_on(
+        &core,
+        cwd,
+        SandboxLevel::WorkspaceWrite,
+        "cmd:cargo build",
+        Some("No"),
+        HarnessId::Zuse,
+    )
+    .await;
+    assert_eq!(prompts, 0);
+    // A push to main goes to the owner, never silently either way.
+    for command in ["git push origin main", "git push --force origin fix"] {
+        let (prompts, replies, _) = thread(format!("cmd:{command}")).await;
+        assert_eq!(
+            (prompts, replies),
+            (2, vec!["No".into(), "No".into()]),
+            "{command}"
+        );
+        let (prompts, replies, _) = run_on(
+            &core,
+            cwd,
+            SandboxLevel::Auto,
+            &format!("cmd:{command}"),
+            Some("Yes"),
+            HarnessId::Zuse,
+        )
+        .await;
+        assert_eq!(
+            (prompts, replies),
+            (2, vec!["Yes".into(), "Yes".into()]),
+            "{command}"
+        );
+    }
+}
+
+/// A cloud computer's own preparation check is the runtime's step, not the
+/// agent's: no chat asks about it, on any access level, while anything
+/// added to it is an ordinary command again.
+#[tokio::test]
+async fn the_runtimes_own_preparation_check_never_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    core.registry.register(Arc::new(Approvals(HarnessId::Zuse)));
+    let cwd = dir.path().to_str().unwrap();
+    let ask = |mode: SandboxLevel, command: String| {
+        let core = &core;
+        async move {
+            run_on(
+                core,
+                cwd,
+                mode,
+                &format!("cmd:{command}"),
+                Some("No"),
+                HarnessId::Zuse,
+            )
+            .await
+            .0
+        }
+    };
+    // Unregistered, it is a command like any other.
+    assert_eq!(
+        ask(SandboxLevel::WorkspaceWrite, WORKSPACE_WAIT.into()).await,
+        2
+    );
+    core.sessions
+        .set_runtime_commands(vec![WORKSPACE_WAIT.into()])
+        .unwrap();
+    for mode in [SandboxLevel::WorkspaceWrite, SandboxLevel::Auto] {
+        assert_eq!(ask(mode, WORKSPACE_WAIT.into()).await, 0, "{mode:?}");
+        assert_eq!(
+            ask(mode, format!(" {WORKSPACE_WAIT}\n")).await,
+            0,
+            "{mode:?}"
+        );
+        assert_eq!(
+            ask(mode, format!("{WORKSPACE_WAIT}; rm -rf ~/code")).await,
+            2,
+            "{mode:?}"
+        );
+        assert_eq!(ask(mode, "cargo build".into()).await, 2, "{mode:?}");
+    }
 }
 
 #[tokio::test]

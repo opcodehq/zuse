@@ -402,6 +402,9 @@ struct Inner {
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
     turn_listener: OnceLock<TurnListener>,
     provider_context: OnceLock<ProviderContext>,
+    /// Commands this host tells its agents to run (see
+    /// [`SessionsEngine::set_runtime_commands`]).
+    runtime_commands: OnceLock<Vec<String>>,
     execution_admission: OnceLock<ExecutionAdmission>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
@@ -638,6 +641,7 @@ impl SessionsEngine {
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
+                runtime_commands: OnceLock::new(),
                 execution_admission: OnceLock::new(),
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
@@ -859,6 +863,29 @@ impl SessionsEngine {
                 }
             }
         });
+    }
+    /// The commands this host itself tells agents to run, such as a cloud
+    /// computer's `workspace-wait` preparation check. An agent running one
+    /// exactly as given is never asked about it, in any chat and on any
+    /// access level: it is the host's own step, not the agent's choice.
+    /// Anything added to the command makes it an ordinary command again.
+    pub fn set_runtime_commands(&self, commands: Vec<String>) -> Result<(), EngineError> {
+        self.inner
+            .runtime_commands
+            .set(commands)
+            .map_err(|_| EngineError::Other("runtime_commands_already_configured".into()))
+    }
+    /// Whether this approval runs one of [`Self::set_runtime_commands`].
+    pub(crate) fn runtime_command(&self, tool: &str, input: &serde_json::Value) -> bool {
+        let Some(commands) = self.inner.runtime_commands.get() else {
+            return false;
+        };
+        match zuse_protocol::permission::PermissionAction::from_tool_input(tool, input) {
+            zuse_protocol::permission::PermissionAction::Command { command } => {
+                commands.iter().any(|own| own.trim() == command.trim())
+            }
+            _ => false,
+        }
     }
     pub fn set_provider_context(&self, context: ProviderContext) -> Result<(), EngineError> {
         self.inner

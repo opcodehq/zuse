@@ -116,15 +116,24 @@ fn runtime_binary(executable: Option<&Path>) -> &'static str {
         "/usr/local/bin/zuse-cloud-runtime"
     }
 }
-pub fn instruction(data: &Path, boot: &CloudRuntimeBootstrap) -> Result<String> {
+/// The preparation check this runtime tells its agent to run. The engine
+/// approves exactly this command by itself (`set_runtime_commands`), so no
+/// chat ever asks about it.
+pub fn command(data: &Path, boot: &CloudRuntimeBootstrap) -> Result<String> {
     let binding = status(boot, "pending")?;
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     Ok(format!(
-        "\n\n[Workspace preparation]\nYour project files, branch and required setup are still being prepared. You may reason from the user's request now. Before reading, searching, changing or running project files, run `{} --data-dir {} --workspace-id {} --generation {} --storage-incarnation-id {} workspace-wait`. Continue only if it succeeds, then read the applicable AGENTS.md and other project instructions. Missing files during preparation are not evidence that they should be created. If preparation fails, explain that failure and wait for recovery; do not retry the user's task independently. This note applies to this message only: a later message without this note means preparation is already complete, so do not run this command again.\n",
+        "{} --data-dir {} --workspace-id {} --generation {} --storage-incarnation-id {} workspace-wait",
         runtime_binary(std::env::current_exe().ok().as_deref()),
         quote(&data.to_string_lossy()),
         quote(&binding.workspace),
         binding.generation,
         quote(&binding.disk)
+    ))
+}
+pub fn instruction(data: &Path, boot: &CloudRuntimeBootstrap) -> Result<String> {
+    Ok(format!(
+        "\n\n[Workspace preparation]\nYour project files, branch and required setup are still being prepared. You may reason from the user's request now. Before reading, searching, changing or running project files, run `{}` exactly as written, from the project checkout (your default working directory). Continue only if it succeeds, then read the applicable AGENTS.md and other project instructions. Missing files during preparation are not evidence that they should be created. If preparation fails, explain that failure and wait for recovery; do not retry the user's task independently. This note applies to this message only: a later message without this note means preparation is already complete, so do not run this command again.\n",
+        command(data, boot)?
     ))
 }

@@ -706,9 +706,15 @@ impl Workspace {
     pub(crate) fn zapper_thread(
         row: &Value,
     ) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
-        (row["request_config"][zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD]
+        Self::zapper_thread_config(&row["request_config"])
+    }
+    /// [`Self::zapper_thread`] from the computer's `request_config`.
+    pub(crate) fn zapper_thread_config(
+        config: &Value,
+    ) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
+        (config[zuse_protocol::zappers::COMPUTER_PURPOSE_FIELD]
             == zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE)
-            .then(|| zuse_protocol::zappers::thread_link(&row["request_config"]))
+            .then(|| zuse_protocol::zappers::thread_link(config))
             .flatten()
     }
     pub fn public(&self) -> Value {

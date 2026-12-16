@@ -2371,8 +2371,10 @@ async fn active_message_senders(
     .await?)
 }
 
-/// The sealed launch a computer starts from: its Launch choice and, on a
-/// Zapper computer, the Zapper it creates. Sent to every runtime, not only to
+/// The sealed launch a computer starts from: its Launch choice; on a Zapper
+/// computer, the Zapper it creates; on a computer running a Zapper's thread,
+/// that Zapper link, so the thread runs on its Zapper's access policy (the
+/// engine's `zappers::autonomy`). Sent to every runtime, not only to
 /// one that advertises reading them: a new computer boots the runtime baked
 /// into its base, updates in place, and the updated runtime keeps the
 /// bootstrap its first runtime fetched (the boot token is spent once that
@@ -2386,6 +2388,11 @@ fn sealed_launch_fields(config: &Value) -> Vec<(&'static str, Value)> {
     .into_iter()
     .filter(|key| config[*key].is_object())
     .map(|key| (key, config[key].clone()))
+    .chain(
+        crate::store::Workspace::zapper_thread_config(config)
+            .and_then(|link| serde_json::to_value(link).ok())
+            .map(|link| (zuse_protocol::zappers::THREAD_FIELD, link)),
+    )
     .collect()
 }
 
@@ -2412,5 +2419,19 @@ mod sealed_launch_tests {
         assert_eq!(fields[1].1["zapperId"], "captain");
         // A plain chat carries neither.
         assert!(sealed_launch_fields(&json!({"title": "chat"})).is_empty());
+        // A Zapper's thread computer carries its Zapper link, so its runtime
+        // runs the thread on the Zapper's access policy.
+        let link = json!({"zapperId": "seo", "coordinatorChatId": "zapper-seo-0",
+            "workerChatId": "zapper-worker-1", "name": "Audit titles"});
+        let thread = sealed_launch_fields(&json!({
+            "computerPurpose": zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE,
+            "zapperThread": link,
+        }));
+        assert_eq!(
+            thread,
+            [(zuse_protocol::zappers::THREAD_FIELD, link.clone())]
+        );
+        // A link without its purpose is not trusted.
+        assert!(sealed_launch_fields(&json!({"zapperThread": link})).is_empty());
     }
 }

@@ -104,6 +104,18 @@ pub async fn link_checkout(core: &EngineCore) -> Result<usize> {
     Ok(linked)
 }
 
+/// The Zapper link sealed into a thread computer's launch
+/// ([`zuse_protocol::zappers::THREAD_FIELD`]): this computer runs that
+/// Zapper's thread, so its chats run on the Zapper's access policy. A link
+/// that does not parse is no link: the computer stays an ordinary one.
+pub fn thread_link(
+    bootstrap: &CloudRuntimeBootstrap,
+) -> Option<zuse_protocol::cloud_orchestration::ZapperThread> {
+    use zuse_protocol::zappers::THREAD_FIELD;
+    let sealed = bootstrap.extra.get(THREAD_FIELD)?;
+    zuse_protocol::zappers::thread_link(&json!({ THREAD_FIELD: sealed }))
+}
+
 /// A Zapper computer's launch carries its Zapper
 /// ([`zuse_protocol::zappers::LAUNCH_KEY`]): create it here, through the same
 /// command the app used to send once the computer was up. The command id
@@ -892,6 +904,28 @@ mod tests {
 
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"}})).unwrap()
+    }
+
+    /// A thread computer's sealed launch names its Zapper; an ordinary
+    /// computer's, or an unreadable link, names none.
+    #[test]
+    fn a_thread_computers_launch_names_its_zapper() {
+        assert!(thread_link(&boot()).is_none());
+        let mut thread = boot();
+        thread.extra.insert(
+            zuse_protocol::zappers::THREAD_FIELD.into(),
+            json!({"zapperId":"seo","coordinatorChatId":"zapper-seo-0","workerChatId":"zapper-worker-1","name":"Audit titles"}),
+        );
+        let link = thread_link(&thread).unwrap();
+        assert_eq!(
+            (link.zapper_id.as_str(), link.name.as_str()),
+            ("seo", "Audit titles")
+        );
+        thread.extra.insert(
+            zuse_protocol::zappers::THREAD_FIELD.into(),
+            json!({"zapperId":""}),
+        );
+        assert!(thread_link(&thread).is_none());
     }
 
     /// The engine calls the Drive from synchronous code on a runtime thread;
