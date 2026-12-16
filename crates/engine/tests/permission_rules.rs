@@ -265,9 +265,11 @@ async fn a_zapper_does_routine_work_without_asking() {
     let (prompts, replies, _) = in_zapper(SandboxLevel::Auto.into()).await;
     assert_eq!(prompts, 0);
     assert_eq!(replies, ["Yes", "Yes"]);
-    // Asking first is still a choice, and other chats keep their behaviour.
+    // A Zapper chat always runs on its own access policy: a message asking
+    // to ask first does not bring back routine prompts. Other chats keep
+    // their behaviour.
     let (prompts, _, _) = in_zapper(SandboxLevel::WorkspaceWrite.into()).await;
-    assert_eq!(prompts, 2);
+    assert_eq!(prompts, 0);
     let (prompts, _, _) = run_on(
         &core,
         cwd,
