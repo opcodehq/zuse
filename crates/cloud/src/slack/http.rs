@@ -260,7 +260,7 @@ pub(super) async fn connections(
         }
     };
     Ok(Json(
-        json!({"workspaceId":workspace_id,"executionAvailable":true,"workspaces":workspaces,"connections":connections,"pending":pending,"projects":s.app.store.launch_projects(&access.owner_id).await?,"catalog":crate::model_catalog::launch_catalog()}),
+        json!({"workspaceId":workspace_id,"executionAvailable":true,"workspaces":workspaces,"connections":connections,"pending":pending,"projects":s.app.store.launch_projects(&access.owner_id).await?,"catalog":s.launch_catalog(&access).await?}),
     ))
 }
 pub(super) async fn connect(
@@ -291,29 +291,13 @@ pub(super) async fn connect(
             return Err(ApiError::forbidden("workspace_admin_required"));
         }
     }
-    let catalog = crate::model_catalog::launch_catalog();
-    if !catalog
-        .providers
-        .iter()
-        .any(|p| String::from(p.id) == settings.agent && p.resolve_model(&settings.model).is_some())
-    {
-        return Err(ApiError::bad_request("slack_model_unavailable"));
-    }
-    if !s
-        .app
-        .store
-        .launch_projects(&access.owner_id)
-        .await?
-        .iter()
-        .any(|p| {
-            p["projectId"] == settings.project_id
-                && p["prepared"] == true
-                && p["state"] == "ready"
-                && p["supportsSlack"] == true
-        })
-    {
-        return Err(ApiError::conflict("slack_project_not_ready"));
-    }
+    s.check_settings(
+        &access,
+        &settings.project_id,
+        &settings.agent,
+        &settings.model,
+    )
+    .await?;
     let organization_id = match access.scope {
         crate::access::Scope::Personal => None,
         crate::access::Scope::Organization { organization_id } => Some(organization_id),
@@ -593,6 +577,48 @@ pub(super) async fn disconnect(
     let access = s.access(&headers).await?;
     sqlx::query("DELETE FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2 AND account_id=$3 AND actor_id=$4").bind(q.team_id).bind(q.slack_user_id).bind(access.owner_id).bind(access.actor.account_id).execute(&s.pool).await?;
     Ok(Json(json!({"disconnected":true})))
+}
+
+/// Change the repository, agent and model this member's Slack links start
+/// new threads with. Threads already started keep theirs.
+pub(super) async fn update(
+    State(s): State<Slack>,
+    headers: HeaderMap,
+    Json(q): Json<zuse_protocol::slack::UpdateRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let access = s.access(&headers).await?;
+    if let Some(workspace) = &q.workspace_id
+        && *workspace != workspace_scope(&access)
+    {
+        return Err(ApiError::forbidden("slack_workspace_mismatch"));
+    }
+    s.check_settings(&access, &q.project_id, &q.agent, &q.model)
+        .await?;
+    let settings = serde_json::to_value(ConnectRequest {
+        workspace_id: None,
+        project_id: q.project_id,
+        agent: q.agent,
+        model: q.model,
+    })
+    .map_err(|_| invalid())?;
+    let updated = sqlx::query(
+        "UPDATE zuse_rust_slack_members SET settings=$3 WHERE account_id=$1 AND actor_id=$2",
+    )
+    .bind(&access.owner_id)
+    .bind(&access.actor.account_id)
+    .bind(settings)
+    .execute(&s.pool)
+    .await?
+    .rows_affected();
+    Ok(Json(json!({"updated":updated})))
+}
+fn workspace_scope(access: &Access) -> String {
+    match &access.scope {
+        crate::access::Scope::Personal => "personal".to_owned(),
+        crate::access::Scope::Organization { organization_id } => {
+            format!("organization:{organization_id}")
+        }
+    }
 }
 
 /// Members may link an existing installation; only administrators install it.

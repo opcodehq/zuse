@@ -1031,6 +1031,7 @@ pub const METHODS: &[Method] = &[
         .feature("notification integration disconnected")
         .hosted(),
     m(SLACK_CONFIRM).route(Cloud).hosted(),
+    m(SLACK_UPDATE).route(Cloud).hosted(),
     m(SLACK_CHANNELS).read(),
     m(SLACK_CHAT_LINK).read(),
     m(SLACK_CHAT_LINK_CREATE),
@@ -1366,6 +1367,7 @@ mod tests {
             SLACK_CONNECT,
             SLACK_CONFIRM,
             SLACK_DISCONNECT,
+            SLACK_UPDATE,
             CLOUD_COMPUTER_CONTROL,
             CLOUD_IMAGE,
             CLOUD_IMAGE_BUILD,

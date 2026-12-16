@@ -345,6 +345,7 @@ export const M = {
   SLACK_CONNECT: "SlackConnect",
   SLACK_CONNECTIONS: "SlackConnections",
   SLACK_DISCONNECT: "SlackDisconnect",
+  SLACK_UPDATE: "SlackUpdate",
   SSH_PREPARE: "SshPrepare",
   SSH_TUNNEL: "SshTunnel",
   SSH_TUNNEL_CLOSE: "SshTunnelClose",

@@ -326,41 +326,16 @@ impl Slack {
                     .iter()
                     .find(|p| {
                         p["projectId"] == member.settings.project_id
-                            && p["prepared"] == true
-                            && p["state"] == "ready"
-                            && p["supportsSlack"] == true
+                            && zuse_protocol::slack::project_ready(p)
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
                 let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
-                if let Some(authority) = runtime.credential_authority() {
-                    let connections = self
-                        .app
-                        .store
-                        .clone()
-                        .with_shared_connections(authority)
-                        .agent_connections(&access.owner_id, &access.actor.account_id)
-                        .await?;
+                if let Some(offers) = self.launch_offers(&access).await? {
                     // The member's Slack settings are a preference; the
                     // Launch choice comes from their offers like every
                     // other entry point.
-                    let offers = self
-                        .app
-                        .store
-                        .launch_offers_for(&access.owner_id, &connections)
-                        .await?
-                        .offers
-                        .remove("boxd")
-                        .unwrap_or_default();
-                    let agent = if member.settings.agent == "claude" {
-                        "claude-code"
-                    } else {
-                        member.settings.agent.as_str()
-                    };
-                    let preference = zuse_protocol::cloud_launch::Preference {
-                        agent: zuse_protocol::HarnessId::try_from(agent.to_owned()).ok(),
-                        model: Some(member.settings.model.clone()).filter(|m| !m.is_empty()),
-                        ..Default::default()
-                    };
+                    let preference =
+                        super::preference(&member.settings.agent, &member.settings.model);
                     let choice = offers
                         .choose(&preference)
                         .map_err(|refusal| ApiError::conflict(refusal.code()))?;

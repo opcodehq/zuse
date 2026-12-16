@@ -528,6 +528,31 @@ async fn slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped
     assert_eq!(listed["pending"], json!([]));
     assert!(!listed.to_string().contains("xoxb"));
     assert_eq!(listed["workspaces"][0]["id"], "personal");
+    // Settings change in place: new threads use them, the link stays.
+    let (status, updated) = request(
+        &app,
+        "/v1/cloud/slack/update",
+        Some(json!({"projectId":"create-project","agent":"claude-code","model":""})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{updated}");
+    let (status, updated) = request(
+        &app,
+        "/v1/cloud/slack/update",
+        Some(json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5","workspaceId":"personal"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["updated"], 1);
+    let (status, _) = request(
+        &app,
+        "/v1/cloud/slack/update",
+        Some(
+            json!({"projectId":"private-project","agent":"claude-code","model":"claude-sonnet-5"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     sqlx::query("INSERT INTO zuse_rust_slack_members(team_id,user_id,account_id,actor_id,organization_id,settings,revision) SELECT team_id,'U_OTHER','other-account','other-account',organization_id,settings,'other-revision' FROM zuse_rust_slack_members WHERE user_id='U_ADA'")
         .execute(&pool).await.unwrap();
     let (status, _) = request(
@@ -1582,4 +1607,22 @@ async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused
     assert!(!posted("Connect your Slack account"));
     drop(slack);
     finish(admin, pool, schema).await;
+}
+
+#[test]
+fn saved_slack_settings_become_the_same_preference_as_a_picker_pick() {
+    use zuse_protocol::{HarnessId, cloud_launch::Payer};
+    // Older links saved Claude Code as `claude`; an empty model is the
+    // agent's default.
+    let claude = super::preference("claude", "");
+    assert_eq!(claude.agent, Some(HarnessId::ClaudeCode));
+    assert_eq!(claude.model, None);
+    // A credit model is paid with credits, whoever's agent lists it.
+    let credits = super::preference("zuse", "managed/sonnet");
+    assert_eq!(credits.agent, None);
+    assert_eq!(credits.payer, Some(Payer::Credits));
+    assert_eq!(credits.model.as_deref(), Some("managed/sonnet"));
+    let codex = super::preference("codex", "gpt-6");
+    assert_eq!(codex.agent, Some(HarnessId::Codex));
+    assert_eq!(codex.payer, None);
 }

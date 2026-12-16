@@ -206,6 +206,19 @@ pub struct ConnectRequest {
     pub agent: String,
     pub model: String,
 }
+/// The repository, agent and model new Slack threads use, for every Slack
+/// link this member has in the workspace.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    pub project_id: String,
+    pub agent: String,
+    /// Empty: the agent's default model.
+    #[serde(default)]
+    pub model: String,
+}
 /// A Slack sign-in finished in a browser that the Zuse account must confirm
 /// before that Slack user can start tasks.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -444,6 +457,19 @@ pub fn result_text(text: &str) -> String {
     text[..end].to_owned() + "\n\n… Open Zuse for the full result."
 }
 
+/// Whether new Slack threads can start on `project`, a row of the server's
+/// launch projects. The server folds every launch requirement into
+/// `prepared` and `supportsSlack`; clients and the server's own Slack paths
+/// use only this check (a project's `state` stays `connected` on managed
+/// bases, so it is not part of it).
+pub fn project_ready(project: &serde_json::Value) -> bool {
+    project["prepared"] == true
+        && project["supportsSlack"] == true
+        && project["projectId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+}
+
 /// A malformed settings reply must never reset the user's selected workspace.
 pub fn settings_scope_matches(data: &serde_json::Value, expected: &str) -> bool {
     data["workspaceId"].as_str() == Some(expected)
@@ -482,5 +508,30 @@ mod zapper_request_tests {
             Some("hi")
         );
         assert!(ZapperRequest::parse("We met in Slack (team call):\n\nnotes").is_none());
+    }
+}
+
+#[cfg(test)]
+mod project_ready_tests {
+    use super::project_ready;
+    use serde_json::json;
+
+    #[test]
+    fn managed_projects_are_ready_while_their_state_stays_connected() {
+        // Production rows: every project stays `connected` on managed bases.
+        assert!(project_ready(&json!({
+            "projectId": "project_1", "state": "connected",
+            "prepared": true, "supportsSlack": true
+        })));
+        assert!(!project_ready(&json!({
+            "projectId": "project_1", "state": "ready",
+            "prepared": true, "supportsSlack": false
+        })));
+        assert!(!project_ready(&json!({
+            "projectId": "project_1", "prepared": false, "supportsSlack": true
+        })));
+        assert!(!project_ready(
+            &json!({"prepared": true, "supportsSlack": true})
+        ));
     }
 }

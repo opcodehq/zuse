@@ -60,6 +60,9 @@ impl Pickers {
     }
 
     pub(super) fn cloud_models_active(&self, cx: &App) -> bool {
+        if self.is_cloud_choice() {
+            return true;
+        }
         let state = self.state.read(cx);
         !self.is_settings_model()
             && !self.is_automation()

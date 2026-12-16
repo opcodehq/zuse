@@ -1666,7 +1666,8 @@ impl CloudApi {
             zuse_protocol::methods::SLACK_CONNECTIONS
             | zuse_protocol::methods::SLACK_CONNECT
             | zuse_protocol::methods::SLACK_DISCONNECT
-            | zuse_protocol::methods::SLACK_CONFIRM => {
+            | zuse_protocol::methods::SLACK_CONFIRM
+            | zuse_protocol::methods::SLACK_UPDATE => {
                 let mut body = params.clone();
                 if let Some(map) = body.as_object_mut() {
                     map.remove("expectedAccountId");
@@ -1677,6 +1678,12 @@ impl CloudApi {
                         vec!["v1", "cloud", "slack", "connect"],
                         Some(serde_json::to_value(serde_json::from_value::<
                             zuse_protocol::slack::ConnectRequest,
+                        >(body)?)?),
+                    ),
+                    zuse_protocol::methods::SLACK_UPDATE => (
+                        vec!["v1", "cloud", "slack", "update"],
+                        Some(serde_json::to_value(serde_json::from_value::<
+                            zuse_protocol::slack::UpdateRequest,
                         >(body)?)?),
                     ),
                     zuse_protocol::methods::SLACK_DISCONNECT => {

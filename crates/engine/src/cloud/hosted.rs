@@ -359,7 +359,7 @@ impl RpcService for Controller {
                 if !names_scope(&params, &before) { return Err(RpcError::Failed("Your account changed. Reopen this view.".into())); }
                 // The API would accept another of the account's workspaces here;
                 // a browser session only works in the one it selected.
-                if matches!(method, methods::SLACK_CONNECTIONS | methods::SLACK_CONNECT | methods::SLACK_CONFIRM | methods::SLACK_DISCONNECT)
+                if matches!(method, methods::SLACK_CONNECTIONS | methods::SLACK_CONNECT | methods::SLACK_CONFIRM | methods::SLACK_DISCONNECT | methods::SLACK_UPDATE)
                     && params.get("workspaceId").is_some_and(|id| !id.is_null() && id.as_str() != Some(cloud::workspace_header(before.1.as_deref()).as_str()))
                 { return Err(RpcError::Failed("Your workspace changed. Refresh Slack settings.".into())); }
                 if params.get("targetDeviceId").is_some_and(|v| !v.is_null()) { return Err(RpcError::BadParams("Choose a cloud conversation on this controller.".into())); }

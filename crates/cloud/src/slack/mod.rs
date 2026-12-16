@@ -152,6 +152,7 @@ impl Slack {
             .route("/v1/cloud/slack/connect", post(http::connect))
             .route("/v1/cloud/slack/disconnect", post(http::disconnect))
             .route("/v1/cloud/slack/confirm", post(http::confirm))
+            .route("/v1/cloud/slack/update", post(http::update))
             .route("/v1/cloud/slack/channels", get(links::channels))
             .route(
                 "/v1/cloud/slack/zappers",
@@ -190,6 +191,82 @@ impl Slack {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         })
+    }
+    /// The member's Launch offers on the provider Slack tasks run on: the
+    /// same offers a new cloud chat chooses from. `None` without a
+    /// credential authority, where launches use the static catalog.
+    async fn launch_offers(
+        &self,
+        access: &Access,
+    ) -> Result<Option<zuse_protocol::cloud_launch::Offers>, ApiError> {
+        let Some(authority) = self
+            .app
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.credential_authority())
+        else {
+            return Ok(None);
+        };
+        let store = self.app.store.clone().with_shared_connections(authority);
+        let connections = store
+            .agent_connections(&access.owner_id, &access.actor.account_id)
+            .await?;
+        Ok(Some(
+            store
+                .launch_offers_for(&access.owner_id, &connections)
+                .await?
+                .offers
+                .remove(SLACK_PROVIDER)
+                .unwrap_or_default(),
+        ))
+    }
+    /// The agents and models Slack settings offer: the member's connected
+    /// agents and, with credits, Zuse's credit models.
+    async fn launch_catalog(
+        &self,
+        access: &Access,
+    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
+        Ok(match self.launch_offers(access).await? {
+            Some(offers) => offers
+                .picker_catalog()
+                .unwrap_or(zuse_protocol::cloud_catalog::CloudAgentCatalog { providers: vec![] }),
+            None => crate::model_catalog::launch_catalog(),
+        })
+    }
+    /// Refuse Slack settings no new Slack thread could start with: a project
+    /// that cannot launch, or an agent and model the member's offers lack.
+    async fn check_settings(
+        &self,
+        access: &Access,
+        project_id: &str,
+        agent: &str,
+        model: &str,
+    ) -> Result<(), ApiError> {
+        match self.launch_offers(access).await? {
+            Some(offers) => {
+                offers
+                    .choose(&preference(agent, model))
+                    .map_err(|refusal| ApiError::conflict(refusal.code()))?;
+            }
+            None => {
+                if !crate::model_catalog::launch_catalog().providers.iter().any(|p| {
+                    String::from(p.id) == agent && p.resolve_model(model).is_some()
+                }) {
+                    return Err(ApiError::bad_request("slack_model_unavailable"));
+                }
+            }
+        }
+        if !self
+            .app
+            .store
+            .launch_projects(&access.owner_id)
+            .await?
+            .iter()
+            .any(|p| p["projectId"] == project_id && zuse_protocol::slack::project_ready(p))
+        {
+            return Err(ApiError::conflict("slack_project_not_ready"));
+        }
+        Ok(())
     }
     async fn access(&self, headers: &axum::http::HeaderMap) -> Result<Access, ApiError> {
         crate::access::authorize(
@@ -322,6 +399,32 @@ struct Member {
     organization_id: Option<String>,
     settings: ConnectRequest,
     revision: String,
+}
+/// Slack tasks run on this cloud provider.
+const SLACK_PROVIDER: &str = "boxd";
+/// A member's saved Slack agent and model as a Launch preference. Older
+/// links saved Claude Code as `claude`; an empty model is the agent's
+/// default.
+fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preference {
+    let agent = if agent == "claude" { "claude-code" } else { agent };
+    let model = Some(model).filter(|m| !m.is_empty());
+    let payer = model
+        .filter(|m| zuse_protocol::cloud_launch::is_credit_model(m))
+        .map(|_| zuse_protocol::cloud_launch::Payer::Credits);
+    match zuse_protocol::HarnessId::try_from(agent.to_owned()) {
+        Ok(harness) => zuse_protocol::cloud_launch::Preference::from_pick(
+            harness,
+            model,
+            None,
+            Default::default(),
+            payer,
+        ),
+        Err(_) => zuse_protocol::cloud_launch::Preference {
+            model: model.map(str::to_owned),
+            payer,
+            ..Default::default()
+        },
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {

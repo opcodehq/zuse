@@ -7,6 +7,10 @@ pub(super) struct AutomationBinding {
     /// The host device when it isn't this machine (`None` = local).
     pub device: Option<String>,
     pub choice: ChatConfig,
+    /// The choice runs on a new cloud computer (Slack settings): the rows
+    /// are the workspace's cloud offers, the member's connected agents and
+    /// credit models, not a device's installed agents.
+    pub cloud: bool,
 }
 
 /// The automation's agent after a pick in the bound model menu. The owner
@@ -26,11 +30,45 @@ impl Pickers {
             state,
             None,
             false,
-            Some(AutomationBinding { device, choice }),
+            Some(AutomationBinding {
+                device,
+                choice,
+                cloud: false,
+            }),
             cx,
         );
         picker.sync_automation_draft();
         picker
+    }
+
+    /// The model menu bound to a choice new cloud computers run (Slack
+    /// settings): the same rows as a new cloud chat, the workspace's
+    /// connected agents and credit models. Picks surface as
+    /// [`AutomationModelPicked`] and never touch the composer.
+    pub fn new_for_cloud_choice(
+        state: Entity<AppState>,
+        choice: ChatConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::build(
+            state,
+            None,
+            false,
+            Some(AutomationBinding {
+                device: None,
+                choice,
+                cloud: true,
+            }),
+            cx,
+        );
+        picker.sync_automation_draft();
+        picker
+    }
+
+    pub(super) fn is_cloud_choice(&self) -> bool {
+        self.automation
+            .as_ref()
+            .is_some_and(|binding| binding.cloud)
     }
 
     pub(super) fn is_automation(&self) -> bool {
@@ -198,6 +236,47 @@ mod tests {
             // Nothing leaked into the composer's sticky last-used memory.
             assert_eq!(picker.defaults.model_for(HarnessId::ClaudeCode), None);
             assert_eq!(picker.defaults.reasoning, None);
+        });
+    }
+
+    #[gpui::test]
+    fn cloud_choice_lists_cloud_offers_and_picks_stay_out_of_the_composer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new_for_cloud_choice(state, agent(), cx));
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update({
+            let picked = picked.clone();
+            |cx| {
+                cx.subscribe(&picker, move |_, event: &AutomationModelPicked, _| {
+                    picked.borrow_mut().push(event.0.clone())
+                })
+                .detach()
+            }
+        });
+        picker.update(cx, |picker, cx| {
+            // Rows are the cloud offers (connected agents and credit
+            // models), never this device's installed agents.
+            assert!(picker.cloud_models_active(cx));
+            picker.receive_cloud_models(
+                serde_json::json!({"providers":[
+                    {"id":"codex","name":"Codex","defaultModel":"gpt","models":[
+                        {"id":"gpt","label":"GPT"}]},
+                    {"id":"zuse","name":"Zuse","defaultModel":"","models":[
+                        {"id":"managed/sonnet","label":"Sonnet"}]}
+                ]}),
+                cx,
+            );
+            picker.pick_harness(HarnessId::Zuse, cx);
+            picker.pick_model("managed/sonnet".into(), cx);
+        });
+        let picked = picked.borrow();
+        let last = picked.last().expect("a pick reaches the owner");
+        assert_eq!(last.harness, HarnessId::Zuse);
+        assert_eq!(last.model.as_deref(), Some("managed/sonnet"));
+        picker.update(cx, |picker, _| {
+            assert_eq!(picker.defaults.model_for(HarnessId::Zuse), None);
         });
     }
 
