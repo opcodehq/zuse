@@ -206,6 +206,16 @@ impl ChatSurface {
             .unwrap_or_else(|| self.source().client(cx))
     }
 
+    /// Whether the conversation in front is a Zapper's coordinator, wherever
+    /// the Zapper runs: a cloud conversation's state carries its Zapper like
+    /// a chat on this or another computer (see `AppState::carry_zapper`).
+    /// The one test for the Zapper surface; never which transport is in front.
+    pub(super) fn front_is_zapper_coordinator(&self, cx: &App) -> bool {
+        self.conversation_state(cx)
+            .read(cx)
+            .selected_chat_is_zapper_coordinator()
+    }
+
     /// Conversation tabs share their thread's panels and surface tabs: a
     /// local thread's by its root, a cloud computer's by its workspace. The
     /// new-chat canvas keeps its own per-space layout.

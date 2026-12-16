@@ -2544,6 +2544,55 @@ impl AppState {
         }
     }
 
+    /// The cloud Zapper that conversation `session` on cloud computer
+    /// `workspace` belongs to, with chat ids as that computer names them:
+    /// the Zapper whose coordinator it is, or the Zapper one of whose
+    /// threads it executes (that thread's logical chat id read as `session`).
+    /// A cloud conversation's own state carries it (`carry_zapper`), so the
+    /// Zapper surface reads the conversation in front the same way wherever
+    /// the Zapper runs.
+    pub(crate) fn cloud_zapper_for_session(
+        &self,
+        workspace: &str,
+        session: &str,
+    ) -> Option<zuse_protocol::zappers::Zapper> {
+        if workspace.is_empty() || session.is_empty() {
+            return None;
+        }
+        let coordinator = self.zappers.iter().find(|z| {
+            self.cloud_zapper_workspaces.get(&z.id).map(String::as_str) == Some(workspace)
+                && (z.coordinator_chat_id == session
+                    || z.previous_coordinator_chats.iter().any(|id| id == session))
+        });
+        if let Some(zapper) = coordinator {
+            return Some(zapper.clone());
+        }
+        self.cloud_zapper_snapshots.values().find_map(|snapshot| {
+            let (logical, _) = snapshot.threads.iter().find(|(_, thread)| {
+                thread.workspace_id == workspace && thread.session_id == session
+            })?;
+            let mut zapper = self
+                .zappers
+                .iter()
+                .find(|z| z.id == snapshot.zapper.id)?
+                .clone();
+            let worker = zapper.workers.iter_mut().find(|w| &w.chat_id == logical)?;
+            worker.chat_id = session.to_owned();
+            Some(zapper)
+        })
+    }
+
+    /// Carry the Zapper this (cloud conversation's) state belongs to, if any.
+    /// Returns whether that changed.
+    pub(crate) fn carry_zapper(&mut self, zapper: Option<zuse_protocol::zappers::Zapper>) -> bool {
+        let zappers: Vec<_> = zapper.into_iter().collect();
+        if self.zappers == zappers {
+            return false;
+        }
+        self.zappers = zappers;
+        true
+    }
+
     /// A cloud Zapper and its computer are gone.
     pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
         self.zappers.retain(|z| z.id != id);
@@ -7354,6 +7403,62 @@ mod tests {
             HashMap::new(),
         );
         assert!(state.zappers.is_empty() && state.cloud_zapper_workspaces.is_empty());
+    }
+
+    /// A cloud conversation carries the Zapper it belongs to, so the Zapper
+    /// surface reads it like a local Zapper chat: the coordinator on the
+    /// Zapper's computer, a thread on the computer executing it (by that
+    /// computer's session), and nothing for any other conversation.
+    #[test]
+    fn cloud_conversations_carry_their_zapper() {
+        use zuse_protocol::zappers::ZapperSnapshot;
+        let launch = serde_json::json!({"commandId": "zapper-launch-captain", "zapperId": "captain",
+            "action": {"type": "create", "config": {"name": "Captain", "purpose": "",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "codex", "model": "gpt-6.1-sol"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let listed = serde_json::json!({"zapperComputers": [{"zapperId": "captain", "launch": launch,
+            "workspace": {"workspaceId": "w1", "state": "ready", "desiredState": "ready",
+                "computerPurpose": "zapper", "zapperId": "captain"}}]});
+        let mut state = AppState::new();
+        state.apply_cloud_zapper_computers(&listed, HashMap::new());
+        let coordinator = state.zappers[0].coordinator_chat_id.clone();
+        assert_eq!(
+            state
+                .cloud_zapper_for_session("w1", &coordinator)
+                .map(|z| z.id),
+            Some("captain".into())
+        );
+        // The same session id on another computer is someone else's chat.
+        assert!(state.cloud_zapper_for_session("w2", &coordinator).is_none());
+        assert!(state.cloud_zapper_for_session("w1", "plain-chat").is_none());
+
+        let mut published = state.zappers[0].clone();
+        published.revision = 2;
+        published.workers = vec![
+            serde_json::from_value(serde_json::json!({"chatId": "zapper-worker-1",
+                "deviceId": "", "spaceId": "", "objective": "Fix it", "followups": 0}))
+            .unwrap(),
+        ];
+        let snapshot: ZapperSnapshot = serde_json::from_value(serde_json::json!({
+            "zapper": published, "files": [], "events": [],
+            "threads": {"zapper-worker-1": {"workspaceId": "w9", "sessionId": "s-actual"}}}))
+        .unwrap();
+        state.apply_cloud_zapper_computers(
+            &listed,
+            HashMap::from([("w1".to_owned(), vec![snapshot])]),
+        );
+        let thread = state.cloud_zapper_for_session("w9", "s-actual").unwrap();
+        assert_eq!(thread.id, "captain");
+        assert_eq!(thread.workers[0].chat_id, "s-actual");
+
+        let mut carried = AppState::new();
+        carried.selected_chat = Some(coordinator.clone());
+        assert!(carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator)));
+        assert!(carried.selected_chat_is_zapper_coordinator());
+        assert!(!carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator)));
+        assert!(carried.carry_zapper(None));
+        assert!(!carried.selected_chat_is_zapper_coordinator());
     }
 
     #[test]

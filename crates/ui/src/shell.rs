@@ -14066,7 +14066,7 @@ impl ChatSurface {
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
         let no_project = self.source().read(cx).no_project;
-        let zapper_coordinator = self.source().read(cx).selected_chat_is_zapper_coordinator();
+        let zapper_coordinator = self.front_is_zapper_coordinator(cx);
         let show_composer = has_spaces || no_project || has_appshots || zapper_coordinator;
         let sleeping_without_composer = (!show_composer)
             .then(|| crate::composer::tray::sleeping_computer_row(&self.source().client(cx), cx))

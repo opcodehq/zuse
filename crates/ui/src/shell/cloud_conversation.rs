@@ -260,6 +260,26 @@ impl TranscriptCache {
         }
     }
 }
+/// Mirror into a cloud conversation's state the Zapper this computer lists
+/// for it (see `AppState::cloud_zapper_for_session`).
+fn carry_cloud_zapper(
+    state: &Entity<AppState>,
+    local: &Entity<AppState>,
+    target: &CloudTarget,
+    cx: &mut App,
+) {
+    let local = local.read(cx);
+    let zapper = local
+        .zappers_enabled(cx)
+        .then(|| local.cloud_zapper_for_session(&target.workspace, &target.initial_session))
+        .flatten();
+    state.update(cx, |state, cx| {
+        if state.carry_zapper(zapper) {
+            cx.notify();
+        }
+    });
+}
+
 impl CloudConversation {
     pub(super) fn new(
         mut target: CloudTarget,
@@ -315,7 +335,7 @@ impl CloudConversation {
             composer.set_cloud_task(target.clone(), config.clone(), cx);
             composer.focus_pending = true;
         });
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.on_release({
                 let state = state.clone();
                 move |_: &mut Self, cx: &mut App| {
@@ -446,6 +466,16 @@ impl CloudConversation {
                 },
             ),
         ];
+        // A Zapper's conversation is the Zapper's wherever it runs: this
+        // computer lists cloud Zappers, and the conversation's own state
+        // carries the one it belongs to, so the one Zapper surface (header,
+        // panel, composer) reads it like a Zapper chat on this computer.
+        if let Some(local) = crate::computers::this_computer_state(cx) {
+            carry_cloud_zapper(&state, &local, &target, cx);
+            subscriptions.push(cx.observe(&local, |this: &mut Self, local, cx| {
+                carry_cloud_zapper(&this.state, &local, &this.target, cx)
+            }));
+        }
         let first_message = launch["firstMessage"].as_str().map(str::to_owned);
         // A conversation added beside the computer's first one starts
         // untitled, like a new chat tab in a local thread.
