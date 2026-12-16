@@ -313,9 +313,9 @@ impl RpcService for SharedConnection {
             methods::CLOUD_RPC => {
                 assert_eq!(params["method"], methods::ENGINE_INFO);
                 let id = params["requestId"].clone();
+                // The computer's own reply frame, forwarded as it is.
                 Ok(RpcReply::Stream(Box::pin(stream::iter([
-                    json!({"id":id,"item":{"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}}),
-                    json!({"id":id,"done":true}),
+                    json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}),
                 ]))))
             }
             methods::CLOUD_ENVIRONMENT_RETRY => {
