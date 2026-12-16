@@ -13,8 +13,7 @@ use zuse_protocol::{
     cloud_harness_updates::HarnessPoll,
     cloud_runtime_updates::{
         CHECK_CLIENT_TIMEOUT_MS, CHECK_RETRY_FIRST_MS, ComputerUpdates, PROGRESS_CLIENT_TIMEOUT_MS,
-        SWAP_CLIENT_TIMEOUT_MS,
-        UpdatePoll, UpdateProgress,
+        SWAP_CLIENT_TIMEOUT_MS, UpdatePoll, UpdateProgress,
     },
 };
 
@@ -132,6 +131,13 @@ impl Authority {
         });
         result.map_err(anyhow::Error::msg)
     }
+    /// Acting on the last answer failed for a transient reason (a download
+    /// stalled): forget the answer and check again after the first retry
+    /// delay, instead of a whole poll interval later.
+    pub(crate) async fn retry_update_check_soon(&self) {
+        *self.update_checks.cached.lock().await = None;
+        self.update_checks.failures.fetch_max(1, Ordering::AcqRel);
+    }
     /// When the last check failed, how soon to check again; `None` after an
     /// answer (the regular poll interval applies).
     pub(crate) fn update_retry_after(&self) -> Option<Duration> {
@@ -245,7 +251,9 @@ mod tests {
         assert_eq!(retry_after(u32::MAX), ANSWER_TTL);
         // The computer waits for the server's whole budget plus the network,
         // and a swap fence always arrives with half its lease left.
-        assert!(CHECK_CLIENT_TIMEOUT_MS > zuse_protocol::cloud_runtime_updates::CHECK_SERVER_BUDGET_MS);
+        assert!(
+            CHECK_CLIENT_TIMEOUT_MS > zuse_protocol::cloud_runtime_updates::CHECK_SERVER_BUDGET_MS
+        );
         assert!(
             SWAP_CLIENT_TIMEOUT_MS as i64 * 2
                 <= zuse_protocol::cloud_runtime_updates::SWAP_LEASE_MS
@@ -271,7 +279,10 @@ mod tests {
         authority.enable_combined_updates(None);
         let boot = boot();
         assert!(authority.runtime_update(&boot).await.is_err());
-        assert_eq!(authority.update_retry_after(), Some(Duration::from_secs(30)));
+        assert_eq!(
+            authority.update_retry_after(),
+            Some(Duration::from_secs(30))
+        );
         // Within the retry delay the failure stands.
         assert!(authority.runtime_update(&boot).await.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -285,7 +296,19 @@ mod tests {
             .at = Instant::now() - Duration::from_secs(31);
         assert!(authority.runtime_update(&boot).await.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(authority.update_retry_after(), None, "an answer resets the retry");
+        assert_eq!(
+            authority.update_retry_after(),
+            None,
+            "an answer resets the retry"
+        );
+        // A stalled download asks again soon, past the cached answer.
+        authority.retry_update_check_soon().await;
+        assert_eq!(
+            authority.update_retry_after(),
+            Some(Duration::from_secs(30))
+        );
+        assert!(authority.runtime_update(&boot).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
         server.abort();
     }
     #[tokio::test]

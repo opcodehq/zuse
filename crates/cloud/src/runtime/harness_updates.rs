@@ -114,9 +114,7 @@ fn pick_targets(
         .filter_map(|agent| {
             let current_sha = agent.current.as_ref().and_then(|c| c.sha256.as_ref());
             let mine = bundles.iter().filter(|b| b.signed.agent == agent.agent);
-            let current_row = mine
-                .clone()
-                .find(|b| Some(&b.signed.sha256) == current_sha);
+            let current_row = mine.clone().find(|b| Some(&b.signed.sha256) == current_sha);
             let candidates = mine
                 .filter(|b| states.contains(&b.state.as_str()))
                 .cloned()

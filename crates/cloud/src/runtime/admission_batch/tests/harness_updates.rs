@@ -452,7 +452,10 @@ pub(super) async fn exercise(
         )
     };
     let first = check(at).await.unwrap();
-    let first = for_agent(&first.harness, "codex").unwrap().update_id.clone();
+    let first = for_agent(&first.harness, "codex")
+        .unwrap()
+        .update_id
+        .clone();
     let attempt = |update_id: String| async move {
         sqlx::query_scalar::<_, String>(
             "SELECT state FROM zuse_rust_update_attempts WHERE workspace_id=$1 AND component='codex' AND update_id=$2",
@@ -483,7 +486,10 @@ pub(super) async fn exercise(
     assert_eq!(failures, 0, "a lost offer is not a failed bundle");
     let again = at + HARNESS_UNACKNOWLEDGED_MS + 1;
     let second = check(again).await.unwrap();
-    let second = for_agent(&second.harness, "codex").unwrap().update_id.clone();
+    let second = for_agent(&second.harness, "codex")
+        .unwrap()
+        .update_id
+        .clone();
     assert_ne!(first, second);
     control
         .update_progress(

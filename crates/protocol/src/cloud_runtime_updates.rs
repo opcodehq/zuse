@@ -44,6 +44,11 @@ pub const CHECK_RETRY_FIRST_MS: u64 = 30_000;
 /// How long a download waits for one progress report to be taken. Reports
 /// are advisory and sent from the download loop, so this stays short.
 pub const PROGRESS_CLIENT_TIMEOUT_MS: u64 = 2_500;
+/// Longest an update download (runtime or CLI bundle) may go without
+/// receiving a byte, headers included. A stalled transfer fails as a
+/// transient download failure and the next check offers it again, instead of
+/// holding the update loop until the whole-download timeout.
+pub const DOWNLOAD_STALL_MS: u64 = 60_000;
 /// How long a swap fence the server grants lasts.
 pub const SWAP_LEASE_MS: i64 = 5_000;
 /// How long a computer waits for a swap fence: half its lease, so a fence

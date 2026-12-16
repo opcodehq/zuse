@@ -4711,12 +4711,7 @@ async fn computer_updates(
     let credential = runtime_bearer(&headers)?;
     Ok(Json(
         runtime
-            .computer_updates(
-                &id,
-                credential,
-                poll,
-                chrono::Utc::now().timestamp_millis(),
-            )
+            .computer_updates(&id, credential, poll, chrono::Utc::now().timestamp_millis())
             .await?,
     ))
 }

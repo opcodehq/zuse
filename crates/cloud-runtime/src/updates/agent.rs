@@ -124,6 +124,11 @@ impl Updater {
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(10 * 60))
+                // A transfer that stops sending fails soon and is offered
+                // again, rather than holding the update loop.
+                .read_timeout(Duration::from_millis(
+                    zuse_protocol::cloud_runtime_updates::DOWNLOAD_STALL_MS,
+                ))
                 .build()?,
         }))
     }

@@ -442,7 +442,8 @@ impl RuntimeControl {
     ) -> Result<wire::UpdateOffer, ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
         let mut conn = self.pool.acquire().await?;
-        self.runtime_offer_on(&mut conn, id, credential, None, now).await
+        self.runtime_offer_on(&mut conn, id, credential, None, now)
+            .await
     }
 
     /// The runtime half of an update check, for an authorized computer. The
