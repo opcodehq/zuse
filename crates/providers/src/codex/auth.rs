@@ -70,6 +70,11 @@ impl Credential {
     }
 }
 
+/// A credential wait (which may include a server-side refresh) plus the
+/// app-server's own login call.
+const AUTH_WAIT: std::time::Duration = zuse_protocol::cloud_auth::refresh_timing::CREDENTIAL_WAIT
+    .saturating_add(std::time::Duration::from_secs(5));
+
 fn failure() -> HarnessError {
     HarnessError::Protocol("codex-auth-reconnecting".into())
 }
@@ -78,7 +83,7 @@ pub(super) async fn login(
     client: &RpcClient,
     resolver: &dyn CredentialResolver,
 ) -> Result<zuse_protocol::usage::FundingSource, HarnessError> {
-    tokio::time::timeout(std::time::Duration::from_secs(45), async {
+    tokio::time::timeout(AUTH_WAIT, async {
         let credential = resolver.resolve(false, None).await.map_err(|_| failure())?;
         // App-server errors may contain request contents. Never forward those errors.
         client
@@ -95,7 +100,7 @@ pub(super) async fn login_before_turn(
     client: &RpcClient,
     resolver: &dyn CredentialResolver,
 ) -> Result<zuse_protocol::usage::FundingSource, HarnessError> {
-    tokio::time::timeout(std::time::Duration::from_secs(45), async {
+    tokio::time::timeout(AUTH_WAIT, async {
         let credential = resolver.before_turn().await.map_err(|_| failure())?;
         client
             .request("account/login/start", credential.login_params())
@@ -116,7 +121,7 @@ pub(super) async fn refresh(
         Some(Value::String(id)) if !id.is_empty() && id.len() <= 256 => Some(id.as_str()),
         _ => return Err(failure()),
     };
-    tokio::time::timeout(std::time::Duration::from_secs(45), async {
+    tokio::time::timeout(AUTH_WAIT, async {
         let credential = resolver
             .resolve(true, previous)
             .await

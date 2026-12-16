@@ -1,5 +1,44 @@
 //! Existing account-authority grant contracts. Ciphertext is opaque to the API.
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// How long one credential refresh may take, and so how long everything that
+/// can be waiting on one must wait. The server's refresh bound is the source;
+/// every wait on a computer is derived from it, so a caller never gives up on
+/// a refresh that is still allowed to finish.
+pub mod refresh_timing {
+    use super::Duration;
+
+    /// The refresh driver's own limit for one provider refresh.
+    pub const DRIVER_SECONDS: u64 = 15;
+    /// Extra time the server gives the driver to report and exit.
+    pub const DRIVER_GRACE_SECONDS: u64 = 5;
+    /// Longest a server-side refresh runs before it reaches an outcome.
+    pub const REFRESH_BOUND: Duration = Duration::from_secs(DRIVER_SECONDS + DRIVER_GRACE_SECONDS);
+    /// One provider grant request: a full refresh plus the round trip, the
+    /// wait for another caller's refresh and the journal writes.
+    pub const GRANT_REQUEST: Duration = REFRESH_BOUND.saturating_add(Duration::from_secs(15));
+    /// A computer-side wait for a credential that may need a grant (an auth
+    /// bridge answering its CLI, a pre-turn check): one grant request plus a
+    /// margin, so the grant fails or succeeds before the wait ends.
+    pub const CREDENTIAL_WAIT: Duration = GRANT_REQUEST.saturating_add(Duration::from_secs(5));
+    /// A helper process asking a bridge: the bridge's wait plus a margin, so
+    /// the helper always receives the bridge's answer.
+    pub const HELPER_WAIT: Duration = CREDENTIAL_WAIT.saturating_add(Duration::from_secs(2));
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_wait_covers_the_one_before_it() {
+            assert_eq!(REFRESH_BOUND, Duration::from_secs(20));
+            assert!(GRANT_REQUEST > REFRESH_BOUND);
+            assert!(CREDENTIAL_WAIT > GRANT_REQUEST);
+            assert!(HELPER_WAIT > CREDENTIAL_WAIT);
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CloudAuthProvider {

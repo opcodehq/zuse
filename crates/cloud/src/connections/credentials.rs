@@ -263,7 +263,7 @@ impl ConnectionControl {
                     agent: agent.into(),
                     method: record.method.clone(),
                     secret: canonical,
-                    timeout_seconds: 15,
+                    timeout_seconds: zuse_protocol::cloud_auth::refresh_timing::DRIVER_SECONDS,
                     refresh: true,
                     codes: None,
                 },

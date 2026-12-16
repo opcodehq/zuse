@@ -147,8 +147,9 @@ impl LiveCredentials {
     }
     pub(crate) async fn validate(&self) -> Result<(), HarnessError> {
         let failure = || HarnessError::Protocol("agent-connection-requires-runtime-restart".into());
+        // A pre-turn check may wait for the server to refresh the token.
         let environment = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
+            zuse_protocol::cloud_auth::refresh_timing::CREDENTIAL_WAIT,
             self.resolver.before_turn(),
         )
         .await
