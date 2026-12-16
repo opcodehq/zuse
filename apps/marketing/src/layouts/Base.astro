@@ -42,6 +42,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.
 		{!seo.noIndex && <meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />}
 		<link rel="canonical" href={seo.canonical} />
 		{seo.alternates.map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+		<link rel="alternate" type="application/rss+xml" title="Zuse blog" href="/rss.xml" />
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<link rel="icon" href={siteConfig.icon} />
 		<link rel="shortcut icon" href={siteConfig.icon} />

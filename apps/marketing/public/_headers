@@ -1,3 +1,10 @@
 # Static pages skip the Worker; these match what the previous site's proxy set.
 /*
   Accept-CH: Sec-CH-UA-Arch
+# Markdown copies point search engines at the page they copy.
+/blog/*.md
+  Content-Type: text/markdown; charset=utf-8
+  Link: <https://www.zuse.sh/blog/:splat>; rel="canonical"
+/pricing.md
+  Content-Type: text/markdown; charset=utf-8
+  Link: <https://www.zuse.sh/pricing>; rel="canonical"

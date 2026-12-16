@@ -19,9 +19,12 @@ export function readBlogPosts() {
 			const updated = field("updated");
 			return {
 				id: file.replace(/\.mdx$/, ""),
+				body: source.slice(source.indexOf("\n---\n", 3) + 5),
 				collection: "blog" as const,
 				data: {
 					title: field("title") ?? "",
+					description: field("description") ?? "",
+					authorName: field("authorName") ?? "",
 					date: new Date(field("date") ?? ""),
 					updated: updated ? new Date(updated) : undefined,
 					canonicalUrl: field("canonicalUrl"),

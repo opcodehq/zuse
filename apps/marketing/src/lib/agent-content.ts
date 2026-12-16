@@ -74,6 +74,7 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 
 - For a product overview, request the homepage with \`Accept: text/markdown\` or read [the Markdown homepage](${siteConfig.url}/home.md).
 - For a longer machine-readable guide, read [the full agent guide](${siteConfig.url}/llms-full.txt).
+- Blog articles have a Markdown version: add \`.md\` to the URL, as in [this example](${siteConfig.url}/blog/best-cloud-coding-agents.md). Remove \`.md\` from the URL for the web page to cite. Plans and prices are in [pricing.md](${siteConfig.url}/pricing.md).
 - Use [Developer resources](${siteConfig.url}/developers) to discover current developer resources and availability.
 - Read the [OpenAPI specification](${siteConfig.url}/openapi.json) before calling the public web API.
 - The public web API is currently limited to cloud-waitlist registration. It does not expose desktop sessions, repositories, or provider credentials.
@@ -132,6 +133,17 @@ ${pageLinks("use-cases")}
 
 - [Sitemap](${siteConfig.url}/sitemap.xml)
 `;
+
+/** /llms.txt: the guide above plus every Journal post, linked to its Markdown copy. */
+export function llmsText(
+	posts: readonly { id: string; data: { title: string; description: string; canonicalUrl?: string } }[],
+): string {
+	const articles = posts
+		.filter((post) => !post.data.canonicalUrl)
+		.map((post) => `- [${post.data.title}](${siteConfig.url}/blog/${post.id}.md): ${post.data.description}`)
+		.join("\n");
+	return LLMS_TEXT.replace("## Optional\n", () => `## All blog articles\n\n${articles}\n\n## Optional\n`);
+}
 
 export const NOT_FOUND_MARKDOWN = `# 404 — Page not found
 
