@@ -1653,6 +1653,13 @@ impl AcpHarness {
         Self::with_spec(grok_spec())
     }
 
+    /// Version of the agent CLI this harness launches, when it can be read.
+    /// Probed once per executable identity (see `executable::binary_version`).
+    pub fn cli_version(&self) -> Option<String> {
+        let path = Harness::executable_path(self)?;
+        crate::executable::binary_version(&path).map(|version| version.to_string())
+    }
+
     /// Hermes Agent (`hermes acp`) — Nous Research's native ACP server.
     pub fn hermes() -> Self {
         Self::with_spec(hermes_spec())

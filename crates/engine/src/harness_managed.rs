@@ -194,6 +194,7 @@ impl ManagedModels {
             },
             tool_namespace: None,
             include_encrypted_reasoning: false,
+            client_version: None,
         };
         Ok((
             slug.into(),

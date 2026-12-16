@@ -92,6 +92,15 @@ pub(super) trait Wire: Send + Sync {
     ) -> Result<ModelOutput, Error>;
     async fn close(&self);
 }
+/// The installed Grok CLI's version: the same executable the Grok harness
+/// launches. The probe spawns the CLI once per executable identity, so it
+/// runs off the async runtime.
+async fn installed_grok_version() -> Option<String> {
+    tokio::task::spawn_blocking(|| zuse_providers::AcpHarness::grok().cli_version())
+        .await
+        .ok()
+        .flatten()
+}
 #[async_trait]
 impl Wire for NativeTransport {
     async fn request(
@@ -99,10 +108,17 @@ impl Wire for NativeTransport {
         input: ModelInput,
         credential: AccountCredential,
     ) -> Result<ModelOutput, Error> {
-        let route = match credential.route {
+        let mut route = match credential.route {
             Some(route) => route,
             None => Route::subscription(&credential.provider)?,
         };
+        // The Grok login endpoint requires the CLI's version (HTTP 426 without
+        // it). Every Grok login route, on a computer or a desktop, passes here.
+        if route.authentication == zuse_harness::transport::Authentication::GrokOauth
+            && route.client_version.is_none()
+        {
+            route.client_version = installed_grok_version().await;
+        }
         ModelTransport::request(
             self,
             input,

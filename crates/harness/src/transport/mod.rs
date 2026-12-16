@@ -69,8 +69,31 @@ pub struct Route {
     pub tool_namespace: Option<String>,
     #[serde(default)]
     pub include_encrypted_reasoning: bool,
+    /// The installed Grok CLI version, sent as `x-grok-client-version` on the
+    /// Grok login route. That endpoint refuses a request without it (HTTP 426,
+    /// "Your Grok CLI version (none) is outdated"). Filled in just before the
+    /// request; [`GROK_CLIENT_VERSION_FALLBACK`] when it can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
 }
+/// Sent when the installed Grok CLI's version can't be read. The Grok login
+/// endpoint accepts 1.0.13 or later; this is the CLI release computers ship.
+pub const GROK_CLIENT_VERSION_FALLBACK: &str = "1.0.70";
 impl Route {
+    /// The `x-grok-client-version` value: the installed CLI's version when it
+    /// is a plain version string, otherwise the pinned fallback.
+    pub fn grok_client_version(&self) -> &str {
+        self.client_version
+            .as_deref()
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 64
+                    && v.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+            })
+            .unwrap_or(GROK_CLIENT_VERSION_FALLBACK)
+    }
     fn client_attribution(&self) -> Option<&'static str> {
         (self.authentication == Authentication::AnthropicOauth).then_some(concat!(
             "x-anthropic-billing-header: cc_version=",
@@ -161,6 +184,7 @@ impl Route {
                 None
             },
             include_encrypted_reasoning: provider == "chatgpt",
+            client_version: None,
         })
     }
 }
@@ -336,7 +360,11 @@ impl NativeTransport {
         if credential.route.authentication == Authentication::GrokOauth {
             request = request
                 .header("X-XAI-Token-Auth", "xai-grok-cli")
-                .header("x-grok-model-override", &input.model);
+                .header("x-grok-model-override", &input.model)
+                .header(
+                    "x-grok-client-version",
+                    credential.route.grok_client_version(),
+                );
         }
         if credential.route.authentication == Authentication::CodexOauth {
             use base64::Engine as _;
