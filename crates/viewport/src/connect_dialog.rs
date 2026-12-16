@@ -9,9 +9,11 @@ use crate::{assets::icon, onboarding::look, palette, settings_style as s};
 use gpui::{prelude::*, *};
 
 /// The card's width.
-pub const WIDTH: f32 = 440.;
+pub const WIDTH: f32 = 384.;
 /// Footer and step buttons.
-const BUTTON_HEIGHT: f32 = 34.;
+const BUTTON_HEIGHT: f32 = 30.;
+/// Inputs and code rows inside the dialog; shorter than onboarding fields.
+const CONTROL_HEIGHT: f32 = 36.;
 
 /// Where the dialog goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,8 +91,8 @@ pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
 pub fn mark_tile(mark: impl IntoElement) -> Div {
     div()
         .flex_none()
-        .size(px(40.))
-        .rounded(px(10.))
+        .size(px(32.))
+        .rounded(px(8.))
         .border_1()
         .border_color(look::hairline())
         .bg(s::frame_bg())
@@ -110,11 +112,11 @@ pub fn header(
     let subtitle: SharedString = subtitle.into();
     div()
         .w_full()
-        .px(px(24.))
-        .pt(px(22.))
+        .px(px(20.))
+        .pt(px(18.))
         .flex()
         .items_start()
-        .gap(px(14.))
+        .gap(px(12.))
         .when_some(mark, |v, mark| v.child(mark))
         .child(
             div()
@@ -125,8 +127,8 @@ pub fn header(
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(px(17.))
-                        .line_height(px(22.))
+                        .text_size(px(15.))
+                        .line_height(px(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(look::text())
                         .child(title.into()),
@@ -134,8 +136,8 @@ pub fn header(
                 .when(!subtitle.is_empty(), |v| {
                     v.child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
+                            .text_size(px(12.))
+                            .line_height(px(17.))
                             .text_color(look::muted())
                             .child(subtitle),
                     )
@@ -148,12 +150,12 @@ pub fn header(
 pub fn body() -> Div {
     div()
         .w_full()
-        .px(px(24.))
-        .pt(px(20.))
-        .pb(px(24.))
+        .px(px(20.))
+        .pt(px(16.))
+        .pb(px(18.))
         .flex()
         .flex_col()
-        .gap(px(18.))
+        .gap(px(14.))
 }
 
 /// The bottom bar: `leading` on the left (the other way to connect), then
@@ -161,8 +163,8 @@ pub fn body() -> Div {
 pub fn footer(leading: Option<AnyElement>, actions: Vec<AnyElement>) -> Div {
     div()
         .w_full()
-        .px(px(24.))
-        .py(px(14.))
+        .px(px(20.))
+        .py(px(10.))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -197,7 +199,7 @@ pub fn step(number: usize, label: impl Into<SharedString>, control: impl IntoEle
                 .child(
                     div()
                         .flex_none()
-                        .size(px(20.))
+                        .size(px(18.))
                         .rounded_full()
                         .border_1()
                         .border_color(look::hairline())
@@ -212,8 +214,8 @@ pub fn step(number: usize, label: impl Into<SharedString>, control: impl IntoEle
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(look::text())
                         .child(label.into()),
@@ -235,8 +237,8 @@ pub fn code_block(
         .aria_label(SharedString::from(format!("Copy code {code}")))
         .tab_index(0)
         .w_full()
-        .h(px(64.))
-        .pl(px(20.))
+        .h(px(52.))
+        .pl(px(16.))
         .pr(px(10.))
         .flex()
         .items_center()
@@ -252,8 +254,8 @@ pub fn code_block(
                 .flex_1()
                 .min_w_0()
                 .font_family("Geist Mono")
-                .text_size(px(24.))
-                .line_height(px(30.))
+                .text_size(px(20.))
+                .line_height(px(26.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(look::text())
                 .child(code),
@@ -274,8 +276,8 @@ pub fn command_block(
         .aria_label(SharedString::from(format!("Copy {command}")))
         .tab_index(0)
         .w_full()
-        .h(px(look::CONTROL_HEIGHT))
-        .pl(px(14.))
+        .h(px(CONTROL_HEIGHT))
+        .pl(px(12.))
         .pr(px(8.))
         .flex()
         .items_center()
@@ -290,7 +292,7 @@ pub fn command_block(
             div()
                 .flex_none()
                 .font_family("Geist Mono")
-                .text_size(px(13.))
+                .text_size(px(12.))
                 .text_color(look::muted())
                 .child("$"),
         )
@@ -300,7 +302,7 @@ pub fn command_block(
                 .min_w_0()
                 .truncate()
                 .font_family("Geist Mono")
-                .text_size(px(13.))
+                .text_size(px(12.))
                 .text_color(look::text())
                 .child(command),
         )
@@ -311,14 +313,14 @@ pub fn command_block(
 fn copy_chip(copied: bool) -> Div {
     div()
         .flex_none()
-        .h(px(28.))
+        .h(px(26.))
         .px(px(10.))
         .flex()
         .items_center()
         .gap(px(6.))
         .rounded(px(7.))
         .bg(look::muted().opacity(0.14))
-        .text_size(px(12.))
+        .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if copied {
             crate::cloud_settings::kit::accent()
@@ -337,9 +339,13 @@ fn copy_chip(copied: bool) -> Div {
         .child(if copied { "Copied" } else { "Copy" })
 }
 
-/// A 44px field around an input, as onboarding draws them.
+/// A compact field around an input, styled like onboarding's.
 pub fn field(input: impl IntoElement) -> Div {
-    look::field().child(div().flex_1().min_w_0().child(input))
+    look::field()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(12.))
+        .text_size(px(12.))
+        .child(div().flex_1().min_w_0().child(input))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,13 +374,13 @@ pub fn button(
         .tab_index(if enabled { 0 } else { -1 })
         .flex_none()
         .h(px(BUTTON_HEIGHT))
-        .px(px(14.))
+        .px(px(12.))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.))
         .rounded(px(8.))
-        .text_size(px(13.))
+        .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .map(|v| match kind {
             Kind::Primary if enabled => v
@@ -403,11 +409,11 @@ pub fn button(
 pub fn open_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     button(id, label, Kind::Primary, true)
         .w_full()
-        .h(px(look::CONTROL_HEIGHT))
+        .h(px(34.))
         .rounded(px(look::RADIUS))
         .child(
             icon("arrow-up-right")
-                .size(px(14.))
+                .size(px(13.))
                 .text_color(look::on_ink()),
         )
 }
@@ -423,7 +429,7 @@ pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
         .min_w_0()
         .truncate()
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(px(12.))
         .text_color(look::muted())
         .hover(|v| v.text_color(look::text()))
         .child(label)
@@ -439,8 +445,8 @@ pub fn waiting(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Div 
         .child(look::spinner(id, 13.))
         .child(
             div()
-                .text_size(px(13.))
-                .line_height(px(18.))
+                .text_size(px(12.))
+                .line_height(px(17.))
                 .text_color(look::muted())
                 .child(label.into()),
         )
@@ -450,7 +456,7 @@ pub fn waiting(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Div 
 pub fn pending_block(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Div {
     div()
         .w_full()
-        .h(px(64.))
+        .h(px(52.))
         .flex()
         .items_center()
         .justify_center()
@@ -462,7 +468,7 @@ pub fn pending_block(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .child(look::spinner(id, 14.))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(px(12.))
                 .text_color(look::muted())
                 .child(label.into()),
         )
@@ -496,8 +502,8 @@ pub fn notice(tone: Tone, title: impl Into<SharedString>, detail: Option<SharedS
     };
     div()
         .w_full()
-        .px(px(14.))
-        .py(px(12.))
+        .px(px(12.))
+        .py(px(10.))
         .flex()
         .items_start()
         .gap(px(10.))
@@ -521,8 +527,8 @@ pub fn notice(tone: Tone, title: impl Into<SharedString>, detail: Option<SharedS
                 .gap(px(2.))
                 .child(
                     div()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(look::text())
                         .child(title.into()),
@@ -530,8 +536,8 @@ pub fn notice(tone: Tone, title: impl Into<SharedString>, detail: Option<SharedS
                 .when_some(detail, |v, detail| {
                     v.child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
                             .text_color(look::muted())
                             .child(detail),
                     )
@@ -551,13 +557,13 @@ pub fn success(title: impl Into<SharedString>, detail: impl Into<SharedString>) 
         .gap(px(12.))
         .child(
             div()
-                .size(px(48.))
+                .size(px(40.))
                 .rounded_full()
                 .bg(accent.opacity(0.14))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon("check").size(px(22.)).text_color(accent)),
+                .child(icon("check").size(px(18.)).text_color(accent)),
         )
         .child(
             div()
