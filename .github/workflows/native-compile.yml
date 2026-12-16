@@ -63,9 +63,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
+      # setup-python's macOS builds install under /Users/runner, which only
+      # exists on GitHub's runners; the maintainer's Mac uses its own Python.
+      - if: inputs.os != 'zuse-mac'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - if: inputs.os == 'zuse-mac'
+        name: Use the Mac's own Python
+        run: |
+          py=$(command -v python3.12 || command -v python3.13 || command -v python3 || true)
+          if [ -z "$py" ] || ! "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            echo "::error::Install Python 3.11 or newer on this Mac (for example: brew install python@3.12)"
+            exit 1
+          fi
+          bin="$RUNNER_TEMP/python-bin"
+          mkdir -p "$bin"
+          ln -sf "$py" "$bin/python"
+          ln -sf "$py" "$bin/python3"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$py" --version
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ inputs.target }}
