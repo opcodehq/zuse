@@ -1644,8 +1644,12 @@ fn read_preview_chunk_blocking(
     cancel: &AtomicBool,
     cache: &Mutex<Option<PreviewSnapshot>>,
 ) -> Result<zuse_protocol::WorkspaceFileChunk, WorkspaceFilesError> {
-    use base64::Engine as _;
     use zuse_protocol::{MAX_WORKSPACE_FILE_PREVIEW_BYTES, WORKSPACE_FILE_CHUNK_BYTES};
+    if let Some(token) = request.expected_content_hash.as_deref()
+        && token.starts_with("range:")
+    {
+        return read_preview_range(root, relative, checkout, request.offset, token, cancel);
+    }
     if request.offset > MAX_WORKSPACE_FILE_PREVIEW_BYTES
         || (request.offset > 0 && request.expected_content_hash.is_none())
     {
@@ -1661,9 +1665,10 @@ fn read_preview_chunk_blocking(
     }
     let before = checked_file_metadata(root, relative)?;
     if before.len() > MAX_WORKSPACE_FILE_PREVIEW_BYTES as u64 {
-        return Err(WorkspaceFilesError::Unsupported(
-            "File exceeds the 32 MiB preview limit".into(),
-        ));
+        return Err(WorkspaceFilesError::Unsupported(format!(
+            "File exceeds the {} MiB preview limit",
+            MAX_WORKSPACE_FILE_PREVIEW_BYTES / (1024 * 1024)
+        )));
     }
     if request.offset > before.len() as usize {
         return Err(bad_path("Preview offset exceeds file size"));
@@ -1704,7 +1709,91 @@ fn read_preview_chunk_blocking(
     }
     let chunk =
         &snapshot.bytes[request.offset..(request.offset + WORKSPACE_FILE_CHUNK_BYTES).min(size)];
-    let content_hash = snapshot.content_hash.clone();
+    Ok(preview_chunk(
+        relative,
+        checkout,
+        snapshot.content_hash.clone(),
+        request.offset,
+        size,
+        chunk,
+    ))
+}
+
+/// Stateless reads never lock or displace an ordinary preview snapshot. The
+/// initial probe reads the first frame; subsequent seeks pin the same revision.
+fn read_preview_range(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    checkout: &str,
+    offset: usize,
+    token: &str,
+    cancel: &AtomicBool,
+) -> Result<zuse_protocol::WorkspaceFileChunk, WorkspaceFilesError> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !cfg!(unix) {
+        // same_preview_revision has no strong file identity on these platforms.
+        return Err(WorkspaceFilesError::Unsupported(
+            "Range previews require strong file identity".into(),
+        ));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkspaceFilesError::Io("File preview cancelled".into()));
+    }
+    if token == zuse_protocol::WORKSPACE_RANGE_PROBE && offset != 0 {
+        return Err(bad_path("Range probe must start at offset zero"));
+    }
+    let before = checked_file_metadata(root, relative)?;
+    let content_hash = format!(
+        "{}:{}",
+        zuse_protocol::WORKSPACE_RANGE_PROBE,
+        mutations::revision(&before)
+    );
+    if token != zuse_protocol::WORKSPACE_RANGE_PROBE && token != content_hash {
+        return Err(WorkspaceFilesError::Io(
+            "File changed between chunks; reopen the preview".into(),
+        ));
+    }
+    let size =
+        usize::try_from(before.len()).map_err(|_| bad_path("File size cannot be represented"))?;
+    let remaining = size
+        .checked_sub(offset)
+        .ok_or_else(|| bad_path("Preview offset exceeds file size"))?;
+    let (mut file, opened) = open_preview_file(root, relative, &before)?;
+    let mut chunk = vec![0; remaining.min(zuse_protocol::WORKSPACE_FILE_CHUNK_BYTES)];
+    file.seek(SeekFrom::Start(offset as u64))
+        .and_then(|_| file.read_exact(&mut chunk))
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    let handle_after = file
+        .metadata()
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    let after = checked_file_metadata(root, relative)?;
+    if !same_preview_revision(&opened, &handle_after)
+        || !same_preview_revision(&before, &after)
+        || cancel.load(Ordering::Relaxed)
+    {
+        return Err(WorkspaceFilesError::Io(
+            "File changed during preview read or preview cancelled; reopen the preview".into(),
+        ));
+    }
+    Ok(preview_chunk(
+        relative,
+        checkout,
+        content_hash,
+        offset,
+        size,
+        &chunk,
+    ))
+}
+
+fn preview_chunk(
+    relative: &WorkspaceRelativePath,
+    checkout: &str,
+    content_hash: String,
+    offset: usize,
+    size: usize,
+    chunk: &[u8],
+) -> zuse_protocol::WorkspaceFileChunk {
+    use base64::Engine as _;
     let name = relative
         .as_path()
         .file_name()
@@ -1729,8 +1818,8 @@ fn read_preview_chunk_blocking(
         "json" => "application/json",
         _ => "application/octet-stream",
     };
-    let next_offset = request.offset + chunk.len();
-    Ok(zuse_protocol::WorkspaceFileChunk {
+    let next_offset = offset + chunk.len();
+    zuse_protocol::WorkspaceFileChunk {
         checkout_id: checkout.into(),
         content_hash,
         name: name.into(),
@@ -1739,7 +1828,33 @@ fn read_preview_chunk_blocking(
         next_offset,
         size,
         done: next_offset == size,
-    })
+    }
+}
+
+fn open_preview_file(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    before: &std::fs::Metadata,
+) -> Result<(std::fs::File, std::fs::Metadata), WorkspaceFilesError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(root.join(relative.as_path()))
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
+    if !opened.is_file() || !same_preview_revision(before, &opened) {
+        return Err(WorkspaceFilesError::Io(
+            "File changed before preview read".into(),
+        ));
+    }
+    Ok((file, opened))
 }
 
 fn read_preview_snapshot(
@@ -1752,24 +1867,7 @@ fn read_preview_snapshot(
 ) -> Result<PreviewSnapshot, WorkspaceFilesError> {
     use std::io::Read;
     use zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut file = options
-        .open(root.join(relative.as_path()))
-        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
-    let opened = file
-        .metadata()
-        .map_err(|error| WorkspaceFilesError::Io(error.to_string()))?;
-    if !opened.is_file() || !same_preview_revision(before, &opened) {
-        return Err(WorkspaceFilesError::Io(
-            "File changed before preview read".into(),
-        ));
-    }
+    let (mut file, opened) = open_preview_file(root, relative, before)?;
     // Allocate at most the advertised file length; growth aborts before extending the bytes.
     let mut hash = Sha256::new();
     let mut bytes = Vec::with_capacity(before.len() as usize);
@@ -2680,6 +2778,113 @@ mod tests {
 
     fn no_cancel() -> AtomicBool {
         AtomicBool::new(false)
+    }
+
+    #[cfg(unix)]
+    fn range_request(path: &str) -> zuse_protocol::ReadWorkspaceFileChunkRequest {
+        zuse_protocol::ReadWorkspaceFileChunkRequest {
+            target: WorkspaceTarget {
+                chat_id: Some("chat".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            path: path.into(),
+            offset: 0,
+            expected_checkout_id: None,
+            expected_content_hash: Some(zuse_protocol::WORKSPACE_RANGE_PROBE.into()),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_range_seeks_without_replacing_snapshot() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut file = std::fs::File::create(root.join("clip.mp4")).unwrap();
+        let offset = 512 * 1024 * 1024 + 1;
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(b"end").unwrap();
+        std::fs::write(root.join("small"), b"small").unwrap();
+        let cache = Mutex::new(None);
+        let read = |req: &zuse_protocol::ReadWorkspaceFileChunkRequest| {
+            let relative = WorkspaceRelativePath::file(&req.path).unwrap();
+            read_preview_chunk_blocking(&root, &relative, "id", req, &no_cancel(), &cache)
+        };
+        let mut request = range_request("small");
+        request.expected_content_hash = None;
+        read(&request).unwrap();
+        let capture = || cache.lock().unwrap().as_ref().unwrap().capture_id.clone();
+        let original = capture();
+        request.path = "clip.mp4".into();
+        assert!(matches!(
+            read(&request),
+            Err(WorkspaceFilesError::Unsupported(_))
+        ));
+        request.expected_content_hash = Some(zuse_protocol::WORKSPACE_RANGE_PROBE.into());
+        let first = read(&request).unwrap();
+        assert!(!first.done);
+        assert_eq!(first.size, offset + 3);
+        assert_eq!(first.next_offset, zuse_protocol::WORKSPACE_FILE_CHUNK_BYTES);
+        assert!(first.content_hash.starts_with("range:v1:"));
+        request.expected_checkout_id = Some(first.checkout_id.clone());
+        request.offset = offset;
+        assert!(read(&request).is_err());
+        request.expected_content_hash = Some(first.content_hash.clone());
+        let last = read(&request).unwrap();
+        assert!(last.done);
+        assert_eq!(last.data, "ZW5k");
+        request.offset = first.size;
+        assert!(read(&request).unwrap().data.is_empty());
+        request.offset = usize::MAX;
+        assert!(read(&request).is_err());
+        request.offset = 0;
+        assert_eq!(read(&request).unwrap(), first);
+        assert!(Arc::ptr_eq(&original, &capture()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_range_rejects_changed_checkout_replacement_and_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = ResolvedWorkspace {
+            root: dir.path().canonicalize().unwrap(),
+            checkout_id: "id".into(),
+        };
+        let path = workspace.root.join("clip.mp4");
+        let other = workspace.root.join("other");
+        std::fs::write(&path, b"abc").unwrap();
+        std::fs::write(&other, b"def").unwrap();
+        let read = |req: &zuse_protocol::ReadWorkspaceFileChunkRequest| {
+            let (base, relative, checkout) = preview_file_target(&workspace, req)?;
+            read_preview_chunk_blocking(
+                &base,
+                &relative,
+                &checkout,
+                req,
+                &no_cancel(),
+                &Mutex::new(None),
+            )
+        };
+        let mut request = range_request("clip.mp4");
+        let first = read(&request).unwrap();
+        request.expected_content_hash = Some(first.content_hash);
+        request.offset = 1;
+        assert!(matches!(
+            read(&request),
+            Err(WorkspaceFilesError::Authorization(_))
+        ));
+        request.expected_checkout_id = Some("other".into());
+        assert!(matches!(
+            read(&request),
+            Err(WorkspaceFilesError::Authorization(_))
+        ));
+        request.expected_checkout_id = Some(first.checkout_id);
+        assert!(read(&request).is_ok());
+        std::fs::rename(&other, &path).unwrap();
+        assert!(read(&request).is_err());
+        std::os::unix::fs::symlink(&path, &other).unwrap();
+        assert!(read(&range_request("other")).is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! A page on another machine (a cloud computer) is served from memory, its
 //! assets read through the workspace file service, never from this disk.
 mod presentation;
+mod streaming;
 
 use gpui::AppContext;
 use std::{
@@ -15,6 +16,11 @@ use std::{
     },
     time::Duration,
 };
+
+pub(super) fn is_media(path: &str) -> bool {
+    let kind = mime(Path::new(path));
+    kind.starts_with("video/") || kind.starts_with("audio/")
+}
 
 pub(super) fn is_html(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
@@ -220,6 +226,7 @@ pub(super) type RemoteFetch = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>
 enum Source {
     /// This device's disk, confined to the canonical root.
     Local(std::path::PathBuf),
+    Stream(Arc<streaming::Media>),
     /// Another machine: the entry document is held in memory and every
     /// other file is read through `fetch`. Nothing touches this disk.
     Remote {
@@ -397,6 +404,9 @@ fn serve_source(
                         Source::Local(root) => {
                             respond_local(&mut stream, &request, root, &decoded, &token)
                         }
+                        Source::Stream(media) => {
+                            media.serve(stream, &request, &decoded, &token);
+                        }
                         Source::Remote {
                             entry,
                             bytes,
@@ -441,8 +451,9 @@ fn serve_source(
 struct MediaSnapshots(std::collections::VecDeque<(String, Arc<Vec<u8>>)>);
 
 impl MediaSnapshots {
-    /// Room for two of the largest files the transfer service sends.
-    const MAX_BYTES: usize = 2 * zuse_protocol::MAX_WORKSPACE_FILE_PREVIEW_BYTES;
+    /// Keep the cache budget independent of the transfer cap. A single
+    /// larger active file can stay resident to serve subsequent ranges.
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
 
     fn read(&mut self, path: &str, fetch: &RemoteFetch) -> Option<Arc<Vec<u8>>> {
         let kind = mime(Path::new(path));
@@ -545,6 +556,21 @@ fn respond_file(
         );
         return;
     }
+    if let Some((start, count)) = response_range(stream, request, token, len, content_type)
+        && file.seek(SeekFrom::Start(start)).is_ok()
+    {
+        let _ = std::io::copy(&mut file.take(count), stream);
+    }
+}
+
+/// Send the HTTP headers and return only the bytes needed for the body.
+fn response_range(
+    stream: &mut std::net::TcpStream,
+    request: &str,
+    token: &str,
+    len: u64,
+    content_type: &str,
+) -> Option<(u64, u64)> {
     let range = request.lines().find_map(|l| {
         l.split_once(':')
             .filter(|(k, _)| k.eq_ignore_ascii_case("range"))
@@ -557,7 +583,7 @@ fn respond_file(
                 stream,
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\n\r\n"
             );
-            return;
+            return None;
         }
     };
     let count = if len == 0 { 0 } else { end - start + 1 };
@@ -575,11 +601,8 @@ fn respond_file(
     if range.is_some() {
         let _ = write!(stream, "Content-Range: bytes {start}-{end}/{len}\r\n");
     }
-    let _ = stream.write_all(b"\r\n");
-    if !request.starts_with("HEAD ") {
-        let _ = file.seek(SeekFrom::Start(start));
-        let _ = std::io::copy(&mut file.take(count), stream);
-    }
+    stream.write_all(b"\r\n").ok()?;
+    (!request.starts_with("HEAD ") && count > 0).then_some((start, count))
 }
 
 /// How long a remote page's asset may take to arrive, once its transfer
@@ -786,7 +809,7 @@ mod tests {
         assert_eq!(remote_relative_path("guide\\..\\x"), None);
     }
 
-    fn get(address: &str, path: &str, headers: &str) -> String {
+    pub(super) fn get(address: &str, path: &str, headers: &str) -> String {
         let url = url::Url::parse(address).unwrap();
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", url.port().unwrap())).unwrap();
         socket

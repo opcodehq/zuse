@@ -829,8 +829,12 @@ pub struct ReadWorkspaceFileRequest {
     pub path: String,
 }
 
-/// General host previews use small chunks that fit encrypted relay frames.
+/// Whole-file snapshots only. Seekable transfers are bounded per frame instead.
 pub const MAX_WORKSPACE_FILE_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
+/// In expected_content_hash, this non-SHA marker requests a seekable read at
+/// offset zero. Subsequent requests echo the returned range:v1:<revision>
+/// token and checkout ID, allowing arbitrary offsets without caching the file.
+pub const WORKSPACE_RANGE_PROBE: &str = "range:v1";
 pub const WORKSPACE_FILE_CHUNK_BYTES: usize = 45 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

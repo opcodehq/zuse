@@ -86,6 +86,14 @@ impl From<RpcError> for FilesClientError {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct FileRange {
+    pub(super) size: usize,
+    pub(super) bytes: Vec<u8>,
+    pub(super) revision: String,
+    pub(super) checkout: String,
+}
+
 #[derive(Clone)]
 pub struct WorkspaceFilesClient {
     transport: Arc<dyn WorkspaceFilesTransport>,
@@ -420,6 +428,90 @@ impl WorkspaceFilesClient {
             turn: Some(Arc::new(gate.lock_owned().await)),
             ..self.clone()
         }
+    }
+
+    /// A legacy host treats the probe as a whole-file hash. Fall back only
+    /// before the first byte; never resume a transfer with a different identity.
+    pub(super) async fn open_range(
+        &self,
+        path: String,
+        checkout: Option<String>,
+    ) -> Result<Option<FileRange>, FilesClientError> {
+        match self.read_range(path, checkout, None, 0).await {
+            Ok(first) => Ok(Some(first)),
+            Err(FilesClientError::Unsupported(_)) => Ok(None),
+            Err(FilesClientError::Request(message))
+                if message.contains("File changed between chunks")
+                    || message.contains("Range previews require strong file identity")
+                    || message.contains("MiB preview limit") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Range reads are stateless on the host and do not need the snapshot gate.
+    /// Probe at zero, then pin the returned checkout and revision for every seek.
+    pub(super) async fn read_range(
+        &self,
+        path: String,
+        checkout: Option<String>,
+        revision: Option<String>,
+        offset: usize,
+    ) -> Result<FileRange, FilesClientError> {
+        use base64::Engine as _;
+        use zuse_protocol::{WORKSPACE_FILE_CHUNK_BYTES, WORKSPACE_RANGE_PROBE};
+        let probe = revision.is_none();
+        if probe && offset != 0 {
+            return Err(FilesClientError::Encode("Missing range revision".into()));
+        }
+        let request = zuse_protocol::ReadWorkspaceFileChunkRequest {
+            target: self.context.target.clone(),
+            path,
+            expected_checkout_id: checkout,
+            offset,
+            expected_content_hash: Some(revision.unwrap_or_else(|| WORKSPACE_RANGE_PROBE.into())),
+        };
+        let chunk: zuse_protocol::WorkspaceFileChunk = self
+            .call(methods::READ_WORKSPACE_FILE_CHUNK, &request)
+            .await?;
+        if request
+            .expected_checkout_id
+            .as_ref()
+            .is_some_and(|id| id != &chunk.checkout_id)
+            || (!probe && request.expected_content_hash.as_ref() != Some(&chunk.content_hash))
+            || chunk.data.len() > WORKSPACE_FILE_CHUNK_BYTES.div_ceil(3) * 4
+        {
+            return Err(FilesClientError::Decode(
+                "Invalid file range identity or size".into(),
+            ));
+        }
+        if chunk
+            .content_hash
+            .strip_prefix(WORKSPACE_RANGE_PROBE)
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .is_none_or(str::is_empty)
+        {
+            return Err(FilesClientError::Unsupported("range reads".into()));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(chunk.data)
+            .map_err(|error| FilesClientError::Decode(error.to_string()))?;
+        if bytes.len() > WORKSPACE_FILE_CHUNK_BYTES
+            || (bytes.is_empty() && offset != chunk.size)
+            || offset.checked_add(bytes.len()) != Some(chunk.next_offset)
+            || chunk.next_offset > chunk.size
+            || chunk.done != (chunk.next_offset == chunk.size)
+        {
+            return Err(FilesClientError::Decode("Invalid file range offset".into()));
+        }
+        Ok(FileRange {
+            size: chunk.size,
+            bytes,
+            revision: chunk.content_hash,
+            checkout: chunk.checkout_id,
+        })
     }
 
     pub async fn read_preview_file(
