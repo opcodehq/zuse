@@ -849,9 +849,8 @@ impl Zappers {
                     activity_revision: 0,
                     config: config.clone(),
                     status: ZapperStatus::Active,
-                    coordinator_chat_id: format!(
-                        "{COORDINATOR_CHAT_PREFIX}{}-0",
-                        command.zapper_id
+                    coordinator_chat_id: zuse_protocol::zappers::first_coordinator_chat(
+                        &command.zapper_id,
                     ),
                     previous_coordinator_chats: vec![],
                     workers: vec![],

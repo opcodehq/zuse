@@ -26,6 +26,13 @@ pub struct ZapperReaction {
 
 /// Prefix of a coordinator conversation's id: `zapper-<zapper>-<n>`.
 pub const COORDINATOR_CHAT_PREFIX: &str = "zapper-";
+/// The coordinator conversation a new Zapper starts with. The engine that
+/// creates the Zapper names it this way, so a cloud Zapper's first
+/// conversation is known from its launch before its computer publishes it.
+pub fn first_coordinator_chat(zapper_id: &str) -> String {
+    format!("{COORDINATOR_CHAT_PREFIX}{zapper_id}-0")
+}
+
 /// Prefix of a thread a Zapper delegated: `zapper-worker-<commandId>`.
 pub const WORKER_CHAT_PREFIX: &str = "zapper-worker-";
 
@@ -254,12 +261,12 @@ pub fn launch_placeholder(launch: &serde_json::Value) -> Option<Zapper> {
         return None;
     };
     (!command.zapper_id.is_empty()).then(|| Zapper {
+        coordinator_chat_id: first_coordinator_chat(&command.zapper_id),
         id: command.zapper_id,
         revision: 0,
         activity_revision: 0,
         config,
         status: ZapperStatus::Active,
-        coordinator_chat_id: String::new(),
         previous_coordinator_chats: vec![],
         workers: vec![],
         decisions: vec![],
@@ -1539,6 +1546,9 @@ mod tests {
             ("captain", 0)
         );
         assert_eq!(placeholder.config.name, "Captain");
+        // Opening it before its computer publishes reaches the conversation
+        // the computer creates, never an unnamed one.
+        assert_eq!(placeholder.coordinator_chat_id, "zapper-captain-0");
         assert!(
             launch_placeholder(&json!({"zapperId": "captain", "action": {"type": "delete"}}))
                 .is_none()
