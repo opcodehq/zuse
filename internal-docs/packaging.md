@@ -221,13 +221,41 @@ Desktop profiles default to `~/.zuse-native` on macOS/Linux and
 The packager copies only explicit executables, web assets and legal files; it
 does not copy development profiles, environment files or credentials.
 
+## Publishing each platform
+
+Each platform publishes as soon as it is ready; none waits for another. The
+`verify` job prepares the release as a draft with its full notes (drafts are
+invisible to the updater, `install.sh` and the website). `release-platform.yml`
+then runs once per platform: package and sign (macOS archives are signed and
+notarized), build that platform's installers with `distributions.yml`, and
+publish. The publish step requires the platform's archive, installers and
+standalone CLI archive, uploads them, then rebuilds `SHA256SUMS` and
+`SHA256SUMS.cli` from the release's own asset list
+(`scripts/publish_distributions.py`). It reads the asset list again after every
+write, so platforms finishing together converge on lists that name exactly the
+files the release holds. The first platform to finish then publishes the draft
+as a pre-release or as the latest release, exactly as the tag's version says;
+later platforms leave that choice alone.
+
+While a release is still gaining platforms, clients on a missing platform keep
+their current version: the updater skips releases whose checksums don't list
+this platform's download, and `install.sh` without `--version` picks the newest
+release (stable, when there is one) that has this computer's download. The
+website's download link only ever points at files that exist, falling back to
+the release it was built with or the releases page.
+
+A failed platform does not hold back the others. The run's `status` job names
+every missing platform and fails; **Re-run failed jobs** adds them to the same
+release. Already published files keep their bytes on reruns.
+
 ## Release formats
 
-The release workflow calls `distributions.yml` after publishing the original
-archives. Existing archives are verified and reused; missing Intel macOS or
-Linux ARM64 archives build from the immutable release tag with the matching
-published browser assets. Signing runs on separate fresh macOS runners.
-`scripts/distribution.py` converts verified archives to native installers.
+`distributions.yml` builds installers for one platform (inside a release run)
+or for every platform of an existing release. Existing archives are verified and
+reused; missing Intel macOS or Linux ARM64 archives build from the immutable
+release tag with the matching published browser assets. Signing runs on
+separate fresh macOS runners. `scripts/distribution.py` converts verified
+archives to native installers.
 
 To add formats to an older release without rebuilding its existing binaries,
 compiling only architectures it never shipped:
@@ -237,7 +265,8 @@ gh workflow run release.yml -f tag=v0.26.0-preview.5 -f formats_only=true
 ```
 
 This adds the downloads and updates checksums and installation notes on the
-same release. The version tag stays unchanged.
+same release, publishing every platform whose installers succeeded. The version
+tag stays unchanged.
 
 
 ## Release build scheduling
@@ -263,8 +292,8 @@ and run the desktop startup smoke check through Rosetta. Intel packaging and
 the existing distribution startup check still run on `macos-15-intel`.
 Each platform's fresh packaging/signing runner starts when its own executables
 and the shared browser assets are ready. Build jobs receive no signing secrets,
-and signing runners never restore compilation caches. Publication still waits
-for every archive, installer, signature and distribution check.
+and signing runners never restore compilation caches. Each platform publishes
+once its own archive, installers, signatures and distribution checks pass.
 
 ## Release tracks
 
@@ -276,7 +305,9 @@ A preview profile stays on Preview when it installs a stable promotion.
 
 Stable checks GitHub's latest stable release. Preview checks published releases
 and offers the newest version, including stable promotions. Drafts, unrelated
-tags, and releases without `SHA256SUMS` are excluded. Both tracks only move
+tags, and releases without `SHA256SUMS` or without this platform's download
+are excluded; on both tracks, a release whose checksums don't list this
+platform yet is not offered until they do. Both tracks only move
 forward by semantic version: `0.26.0-preview.10` follows `preview.9`, and
 `0.26.0` follows every `0.26.0-preview.N`. Choosing Stable while running a newer
 preview waits for a newer stable release, preserving the local data format.
