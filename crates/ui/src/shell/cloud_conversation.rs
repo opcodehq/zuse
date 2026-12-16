@@ -302,7 +302,13 @@ fn carry_cloud_zapper(
     let local = local.read(cx);
     let zapper = local
         .zappers_enabled(cx)
-        .then(|| local.cloud_zapper_for_session(&target.workspace, &target.initial_session))
+        .then(|| {
+            local.cloud_zapper_for_session(
+                &target.workspace,
+                &target.initial_session,
+                local.cloud_sidebar_workspace(&target.workspace, cx),
+            )
+        })
         .flatten();
     state.update(cx, |state, cx| {
         if state.carry_zapper(zapper) {

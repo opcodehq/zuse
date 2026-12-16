@@ -117,6 +117,14 @@ async fn remove_computer(
     }
     let access = state.access(&headers, AccessKind::Content).await?;
     let Some(entry) = state.store.zapper_computer(&access, &zapper).await? else {
+        // Its computer is gone; threads it left behind still go.
+        let threads = state
+            .store
+            .zapper_thread_computers(&access, &zapper, None)
+            .await?;
+        if !threads.is_empty() {
+            delete_threads(&state, &access, threads).await?;
+        }
         return Ok(
             Json(json!({"zapperId": zapper, "workspaceId": null, "deleted": true})).into_response(),
         );
@@ -129,19 +137,44 @@ async fn remove_computer(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    runtime(&state)?
-        .delete_workspace(
-            &id,
-            &access,
-            Some(&format!("zapper-delete-{zapper}")),
-            chrono::Utc::now().timestamp_millis(),
-        )
+    let control = runtime(&state)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    // Its threads' computers go first, while their link still names them.
+    let threads = state
+        .store
+        .zapper_thread_computers(&access, &zapper, Some(&id))
+        .await?;
+    delete_threads(&state, &access, threads).await?;
+    control
+        .delete_workspace(&id, &access, Some(&format!("zapper-delete-{zapper}")), now)
         .await?;
     Ok((
         [("x-zuse-reconcile-cloud-workspace", id.clone())],
         Json(json!({"zapperId": zapper, "workspaceId": id, "deleted": true})),
     )
         .into_response())
+}
+/// Delete the computers running a deleted Zapper's threads. Each delete is
+/// idempotent under its own command, so a retried Zapper delete finishes
+/// what a failed one started.
+async fn delete_threads(
+    state: &AppState,
+    access: &crate::access::Access,
+    threads: Vec<String>,
+) -> Result<(), ApiError> {
+    let control = runtime(state)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    for thread in threads {
+        control
+            .delete_workspace(
+                &thread,
+                access,
+                Some(&format!("zapper-thread-delete-{thread}")),
+                now,
+            )
+            .await?;
+    }
+    Ok(())
 }
 /// A Zapper's files on Drive; see `runtime::zapper_files`.
 async fn files(

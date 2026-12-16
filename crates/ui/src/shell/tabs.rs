@@ -1400,9 +1400,11 @@ impl Shell {
                         .bg(theme.surface_raised)
                         .cursor_pointer()
                         .hover(|d| d.border_color(theme.hairline(0.22)))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.open_chat(target.clone(), cx)),
-                        )
+                        // Back to the Zapper, wherever it runs.
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let computer = this.chat_surface.read(cx).front_computer_key();
+                            this.open_zapper_chat_on(&computer, target.clone(), cx)
+                        }))
                         .child(
                             zapper_avatar::zapper_mascot(
                                 &zapper_avatar::zapper_face_in(source, owner),
