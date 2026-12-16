@@ -9,11 +9,13 @@ use gpui::{SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
 use zuse_protocol::ContextUsage;
 
-/// Usage card geometry: `w-[300px]`, `p-3.5` sections with `gap-3` rows.
-pub(crate) const CARD_WIDTH: f32 = 300.0;
-const SECTION_PAD: f32 = 14.0;
-const SECTION_GAP: f32 = 12.0;
-const METER_HEIGHT: f32 = 8.0;
+/// Usage card geometry: a compact `w-[240px]` card, `px-3 py-2.5` sections
+/// with `gap-2` rows.
+pub(crate) const CARD_WIDTH: f32 = 240.0;
+const SECTION_PAD_X: f32 = 12.0;
+const SECTION_PAD_Y: f32 = 10.0;
+const SECTION_GAP: f32 = 8.0;
+const METER_HEIGHT: f32 = 6.0;
 /// The ring button matches the toolbar's other 28px icon buttons.
 const RING_BUTTON_SIZE: f32 = 28.0;
 const RING_DIAMETER: f32 = 14.0;
@@ -106,14 +108,15 @@ pub(crate) fn ring_button(
         ))
 }
 
-/// One usage card section: `p-3.5` with `gap-3` between its rows.
+/// One usage card section: `px-3 py-2.5` with `gap-2` between its rows.
 pub(crate) fn section(theme: &Theme) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .gap(px(SECTION_GAP))
-        .p(px(SECTION_PAD))
-        .text_size(crate::typography::text_sm())
+        .px(px(SECTION_PAD_X))
+        .py(px(SECTION_PAD_Y))
+        .text_size(crate::typography::text_xs())
         .text_color(theme.text)
 }
 
@@ -127,7 +130,7 @@ pub(crate) fn value_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(8.0))
         .text_color(color)
         .child(div().min_w_0().truncate().child(label.into()))
         .child(div().flex_none().child(value.into()))
@@ -143,7 +146,7 @@ pub(crate) fn title_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(8.0))
         .child(
             div()
                 .min_w_0()

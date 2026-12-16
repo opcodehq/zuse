@@ -260,12 +260,12 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-ring, .cmp-ring:hover:not(:disabled), .cmp-ring[data-expanded] { color: var(--text-muted); }
 .cmp-ring[data-high="true"], .cmp-ring[data-high="true"]:hover:not(:disabled), .cmp-ring[data-high="true"][data-expanded] { color: var(--warning); }
 .cmp-ring-track { stroke: color-mix(in srgb, currentColor 30%, transparent); }
-.cmp-usage-card { width: 300px; padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: var(--text-sm); }
-.cmp-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.cmp-usage-card { width: 240px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: var(--text-xs); }
+.cmp-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .cmp-usage-title { font-weight: 500; color: var(--text-strong); }
 .cmp-usage-value { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.cmp-meter { height: 8px; border-radius: 4px; background: var(--cmp-muted); overflow: hidden; }
-.cmp-meter > span { display: block; height: 100%; border-radius: 4px; background: var(--text-muted); }
+.cmp-meter { height: 6px; border-radius: 3px; background: var(--cmp-muted); overflow: hidden; }
+.cmp-meter > span { display: block; height: 100%; border-radius: 3px; background: var(--text-muted); }
 .cmp-meter[data-high="true"] > span { background: var(--warning); }
 
 /* Popovers and menus. */

@@ -441,7 +441,7 @@ impl AccountUsage {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(crate::context_usage::value_row(
                         window.label.clone(),
                         format!("{:.0}% left", (1.0 - used) * 100.0),
