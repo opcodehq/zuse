@@ -16,44 +16,43 @@ impl EngineRpc {
         if !crate::cloud::beta_enabled() {
             return Err(RpcError::Failed(crate::cloud::BETA_MESSAGE.into()));
         }
+        use zuse_protocol::zappers::CloudZapperTarget;
         let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
+        let (target, expected_account, expected_organization) =
+            CloudZapperTarget::take(&mut params).map_err(RpcError::Failed)?;
         let auth = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
             .with_account(self.account.clone());
         let account = auth.user_id();
         let organization = auth.state().org_id().map(str::to_owned);
-        if params["expectedAccountId"].as_str() != account.as_deref()
-            || params["expectedOrganizationId"].as_str() != organization.as_deref()
+        if expected_account != account
+            || expected_organization != organization
             || params.get("_zapperActor").is_some()
             || params.get("_zapperWorkerChatId").is_some()
         {
-            return Err(RpcError::BadParams(
-                "Select the cloud destination again".into(),
+            return Err(RpcError::Failed(
+                "Your account changed. Choose where this Zapper runs again.".into(),
             ));
         }
         let object = params
             .as_object_mut()
-            .ok_or_else(|| RpcError::BadParams("Invalid Zapper request".into()))?;
+            .ok_or_else(|| RpcError::Failed("This Zapper request is invalid.".into()))?;
         object.remove("targetDeviceId");
-        object.remove("expectedAccountId");
-        object.remove("expectedOrganizationId");
-        let create = object.remove("cloudCreate");
-        let workspace = object.remove("cloudWorkspaceId");
-        let mut computer = None;
-        let workspace = if let Some(mut create) = create {
-            if method != zuse_protocol::control::ZAPPER_COMMAND {
-                return Err(RpcError::BadParams(
-                    "Cloud creation requires a new Zapper".into(),
-                ));
+        let (workspace, computer) = match target {
+            CloudZapperTarget::Create(create) => {
+                if method != zuse_protocol::control::ZAPPER_COMMAND {
+                    return Err(RpcError::Failed(
+                        "A cloud computer is only created for a new Zapper.".into(),
+                    ));
+                }
+                let create = cloud_create_request(&mut params, create)?;
+                let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
+                    .await
+                    .map_err(failed)?;
+                let (workspace, computer) = created_zapper_computer(&result)?;
+                params["cloudInitialize"] = true.into();
+                (workspace, Some(computer))
             }
-            create = cloud_create_request(&mut params, create)?;
-            let result = crate::cloud::handle(&auth, methods::CLOUD_CREATE, create)
-                .await
-                .map_err(failed)?;
-            params["cloudInitialize"] = true.into();
-            computer = Some(result["workspace"].clone());
-            result["workspace"]["workspaceId"].clone()
-        } else {
-            workspace.unwrap_or_default()
+            CloudZapperTarget::Computer(workspace) => (workspace, None),
         };
         // A cloud Zapper lives on its own computer: deleting the Zapper
         // deletes that computer, without waking it first.
@@ -78,10 +77,7 @@ impl EngineRpc {
                 &serde_json::json!({ "cloudZapperDeleted": command.zapper_id }),
             );
         }
-        let workspace = workspace
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| RpcError::BadParams("Select a cloud computer".into()))?;
+        let workspace = workspace.as_str();
         // Relayed by the server, which decides who may make the call; this
         // engine never connects to the computer for it.
         let mut value = crate::cloud::zapper_call(
@@ -607,29 +603,42 @@ impl EngineRpc {
 /// seals the command and the computer creates the Zapper when it starts.
 /// `command` becomes that sealed command, so the request sent to the computer
 /// once it is up is the same one and returns the same Zapper.
+/// The computer `cloud.create` made for a new Zapper: its id and row.
+fn created_zapper_computer(
+    reply: &serde_json::Value,
+) -> Result<(String, serde_json::Value), RpcError> {
+    let row = zuse_protocol::zappers::created_computer(reply).ok_or_else(|| {
+        RpcError::Failed("The cloud computer for this Zapper didn't start. Try again.".into())
+    })?;
+    Ok((
+        row["workspaceId"].as_str().unwrap_or_default().to_owned(),
+        row.clone(),
+    ))
+}
+
 fn cloud_create_request(
     command: &mut serde_json::Value,
     mut create: serde_json::Value,
 ) -> Result<serde_json::Value, RpcError> {
     let mut sealed =
-        zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::BadParams)?;
+        zuse_protocol::zappers::parse_command(command.clone()).map_err(RpcError::Failed)?;
     if sealed.zapper_id.is_empty()
         || !matches!(sealed.action, ZapperAction::Create { .. })
         || !create.is_object()
     {
-        return Err(RpcError::BadParams(
-            "Cloud creation requires a new Zapper".into(),
+        return Err(RpcError::Failed(
+            "A cloud computer is only created for a new Zapper.".into(),
         ));
     }
     let agent = match create["agent"].as_str() {
         Some("claude") => HarnessId::ClaudeCode,
         _ => serde_json::from_value(create["agent"].clone())
-            .map_err(|_| RpcError::BadParams("Choose an agent for this Zapper".into()))?,
+            .map_err(|_| RpcError::Failed("Choose an agent for this Zapper".into()))?,
     };
     let model = create["model"]
         .as_str()
         .filter(|model| !model.is_empty())
-        .ok_or_else(|| RpcError::BadParams("Choose a model for this Zapper".into()))?
+        .ok_or_else(|| RpcError::Failed("Choose a model for this Zapper".into()))?
         .to_owned();
     let options = create["modelOptions"]
         .as_object()
@@ -642,7 +651,7 @@ fn cloud_create_request(
     // One computer per Zapper, created once: retries carry the same command.
     sealed.command_id = format!("zapper-launch-{}", sealed.zapper_id);
     sealed.expected_revision = None;
-    let sealed = serde_json::to_value(&sealed).map_err(|e| RpcError::BadParams(e.to_string()))?;
+    let sealed = serde_json::to_value(&sealed).map_err(|e| RpcError::Failed(e.to_string()))?;
     if let (Some(target), Some(fields)) = (command.as_object_mut(), sealed.as_object()) {
         for (key, value) in fields {
             target.insert(key.clone(), value.clone());

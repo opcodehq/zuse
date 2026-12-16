@@ -255,7 +255,9 @@ async fn fetch_channel_manifest(
         }
         ReleaseSource::GitHub => {
             let url = format!("{RELEASES_PAGE}/latest/download/SHA256SUMS");
-            return fetch_github_latest(&client, &url).await;
+            return fetch_github_latest(&client, &url)
+                .await
+                .map(release::for_this_platform);
         }
         ReleaseSource::Feed(base) => match channel {
             ReleaseChannel::Stable => base,

@@ -764,11 +764,12 @@ impl RuntimeControl {
                 .harness
                 .as_ref()
                 .ok_or_else(|| error("cloud_task_agent_required"))?;
+            // A message sent before the computer's runtime has started runs
+            // on its base's runtime, which is the one judged here.
+            let runtime =
+                crate::runtime::capabilities::RuntimeCapabilities::of(&mut **tx, row).await?;
             if *harness == zuse_protocol::HarnessId::Zuse
-                && !super::super::runtime_capable(
-                    row,
-                    zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
-                )
+                && !runtime.has(zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY)
             {
                 return Err(self
                     .demand_runtime_update(
@@ -809,7 +810,7 @@ impl RuntimeControl {
             // base). Without a release to update to, it runs as before.
             if let Some(capability) = zuse_protocol::cloud_launch::Billing::of(*harness, &model.id)
                 .and_then(zuse_protocol::cloud_launch::Billing::turn_capability)
-                && !super::super::runtime_capable(row, capability)
+                && !runtime.has(capability)
             {
                 let waiting = self.demand_runtime_update(tx, row, capability, now).await;
                 if waiting.code != updates::RUNTIME_UPDATE_UNAVAILABLE {
@@ -822,9 +823,7 @@ impl RuntimeControl {
             // update the runtime in place when a release can. Checked after
             // the model, so a message that can never run is refused outright
             // rather than left waiting for an update.
-            if !request.attachments.is_empty()
-                && !crate::runtime::runtime_capable(row, wire::DIRECT_UPLOADS_CAPABILITY)
-            {
+            if !request.attachments.is_empty() && !runtime.has(wire::DIRECT_UPLOADS_CAPABILITY) {
                 return Err(self
                     .demand_runtime_update(tx, row, wire::DIRECT_UPLOADS_CAPABILITY, now)
                     .await);
@@ -836,7 +835,7 @@ impl RuntimeControl {
             if wire::needs_message_attachments_capability(
                 request.attachments.len() + assets.len(),
                 validation::held_bytes(assets),
-            ) && !crate::runtime::runtime_capable(row, wire::MESSAGE_ATTACHMENTS_CAPABILITY)
+            ) && !runtime.has(wire::MESSAGE_ATTACHMENTS_CAPABILITY)
             {
                 return Err(self
                     .demand_runtime_update(tx, row, wire::MESSAGE_ATTACHMENTS_CAPABILITY, now)
@@ -847,7 +846,7 @@ impl RuntimeControl {
             // fetch the file and left its outcome unknown, shown as a lost
             // turn on every Retry (2026-12-05). Hold it for an update instead.
             if !assets.is_empty()
-                && !crate::runtime::runtime_capable(row, wire::ASSET_LINKS_CAPABILITY)
+                && !runtime.has(wire::ASSET_LINKS_CAPABILITY)
                 && self.direct_uploads_among_tx(tx, id, assets).await?
             {
                 return Err(self
@@ -870,7 +869,7 @@ impl RuntimeControl {
                     .ok_or_else(|| error("cloud_task_permission_policy_invalid"))?;
                 // An unchanged mode is admitted as before, so plain messages
                 // keep working on computers that predate per-message access.
-                if !crate::runtime::runtime_capable(row, wire::MESSAGE_ACCESS_MODE_CAPABILITY) {
+                if !runtime.has(wire::MESSAGE_ACCESS_MODE_CAPABILITY) {
                     return Err(self
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);

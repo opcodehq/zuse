@@ -25,6 +25,7 @@ mod allocation_scope;
 pub mod assets;
 pub mod automations;
 pub mod background_work;
+pub(crate) mod capabilities;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 mod computer_updates;
@@ -2091,6 +2092,9 @@ fn native_commands_supported(row: &Value) -> bool {
 /// replaces the stored set). A sleeping computer is judged by that record. A
 /// computer that never stored any capabilities is treated as an old runtime,
 /// since a guest that predates a capability never advertised it either.
+/// Admission of a call or message judges a computer whose runtime has not
+/// started yet by its base's runtime instead:
+/// [`capabilities::RuntimeCapabilities`].
 pub(crate) fn runtime_capable(row: &Value, capability: &str) -> bool {
     // Only the bootstrap receipt: it is replaced on every bootstrap, while a
     // storage enrollment can outlive a replaced guest.

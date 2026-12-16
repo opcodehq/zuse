@@ -53,6 +53,9 @@ pub struct SlackPanel {
     /// The host's model picker, bound to [`Self::choice`]. Without one the
     /// agent row lists the server's catalog itself.
     agent_picker: Option<AnyView>,
+    /// Re-reads Slack settings while a sign-in is finishing in the browser,
+    /// so its confirmation shows up here without a manual refresh.
+    awaiting_browser: Option<gpui::Task<()>>,
 }
 impl EventEmitter<Request> for SlackPanel {}
 impl SlackPanel {
@@ -75,6 +78,7 @@ impl SlackPanel {
             execution_available: false,
             confirm: None,
             agent_picker: None,
+            awaiting_browser: None,
         }
     }
     /// Slack follows the workspace the app is in, like the rest of Settings.
@@ -86,6 +90,7 @@ impl SlackPanel {
             cx.emit(Request::Cancel { id: *id });
         }
         self.pending.clear();
+        self.awaiting_browser = None;
         self.workspace_name = None;
         self.connections.clear();
         self.pending_links.clear();
@@ -263,6 +268,7 @@ impl SlackPanel {
                         "Finish in the browser, then come back and confirm the connection here."
                             .into(),
                     );
+                    self.await_browser_sign_in(cx);
                 } else {
                     self.error = Some("Slack returned an invalid sign-in link.".into());
                 }
@@ -287,6 +293,31 @@ impl SlackPanel {
             }
         }
         cx.notify();
+    }
+    /// Poll the server until the browser sign-in arrives as a pending
+    /// confirmation (or ten minutes pass, the sign-in's own expiry).
+    fn await_browser_sign_in(&mut self, cx: &mut Context<Self>) {
+        let waiting_for = self.pending_links.len();
+        self.awaiting_browser = Some(cx.spawn(async move |this, cx| {
+            for _ in 0..200 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let more = this.update(cx, |this, cx| {
+                    if this.pending_links.len() > waiting_for {
+                        return false;
+                    }
+                    if this.pending.is_empty() {
+                        this.call("list", methods::SLACK_CONNECTIONS, json!({}), cx);
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.awaiting_browser = None);
+        }));
     }
     fn project_label(&self, id: &str) -> Option<String> {
         self.projects

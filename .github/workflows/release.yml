@@ -4,6 +4,11 @@ name: Release
 # GitHub release. Push a `vX.Y.Z` tag whose version matches the workspace
 # version and has a matching `## X.Y.Z` section in CHANGELOG.md; a tag with a
 # pre-release suffix (`v0.27.0-preview.1`) publishes a pre-release.
+#
+# Each platform publishes as soon as it is ready (release-platform.yml): the
+# first one publishes the draft prepared here, the rest join it, and a failed
+# platform holds back none of the others. The `status` job names any platform
+# that is missing; "Re-run failed jobs" adds it to the same release.
 on:
   push:
     tags: ["v*"]
@@ -55,6 +60,7 @@ jobs:
           sparse-checkout: |
             scripts/release_notes.py
             scripts/distribution.py
+            scripts/distribution-notes.py
             scripts/release_prebuild.py
           sparse-checkout-cone-mode: false
       - id: version
@@ -80,6 +86,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 release-tools/scripts/release_prebuild.py --commit "$(git rev-parse HEAD)"
+      # A draft is invisible to the updater, install.sh and the website. The
+      # first platform to finish uploads its files and then publishes it.
+      - name: Prepare the release as a draft with its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          python3 release-tools/scripts/release_notes.py "$TAG" > "$RUNNER_TEMP/changelog.md"
+          test -s "$RUNNER_TEMP/changelog.md"
+          python3 release-tools/scripts/distribution-notes.py "$TAG" "$RUNNER_TEMP/changelog.md" --cli-archives > "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            flags=()
+            if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Zuse $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          fi
 
   web:
     needs: verify
@@ -111,19 +136,20 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  package-linux-x64:
+  linux-x64:
     needs: [verify, web, build-linux-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-x64.result == 'success')) }}
-    uses: ./.github/workflows/native-package.yml
+    uses: ./.github/workflows/release-platform.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       os: ubuntu-24.04
       platform: linux
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
+      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
 
   build-linux-arm64:
@@ -140,19 +166,20 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  package-linux-arm64:
+  linux-arm64:
     needs: [verify, web, build-linux-arm64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-arm64.result == 'success')) }}
-    uses: ./.github/workflows/native-package.yml
+    uses: ./.github/workflows/release-platform.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       os: ubuntu-24.04-arm
       platform: linux
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
+      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
 
   build-macos-arm64:
@@ -169,19 +196,20 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  package-macos-arm64:
+  macos-arm64:
     needs: [verify, web, build-macos-arm64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-arm64.result == 'success')) }}
-    uses: ./.github/workflows/native-package.yml
+    uses: ./.github/workflows/release-platform.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       os: macos-latest
       platform: macos
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
+      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -204,19 +232,20 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  package-macos-x64:
+  macos-x64:
     needs: [verify, web, build-macos-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-x64.result == 'success')) }}
-    uses: ./.github/workflows/native-package.yml
+    uses: ./.github/workflows/release-platform.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       os: macos-15-intel
       platform: macos
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
+      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
     secrets:
       CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -239,99 +268,64 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
-  package-windows-x64:
+  windows-x64:
     needs: [verify, web, build-windows-x64]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-windows-x64.result == 'success')) }}
-    uses: ./.github/workflows/native-package.yml
+    uses: ./.github/workflows/release-platform.yml
     with:
-      ref: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
       os: windows-latest
       platform: windows
       arch: x86_64
       version: ${{ needs.verify.outputs.version }}
+      prerelease: ${{ needs.verify.outputs.prerelease }}
       artifact_run_id: ${{ needs.verify.outputs.prebuilt_run_id || github.run_id }}
 
-  # Runs only once every archive and installer exists, so a release is never
-  # visible with some formats missing.
-  publish:
-    needs: [verify, package-linux-x64, package-linux-arm64, package-macos-arm64, package-macos-x64, package-windows-x64, distributions]
-    # Build jobs are intentionally skipped when reusing prebuilt inputs.
-    if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
-        needs.package-linux-x64.result == 'success' &&
-        needs.package-linux-arm64.result == 'success' &&
-        needs.package-macos-arm64.result == 'success' &&
-        needs.package-macos-x64.result == 'success' &&
-        needs.package-windows-x64.result == 'success' &&
-        needs.distributions.result == 'success' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: release-tools
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/release_notes.py
-            scripts/distribution.py
-            scripts/distribution-notes.py
-            scripts/publish_distributions.py
-            scripts/install.sh
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: zuse-*
-          path: dist/release
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: distribution-output-*
-          path: dist/release
-          merge-multiple: true
-      - name: Require every format, then write checksums and notes
-        run: |
-          cp release-tools/scripts/install.sh dist/release/install.sh
-          python3 release-tools/scripts/publish_distributions.py --check-only "$TAG" dist/release
-          # The standalone command ships beside every app archive.
-          version="${{ needs.verify.outputs.version }}"
-          for archive in linux-x86_64.tar.gz linux-aarch64.tar.gz macos-aarch64.tar.gz macos-x86_64.tar.gz windows-x86_64.zip; do
-            if [ ! -f "dist/release/zuse-cli-$version-$archive" ]; then
-              echo "::error::Release is missing zuse-cli-$version-$archive"
-              exit 1
-            fi
-          done
-          python3 release-tools/scripts/publish_distributions.py --write-checksums "$TAG" dist/release
-          cat dist/release/SHA256SUMS
-          python3 release-tools/scripts/release_notes.py "$TAG" > dist/changelog.md
-          test -s dist/changelog.md
-          python3 release-tools/scripts/distribution-notes.py "$TAG" dist/changelog.md --cli-archives > dist/notes.md
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          flags=()
-          if [ "${{ needs.verify.outputs.prerelease }}" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/release/* --clobber
-            gh release edit "$TAG" --notes-file dist/notes.md --draft=false "${flags[@]}"
-          else
-            gh release create "$TAG" dist/release/* --verify-tag \
-              --title "Zuse ${{ needs.verify.outputs.version }}" \
-              --notes-file dist/notes.md "${flags[@]}"
-          fi
-
-  distributions:
-    needs: [package-linux-x64, package-linux-arm64, package-macos-arm64, package-macos-x64, package-windows-x64]
-    if: ${{ !cancelled() && (inputs.formats_only == true || (needs.package-linux-x64.result == 'success' && needs.package-linux-arm64.result == 'success' && needs.package-macos-arm64.result == 'success' && needs.package-macos-x64.result == 'success' && needs.package-windows-x64.result == 'success')) }}
+  # Adds installers and missing architectures to an existing release.
+  formats:
+    if: inputs.formats_only == true
     uses: ./.github/workflows/distributions.yml
     with:
-      tag: ${{ inputs.tag || github.ref_name }}
-      archive_run_id: ${{ inputs.formats_only == true && inputs.archive_run_id || '' }}
-      staged: ${{ inputs.formats_only != true }}
+      tag: ${{ inputs.tag }}
+      archive_run_id: ${{ inputs.archive_run_id }}
     secrets: inherit
+
+  # Names every platform that did not make it into the release, and fails the
+  # run so it stands out. Rerunning the failed jobs adds those platforms.
+  status:
+    needs: [verify, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
+    if: ${{ !cancelled() && inputs.formats_only != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Report which platforms are published
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          names = {'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'macos-arm64': 'macOS Apple silicon',
+                   'macos-x64': 'macOS Intel', 'windows-x64': 'Windows x64'}
+          needs = json.loads(os.environ['NEEDS'])
+          tag = os.environ['TAG']
+          lines = [f'### {tag}', '', '| Platform | Result |', '| --- | --- |']
+          missing = []
+          for job, label in names.items():
+              result = needs[job]['result']
+              lines.append(f'| {label} | {"published" if result == "success" else "missing (" + result + ")"} |')
+              if result != 'success':
+                  missing.append(label)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('\n'.join(lines) + '\n')
+          if needs['verify']['result'] != 'success':
+              print(f'::error::{tag} was not released: verification {needs["verify"]["result"]}')
+              raise SystemExit(1)
+          for label in missing:
+              print(f'::error::{label} is missing from {tag}. Re-run failed jobs to add it to the release.')
+          if missing:
+              raise SystemExit(1)
+          print(f'Every platform is published in {tag}')
+          PY

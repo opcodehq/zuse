@@ -90,16 +90,61 @@ impl Environment {
     pub(super) fn ready_client(&self) -> Option<Arc<RpcClient>> {
         (self.status.borrow().state == "ready").then(|| self.client.clone())
     }
-    /// Try now: a waiting connection skips the rest of its backoff, and a
-    /// ready one is replaced (its user could not use it). The same retry the
-    /// connection's own timer runs; `interactive` may also resume compute.
-    fn retry_now(&self, interactive: bool) {
+    /// Try now. A waiting connection skips the rest of its backoff. A ready
+    /// one is shared by every link to this computer, so it is replaced only
+    /// when it really is broken: never when it answers, and never when the
+    /// caller's failure was on an older connection (`failed_epoch`) that has
+    /// already been replaced. Two links asking for a retry used to replace
+    /// each other's connection forever. `interactive` may also resume compute.
+    async fn retry(&self, interactive: bool, failed_epoch: Option<u64>) -> Retry {
         if interactive {
             self.resume_requested.store(true, Ordering::Release);
         }
+        let (ready, epoch) = {
+            let status = self.status.borrow();
+            (status.state == "ready", status.epoch)
+        };
+        if ready {
+            if failed_epoch.is_some_and(|failed| failed != epoch) {
+                return Retry::AlreadyReplaced;
+            }
+            if self.answers().await {
+                return Retry::Healthy;
+            }
+            let status = self.status.borrow();
+            if status.state != "ready" || status.epoch != epoch {
+                return Retry::AlreadyReplaced;
+            }
+        }
         self.retry.notify_one();
+        Retry::Retrying
+    }
+    /// The ready connection answers a request from the computer.
+    async fn answers(&self) -> bool {
+        matches!(
+            tokio::time::timeout(
+                HEALTH_PROBE_LIMIT,
+                self.client
+                    .call_scoped(zuse_protocol::methods::ENGINE_INFO, json!({})),
+            )
+            .await,
+            Ok(Ok(_))
+        )
     }
 }
+/// What an explicit retry did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Retry {
+    /// The connection was waiting or broken: it is trying again now.
+    Retrying,
+    /// The ready connection answers: it is kept.
+    Healthy,
+    /// The failure was on a connection that has since been replaced.
+    AlreadyReplaced,
+}
+/// How long a ready connection may take to answer before a retry replaces it.
+const HEALTH_PROBE_LIMIT: Duration = Duration::from_secs(5);
 impl Drop for Environment {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -726,11 +771,18 @@ pub(crate) async fn handle_with_api(
         let environment =
             api.environments
                 .get_scoped(&account, organization.as_deref(), &workspace);
-        let retrying = environment.is_some_and(|environment| {
-            environment.retry_now(params["interactiveResume"] == true);
-            true
-        });
-        return RpcReply::value(&json!({"retrying": retrying}));
+        let Some(environment) = environment else {
+            return RpcReply::value(&json!({"retrying": false}));
+        };
+        let outcome = environment
+            .retry(
+                params["interactiveResume"] == true,
+                params["failedEpoch"].as_u64(),
+            )
+            .await;
+        return RpcReply::value(
+            &json!({"retrying": outcome == Retry::Retrying, "outcome": outcome}),
+        );
     }
     let name = params["method"]
         .as_str()
@@ -1125,6 +1177,84 @@ mod tests {
             server.abort();
         }
     }
+    /// A ready connection whose computer answers (or `answering: false`, one
+    /// that does not), as the environment holds it.
+    fn ready_environment(answering: bool, epoch: u64) -> Arc<Environment> {
+        let (client, control) = RpcClient::reconnecting();
+        let (outgoing, mut requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, incoming) = tokio::sync::mpsc::channel::<String>(16);
+        tokio::spawn(async move {
+            while let Some(request) = requests.recv().await {
+                let frame: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
+                if answering {
+                    let reply = zuse_rpc::ServerFrame {
+                        id: frame.id,
+                        ok: Some(json!({"deviceId":"computer"})),
+                        ..Default::default()
+                    };
+                    let _ = replies.send(serde_json::to_string(&reply).unwrap()).await;
+                }
+            }
+        });
+        control
+            .attach(zuse_rpc::reconnect::Channel {
+                outgoing,
+                incoming,
+                closed: CancellationToken::new(),
+                engine_info: None,
+            })
+            .unwrap();
+        let (status_send, status) = watch::channel(Status {
+            workspace_id: "computer".into(),
+            state: "ready",
+            epoch,
+            message: String::new(),
+            reason: None,
+        });
+        Arc::new(Environment {
+            client: Arc::new(client),
+            status,
+            status_send,
+            retry: Arc::new(Notify::new()),
+            resume_requested: Arc::new(AtomicBool::new(false)),
+            cancel: CancellationToken::new(),
+            control,
+            task: tokio::spawn(async {}),
+        })
+    }
+    fn retry_pending(environment: &Environment) -> bool {
+        use futures::FutureExt as _;
+        environment.retry.notified().now_or_never().is_some()
+    }
+    /// Every link to a computer shares the controller's one connection. Two
+    /// links asking for a retry after a restart (a chat's link reconnecting,
+    /// and its Reconnect path) each replaced the connection the other had
+    /// just opened: "restored", then "lost", every ~180 ms for minutes. A
+    /// retry now never replaces a connection that answers, nor one newer
+    /// than the connection the caller's failure was on.
+    #[tokio::test]
+    async fn a_retry_never_replaces_a_healthy_shared_connection() {
+        let healthy = ready_environment(true, 7);
+        // Link A's Reconnect and link B's, as after a restart.
+        assert_eq!(healthy.retry(false, None).await, Retry::Healthy);
+        assert_eq!(healthy.retry(false, Some(7)).await, Retry::Healthy);
+        // A failure on the connection before this one says nothing about it.
+        assert_eq!(healthy.retry(false, Some(6)).await, Retry::AlreadyReplaced);
+        assert!(!retry_pending(&healthy), "a healthy connection is kept");
+        // A connection that does not answer is replaced, once.
+        let broken = ready_environment(false, 7);
+        let started = tokio::time::Instant::now();
+        assert_eq!(broken.retry(false, Some(7)).await, Retry::Retrying);
+        assert!(started.elapsed() >= HEALTH_PROBE_LIMIT);
+        assert!(retry_pending(&broken), "a broken connection is replaced");
+        // A waiting connection tries now, with no probe.
+        let waiting = ready_environment(false, 7);
+        waiting
+            .status_send
+            .send_modify(|status| status.state = "reconnecting");
+        assert_eq!(waiting.retry(false, None).await, Retry::Retrying);
+        assert!(retry_pending(&waiting));
+    }
     /// Real stops are typed, and an explicit retry (the strip's Reconnect,
     /// the same retry the timer runs) tries again at once.
     #[tokio::test]
@@ -1169,7 +1299,7 @@ mod tests {
                 before,
                 "{reason:?} waits for someone"
             );
-            environment.retry_now(false);
+            assert_eq!(environment.retry(false, None).await, Retry::Retrying);
             tokio::time::timeout(Duration::from_secs(5), async {
                 while reads.load(Ordering::Acquire) == before {
                     tokio::time::sleep(Duration::from_millis(20)).await;

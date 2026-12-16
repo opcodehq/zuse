@@ -1900,13 +1900,20 @@ impl Shell {
                 let requested_history = self.zapper_history_view();
                 let requested_zapper = zapper.id.clone();
                 let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
-                if let Some(workspace) = self.state.read(cx).cloud_zapper_workspaces.get(&zapper.id)
+                let state = self.state.read(cx);
+                if let Some(cloud) =
+                    state
+                        .cloud_zapper_workspaces
+                        .get(&zapper.id)
+                        .and_then(|workspace| {
+                            zuse_protocol::zappers::CloudZapperTarget::computer(workspace)
+                        })
                 {
-                    request["cloudWorkspaceId"] = serde_json::json!(workspace);
-                    request["expectedAccountId"] =
-                        serde_json::json!(self.state.read(cx).cloud_user_id());
-                    request["expectedOrganizationId"] =
-                        serde_json::json!(self.state.read(cx).cloud_organization_id());
+                    cloud.attach(
+                        &mut request,
+                        state.cloud_user_id(),
+                        state.cloud_organization_id(),
+                    );
                 }
                 cx.spawn(async move |this, cx| {
                     let result = engine
@@ -3701,12 +3708,17 @@ fn cloud_zapper_session(
     worker: bool,
     threads: Option<&std::collections::BTreeMap<String, ZapperCloudThread>>,
 ) -> Option<(String, String)> {
-    if worker {
+    let (workspace, session) = if worker {
         let thread = threads?.get(chat)?;
-        Some((thread.workspace_id.clone(), thread.session_id.clone()))
+        (thread.workspace_id.as_str(), thread.session_id.as_str())
     } else {
-        Some((workspace.to_owned(), chat.to_owned()))
-    }
+        (workspace, chat)
+    };
+    // An unnamed conversation would read the computer's first chat
+    // session, which is never the Zapper's, and the view would close
+    // itself as "no longer have access".
+    (!workspace.is_empty() && !session.is_empty())
+        .then(|| (workspace.to_owned(), session.to_owned()))
 }
 
 #[test]
@@ -3743,6 +3755,32 @@ fn cloud_workers_open_their_own_session_without_falling_back_to_the_coordinator(
     assert_eq!(
         cloud_zapper_session("coordinator-computer", "logical-worker", true, None),
         None
+    );
+    assert_eq!(
+        cloud_zapper_session("coordinator-computer", "", false, None),
+        None
+    );
+}
+
+#[test]
+fn a_new_cloud_zapper_opens_the_conversation_its_computer_creates() {
+    // Its computer listed it but has not published it yet: the sidebar row
+    // comes from the launch, and opening it must name the coordinator the
+    // computer's engine creates, not the computer's first chat session.
+    let launch = serde_json::json!({"zapperId": "seo", "commandId": "zapper-launch-seo",
+        "action": {"type": "create", "config": {"name": "seo agent", "purpose": "",
+            "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+            "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+            "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+    let placeholder = zuse_protocol::zappers::launch_placeholder(&launch).unwrap();
+    assert_eq!(
+        cloud_zapper_session(
+            "zapper-computer",
+            &placeholder.coordinator_chat_id,
+            false,
+            None
+        ),
+        Some(("zapper-computer".into(), "zapper-seo-0".into()))
     );
 }
 

@@ -2475,7 +2475,9 @@ impl AppState {
                 .filter(|computer| ComputerStatus::of(&computer["workspace"]).is_some())
                 .filter_map(|computer| {
                     let id = computer["zapperId"].as_str().filter(|id| !id.is_empty())?;
-                    computer["workspace"]["workspaceId"].as_str()?;
+                    computer["workspace"]["workspaceId"]
+                        .as_str()
+                        .filter(|workspace| !workspace.trim().is_empty())?;
                     Some((
                         id.to_owned(),
                         &computer["workspace"],

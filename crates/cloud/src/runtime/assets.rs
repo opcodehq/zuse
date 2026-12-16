@@ -386,7 +386,9 @@ impl RuntimeControl {
         }
         Ok(MAX_ASSETS)
     }
-    async fn base_runtime_schema(conn: &mut sqlx::PgConnection) -> Result<bool, ApiError> {
+    pub(in crate::runtime) async fn base_runtime_schema(
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<bool, ApiError> {
         Ok(crate::db::schema::present_in(
             &mut *conn,
             "SELECT to_regclass('cloud_managed_bases') IS NOT NULL AND to_regclass('zuse_rust_runtime_releases') IS NOT NULL AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest') AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_runtime_releases' AND column_name='bootstrap_capabilities')",

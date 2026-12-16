@@ -18,43 +18,66 @@ on:
       archive_run_id:
         type: string
         default: ''
-      # The calling run holds the unpublished archives and publishes everything itself.
+      # The calling run holds the unpublished archives and publishes them itself.
       staged:
         type: boolean
         default: false
+      # One platform, such as linux and x86_64, so each platform's installers
+      # are ready as soon as its own archive is. Empty means every platform.
+      platform:
+        type: string
+        default: ''
+      arch:
+        type: string
+        default: ''
 
 permissions:
   contents: write
   actions: read
 
 concurrency:
-  group: distributions-${{ inputs.tag }}
+  group: distributions-${{ inputs.tag }}-${{ inputs.platform || 'all' }}-${{ inputs.arch || 'all' }}
   cancel-in-progress: false
 
 jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          targets = [
+              {'os': 'ubuntu-24.04', 'platform': 'linux', 'arch': 'x86_64'},
+              {'os': 'ubuntu-24.04-arm', 'platform': 'linux', 'arch': 'aarch64'},
+              {'os': 'macos-latest', 'platform': 'macos', 'arch': 'aarch64'},
+              {'os': 'macos-15-intel', 'platform': 'macos', 'arch': 'x86_64'},
+              {'os': 'windows-latest', 'platform': 'windows', 'arch': 'x86_64'},
+          ]
+          platform, arch = os.environ['PLATFORM'], os.environ['ARCH']
+          if platform or arch:
+              targets = [target for target in targets if (target['platform'], target['arch']) == (platform, arch)]
+              if not targets:
+                  raise SystemExit(f'Unknown release platform {platform}-{arch}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('include=' + json.dumps(targets) + '\n')
+          PY
+
   archives:
+    needs: targets
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            platform: linux
-            arch: aarch64
-          - os: macos-latest
-            platform: macos
-            arch: aarch64
-          - os: macos-15-intel
-            platform: macos
-            arch: x86_64
-          - os: windows-latest
-            platform: windows
-            arch: x86_64
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     runs-on: ${{ inputs.archive_run_id != '' && 'ubuntu-24.04-arm' || matrix.os }}
     defaults:
       run:
@@ -149,26 +172,11 @@ jobs:
   formats:
     permissions:
       contents: read
-    needs: archives
+    needs: [targets, archives]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            platform: linux
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            platform: linux
-            arch: aarch64
-          - os: macos-latest
-            platform: macos
-            arch: aarch64
-          - os: macos-15-intel
-            platform: macos
-            arch: x86_64
-          - os: windows-latest
-            platform: windows
-            arch: x86_64
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     # Image creation and Apple signature tools do not execute the app. Both
     # DMG architectures can use the available Intel signing runner pool.
     runs-on: ${{ matrix.platform == 'macos' && 'macos-15-intel' || matrix.os }}
@@ -242,8 +250,10 @@ jobs:
           path: output/*
           if-no-files-found: error
 
+  # Publishes every platform whose installers succeeded; a failed platform
+  # does not hold back the others.
   publish:
-    if: inputs.staged != true
+    if: ${{ !cancelled() && inputs.staged != true && needs.formats.result != 'skipped' }}
     needs: formats
     runs-on: ubuntu-24.04
     steps:
@@ -259,7 +269,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           cp scripts/install.sh output/install.sh
-          python scripts/publish_distributions.py "$RELEASE_TAG" output
+          python scripts/publish_distributions.py "$RELEASE_TAG" output --summary "$GITHUB_STEP_SUMMARY"
           gh release view "$RELEASE_TAG" -R opcodehq/zuse --json body --jq .body > current-notes.md
           python scripts/distribution-notes.py "$RELEASE_TAG" current-notes.md > installer-notes.md
           gh release edit "$RELEASE_TAG" -R opcodehq/zuse --notes-file installer-notes.md

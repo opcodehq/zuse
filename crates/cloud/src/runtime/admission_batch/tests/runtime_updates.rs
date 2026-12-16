@@ -290,6 +290,46 @@ pub(super) async fn exercise(
     new_caps.push(json!(w::MESSAGE_ACCESS_MODE_CAPABILITY));
     new_caps.push(json!("capability-this-server-does-not-know-v1"));
 
+    // 0. A computer whose runtime has not started yet (no bootstrap receipt)
+    // is judged by the runtime its base boots: on a base booting `new`, a
+    // message with files and another access mode is admitted at once; on a
+    // base booting `old`, it is refused as before (staging 2026-12-16: a new
+    // cloud Zapper's first call, made seconds before the first bootstrap).
+    for (base, runtime) in [
+        ("zuse-base-not-started-current", &new),
+        ("zuse-base-not-started-old", &old),
+    ] {
+        sqlx::query("INSERT INTO cloud_managed_bases(provider,release_id,artifact_id,architecture,capabilities,state,created_at,runtime_manifest) VALUES('boxd',$1,'not-started-artifact','x86_64','[]','verified',$2,$3)")
+            .bind(base)
+            .bind(now)
+            .bind(json!({"manifest":{"commandAdmission":{"runtimeSha256":runtime}}}))
+            .execute(owner)
+            .await
+            .unwrap();
+        let id = base.trim_start_matches("zuse-base-");
+        computer(control, pool, access, master, plan(id), None, now).await;
+        sqlx::query("UPDATE api_cloud_workspaces SET provider='boxd',managed_release_id=$2 WHERE workspace_id=$1")
+            .bind(id)
+            .bind(base)
+            .execute(owner)
+            .await
+            .unwrap();
+        let sent = control
+            .task_command_submit(
+                id,
+                access,
+                run(id, &format!("{id}-files-and-mode"), &[FILE], true),
+                now,
+            )
+            .await;
+        if runtime == &new {
+            sent.unwrap();
+            assert!(admitted(pool, id, &format!("{id}-files-and-mode")).await);
+        } else {
+            assert_eq!(sent.unwrap_err().code, u::RUNTIME_UPDATE_UNAVAILABLE);
+        }
+    }
+
     // 1. Demand, offer, a rollback, a retry, commit, then the message runs.
     let id = "runtime-updatable";
     computer(

@@ -113,11 +113,14 @@ struct Source {
     target: CloudTarget,
     closed: CancellationToken,
     status: watch::Receiver<Value>,
-    /// A ready epoch whose connection this side could not use: a connect
-    /// waits for the controller's next one rather than spin on it.
-    stale: std::sync::atomic::AtomicU64,
+    /// The controller's connection the last connect used: a failure on it
+    /// names it, so the controller never replaces a newer or healthy one.
+    used: std::sync::atomic::AtomicU64,
     /// The message of the typed stop the last connect ended on.
     stopped: std::sync::Mutex<Option<String>>,
+    /// The runtime this source was opened on. Sync methods (a retry from a
+    /// UI click) spawn on it, since the calling thread may have none.
+    runtime: tokio::runtime::Handle,
     _watch: AbortOnDropHandle<()>,
 }
 /// The controller's connection stopped trying on its own: a typed reason,
@@ -186,8 +189,9 @@ impl Source {
             target,
             closed,
             status,
-            stale: std::sync::atomic::AtomicU64::new(0),
+            used: std::sync::atomic::AtomicU64::new(0),
             stopped: std::sync::Mutex::new(None),
+            runtime: tokio::runtime::Handle::current(),
             _watch: AbortOnDropHandle::new(task),
         }))
     }
@@ -207,18 +211,16 @@ impl super::remote_connection::Source for Source {
         true
     }
     /// Ask the controller to try again now: the same retry its timer runs.
-    /// A ready connection this side could not use is replaced.
-    fn retry(&self) {
-        let current = self.status.borrow().clone();
-        if current["state"] == "ready"
-            && let Some(epoch) = current["epoch"].as_u64()
-        {
-            self.stale
-                .store(epoch, std::sync::atomic::Ordering::Release);
-        }
+    /// Its one connection is shared by every link to this computer, so it is
+    /// replaced only when it does not answer, and a failure on an older
+    /// connection never replaces the current one.
+    fn retry(&self, failed: bool) {
         let controller = self.target.controller.clone();
-        let params = json!({"workspaceId":self.target.workspace,"expectedAccountId":self.target.subject,"expectedOrganizationId":self.target.organization});
-        tokio::spawn(async move {
+        let mut params = json!({"workspaceId":self.target.workspace,"expectedAccountId":self.target.subject,"expectedOrganizationId":self.target.organization});
+        if failed {
+            params["failedEpoch"] = json!(self.used.load(std::sync::atomic::Ordering::Acquire));
+        }
+        self.runtime.spawn(async move {
             if let Err(error) = controller
                 .client()
                 .call_scoped(methods::CLOUD_ENVIRONMENT_RETRY, params)
@@ -257,9 +259,8 @@ impl super::remote_connection::Source for Source {
                 let epoch = value["epoch"]
                     .as_u64()
                     .ok_or_else(|| RpcError::Failed("Invalid cloud connection epoch".into()))?;
-                if epoch != self.stale.load(std::sync::atomic::Ordering::Acquire) {
-                    break epoch;
-                }
+                self.used.store(epoch, std::sync::atomic::Ordering::Release);
+                break epoch;
             } else if let Some(message) = stop_message(&value) {
                 *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
                 return Err(RpcError::Failed(message));

@@ -368,12 +368,19 @@ pub(super) async fn start(
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // no-referrer makes browsers send `Origin: null` on this page's form POST,
+    // which the authorize origin check rejects. strict-origin still keeps the
+    // OAuth state out of referrers.
     response
         .headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        .insert("referrer-policy", HeaderValue::from_static("strict-origin"));
+    // The form's POST redirects to Slack's authorize page.
     response.headers_mut().insert(
         "content-security-policy",
-        HeaderValue::from_static(zuse_browser_page::content_security_policy()),
+        HeaderValue::from_str(&zuse_browser_page::content_security_policy_redirecting_to(
+            "https://slack.com",
+        ))
+        .map_err(|_| invalid())?,
     );
     Ok(response)
 }

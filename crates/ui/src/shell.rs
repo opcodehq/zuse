@@ -2640,6 +2640,8 @@ pub struct Shell {
     devices_page: Option<Entity<DevicesPage>>,
     setup_cloud: Option<setup_checklist::CloudState>,
     setup_plugins_observation: Option<(Entity<settings::plugins::PluginsCard>, Subscription)>,
+    /// The checklist last drawn, by workspace, so refreshes don't blink it.
+    setup_checklist_shown: std::cell::RefCell<Option<(String, setup_checklist::Shown)>>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
     archive_project: Option<String>,
@@ -3501,6 +3503,7 @@ impl Shell {
             devices_page: None,
             setup_cloud: None,
             setup_plugins_observation: None,
+            setup_checklist_shown: Default::default(),
             cloud_computers_page: None,
             archived_page: None,
             archive_project: None,
@@ -14379,6 +14382,10 @@ impl ChatSurface {
                 .into_any_element()
         } else {
             let state = self.source().read(cx);
+            let setup_chat = state
+                .cloud_project
+                .as_ref()
+                .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true);
             let project = state
                 .cloud_project
                 .as_ref()
@@ -14419,25 +14426,18 @@ impl ChatSurface {
                                 .top(px(-1.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(ink_strong)
-                                .child(
-                                    if self
-                                        .source()
-                                        .read(cx)
-                                        .cloud_project
-                                        .as_ref()
-                                        .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
-                                    {
-                                        "What should every cloud computer have?".to_owned()
-                                    } else {
-                                        project.as_ref().map_or_else(
-                                            || "What should we build today?".to_owned(),
-                                            |name| format!("What should we build in {name}?"),
-                                        )
-                                    },
-                                ),
+                                .child(if setup_chat {
+                                    "Set up your base computer".to_owned()
+                                } else {
+                                    project.as_ref().map_or_else(
+                                        || "What should we build today?".to_owned(),
+                                        |name| format!("What should we build in {name}?"),
+                                    )
+                                }),
                         )
                         .children(self.first_cloud_chat_guide(&theme, cx))
-                        .when(project.is_some(), |view| {
+                        // A setup chat is always about its repositories.
+                        .when(project.is_some() && !setup_chat, |view| {
                             view.child(
                                 div()
                                     .id("landing-without-project")
