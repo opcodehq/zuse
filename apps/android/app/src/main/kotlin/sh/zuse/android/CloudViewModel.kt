@@ -12,16 +12,33 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     private val app
         get() = getApplication<ZuseApplication>()
 
-    private val cloud
-        get() = CloudClient(
-            BuildConfig.API_URL,
-            app.account::token,
-            allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
-            // The personal workspace, as on desktop and the server's default: a token's org_id
-            // claim is not a choice to work in that organization, and organization workspaces
-            // are opt-in.
-            organizationId = null,
-        )
+    /**
+     * The launch page of one workspace. Whatever an operation started here sends goes to this
+     * workspace, even when another is picked before it gets to send.
+     */
+    private inner class Page(val identity: String) {
+        private val owner = app.account.identity
+        val cloud =
+            CloudClient(
+                BuildConfig.API_URL,
+                {
+                    if (app.account.identity != owner) throw ClientException("The account changed. Try again.")
+                    app.account.token()
+                },
+                allowLoopbackHttp = BuildConfig.DEBUG && BuildConfig.DEPLOYMENT_PROFILE == "staging",
+                // The workspace picked on this phone: a token's org_id claim is not a choice to work there.
+                organizationId = app.account.workspace.organizationId,
+            )
+
+        /** Files already uploaded, and the request they belong to, so a retry doesn't send them twice. */
+        var uploads: Pair<String, Map<String, JsonElement>>? = null
+
+        /** Coming back to a workspace makes a new page, so an earlier visit's results stay off it. */
+        val shown
+            get() = page === this && identity == app.account.cloudIdentity
+    }
+
+    private var page: Page? = null
 
     /** Launch choices from `/cloud/context` and capabilities; null until they first load. */
     var options by mutableStateOf<CloudLaunchOptions?>(null)
@@ -47,9 +64,6 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     var uploading by mutableStateOf(false)
         private set
 
-    /** Files already uploaded, and the request they belong to, so a retry doesn't send them twice. */
-    private var uploads: Pair<String, Map<String, JsonElement>>? = null
-
     var busy by mutableStateOf(false)
         private set
 
@@ -61,43 +75,91 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     var pendingRepository by mutableStateOf<JsonElement>(JsonNull)
         private set
 
-    private var activeIntentKey: String? = null
+    /** Reading the choices, which picking another workspace cancels. */
+    private var reading: Job? = null
 
-    private fun action(block: suspend () -> Unit) =
-        viewModelScope.launch {
-            if (busy) return@launch
-            busy = true
-            failure = null
-            activeIntentKey = null
-            try {
-                block()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (
-                    error is HttpRequestFailure &&
-                        error.status in 400..499 &&
-                        error.status !in listOf(408, 409, 429)
-                ) {
-                    activeIntentKey?.let { app.vault.write(it, null) }
-                    if (activeIntentKey?.endsWith(":launch") == true) pendingLaunch = JsonNull
+    /** What is being sent per workspace. It finishes there, so its saved request is settled. */
+    private val sending = HashMap<String, Job>()
+
+    /** One thing a page does at a time. [intentKey] is its saved request, dropped when refused. */
+    private class Operation(val page: Page) {
+        var intentKey: String? = null
+    }
+
+    private fun action(page: Page, sends: Boolean = false, block: suspend Operation.() -> Unit): Job? {
+        if (busy) return null
+        busy = true
+        failure = null
+        val operation = Operation(page)
+        val job =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    operation.block()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    if (
+                        error is HttpRequestFailure &&
+                            error.status in 400..499 &&
+                            error.status !in listOf(408, 409, 429)
+                    ) {
+                        operation.intentKey?.let { app.vault.write(it, null) }
+                        if (page.shown && operation.intentKey?.endsWith(":launch") == true) pendingLaunch = JsonNull
+                    }
+                    if (page.shown) failure = error.message ?: "Cloud operation failed."
+                } finally {
+                    // A newer page keeps its own.
+                    if (this@CloudViewModel.page === page) busy = false
                 }
-                failure = error.message ?: "Cloud operation failed."
-            } finally {
-                busy = false
             }
-        }
+        if (sends) sending[page.identity] = job
+        job.start()
+        return job
+    }
 
-    fun load() = action { loadData() }
+    fun load() {
+        val identity = app.account.cloudIdentity
+        val page =
+            page?.takeIf { it.identity == identity }
+                ?: Page(identity).also {
+                    // Another workspace has its own repositories and agents.
+                    reading?.cancel()
+                    page = it
+                    options = null
+                    projects = emptyList()
+                    catalog = emptyList()
+                    provider = ""
+                    providerProblem = null
+                    pendingLaunch = JsonNull
+                    pendingRepository = JsonNull
+                    uploading = false
+                    busy = false
+                    failure = null
+                }
+        action(page) {
+            // Sent on an earlier visit and still under way: how it ends decides what is left to retry.
+            sending[identity]?.join()
+            loadData(page)
+        }?.let { reading = it }
+    }
 
-    private suspend fun loadData() = coroutineScope {
-        val identity = app.account.identity
+    private suspend fun loadData(page: Page) = coroutineScope {
         // Capabilities add allocation blockers; context alone is enough when they fail.
-        val contextRequest = async { cloud.context() }
-        val capabilitiesRequest = async { runCatching { cloud.capabilities() }.getOrNull() }
+        val contextRequest = async { page.cloud.context() }
+        val capabilitiesRequest = async { runCatching { page.cloud.capabilities() }.getOrNull() }
         val context = contextRequest.await()
         val capabilities = capabilitiesRequest.await()
-        check(identity == app.account.identity)
+        val repository =
+            app.vault
+                .read("cloud-intent:${page.identity}:repository")
+                ?.let(WireJson::parseToJsonElement)
+                ?.field("body") ?: JsonNull
+        val saved =
+            app.vault
+                .read("cloud-intent:${page.identity}:launch")
+                ?.let(WireJson::parseToJsonElement)
+                ?.field("body") ?: JsonNull
+        if (!page.shown) return@coroutineScope
         val value = CloudLaunchOptions(context, capabilities)
         options = value
         projects = context.projects.filter { it.canCreate != false }
@@ -106,57 +168,45 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             { provider = ""; providerProblem = it.message },
         )
         catalog = (value.catalog(provider) ?: context.agentCatalog ?: CloudAgentCatalog()).modelProviders()
-        pendingRepository =
-            app.vault
-                .read("cloud-intent:$identity:repository")
-                ?.let(WireJson::parseToJsonElement)
-                ?.field("body") ?: JsonNull
-        val saved =
-            app.vault
-                .read("cloud-intent:$identity:launch")
-                ?.let(WireJson::parseToJsonElement)
-                ?.field("body") ?: JsonNull
+        pendingRepository = repository
         // A body saved by an older version may not match the current contract; drop it.
         val request = CloudWorkspaceCreateRequest.parse(saved)
-        pendingLaunch =
-            if (saved == JsonNull) JsonNull
-            else if (request == null || (request.agentConnectionId == null && value.requiresConnection)) {
-                app.vault.write("cloud-intent:$identity:launch", null)
-                JsonNull
-            } else saved
+        val stale = request == null || (request.agentConnectionId == null && value.requiresConnection)
+        pendingLaunch = if (stale) JsonNull else saved
+        if (stale && saved != JsonNull) app.vault.write("cloud-intent:${page.identity}:launch", null)
     }
 
     /** Forgets the message that didn't go through, so the choices can change again. */
-    fun discardLaunch() = action {
-        app.vault.write("cloud-intent:${app.account.identity}:launch", null)
-        pendingLaunch = JsonNull
-        uploads = null
+    fun discardLaunch() {
+        val page = page ?: return
+        action(page) {
+            app.vault.write("cloud-intent:${page.identity}:launch", null)
+            page.uploads = null
+            if (page.shown) pendingLaunch = JsonNull
+        }
     }
 
-    private suspend fun prepare(operation: String, body: JsonObject): Pair<String, JsonObject> {
-        val key = "cloud-intent:${app.account.identity}:$operation"
-        activeIntentKey = key
-        return key to app.vault.prepareIntent(key, body)
-    }
-
-    fun connectRepository(url: String, branch: String, private: Boolean, done: (String) -> Unit) =
-        action {
-            val identity = app.account.identity
-            val (key, request) =
-                prepare(
-                    "repository",
+    fun connectRepository(url: String, branch: String, private: Boolean, done: (String) -> Unit) {
+        val page = page ?: return
+        action(page, sends = true) {
+            val key = "cloud-intent:${page.identity}:repository"
+            intentKey = key
+            val request =
+                app.vault.prepareIntent(
+                    key,
                     obj(
                         "repositoryUrl" to url.json(),
                         "defaultBranch" to branch.json(),
                         "visibility" to (if (private) "private" else "public").json(),
                     ),
                 )
-            val result = cloud.request("/v1/cloud/projects", "POST", request)
-            check(identity == app.account.identity)
+            val result = page.cloud.request("/v1/cloud/projects", "POST", request)
             app.vault.write(key, null)
-            loadData()
-            done(result.text("projectId") ?: result.field("project").text("projectId").orEmpty())
+            if (!page.shown) return@action
+            loadData(page)
+            if (page.shown) done(result.text("projectId") ?: result.field("project").text("projectId").orEmpty())
         }
+    }
 
     /** A file picked for the first message of a cloud chat. */
     data class LaunchFile(val id: String, val uri: android.net.Uri, val name: String)
@@ -177,12 +227,25 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     /** A cloud chat the server accepted; its machine starts in the background. */
     data class Launched(val chat: CloudChat, val prompt: String, val agent: String, val model: String)
 
-    fun launch(choice: Launch, done: (Launched) -> Unit) = action {
+    /**
+     * Starts a cloud chat in the workspace on screen. [accepted] runs once the server has the
+     * message, wherever the user is by then; [done] only while its page is still the one shown.
+     */
+    fun launch(choice: Launch, accepted: () -> Unit, done: (Launched) -> Unit) {
+        val page = page ?: return
+        action(page, sends = true) { launch(page, choice, accepted, done) }
+    }
+
+    private suspend fun Operation.launch(
+        page: Page,
+        choice: Launch,
+        accepted: () -> Unit,
+        done: (Launched) -> Unit,
+    ) {
         // Starting a cloud chat runs an agent, so consent is asked for every launch, as on iPhone.
-        if (!AIConsent.request()) return@action
-        val identity = app.account.identity
-        val key = "cloud-intent:$identity:launch"
-        activeIntentKey = key
+        if (!AIConsent.request() || !page.shown) return
+        val key = "cloud-intent:${page.identity}:launch"
+        intentKey = key
         val request =
             CloudWorkspaceCreateRequest.parse(pendingLaunch)?.let {
                 app.vault.prepareIntent(key, pendingLaunch.jsonObject)
@@ -214,28 +277,31 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 if (choice.files.isEmpty()) app.vault.prepareIntent(key, base.body)
                 else {
-                    val (id, files) = uploadFiles(choice.files, value.context.launchAttachmentLimit)
-                    check(identity == app.account.identity)
+                    val (id, files) = uploadFiles(page, choice.files, value.context.launchAttachmentLimit)
+                    // Nothing was asked of an agent yet; the message is still there to send.
+                    if (!page.shown) return
                     app.vault.prepareIntent(key, base.copy(attachments = files).body, id = id)
                 }
             }
-        pendingLaunch = JsonObject(request - "idempotencyKey")
+        if (page.shown) pendingLaunch = JsonObject(request - "idempotencyKey")
         val created =
             try {
-                cloud.createWorkspace(request)
+                page.cloud.createWorkspace(request)
             } catch (failure: HttpRequestFailure) {
                 // Refused outright: nothing was created, so the choices can change before retrying.
                 if (CloudErrorText.rejected(failure.code)) {
                     app.vault.write(key, null)
-                    pendingLaunch = JsonNull
-                    uploads = null
+                    page.uploads = null
+                    if (page.shown) pendingLaunch = JsonNull
                 }
                 throw failure
             }
-        check(identity == app.account.identity)
+        // Created, so nothing is left to retry; the chat waits in the workspace it was started in.
         app.vault.write(key, null)
+        page.uploads = null
+        accepted()
+        if (!page.shown) return
         pendingLaunch = JsonNull
-        uploads = null
         val sent = request.text("firstMessage").orEmpty()
         done(
             Launched(
@@ -296,29 +362,29 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Uploads the files under one new request's identity, which it returns with them. */
-    private suspend fun uploadFiles(files: List<LaunchFile>, limit: Int?): Pair<String, List<JsonElement>> {
+    private suspend fun uploadFiles(page: Page, files: List<LaunchFile>, limit: Int?): Pair<String, List<JsonElement>> {
         val most = limit ?: CloudLaunchFiles.DEFAULT_LIMIT
         if (files.size > most)
             throw ClientException("A cloud message takes up to $most files. Remove some and send again.")
         uploading = true
         try {
-            val request = uploads?.first ?: java.util.UUID.randomUUID().toString()
-            val done = uploads?.second.orEmpty().toMutableMap()
+            val request = page.uploads?.first ?: java.util.UUID.randomUUID().toString()
+            val done = page.uploads?.second.orEmpty().toMutableMap()
             try {
                 for (file in files) {
                     if (done[file.id] != null) continue
                     val data = withContext(Dispatchers.IO) { readLaunchFile(file) }
-                    done[file.id] = cloud.uploadLaunchFile(data, file.name, file.id, request)
-                    uploads = request to done.toMap()
+                    done[file.id] = page.cloud.uploadLaunchFile(data, file.name, file.id, request)
+                    page.uploads = request to done.toMap()
                 }
             } catch (failure: HttpRequestFailure) {
                 // Sending again starts over under a new identity.
-                if (failure.code == "cloud_launch_upload_expired") uploads = null
+                if (failure.code == "cloud_launch_upload_expired") page.uploads = null
                 throw failure
             }
             return request to files.mapNotNull { done[it.id] }
         } finally {
-            uploading = false
+            if (this.page === page) uploading = false
         }
     }
 }

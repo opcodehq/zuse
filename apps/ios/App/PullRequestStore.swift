@@ -140,6 +140,22 @@ struct PullRequestRepository: Hashable, Identifiable {
     resolving?.cancel()
     resolving = nil
   }
+  /// The selected workspace changed: what its GitHub connection listed goes with it. A
+  /// connected computer's own repositories stay.
+  func cloudChanged() {
+    guard !preview, rpc == nil else { return }
+    // Not `stop`: a computer may be attaching right now.
+    resolving?.cancel()
+    resolving = nil
+    connection += 1
+    resolvingRepositories = false
+    guard usingCloudCatalog else { return }
+    usingCloudCatalog = false
+    needsRepositorySelection = false
+    discoveryError = nil
+    repositories = []
+    openCount = nil
+  }
   func detach() {
     stop()
     rpc = nil

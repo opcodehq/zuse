@@ -164,7 +164,12 @@ struct ChatsListView: View {
     .background(AppTheme.surface)
     .navigationTitle("Chats")
     .compactNavigationTitle()
+    // A project picked in one workspace would hide every chat of the next.
+    .onChange(of: workspace.selectedWorkspace.id) { if view.isProject { view = .all } }
     .toolbar {
+      if workspace.account.signedIn && workspace.accountWorkspaces.count > 1 {
+        ToolbarItem(placement: .workspaceSwitcher) { WorkspaceSwitcher(workspace: workspace) }
+      }
       ToolbarItem(placement: .primaryAction) {
         Menu {
           Button("New chat", systemImage: "square.and.pencil") { newChat(ask) }

@@ -178,8 +178,13 @@ internal fun HomePane(
 }
 
 @Composable
-internal fun NativeNavigationHeader(title: String, actions: @Composable () -> Unit = {}) {
+internal fun NativeNavigationHeader(
+    title: String,
+    leading: @Composable () -> Unit = {},
+    actions: @Composable () -> Unit = {},
+) {
     Box(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp)) { leading() }
         Text(
             title,
             Modifier.align(Alignment.Center)
@@ -355,6 +360,19 @@ private fun MoreHome(
                         null,
                         Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (workspace.signedIn) {
+                    HorizontalDivider(
+                        Modifier.padding(start = 50.dp),
+                        thickness = .5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    MoreLink(
+                        Icons.Outlined.Business,
+                        "Workspace",
+                        { settings("workspace") },
+                        value = workspace.account.workspace.title(workspace.account.displayName),
                     )
                 }
             }

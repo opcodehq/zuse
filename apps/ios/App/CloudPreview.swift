@@ -18,10 +18,13 @@
         #"{"access_token":"e30.\#(claims).preview","refresh_token":"preview","user":{"first_name":"Preview","last_name":"User","email":"preview@zuse.invalid","profile_picture_url":"https://cloud-preview.zuse.invalid/avatar.png"}}"#
           .utf8)
     }
-    static func client() -> CloudClient {
+    static func client(organizationID: String?) -> CloudClient {
       let configuration = URLSessionConfiguration.ephemeral
       configuration.protocolClasses = [CloudPreviewProtocol.self]
-      return CloudClient(baseURL: baseURL, session: URLSession(configuration: configuration)) {
+      return CloudClient(
+        baseURL: baseURL, organizationID: organizationID,
+        session: URLSession(configuration: configuration)
+      ) {
         "preview"
       }
     }
@@ -49,6 +52,11 @@
           #"{"connections":\#(connections),"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}"#
         )
       case ("GET", "/v1/cloud/workspaces"): return (200, #"{"workspaces":[]}"#)
+      case ("GET", "/v1/workspaces"):
+        return (
+          200,
+          #"{"available":true,"workspaces":[{"id":"personal","name":null,"role":"owner","legacy":true},{"id":"org_acme","name":"Acme","role":"admin","membershipId":"om_acme"}]}"#
+        )
       case ("GET", "/v1/account"): return (200, #"{"workspaces":[]}"#)
       case ("DELETE", "/v1/account"): return (202, #"{"cleanupPending":true}"#)
       case ("GET", "/v1/environments"): return (200, #"{"environments":[]}"#)

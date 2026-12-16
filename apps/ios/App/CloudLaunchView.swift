@@ -12,6 +12,10 @@ struct CloudLaunchView: View {
   private let client: CloudClient
   private let accountGeneration: UUID
   private let accountIdentity: String?
+  private let visit: UUID
+  /// Chats being created, by the saved request each one settles when it ends. They outlive the
+  /// page that started them.
+  @MainActor private static var creating: [String: Task<CloudWorkspaceCreated, any Error>] = [:]
   init(
     workspace: WorkspaceModel, draft: NewChatDraft, destination: AnyView,
     busyChanged: @escaping (Bool) -> Void = { _ in }
@@ -22,7 +26,14 @@ struct CloudLaunchView: View {
     self.workspace = workspace
     client = workspace.cloud
     accountGeneration = workspace.account.generation
-    accountIdentity = workspace.account.archiveIdentity
+    accountIdentity = workspace.cloudIdentity
+    visit = workspace.workspaceVisit
+  }
+  /// The account and workspace this page was opened for are still the ones in use, without
+  /// having been left in between.
+  private var current: Bool {
+    accountGeneration == workspace.account.generation && accountIdentity == workspace.cloudIdentity
+      && visit == workspace.workspaceVisit
   }
   @State private var options: CloudLaunchOptions?
   @State private var projects: [CloudProject] = []
@@ -122,7 +133,8 @@ struct CloudLaunchView: View {
                 .foregroundStyle(.secondary)
             }
             ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(agent: agent, access: Binding(get: { runtimeMode }, set: chooseAccess))
+              AccessMenu(
+                agent: agent, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
             }
             if sizeChoices.count > 1 {
               ChatOptionRow(icon: "cpu", title: "Computer") { sizeMenu }
@@ -221,21 +233,23 @@ struct CloudLaunchView: View {
   // MARK: Loading
 
   private func load() async {
-    guard accountGeneration == workspace.account.generation else { return }
+    guard current else { return }
     busy = true
     defer { busy = false }
     do {
+      // Sent on an earlier visit and still under way: how it ends decides what is left to retry.
+      if let key = intentKey, let creation = Self.creating[key] { _ = await creation.result }
       // Capabilities add allocation blockers; context alone is enough when they fail.
       async let contextRequest = client.context()
       async let capabilitiesRequest = try? client.capabilities()
       let (context, capabilities) = try await (contextRequest, capabilitiesRequest)
-      guard accountGeneration == workspace.account.generation, !Task.isCancelled else { return }
+      guard current, !Task.isCancelled else { return }
       apply(CloudLaunchOptions(context: context, capabilities: capabilities))
       if !loaded { try restoreIntent() }
       loaded = true
       failure = nil
     } catch is CancellationError {} catch {
-      guard accountGeneration == workspace.account.generation else { return }
+      guard current else { return }
       workspace.account.recordAuthenticationFailure(error)
       loaded = true
       failure = error.localizedDescription
@@ -324,7 +338,7 @@ struct CloudLaunchView: View {
   // MARK: Actions
 
   private func connectRepository(_ request: CloudProjectConnectRequest) async throws {
-    guard accountGeneration == workspace.account.generation, let account = accountIdentity else {
+    guard current, let account = accountIdentity else {
       throw ClientError("Sign in first.")
     }
     do {
@@ -333,7 +347,7 @@ struct CloudLaunchView: View {
       let row = try await client.connectProject(body: intent.requestBody())
       try Vault.write(nil, key: key)
       let rows = try await client.projects()
-      guard accountGeneration == workspace.account.generation, !Task.isCancelled else { return }
+      guard current, !Task.isCancelled else { return }
       projects = rows.filter { $0.canCreate != false }
       if !projects.contains(where: { $0.projectId == row.projectId }) { projects.append(row) }
       choose(row.projectId)
@@ -373,13 +387,13 @@ struct CloudLaunchView: View {
   }
   private func launch() async {
     guard !busy, await AIConsent.shared.request() else { return }
-    guard accountGeneration == workspace.account.generation, !busy else { return }
+    guard current, !busy else { return }
     failure = nil
-    let generation = accountGeneration
     busy = true
     defer { busy = false }
     do {
       guard let key = intentKey else { throw ClientError("Sign in first.") }
+      let sent = (text: draft.text, files: draft.files.map(\.id))
       let intent: CloudIntent
       if let pendingIntent {
         intent = pendingIntent
@@ -389,26 +403,41 @@ struct CloudLaunchView: View {
           intent = try CloudIntent.prepare(request.body, key: key)
         } else {
           let (id, files) = try await uploadFiles()
-          guard workspace.account.generation == generation else { return }
+          guard current else { return }
           request.attachments = files
           intent = try CloudIntent.prepare(request.body, id: id, key: key)
         }
       }
       pendingIntent = intent
+      let creation = Task { @MainActor [client] in
+        defer { Self.creating[key] = nil }
+        do {
+          let created = try await client.createWorkspace(body: intent.requestBody())
+          // Nothing is left to retry; the chat waits in the workspace it was started in.
+          try Vault.write(nil, key: key)
+          return created
+        } catch let error as ClientError where Self.rejected(error) {
+          // The server refused this request outright; nothing was created, so the choices
+          // can change before trying again.
+          try Vault.write(nil, key: key)
+          throw error
+        }
+      }
+      Self.creating[key] = creation
       let result: CloudWorkspaceCreated
       do {
-        result = try await client.createWorkspace(body: intent.requestBody())
+        result = try await creation.value
       } catch let error as ClientError where Self.rejected(error) {
-        // The server refused this request outright; nothing was created, so the choices
-        // can change before trying again.
-        try Vault.write(nil, key: key)
         pendingIntent = nil
         uploads = nil
         throw error
       }
-      guard workspace.account.generation == generation else { return }
-      try Vault.write(nil, key: key)
       pendingIntent = nil
+      guard current else {
+        // The page is gone, but the message was sent: it isn't a draft any more.
+        draft.clear(sent: sent.text, files: sent.files)
+        return
+      }
       // Drop straight into the conversation while the computer boots in the background, the way
       // desktop does: the chat opens now on its first message (already carried in the create
       // request), and the reply streams in under it once the runtime connects.

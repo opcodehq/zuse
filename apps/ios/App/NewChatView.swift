@@ -54,6 +54,15 @@ final class NewChatDraft {
     (text, files) = setAside
     self.setAside = nil
   }
+  /// Clears a message that went through, unless it was changed since into another one.
+  func clear(sent message: String, files sent: [String]) {
+    func matches(_ text: String, _ files: [ComposerFile]) -> Bool {
+      text.trimmingCharacters(in: .whitespacesAndNewlines)
+        == message.trimmingCharacters(in: .whitespacesAndNewlines) && files.map(\.id) == sent
+    }
+    if let setAside, matches(setAside.text, setAside.files) { self.setAside = nil }
+    if matches(text, files) { clear() }
+  }
   /// Starts the next message.
   func clear() {
     (text, files) = setAside ?? ("", [])
@@ -190,7 +199,8 @@ struct NewChatView: View {
               sourceMenu { OptionValue(title: sourceLabel) }
             }
             ChatOptionRow(icon: AccessLevel.icon(runtimeMode), title: "Permissions") {
-              AccessMenu(agent: provider, access: Binding(get: { runtimeMode }, set: chooseAccess))
+              AccessMenu(
+                agent: provider, access: Binding(get: { runtimeMode }, set: { chooseAccess($0) }))
             }
             PlanModeRow(draft: draft)
           }
@@ -642,7 +652,11 @@ struct NewChatSetupView: View {
       if cloud && workspace.account.signedIn {
         CloudLaunchView(
           workspace: workspace, draft: draft, destination: AnyView(destinationMenu),
-          busyChanged: { busy = $0 })
+          busyChanged: { busy = $0 }
+        )
+        // Another workspace has its own repositories and agents.
+        .id([workspace.cloudIdentity, workspace.workspaceVisit.uuidString])
+        .onChange(of: workspace.workspaceVisit) { busy = false }
       } else if !cloud, let scope = workspace.operationScope,
         workspace.rpc != nil || openedScope == scope
       {

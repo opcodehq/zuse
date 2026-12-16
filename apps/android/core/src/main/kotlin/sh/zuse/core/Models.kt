@@ -115,6 +115,8 @@ data class CloudChat(
      * `github.com/acme/web`), from the projects list; null when that couldn't load.
      */
     val repositoryIdentity: String? = null,
+    /** Who else can see the chat and what you may do in it; null from older servers. */
+    val sharing: CloudChatSharing? = null,
 ) {
     val sessionId
         get() = activeSessionId ?: initialSessionId

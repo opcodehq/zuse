@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -95,7 +96,7 @@ fun SettingsSheet(
     val deleting = workspace.deletingAccount
     // Once the account is gone, its delete page has nothing left to show.
     LaunchedEffect(workspace.signedIn) {
-        if (!workspace.signedIn && page == "delete-account") page = "account"
+        if (!workspace.signedIn && page in listOf("delete-account", "workspace")) page = "account"
     }
     ModalBottomSheet(
         onDismissRequest = { if (!workspace.deletingAccount) onClose() },
@@ -173,6 +174,7 @@ internal fun settingsTitle(page: String): String =
     when (page) {
         "home" -> "Settings"
         "account" -> "Account"
+        "workspace" -> "Workspace"
         "privacy" -> "Privacy"
         "delete-account" -> "Delete account"
         else -> "Help"
@@ -190,6 +192,7 @@ internal fun SettingsPage(
 ) {
     when (page) {
         "account" -> AccountPage(workspace, openUri, onCloud) { deleteAccount("account") }
+        "workspace" -> WorkspacePage(workspace)
         "privacy" -> PrivacyPage(workspace, openUri) { deleteAccount("privacy") }
         "delete-account" -> DeleteAccountPage(workspace)
         else -> HelpPage(openUri, onComputers)
@@ -259,6 +262,11 @@ internal fun SettingsHome(
         }
     }
 
+    if (workspace.signedIn)
+        Group {
+            NavRow(Icons.Outlined.Business, "Workspace", account.workspace.title(account.displayName)) { go("workspace") }
+        }
+
     SectionHeader("Computers")
     val computers = workspace.places.filter { it.first != WorkspaceViewModel.CLOUD_PLACE }
     Group {
@@ -307,6 +315,50 @@ internal fun SettingsHome(
             )
         }
     }
+}
+
+/** The account's workspaces, to pick the one whose cloud chats the app shows. */
+@Composable
+private fun WorkspacePage(workspace: WorkspaceViewModel) {
+    LaunchedEffect(Unit) { workspace.refreshWorkspaces() }
+    val account = workspace.account
+    val rows = workspace.accountWorkspaces.ifEmpty { listOf(account.workspace) }
+    Group {
+        rows.forEachIndexed { index, row ->
+            if (index > 0) InsetDivider()
+            val selected = row.id == account.workspace.id
+            Row(
+                Modifier.fillMaxWidth()
+                    .selectable(selected, role = Role.RadioButton) { workspace.selectWorkspace(row) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        row.title(account.displayName ?: account.email),
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        row.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(20.dp))
+            }
+        }
+    }
+    Text(
+        workspace.workspacesProblem
+            ?: "Cloud chats, repositories and agents belong to a workspace. Your computers stay connected in all of them. Create workspaces and invite people in Zuse on your computer.",
+        Modifier.padding(horizontal = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

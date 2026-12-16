@@ -379,6 +379,8 @@ class CloudClient(
                         lastActivityAt = (row.field("lastActivityAt") as? JsonPrimitive)?.longOrNull
                             ?: (row.field("updatedAt") as? JsonPrimitive)?.longOrNull,
                         repositoryIdentity = identities[projectId],
+                        // A shape this version doesn't know must not hide the whole list.
+                        sharing = runCatching { row.field("sharing").decode<CloudChatSharing>() }.getOrNull(),
                     )
                 }
         }

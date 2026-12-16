@@ -58,7 +58,9 @@ fun NewChatPane(
             if (!toCloud && key != null && key != workspace.currentPlace) workspace.targetFor(key)?.let(workspace::connect)
         }
     }
-    if (cloud && workspace.signedIn) CloudLaunchPane(workspace, showBack, onBack, where)
+    // Another workspace has its own repositories and agents, so the choices start over.
+    if (cloud && workspace.signedIn)
+        key(workspace.account.cloudIdentity) { CloudLaunchPane(workspace, showBack, onBack, where) }
     else ComputerNewChat(workspace, showBack, onBack, where)
 }
 

@@ -143,15 +143,14 @@ fun CloudLaunchPane(
                 branch,
                 prompt,
                 files,
-            )
+            ),
+            accepted = { workspace.newChatSent(prompt, files.map { it.id }) },
         ) { launched ->
             NewChatMemory.update {
                 it.pick(launched.agent, launched.model)
                     .pick(chosen.projectId, chosen.repository, NewChatChoices.CLOUD_PLACE)
                     .copy(cloud = true)
             }
-            workspace.newChatPrompt = ""
-            workspace.newChatFiles.clear()
             // Straight into the conversation while its computer boots in the background.
             workspace.openCloud(
                 launched.chat,
