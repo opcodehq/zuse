@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.10": {
+		"summary": "Zuse in your browser",
+		"scene": "zuse-in-browser",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "globe",
+				"title": "Zuse in your browser",
+				"body": "Sign up, set up a workspace and work in cloud chats from code.zuse.sh, with no install."
+			},
+			{
+				"icon": "bot",
+				"title": "Zappers use your agents",
+				"body": "Cloud Zappers start on an agent you've connected, instead of asking you to connect Claude."
+			},
+			{
+				"icon": "cloud",
+				"title": "Sign-ins stay connected",
+				"body": "Cloud agent sign-ins survive token refreshes, and signing in opens a clean dialog."
+			},
+			{
+				"icon": "pull-request",
+				"title": "GitHub for every teammate",
+				"body": "Teammates link their GitHub account during onboarding."
+			}
+		]
+	},
 	"0.28.0-preview.9": {
 		"summary": "Team Zappers and plans that cover models",
 		"scene": "zappers-and-credits",

@@ -4148,6 +4148,100 @@ fn zappers_and_credits_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Zuse in a browser tab: sign up and set up a workspace without installing.
+const ZUSE_IN_BROWSER_WIDTH: f32 = 340.0;
+const ZUSE_IN_BROWSER_HEIGHT: f32 = 160.0;
+const ZUSE_IN_BROWSER_BAR_HEIGHT: f32 = 28.0;
+const ZUSE_IN_BROWSER_ROW_HEIGHT: f32 = 26.0;
+const ZUSE_IN_BROWSER_STEPS: [(&str, bool); 4] = [
+    ("Sign up", true),
+    ("Connect GitHub", true),
+    ("Build base computer", true),
+    ("Start a cloud chat", false),
+];
+
+fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let address_bar =
+        div()
+            .flex_none()
+            .h(k.px(ZUSE_IN_BROWSER_BAR_HEIGHT))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex().gap(k.px(4.0)).children(
+                (0..3).map(|_| div().size(k.px(6.0)).rounded_full().bg(theme.text_faint)),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(k.px(8.0))
+                    .py(k.px(3.0))
+                    .rounded_full()
+                    .bg(theme.pill_bg())
+                    .flex()
+                    .items_center()
+                    .gap(k.px(5.0))
+                    .text_size(k.px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(icon(icons::GLOBE).size(k.px(10.0)))
+                    .child("code.zuse.sh"),
+            );
+    let steps = div()
+        .flex_none()
+        .px(k.px(10.0))
+        .py(k.px(5.0))
+        .flex()
+        .flex_col()
+        .children(ZUSE_IN_BROWSER_STEPS.into_iter().map(|(label, done)| {
+            div()
+                .h(k.px(ZUSE_IN_BROWSER_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(k.px(8.0))
+                .text_size(k.px(11.0))
+                .text_color(if done {
+                    theme.text_muted
+                } else {
+                    theme.text_strong
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .size(k.px(14.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(done, |el| {
+                            el.bg(theme.accent_fill())
+                                .child(icon(icons::CHECK).size(k.px(9.0)))
+                        })
+                        .when(!done, |el| el.border_1().border_color(theme.accent)),
+                )
+                .child(label)
+        }));
+    let panel = scene_panel(theme, k, ZUSE_IN_BROWSER_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(ZUSE_IN_BROWSER_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(address_bar)
+        .child(steps);
+    div()
+        .w(k.px(ZUSE_IN_BROWSER_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -4216,6 +4310,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "zuse-in-browser" => (
+            zuse_in_browser_scene(theme, fit_scale(k, height, ZUSE_IN_BROWSER_HEIGHT)),
             None,
         ),
         "zappers-and-credits" => (
@@ -4912,7 +5010,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 21] = [
+    const SCENES: [&str; 22] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4934,6 +5032,7 @@ mod tests {
         "background-updates",
         "cloud-zappers",
         "zappers-and-credits",
+        "zuse-in-browser",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -5172,6 +5271,28 @@ mod tests {
         assert!(
             ZAPPERS_CREDITS_ZAPPER_HEIGHT + ZAPPERS_CREDITS_USAGE_HEIGHT + 10.0
                 <= ZAPPERS_CREDITS_HEIGHT
+        );
+    }
+
+    #[test]
+    fn zuse_in_browser_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, ZUSE_IN_BROWSER_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            ZUSE_IN_BROWSER_HEIGHT,
+        )
+        .0;
+        assert!((ZUSE_IN_BROWSER_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(ZUSE_IN_BROWSER_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            ZUSE_IN_BROWSER_BAR_HEIGHT
+                + ZUSE_IN_BROWSER_ROW_HEIGHT * ZUSE_IN_BROWSER_STEPS.len() as f32
+                + 10.0
+                <= ZUSE_IN_BROWSER_HEIGHT
         );
     }
 }
