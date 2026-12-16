@@ -41,7 +41,10 @@ other way, so the newer-than-server cases above exist only during a rollback.
    (b) signed payloads re-serialized for verification (`SignedRelease`,
    `SignedHarnessBundle`: a field is a new signed format, offered only to
    runtimes that advertise it), and (c) operator input
-   (`AgreementAssignment::from_operator_json`).
+   (`AgreementAssignment::from_operator_json`), and (d) authority metadata
+   where an ignored field could widen access (the command actor a runtime
+   reads, `crates/cloud-runtime/src/mailbox.rs` `CommandActor`): a new actor
+   field is sent only to runtimes that advertise reading it.
 3. **Unknown enum values have a fallback.** Either a variant marked
    `#[serde(other)]` that means "do the safe thing" (`Urgency::Background`,
    `AcknowledgmentState::OutcomeUnknown`, `HarnessOutcome::Failed`,
@@ -79,7 +82,10 @@ other way, so the newer-than-server cases above exist only during a rollback.
    advertises `zuse-additive-wire-v1` (`skew::ADDITIVE_WIRE_CAPABILITY`)
    ignores unknown fields and values in commands, bindings, catalogs, grants
    and directives. One that doesn't predates these rules: send it only fields
-   and values it already knew, or gate the new ones on a capability. Control
+   and values it already knew, or gate the new ones on a capability.
+   A field that narrows authority (a scope, a restriction, an expiry) is
+   always behind a capability, even to tolerant runtimes: an older reader
+   ignores it and would grant more than meant. Control
    lane kinds and mailbox kinds are fixed lists on released runtimes
    (`crates/cloud/src/runtime/mailbox.rs` control filter,
    `crates/cloud-runtime/src/mailbox.rs` `runtime_mailbox_control_lane_invalid`);
@@ -142,7 +148,7 @@ at the branch that added this page.
 | 6 | Account events: a batch with an unknown kind was rejected and never acknowledged (`crates/engine/src/cloud/events.rs:517`); an unknown frame type reconnected | app older than server: reconnect loop, sidebar stops updating | unknown events dropped, unknown frames ignored |
 | 7 | Gateway `Control` frame tagged enum with no fallback (`crates/rpc/src/cloud.rs:580`) | runtime older than gateway: drops the connection on a new control type | `Control::Unknown`, ignored |
 | 8 | Ad hoc capability reads: `runtime_capable` judged only the bootstrap receipt, also at admission (the live catalog sealed into a message, handoff to a device, the runtime update status), so a computer that hadn't started was "old": the bug class behind the Zapper first message `RUNTIME_UPDATE_UNAVAILABLE` (#1011). | new computers: catalog missing from the first message, "needs an update" for handoff and update status | one `RuntimeCapabilities`: `recorded` for calls from a running runtime, `of` (base runtime before the first start) for admission; `runtime_capable` deleted |
-| 9 | Strict records a newer peer writes: `SealedProviderGrant`, workload `Plain`, `CommandActor`, `MessageSend`/`ComposerInput`, `CheckoutPlan`, `EnvironmentRecipe` and nested, `MachineSkill`/`MachineFile`, `AccessScope`, zapper relay `Call`/`Reply`/`Page`, `AutomationDispatch`, parked `Wake`; runtime → server `Progress`, `BackgroundWork`, `ProviderGrantRequest`, `RuntimePreparationUpdate`; server → app `ComputerSize`, `WorkspaceAgreement`, `AgreementCapabilities`, `MemberLimit` | the older reader: sign-in, secrets, previews, Zapper calls, team commands, provider picker or billing fail on one added field | `deny_unknown_fields` removed; operator agreement files stay strict |
+| 9 | Strict records a newer peer writes: `SealedProviderGrant`, workload `Plain`, `MessageSend`/`ComposerInput`, `CheckoutPlan`, `EnvironmentRecipe` and nested, `MachineSkill`/`MachineFile`, `AccessScope`, zapper relay `Call`/`Reply`/`Page`, `AutomationDispatch`, parked `Wake`; runtime → server `Progress`, `BackgroundWork`, `ProviderGrantRequest`, `RuntimePreparationUpdate`; server → app `ComputerSize`, `WorkspaceAgreement`, `AgreementCapabilities`, `MemberLimit` | the older reader: sign-in, secrets, previews, Zapper calls, team commands, provider picker or billing fail on one added field | `deny_unknown_fields` removed; operator agreement files stay strict |
 | 10 | Bootstrap `launchIntent.runtimeMode` (`CloudRuntimeMode`, `crates/protocol/src/cloud.rs:63`), decoded at `crates/cloud-runtime/src/authority.rs:482` | runtime older than server: computer never enrolls on a new mode | unknown mode reads as approval required |
 | 11 | Zapper snapshots decoded as one list (`crates/ui/src/state.rs:2716`) | one unreadable Zapper hid all of them | read item by item |
 | 12 | Pull request links: owned, inbox and mentions decoded as whole lists (`crates/engine/src/pull_request_links.rs:483`) | one new event kind stopped all pull request activity on that app | read item by item; unread events stay for an app that can read them |
@@ -169,3 +175,4 @@ list the accepted parameters so the model corrects itself.
 | L9 | Unknown 409/403 codes show "Cloud couldn't do this right now (code)" (`crates/engine/src/cloud.rs:132`, `:159`) | app older than server | new conflict codes need wording an older app can show; prefer existing codes |
 | L10 | `version_triple` drops `-preview.N` (`crates/protocol/src/lib.rs:85`), used for device-to-device gates | local devices only, not server or runtime | out of scope here |
 | L11 | Apps up to 0.28.0-preview.8 with Zappers turned on found cloud Zappers through the chat list | those apps no longer list cloud Zappers | expected: they predate Zapper computers; newer apps, phones and Slack show them |
+| L12 | Command actor stays strict (`crates/cloud-runtime/src/mailbox.rs` `CommandActor`) | runtime older than server: team commands fail `command-author-access-unavailable` if the server adds an actor field | by design (an ignored field could widen access): new actor fields only behind a capability |
