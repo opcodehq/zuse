@@ -301,7 +301,13 @@ pub fn agent_switch_notice(
     to: &zuse_model::AgentIdentity,
     color: Hsla,
 ) -> Div {
-    let rule = || div().flex_1().min_w(px(16.)).h(px(1.)).bg(color.opacity(0.18));
+    let rule = || {
+        div()
+            .flex_1()
+            .min_w(px(16.))
+            .h(px(1.))
+            .bg(color.opacity(0.18))
+    };
     let agent = |identity: &zuse_model::AgentIdentity| {
         div()
             .flex()
