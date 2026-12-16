@@ -779,7 +779,8 @@ mod tests {
         // A command (or any kind a newer server added) is dropped from the
         // batch, never run, and never fails the rest of it.
         let mut command = frame.clone();
-        command["events"] = json!([{"kind":"executeTool","resourceId":"x"},{"kind":"workspace","resourceId":"w"}]);
+        command["events"] =
+            json!([{"kind":"executeTool","resourceId":"x"},{"kind":"workspace","resourceId":"w"}]);
         assert!(validate(&mut command).is_ok());
         assert_eq!(command, frame);
         let mut huge = frame.clone();

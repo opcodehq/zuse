@@ -1276,11 +1276,17 @@ mod tests {
         .unwrap();
         assert_eq!(
             parts[0],
-            MessagePart::Text { id: "a".into(), text: "Done".into() }
+            MessagePart::Text {
+                id: "a".into(),
+                text: "Done".into()
+            }
         );
         assert_eq!(
             parts[1],
-            MessagePart::Text { id: "b".into(), text: String::new() }
+            MessagePart::Text {
+                id: "b".into(),
+                text: String::new()
+            }
         );
         assert!(matches!(
             &parts[2],

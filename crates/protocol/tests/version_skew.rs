@@ -93,7 +93,11 @@ fn an_app_reads_a_newer_servers_billing() {
     let plan = held.plan.unwrap();
     assert!(plan.hold_reason.is_none());
     let catalog: PlanCatalog = decode(fixture("plan-catalog.json"));
-    assert_eq!(catalog.plans.len(), 1, "a plan this app can't sell is left out");
+    assert_eq!(
+        catalog.plans.len(),
+        1,
+        "a plan this app can't sell is left out"
+    );
     assert_eq!(catalog.plans[0].offer_id, "cloud-starter-v1");
 }
 
@@ -120,21 +124,33 @@ fn records_from_a_newer_peer_read_with_new_fields() {
         let _: T = decode(value);
     }
     // Server -> runtime.
-    with_new_field::<Call>(json!({"commandId":"c","sessionId":"s","method":"ZapperFiles","params":{}}));
-    with_new_field::<SealedProviderGrant>(json!({"protocolVersion":1,"requestId":"r","keyThumbprint":"k","authorityIncarnationId":"i","authorityEpoch":1,"wrappedKey":"w","iv":"v","ciphertext":"c","tag":"t"}));
+    with_new_field::<Call>(
+        json!({"commandId":"c","sessionId":"s","method":"ZapperFiles","params":{}}),
+    );
+    with_new_field::<SealedProviderGrant>(
+        json!({"protocolVersion":1,"requestId":"r","keyThumbprint":"k","authorityIncarnationId":"i","authorityEpoch":1,"wrappedKey":"w","iv":"v","ciphertext":"c","tag":"t"}),
+    );
     with_new_field::<AccessScope>(json!({"subjects":["a"],"audience":"aud","issuer":"iss"}));
     with_new_field::<MachineSkill>(json!({"name":"skill","content":"body"}));
     with_new_field::<MachineFile>(json!({"path":"a.txt","content":"body"}));
     // Runtime -> server (a runtime rolled out ahead of a server rollback).
-    with_new_field::<Progress>(json!({"commandId":"c","fingerprint":"f","storageIncarnationId":"s","revision":1,"state":"running"}));
+    with_new_field::<Progress>(
+        json!({"commandId":"c","fingerprint":"f","storageIncarnationId":"s","revision":1,"state":"running"}),
+    );
     with_new_field::<BackgroundWork>(json!({"storageIncarnationId":"s","tasks":1,"quietMs":0}));
     with_new_field::<Reply>(json!({"commandId":"c","result":{}}));
     with_new_field::<Page>(json!({"offset":0,"total":1,"data":"e30"}));
-    with_new_field::<RuntimeAcknowledgment>(json!({"commandId":"c","leaseToken":"l","fingerprint":"f","state":"applied"}));
+    with_new_field::<RuntimeAcknowledgment>(
+        json!({"commandId":"c","leaseToken":"l","fingerprint":"f","state":"applied"}),
+    );
     // Server -> app.
-    with_new_field::<ComputerSize>(json!({"id":"large","label":"Large","vcpus":8,"memoryMib":32768,"diskGib":100}));
+    with_new_field::<ComputerSize>(
+        json!({"id":"large","label":"Large","vcpus":8,"memoryMib":32768,"diskGib":100}),
+    );
     with_new_field::<MemberLimit>(json!({"membershipId":"m","machineMinutes":null}));
-    with_new_field::<WorkspaceAgreement>(json!({"planId":"partner-v1","name":"Partner","priceMicros":1,"interval":"month","includedMachineMinutes":1,"capabilities":{"ownMachines":true,"byok":true,"hostedCompute":true,"hostedModels":true,"futureCapability":true}}));
+    with_new_field::<WorkspaceAgreement>(
+        json!({"planId":"partner-v1","name":"Partner","priceMicros":1,"interval":"month","includedMachineMinutes":1,"capabilities":{"ownMachines":true,"byok":true,"hostedCompute":true,"hostedModels":true,"futureCapability":true}}),
+    );
 }
 
 /// Every enum value that crosses a process boundary and has a fallback: a
@@ -155,8 +171,14 @@ fn enum_values_from_a_newer_peer_read_as_their_fallback() {
         decode::<AcknowledgmentState>(json!("deferred")),
         AcknowledgmentState::OutcomeUnknown
     );
-    assert_eq!(decode::<HarnessOutcome>(json!("staged")), HarnessOutcome::Failed);
-    assert_eq!(decode::<HarnessOutcome>(json!("adopted")), HarnessOutcome::Adopted);
+    assert_eq!(
+        decode::<HarnessOutcome>(json!("staged")),
+        HarnessOutcome::Failed
+    );
+    assert_eq!(
+        decode::<HarnessOutcome>(json!("adopted")),
+        HarnessOutcome::Adopted
+    );
     let call: ToolCall = decode(json!({"kind":"teleport","destination":"mars"}));
     assert_eq!(
         call,
@@ -167,5 +189,8 @@ fn enum_values_from_a_newer_peer_read_as_their_fallback() {
     );
     // Known kinds still read as themselves and write the same JSON.
     let exec: ToolCall = decode(json!({"kind":"exec","command":"ls"}));
-    assert_eq!(serde_json::to_value(&exec).unwrap(), json!({"kind":"exec","command":"ls"}));
+    assert_eq!(
+        serde_json::to_value(&exec).unwrap(),
+        json!({"kind":"exec","command":"ls"})
+    );
 }

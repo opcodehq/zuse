@@ -1,6 +1,6 @@
 //! Per-computer catalogs. Only trusted selected-account discovery may extend a policy.
-use crate::runtime::capabilities::RuntimeCapabilities;
 use super::*;
+use crate::runtime::capabilities::RuntimeCapabilities;
 use std::collections::BTreeMap;
 use zuse_protocol::{
     HarnessId, Model,

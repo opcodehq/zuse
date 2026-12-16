@@ -48,8 +48,7 @@ where
     D: Deserializer<'de>,
     T: DeserializeOwned,
 {
-    let entries =
-        Option::<serde_json::Map<String, serde_json::Value>>::deserialize(deserializer)?;
+    let entries = Option::<serde_json::Map<String, serde_json::Value>>::deserialize(deserializer)?;
     Ok(entries
         .into_iter()
         .flatten()

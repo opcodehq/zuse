@@ -116,7 +116,8 @@ mod tests {
     /// record for calls only a started runtime makes.
     #[test]
     fn an_older_runtime_lacks_newer_capabilities_without_failing() {
-        let old = json!({"request_config":{"runtimeBootstrapReceipt":{"capabilities":["rust-rpc-v1"]}}});
+        let old =
+            json!({"request_config":{"runtimeBootstrapReceipt":{"capabilities":["rust-rpc-v1"]}}});
         let recorded = RuntimeCapabilities::recorded(&old);
         assert!(recorded.has("rust-rpc-v1"));
         for newer in [
