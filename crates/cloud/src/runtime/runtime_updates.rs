@@ -25,12 +25,37 @@ const MAX_FAILURES: i32 = 2;
 /// No-progress deadline, including time asleep. Verified byte/phase progress
 /// extends it; refreshing a URL or waking does not.
 pub const IN_FLIGHT_DEADLINE_MS: i64 = 30 * 60_000;
-/// How often the worker applies `IN_FLIGHT_DEADLINE_MS`.
-pub const EXPIRY_SWEEP_MS: i64 = 5 * 60_000;
+/// A CLI bundle offer the computer never started downloading. A computer
+/// downloads a bundle the moment it receives the offer and reports its first
+/// bytes at once, so an offer with no bytes after this was never received
+/// (its answer was lost, or the check timed out on the computer): it ends
+/// here, and the next check offers it again under a new attempt, instead of
+/// sitting "in flight" for the whole [`IN_FLIGHT_DEADLINE_MS`]. A runtime
+/// offer may wait for an idle computer before downloading, so it keeps the
+/// longer deadline.
+pub const HARNESS_UNACKNOWLEDGED_MS: i64 = 3 * 60_000;
+/// How often the worker applies `IN_FLIGHT_DEADLINE_MS` and
+/// `HARNESS_UNACKNOWLEDGED_MS`.
+pub const EXPIRY_SWEEP_MS: i64 = 60_000;
 pub const TIMED_OUT: &str = "runtime_update_timed_out";
 /// Status code when a newer runtime exists that the computer's base image
 /// cannot cold-launch: recreating onto the current base is the update.
 pub const REQUIRES_RECREATION: &str = "runtime_update_requires_recreation";
+
+/// Longest an update check waits for the computer's row lock. Well inside
+/// the server's whole budget for a check
+/// ([`wire::CHECK_SERVER_BUDGET_MS`]).
+pub(super) const OFFER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(1_000);
+/// The code an update check answers when it would have waited longer.
+pub const CHECK_BUSY: &str = "computer_updates_busy";
+/// A row-lock wait past [`OFFER_LOCK_WAIT`] reads as busy.
+fn busy_on_lock_timeout(error: ApiError) -> ApiError {
+    if error.code == super::ROW_LOCK_BUSY {
+        ApiError::unavailable(CHECK_BUSY)
+    } else {
+        error
+    }
+}
 
 /// Which channel this deployment follows and where artifacts are downloaded.
 #[derive(Clone)]
@@ -416,8 +441,40 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<wire::UpdateOffer, ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
-        let mut tx = self.pool.begin().await?;
-        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        let mut conn = self.pool.acquire().await?;
+        self.runtime_offer_on(&mut conn, id, credential, None, now)
+            .await
+    }
+
+    /// The runtime half of an update check, for an authorized computer. The
+    /// workspace lock it takes is bounded by [`OFFER_LOCK_WAIT`]: a check
+    /// that would queue behind a long transaction on the computer's row
+    /// answers busy instead, and the computer asks again shortly.
+    pub(super) async fn runtime_offer_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        id: &str,
+        credential: &str,
+        launcher_verified: Option<bool>,
+        now: i64,
+    ) -> Result<wire::UpdateOffer, ApiError> {
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        sqlx::query(&format!(
+            "SET LOCAL lock_timeout = '{}ms'",
+            OFFER_LOCK_WAIT.as_millis()
+        ))
+        .execute(&mut *tx)
+        .await?;
+        // The launcher's report is written under the same bounded wait, and
+        // before the row is read, so the offer below sees it.
+        if let Some(verified) = launcher_verified {
+            Self::launcher_verification_on(&mut *tx, id, verified)
+                .await
+                .map_err(busy_on_lock_timeout)?;
+        }
+        let (row, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command)
+            .await
+            .map_err(busy_on_lock_timeout)?;
         mailbox::runtime_auth(&row, credential, now)?;
         if !runtime_capable(&row, wire::CAPABILITY) {
             return Ok(wire::UpdateOffer { directive: None });
@@ -729,8 +786,8 @@ impl RuntimeControl {
     pub async fn expire_runtime_updates(&self, now: i64) -> Result<u64, ApiError> {
         // Commit ledger expiry before locking latest-offer rows: their triggers
         // acquire ledger locks in the opposite order.
-        sqlx::query("UPDATE zuse_rust_update_attempts SET state='expired' WHERE state='in-flight' AND deadline_at<=$1")
-            .bind(now).execute(&self.pool).await?;
+        sqlx::query("UPDATE zuse_rust_update_attempts SET state='expired' WHERE state='in-flight' AND (deadline_at<=$1 OR (component<>'runtime' AND bytes_downloaded=0 AND phase=0 AND progress_at<=$1-$2))")
+            .bind(now).bind(HARNESS_UNACKNOWLEDGED_MS).execute(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
         let runtime=sqlx::query("UPDATE zuse_rust_runtime_updates u SET state='failed',error_code=$2,urgency='background',updated_at=$1 FROM zuse_rust_update_attempts a WHERE a.workspace_id=u.workspace_id AND a.component='runtime' AND a.update_id=u.update_id AND a.state='expired' AND u.state IN ('pending','downloading')")
             .bind(now).bind(TIMED_OUT).execute(&mut *tx).await?.rows_affected();

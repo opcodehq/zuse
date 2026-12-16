@@ -79,6 +79,55 @@ pub(super) async fn exhausted(
     .await?)
 }
 
+/// The computer's row, read without a lock, for a runtime credential that
+/// still serves a computer meant to be running.
+async fn runtime_row_on(
+    conn: &mut sqlx::PgConnection,
+    id: &str,
+    credential: &str,
+    now: i64,
+) -> Result<Value, ApiError> {
+    let row: Option<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?;
+    let row = row.ok_or_else(rejected)?;
+    mailbox::runtime_auth(&row, credential, now)?;
+    if blocked(&row) || row["desired_state"] != "ready" {
+        return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+    }
+    Ok(row)
+}
+
+/// One target per polled agent, from the registry rows of every polled
+/// agent read at once: its channel candidates, and the registry row of the
+/// bundle it runs now.
+fn pick_targets(
+    poll: &wire::HarnessPoll,
+    bundles: &[Bundle],
+    states: &[&str],
+    failed: &BTreeSet<String>,
+) -> Vec<Bundle> {
+    poll.agents
+        .iter()
+        .filter_map(|agent| {
+            let current_sha = agent.current.as_ref().and_then(|c| c.sha256.as_ref());
+            let mine = bundles.iter().filter(|b| b.signed.agent == agent.agent);
+            let current_row = mine.clone().find(|b| Some(&b.signed.sha256) == current_sha);
+            let candidates = mine
+                .filter(|b| states.contains(&b.state.as_str()))
+                .cloned()
+                .collect();
+            let current = agent.current.as_ref().map(|binding| Current {
+                binding,
+                registered: current_row,
+            });
+            registry::pick_target(current, &agent.adapters, candidates, failed)
+        })
+        .collect()
+}
+
 impl RuntimeControl {
     pub fn with_harness_bundles(mut self, config: HarnessBundleConfig) -> Self {
         self.harness_bundles = config;
@@ -93,18 +142,23 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         self.runtime_scope_access(id, credential, now).await?;
-        let row: Option<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let row = row.ok_or_else(rejected)?;
-        mailbox::runtime_auth(&row, credential, now)?;
-        if blocked(&row) || row["desired_state"] != "ready" {
-            return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+        runtime_row_on(&mut *self.pool.acquire().await?, id, credential, now).await
+    }
+
+    /// The computer's row for a harness poll, read unlocked on `conn`, once
+    /// the poll is valid. The caller authorized the credential's scope.
+    pub(super) async fn harness_checked_row(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        id: &str,
+        credential: &str,
+        poll: &wire::HarnessPoll,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if !poll_valid(poll) {
+            return Err(ApiError::bad_request("invalid_harness_poll"));
         }
-        Ok(row)
+        runtime_row_on(conn, id, credential, now).await
     }
 
     /// `POST /v1/cloud/workspaces/{id}/runtime/harness-updates`.
@@ -120,107 +174,109 @@ impl RuntimeControl {
             return Err(ApiError::bad_request("invalid_harness_poll"));
         }
         let row = self.harness_runtime_row(id, credential, now).await?;
-        if !runtime_capable(&row, wire::CAPABILITY) {
+        let mut conn = self.pool.acquire().await?;
+        self.harness_offer_on(&mut conn, &row, &poll, now).await
+    }
+
+    /// The harness half of an update check, for a computer whose credential
+    /// and row (`row`, read unlocked) were already checked. A fixed number of
+    /// statements whatever the number of agents: each agent used to cost
+    /// four round trips, plus two per offered bundle.
+    pub(super) async fn harness_offer_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        row: &Value,
+        poll: &wire::HarnessPoll,
+        now: i64,
+    ) -> Result<wire::HarnessOffer, ApiError> {
+        if !runtime_capable(row, wire::CAPABILITY) {
             return Ok(wire::HarnessOffer::default());
         }
+        let id = required(row, "workspace_id")?;
         let states = self
             .harness_bundles
             .channel
             .states(row["account_id"].as_str());
-        let mut tx = self.pool.begin().await?;
-        let mut targets = Vec::new();
+        let bound: Vec<(&str, &wire::HarnessBinding)> = poll
+            .agents
+            .iter()
+            .filter_map(|a| a.current.as_ref().map(|b| (a.agent.as_str(), b)))
+            .collect();
+        let column = |f: fn(&wire::HarnessBinding) -> Option<String>| -> Vec<Option<String>> {
+            bound.iter().map(|(_, b)| f(b)).collect()
+        };
+        let bound_agents: Vec<&str> = bound.iter().map(|(a, _)| *a).collect();
+        let bound_shas = column(|b| b.sha256.clone());
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         let mut adoption_changed = false;
-        for agent in &poll.agents {
-            if let Some(binding) = &agent.current {
-                sqlx::query("INSERT INTO zuse_rust_harness_bindings(workspace_id,agent,sha256,version,state_format,reported_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,agent) DO UPDATE SET sha256=EXCLUDED.sha256,version=EXCLUDED.version,state_format=EXCLUDED.state_format,previous_sha256=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.previous_sha256 ELSE zuse_rust_harness_bindings.sha256 END,adopted_at=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.adopted_at END,reported_at=EXCLUDED.reported_at")
-                    .bind(id)
-                    .bind(&agent.agent)
-                    .bind(&binding.sha256)
-                    .bind(&binding.version)
-                    .bind(&binding.state_format)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+        if !bound.is_empty() {
+            sqlx::query("INSERT INTO zuse_rust_harness_bindings(workspace_id,agent,sha256,version,state_format,reported_at) SELECT $1,b.agent,b.sha256,b.version,b.state_format,$6 FROM UNNEST($2::text[],$3::text[],$4::text[],$5::text[]) AS b(agent,sha256,version,state_format) ON CONFLICT(workspace_id,agent) DO UPDATE SET sha256=EXCLUDED.sha256,version=EXCLUDED.version,state_format=EXCLUDED.state_format,previous_sha256=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.previous_sha256 ELSE zuse_rust_harness_bindings.sha256 END,adopted_at=CASE WHEN zuse_rust_harness_bindings.sha256 IS NOT DISTINCT FROM EXCLUDED.sha256 THEN zuse_rust_harness_bindings.adopted_at END,reported_at=EXCLUDED.reported_at")
+                .bind(id)
+                .bind(&bound_agents)
+                .bind(&bound_shas)
+                .bind(column(|b| Some(b.version.clone())))
+                .bind(column(|b| Some(b.state_format.clone())))
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
             // A lost adoption response (including a timeout during sleep)
             // is repaired by the next binding report, not another download.
-            if let Some(sha) = agent.current.as_ref().and_then(|b| b.sha256.as_deref()) {
-                adoption_changed |= sqlx::query("UPDATE zuse_rust_harness_updates SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 WHERE workspace_id=$1 AND agent=$2 AND target_sha256=$3 AND state<>'adopted'")
-                    .bind(id)
-                    .bind(&agent.agent)
-                    .bind(sha)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?.rows_affected()>0;
-            }
-            let rows: Vec<registry::BundleRow> = sqlx::query_as(&format!(
-                "SELECT {} FROM zuse_rust_harness_bundles WHERE agent=$1 AND architecture=$2 AND (state=ANY($3) OR sha256=$4)",
-                registry::BUNDLE_COLUMNS
-            ))
-            .bind(&agent.agent)
-            .bind(&poll.architecture)
-            .bind(&states)
-            .bind(agent.current.as_ref().and_then(|c| c.sha256.as_deref()))
-            .fetch_all(&mut *tx)
-            .await?;
-            let (mut current_row, mut candidates) = (None, Vec::new());
-            for bundle in rows.into_iter().map(Bundle::from_row) {
-                let is_current = agent.current.as_ref().and_then(|c| c.sha256.as_ref())
-                    == Some(&bundle.signed.sha256);
-                if is_current {
-                    current_row = Some(bundle.clone());
-                }
-                if states.contains(&bundle.state.as_str()) {
-                    candidates.push(bundle);
-                }
-            }
-            let failed: BTreeSet<String> = sqlx::query_scalar("SELECT sha256 FROM zuse_rust_harness_update_failures WHERE workspace_id=$1 AND failures>=$2")
+            adoption_changed = sqlx::query("UPDATE zuse_rust_harness_updates u SET state='adopted',error_code=NULL,attested_at=$4,updated_at=$4 FROM UNNEST($2::text[],$3::text[]) AS b(agent,sha256) WHERE u.workspace_id=$1 AND u.agent=b.agent AND u.target_sha256=b.sha256 AND u.state<>'adopted'")
                 .bind(id)
-                .bind(registry::MAX_FAILURES)
-                .fetch_all(&mut *tx)
+                .bind(&bound_agents)
+                .bind(&bound_shas)
+                .bind(now)
+                .execute(&mut *tx)
                 .await?
-                .into_iter()
-                .collect();
-            let current = agent.current.as_ref().map(|binding| Current {
-                binding,
-                registered: current_row.as_ref(),
-            });
-            if let Some(target) =
-                registry::pick_target(current, &agent.adapters, candidates, &failed)
-            {
-                targets.push(target);
-            }
+                .rows_affected()
+                > 0;
         }
+        let agents: Vec<&str> = poll.agents.iter().map(|a| a.agent.as_str()).collect();
+        let rows: Vec<registry::BundleRow> = sqlx::query_as(&format!(
+            "SELECT {} FROM zuse_rust_harness_bundles WHERE agent=ANY($1) AND architecture=$2 AND (state=ANY($3) OR sha256=ANY($4))",
+            registry::BUNDLE_COLUMNS
+        ))
+        .bind(&agents)
+        .bind(&poll.architecture)
+        .bind(&states)
+        .bind(&bound_shas)
+        .fetch_all(&mut *tx)
+        .await?;
+        let bundles: Vec<Bundle> = rows.into_iter().map(Bundle::from_row).collect();
+        let failed: BTreeSet<String> = sqlx::query_scalar("SELECT sha256 FROM zuse_rust_harness_update_failures WHERE workspace_id=$1 AND failures>=$2")
+            .bind(id)
+            .bind(registry::MAX_FAILURES)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+        let targets = pick_targets(poll, &bundles, &states, &failed);
         let mut directives = Vec::new();
         if !targets.is_empty() {
             let links =
                 self.runtime_releases.links.as_ref().ok_or_else(|| {
                     ApiError::unavailable("cloud_runtime_release_store_unavailable")
                 })?;
+            let fresh: Vec<String> = targets
+                .iter()
+                .map(|_| uuid::Uuid::new_v4().to_string())
+                .collect();
+            // The same in-flight offer keeps its id; anything else starts a new attempt.
+            let offered: Vec<(String, String)> = sqlx::query_as("INSERT INTO zuse_rust_harness_updates AS u(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) SELECT $1,t.agent,t.update_id,t.sha256,'offered',NULL,$5,$5,$5 FROM UNNEST($2::text[],$3::text[],$4::text[]) AS t(agent,update_id,sha256) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=CASE WHEN u.target_sha256=EXCLUDED.target_sha256 AND u.state='offered' THEN u.update_id ELSE EXCLUDED.update_id END,offered_at=CASE WHEN u.target_sha256=EXCLUDED.target_sha256 AND u.state='offered' THEN u.offered_at ELSE EXCLUDED.offered_at END,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,attested_at=NULL,updated_at=EXCLUDED.updated_at RETURNING u.agent,u.update_id")
+                .bind(id)
+                .bind(targets.iter().map(|t| t.signed.agent.as_str()).collect::<Vec<_>>())
+                .bind(&fresh)
+                .bind(targets.iter().map(|t| t.signed.sha256.as_str()).collect::<Vec<_>>())
+                .bind(now)
+                .fetch_all(&mut *tx)
+                .await?;
             for target in targets {
+                let update_id = offered
+                    .iter()
+                    .find(|(agent, _)| *agent == target.signed.agent)
+                    .map(|(_, update_id)| update_id.clone())
+                    .ok_or_else(|| ApiError::unavailable("harness_offer_unrecorded"))?;
                 let (url, url_expires_at) = links.get_url(&target.artifact_key, now)?;
-                let prior: Option<(String, String, String)> = sqlx::query_as("SELECT update_id,target_sha256,state FROM zuse_rust_harness_updates WHERE workspace_id=$1 AND agent=$2 FOR UPDATE")
-                    .bind(id)
-                    .bind(&target.signed.agent)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                // The same in-flight offer keeps its id; anything else starts a new attempt.
-                let update_id = match prior {
-                    Some((update_id, sha, state))
-                        if sha == target.signed.sha256 && state == "offered" =>
-                    {
-                        update_id
-                    }
-                    _ => uuid::Uuid::new_v4().to_string(),
-                };
-                sqlx::query("INSERT INTO zuse_rust_harness_updates(workspace_id,agent,update_id,target_sha256,state,error_code,offered_at,created_at,updated_at) VALUES($1,$2,$3,$4,'offered',NULL,$5,$5,$5) ON CONFLICT(workspace_id,agent) DO UPDATE SET update_id=EXCLUDED.update_id,target_sha256=EXCLUDED.target_sha256,state='offered',error_code=NULL,offered_at=CASE WHEN zuse_rust_harness_updates.update_id=EXCLUDED.update_id THEN zuse_rust_harness_updates.offered_at ELSE EXCLUDED.offered_at END,attested_at=NULL,updated_at=EXCLUDED.updated_at")
-                    .bind(id)
-                    .bind(&target.signed.agent)
-                    .bind(&update_id)
-                    .bind(&target.signed.sha256)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
                 directives.push(wire::HarnessDirective {
                     update_id,
                     artifact: wire::HarnessArtifact {
@@ -234,7 +290,7 @@ impl RuntimeControl {
                 });
             }
         }
-        Self::resume_waiting_queues_tx(&mut tx, &row, now).await?;
+        Self::resume_waiting_queues_tx(&mut tx, row, now).await?;
         if adoption_changed {
             Self::hint_update_mailbox_tx(&mut tx, id).await?;
         }
@@ -383,5 +439,84 @@ impl RuntimeControl {
         let _ = self.mailbox_changes.send(Arc::from(id));
         self.notify_task_drain();
         Ok(json!({"recorded": true}))
+    }
+}
+
+#[cfg(test)]
+mod batched_poll_tests {
+    use super::*;
+    use crate::harness_bundles::signed_test_file;
+    use ed25519_dalek::SigningKey;
+
+    fn bundle(agent: &str, sha: char, version: &str, state: &str) -> Bundle {
+        let file = signed_test_file(
+            &SigningKey::from_bytes(&[1; 32]),
+            agent,
+            &sha.to_string().repeat(64),
+            version,
+        );
+        Bundle {
+            signed: file.bundle,
+            signature: file.signature,
+            artifact_key: String::new(),
+            compressed_size_bytes: 1,
+            state: state.into(),
+            created_at: 1,
+        }
+    }
+    fn agent(name: &str, sha: Option<char>, version: &str) -> wire::AgentHarness {
+        wire::AgentHarness {
+            agent: name.into(),
+            adapters: vec![wire::adapter_for(name).unwrap().into()],
+            current: Some(wire::HarnessBinding {
+                sha256: sha.map(|c| c.to_string().repeat(64)),
+                version: version.into(),
+                state_format: match sha {
+                    Some(_) => format!("{name}-sessions-v1"),
+                    None => "image-tested-v1".into(),
+                },
+            }),
+        }
+    }
+
+    /// The registry rows of every polled agent come back from one query;
+    /// each agent must still get only its own target, judged against its
+    /// own current bundle, exactly as when each agent was read alone.
+    #[test]
+    fn one_registry_read_still_picks_each_agents_own_target() {
+        let poll = wire::HarnessPoll {
+            architecture: "x86_64".into(),
+            agents: vec![
+                agent("codex", Some('a'), "0.165.0"),
+                agent("claude", None, "2.1.300"),
+                agent("grok", None, "1.0.0"),
+            ],
+        };
+        let rows = vec![
+            bundle("codex", 'a', "0.165.0", "stable"),
+            bundle("codex", 'b', "0.166.0", "stable"),
+            bundle("codex", 'c', "0.167.0", "staging"),
+            bundle("claude", 'd', "2.1.312", "stable"),
+        ];
+        let failed = BTreeSet::new();
+        let picked: Vec<(String, String)> = pick_targets(&poll, &rows, &["stable"], &failed)
+            .into_iter()
+            .map(|b| (b.signed.agent, b.signed.version))
+            .collect();
+        assert_eq!(
+            picked,
+            vec![
+                ("codex".into(), "0.166.0".into()),
+                ("claude".into(), "2.1.312".into()),
+            ],
+            "a staging bundle is not offered on stable, and grok has no bundle"
+        );
+        // A bundle that failed twice here is skipped for its agent only.
+        let failed: BTreeSet<String> = ["b".repeat(64)].into();
+        let picked: Vec<String> = pick_targets(&poll, &rows, &["stable"], &failed)
+            .into_iter()
+            .map(|b| b.signed.agent)
+            .collect();
+        assert_eq!(picked, vec!["claude".to_owned()]);
     }
 }

@@ -4709,26 +4709,10 @@ async fn computer_updates(
         .as_ref()
         .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?;
     let credential = runtime_bearer(&headers)?;
-    let now = chrono::Utc::now().timestamp_millis();
-    if let Some(verified) = poll.launcher_verified {
-        runtime
-            .report_launcher_verification(&id, credential, verified, now)
-            .await?;
-    }
-    let harness = match poll.harness {
-        Some(poll) => {
-            runtime
-                .harness_update_poll(&id, credential, poll, now)
-                .await?
-        }
-        None => Default::default(),
-    };
-    let offer = runtime.runtime_update_offer(&id, credential, now).await?;
     Ok(Json(
-        zuse_protocol::cloud_runtime_updates::ComputerUpdates {
-            runtime: offer,
-            harness,
-        },
+        runtime
+            .computer_updates(&id, credential, poll, chrono::Utc::now().timestamp_millis())
+            .await?,
     ))
 }
 async fn computer_update_progress(

@@ -27,6 +27,7 @@ pub mod automations;
 pub mod background_work;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
+mod computer_updates;
 pub mod creation;
 pub mod deletion;
 mod drive_cleanup;
@@ -1776,6 +1777,24 @@ async fn locked_workspace(
 ) -> Result<(Value, i64, i64), ApiError> {
     locked_workspace_with(tx, id, WorkspaceLock::Exclusive).await
 }
+/// SQLSTATE `lock_not_available`: a `lock_timeout` elapsed.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+/// A row lock was not granted within the transaction's `lock_timeout`.
+pub(crate) const ROW_LOCK_BUSY: &str = "cloud_workspace_row_busy";
+/// A database error, with a lock wait past `lock_timeout` told apart. Only a
+/// transaction that set `lock_timeout` can see one: it asked not to queue
+/// behind another holder of the row.
+pub(crate) fn lock_busy(error: sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == LOCK_NOT_AVAILABLE)
+    {
+        ApiError::unavailable(ROW_LOCK_BUSY)
+    } else {
+        error.into()
+    }
+}
 async fn locked_workspace_with(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
@@ -1798,7 +1817,8 @@ async fn locked_workspace_with(
     let (generation, row): (Option<i64>, Option<Value>) = sqlx::query_as(statement)
         .bind(id)
         .fetch_one(&mut **tx)
-        .await?;
+        .await
+        .map_err(lock_busy)?;
     let owner_generation =
         generation.ok_or_else(|| ApiError::unauthorized("workspace_runtime_fenced"))?;
     let row = row.ok_or_else(rejected)?;

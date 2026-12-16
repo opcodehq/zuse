@@ -28,6 +28,33 @@ pub const POLL_NOW_METHOD: &str = "runtime.update.pollNow";
 /// releases. The private key never leaves the release signer.
 pub const RELEASE_SIGNING_PUBLIC_KEY: &str = "CTEMp+P0mILHcWFjITtV0yipAeHMNdlho7pxbsntKd8=";
 
+/// Longest the server spends answering one update check
+/// (`POST …/runtime/updates`). Past it the server answers busy rather than
+/// keep the computer waiting.
+pub const CHECK_SERVER_BUDGET_MS: u64 = 5_000;
+/// Network and TLS time a check may take on top of the server's budget.
+pub const CHECK_NETWORK_ALLOWANCE_MS: u64 = 5_000;
+/// How long a computer waits for an update check: the server's budget plus
+/// the network. Checks run in the
+/// background, so a generous wait never holds up a message.
+pub const CHECK_CLIENT_TIMEOUT_MS: u64 = CHECK_SERVER_BUDGET_MS + CHECK_NETWORK_ALLOWANCE_MS;
+/// First wait before a failed check is tried again; it doubles per failure
+/// up to the regular poll interval.
+pub const CHECK_RETRY_FIRST_MS: u64 = 30_000;
+/// How long a download waits for one progress report to be taken. Reports
+/// are advisory and sent from the download loop, so this stays short.
+pub const PROGRESS_CLIENT_TIMEOUT_MS: u64 = 2_500;
+/// Longest an update download (runtime or CLI bundle) may go without
+/// receiving a byte, headers included. A stalled transfer fails as a
+/// transient download failure and the next check offers it again, instead of
+/// holding the update loop until the whole-download timeout.
+pub const DOWNLOAD_STALL_MS: u64 = 60_000;
+/// How long a swap fence the server grants lasts.
+pub const SWAP_LEASE_MS: i64 = 5_000;
+/// How long a computer waits for a swap fence: half its lease, so a fence
+/// that arrives always leaves the other half to swap in.
+pub const SWAP_CLIENT_TIMEOUT_MS: u64 = (SWAP_LEASE_MS / 2) as u64;
+
 /// Admission refused a message because the computer is updating its runtime
 /// to gain a feature the message needs. The message did not run; the app keeps
 /// it and resends once [`UpdateStatus`] reports `committed`. A client that

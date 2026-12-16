@@ -418,4 +418,96 @@ pub(super) async fn exercise(
             .code,
         "harness_bundle_not_found"
     );
+
+    // 7. One combined update check answers the CLI offers too. An offer
+    // the computer never started downloading (its answer was lost) ends
+    // after HARNESS_UNACKNOWLEDGED_MS, without spending the retry budget,
+    // and the next check offers it again; one that is downloading keeps
+    // its attempt.
+    use crate::runtime::runtime_updates::{EXPIRY_SWEEP_MS, HARNESS_UNACKNOWLEDGED_MS};
+    use zuse_protocol::cloud_runtime_updates as u;
+    assert!(EXPIRY_SWEEP_MS < HARNESS_UNACKNOWLEDGED_MS);
+    let lost = "harness-unacknowledged";
+    computer(
+        control,
+        pool,
+        access,
+        master,
+        plan(lost),
+        Some(vec![json!("rust-rpc-v1"), json!(h::CAPABILITY)]),
+        now,
+    )
+    .await;
+    attach_runtime(owner, lost, &sha('1'), now).await;
+    let at = now + 40;
+    let check = |when: i64| {
+        control.computer_updates(
+            lost,
+            CREDENTIAL,
+            u::UpdatePoll {
+                launcher_verified: Some(true),
+                harness: Some(poll(vec![image("codex", "0.165.0")])),
+            },
+            when,
+        )
+    };
+    let first = check(at).await.unwrap();
+    let first = for_agent(&first.harness, "codex")
+        .unwrap()
+        .update_id
+        .clone();
+    let attempt = |update_id: String| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM zuse_rust_update_attempts WHERE workspace_id=$1 AND component='codex' AND update_id=$2",
+        )
+        .bind(lost)
+        .bind(update_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    control
+        .expire_runtime_updates(at + HARNESS_UNACKNOWLEDGED_MS - 1)
+        .await
+        .unwrap();
+    assert_eq!(attempt(first.clone()).await, "in-flight");
+    control
+        .expire_runtime_updates(at + HARNESS_UNACKNOWLEDGED_MS)
+        .await
+        .unwrap();
+    assert_eq!(attempt(first.clone()).await, "expired");
+    let failures: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_harness_update_failures WHERE workspace_id=$1",
+    )
+    .bind(lost)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(failures, 0, "a lost offer is not a failed bundle");
+    let again = at + HARNESS_UNACKNOWLEDGED_MS + 1;
+    let second = check(again).await.unwrap();
+    let second = for_agent(&second.harness, "codex")
+        .unwrap()
+        .update_id
+        .clone();
+    assert_ne!(first, second);
+    control
+        .update_progress(
+            lost,
+            CREDENTIAL,
+            vec![u::UpdateProgress {
+                component: "codex".into(),
+                update_id: second.clone(),
+                bytes_downloaded: 4096,
+                phase: u::ProgressPhase::Downloading,
+            }],
+            again + 1,
+        )
+        .await
+        .unwrap();
+    control
+        .expire_runtime_updates(again + 1 + HARNESS_UNACKNOWLEDGED_MS)
+        .await
+        .unwrap();
+    assert_eq!(attempt(second).await, "in-flight");
 }

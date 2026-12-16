@@ -34,6 +34,11 @@ impl Updater {
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(15 * 60))
+                // A transfer that stops sending fails soon and is offered
+                // again, rather than holding the update loop.
+                .read_timeout(Duration::from_millis(
+                    zuse_protocol::cloud_runtime_updates::DOWNLOAD_STALL_MS,
+                ))
                 .build()?,
         }))
     }
@@ -79,8 +84,10 @@ impl Updater {
                 return;
             }
             self.poll(&authority, &boot, &cancel, generation).await;
-            // Adopt staged bundles at the first boundary before the next poll.
-            let deadline = Instant::now() + POLL_INTERVAL;
+            // Adopt staged bundles at the first boundary before the next poll,
+            // which comes soon when this check failed.
+            let deadline =
+                Instant::now() + crate::updates::agent::next_poll(authority.update_retry_after());
             let mut retry = crate::updates::retry::SwapRetry::default();
             while Instant::now() < deadline {
                 if cancel.is_cancelled() || authority.update_wake.generation() != generation {
@@ -235,8 +242,17 @@ impl Updater {
             Err(code) => {
                 let url = (code != DOWNLOAD_FAILED).then_some(artifact.url.as_str());
                 if code == DOWNLOAD_FAILED {
-                    // Transient: the next poll offers the same update again.
+                    // Transient (a stalled or dropped transfer): check again
+                    // soon, and the server offers it again.
                     tracing::warn!(update = %directive.update_id, "harness_update_download_failed");
+                    let link = self
+                        .link
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if let Some((authority, _)) = link {
+                        authority.retry_update_check_soon().await;
+                    }
                 } else {
                     self.harnesses.fail(&directive.update_id, bundle, code, url);
                 }
