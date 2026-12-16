@@ -122,6 +122,18 @@ pub struct AgentConnection {
     pub credential_update_key: Option<String>,
 }
 
+impl AgentConnection {
+    /// A sign-in that ended without ever producing a working account: it
+    /// is not an account. Every successful sign-in moves a row past its
+    /// first version, so a row still at version 1 in `Error` never
+    /// connected (an abandoned, cancelled or rejected first sign-in). A
+    /// row that connected once and later broke keeps showing as an account
+    /// that needs a reconnect.
+    pub fn failed_sign_in(&self) -> bool {
+        self.version == 1 && self.state == ConnectionState::Error
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigureConnection {

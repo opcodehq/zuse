@@ -298,6 +298,17 @@ def run(command, home, env, timeout=30, input_text=None):
     return result.stdout
 
 
+def token_email(token):
+    if not isinstance(token, str) or token.count(".") != 2:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))
+    except (TypeError, ValueError):
+        return None
+    email = claims.get("email") if isinstance(claims, dict) else None
+    return email if isinstance(email, str) and 0 < len(email) <= 300 else None
+
+
 def read_auth(home, agent):
     filename = home / (".codex/auth.json" if agent == "codex" else ".grok/auth.json")
     if filename.is_symlink() or not filename.is_file() or filename.stat().st_size > 131072:
@@ -311,7 +322,8 @@ def read_auth(home, agent):
             expiry = int(claims["exp"]) * 1000
         except (KeyError, TypeError, ValueError, IndexError):
             raise AuthFailure("invalid_auth_expiry") from None
-        label = claims.get("email")
+        # The access token carries no email; the id_token beside it does.
+        label = claims.get("email") or token_email(tokens.get("id_token"))
     else:
         entries = [(key, item) for key, item in value.items() if key.startswith("https://auth.x.ai::") and isinstance(item, dict)]
         if len(entries) != 1:

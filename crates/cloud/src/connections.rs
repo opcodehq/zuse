@@ -22,6 +22,9 @@ pub struct ConnectionControl {
         std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
     >,
 }
+/// How long a sign-in that never connected is still mentioned to the
+/// person who tried it.
+const FAILED_SIGN_IN_SHOWN_FOR: i64 = 60 * 60_000;
 fn unavailable() -> ApiError {
     ApiError::unavailable("cloud_agent_connection_unavailable")
 }
@@ -450,7 +453,27 @@ impl Store {
                 "cloud_agent_connection_writes_disabled",
             ));
         }
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(c) || jsonb_build_object('credential_update_key',(SELECT substring(o.idempotency_key from 8) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1),'credential_update',(SELECT jsonb_build_object('operationId',o.operation_id,'connectionId',c.connection_id,'agent',c.agent,'state',CASE WHEN o.state IN ('queued','authorizing') AND o.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint THEN 'expired' WHEN o.lease_id='credential-proposal-v1' THEN 'queued' ELSE o.state END,'expiresAt',o.expires_at,'errorCode',o.last_error_code) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1)) FROM cloud_agent_connections c WHERE owner_id=$1 AND (member_id IS NULL OR member_id=$2) AND state<>'revoked' ORDER BY created_at,connection_id").bind(owner).bind(member).fetch_all(&self.pool).await?;
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(c) || jsonb_build_object('credential_update_key',(SELECT substring(o.idempotency_key from 8) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1),'credential_update',(SELECT jsonb_build_object('operationId',o.operation_id,'connectionId',c.connection_id,'agent',c.agent,'state',CASE WHEN o.state IN ('queued','authorizing') AND o.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint THEN 'expired' WHEN o.lease_id='credential-proposal-v1' THEN 'queued' ELSE o.state END,'expiresAt',o.expires_at,'errorCode',o.last_error_code) FROM cloud_auth_operations o WHERE o.owner_id=c.owner_id AND o.connection_id=c.connection_id AND left(o.operation_id,9)='auth_cfg_' ORDER BY (o.state IN ('queued','authorizing')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1)) FROM cloud_agent_connections c WHERE owner_id=$1 AND (member_id IS NULL OR member_id=$2) AND state<>'revoked' AND NOT (state='error' AND version=1) ORDER BY created_at,connection_id").bind(owner).bind(member).fetch_all(&self.pool).await?;
+        // `NOT (state='error' AND version=1)`: a sign-in that never
+        // connected is not an account (`AgentConnection::failed_sign_in`);
+        // `failed_sign_ins` reports it on its own.
+        rows.into_iter().map(public).collect()
+    }
+    /// The latest sign-in per agent that ended in the last hour without
+    /// ever connecting, so the app can say "Sign-in didn't finish" next to
+    /// that agent's Connect. A cancelled one is the person's own choice and
+    /// one being tried again is still in progress; neither is reported.
+    /// Dismissing one disconnects it; a later successful sign-in for the
+    /// agent removes it.
+    pub async fn failed_sign_ins(
+        &self,
+        owner: &str,
+        member: &str,
+    ) -> Result<Vec<AgentConnection>, ApiError> {
+        if self.connections.is_none() {
+            return Ok(vec![]);
+        }
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT row FROM (SELECT DISTINCT ON (c.agent) to_jsonb(c) AS row,c.updated_at FROM cloud_agent_connections c WHERE c.owner_id=$1 AND (c.member_id IS NULL OR c.member_id=$2) AND c.state='error' AND c.version=1 AND c.last_error_code IS DISTINCT FROM 'auth_cancelled' AND c.updated_at>(extract(epoch from clock_timestamp())*1000)::bigint-$3 AND NOT EXISTS(SELECT 1 FROM cloud_auth_operations o WHERE o.connection_id=c.connection_id AND o.state IN ('queued','authorizing')) ORDER BY c.agent,c.updated_at DESC,c.connection_id) latest ORDER BY updated_at").bind(owner).bind(member).bind(FAILED_SIGN_IN_SHOWN_FOR).fetch_all(&self.pool).await?;
         rows.into_iter().map(public).collect()
     }
 }
