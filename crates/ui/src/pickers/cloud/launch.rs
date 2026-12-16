@@ -10,15 +10,22 @@ impl Pickers {
     /// The offers for the current destination: the chat's own (narrowed to
     /// its computer) when bound to one, else the selected provider's.
     pub(crate) fn cloud_offers(&self) -> Offers {
-        let provider = match &self.cloud.task_binding {
+        self.offers_for(self.cloud.task_binding.as_ref())
+    }
+
+    /// The offers for a new launch that belongs to no chat (a new cloud
+    /// Zapper): the selected provider's, even when these pickers are bound
+    /// to an open cloud chat whose computer narrows its own offers.
+    fn new_launch_offers(&self) -> Offers {
+        self.offers_for(None)
+    }
+
+    fn offers_for(&self, binding: Option<&TaskBinding>) -> Offers {
+        let provider = match binding {
             Some(binding) => Some(binding.provider.clone()),
             None => providers::select(&self.cloud.context).ok(),
         };
-        let offers = offers_in(
-            &self.cloud.context,
-            provider.as_deref(),
-            self.cloud.task_binding.as_ref(),
-        );
+        let offers = offers_in(&self.cloud.context, provider.as_deref(), binding);
         if !offers.offers.is_empty() {
             return offers;
         }
@@ -117,6 +124,27 @@ impl Pickers {
             .map_err(|refusal| refusal.message(purpose))
     }
 
+    /// The Launch choice of a new launch that belongs to no chat, from a
+    /// remembered default rather than a pick (see [`Offers::choose_default`]):
+    /// the default is used when it fits, else the offers decide, as for a
+    /// new chat with nothing picked. While fresh offers are loading (an agent
+    /// may just have been connected), a refusal from the older ones waits.
+    pub(crate) fn cloud_new_launch_choice(
+        &self,
+        default: &Preference,
+        purpose: Purpose,
+    ) -> Result<LaunchChoice, String> {
+        self.new_launch_offers()
+            .choose_default(default)
+            .map_err(|refusal| {
+                if self.cloud.task.is_some() {
+                    "Loading your cloud agents…".into()
+                } else {
+                    refusal.message(purpose)
+                }
+            })
+    }
+
     /// What the member picked in this composer, as a preference: the picked
     /// account (if any) pays, a credit model is paid with credits.
     pub(crate) fn cloud_preference(
@@ -129,6 +157,7 @@ impl Pickers {
         // The paying agent comes from the model being launched (a native
         // `chatgpt/…` model on Zuse's harness is paid by Codex), never from
         // whatever the draft last picked.
+        let harness = zuse_protocol::cloud_launch::cloud_agent(harness);
         let billing = model.and_then(|model| Billing::of(harness, model));
         let payer = match billing {
             Some(Billing::Credits) => Some(Payer::Credits),
