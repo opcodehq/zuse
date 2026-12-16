@@ -23,6 +23,11 @@ const EXPIRED: (u16, &str) = (4102, "workspace authorization expired");
 /// keeps a normal sleep from reading as a failure in their logs.
 const PAUSED: (u16, &str) = (4103, "workspace paused");
 const PRESSURE: (u16, &str) = (4104, "workspace gateway backpressure");
+/// This API process is stopping (a deploy or restart). The standard "service
+/// restart" code: peers reconnect at once and reach the process that
+/// replaces this one, which can lease the workspace because this one gave its
+/// lease up on the way out.
+const RESTARTING: (u16, &str) = (1012, "service restarting");
 /// How long a relayed frame may wait for room in its destination's queue.
 /// While it waits the source socket is not read, so a large transcript
 /// replay slows the runtime down instead of disconnecting the client
@@ -84,6 +89,9 @@ struct State {
     peers: HashMap<String, Peer>,
     runtime: Option<String>,
     closed: bool,
+    /// The close every peer was sent when the room closed, repeated as the
+    /// final close so a later one never overwrites it.
+    reason: Option<(u16, &'static str)>,
 }
 struct Room {
     control: Option<Arc<RuntimeControl>>,
@@ -96,6 +104,8 @@ struct Room {
     lease_valid_until: Mutex<Instant>,
     state: Mutex<State>,
     bytes: Arc<Semaphore>,
+    /// Set once the room's supervisor has given its database lease up.
+    released: watch::Sender<bool>,
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -256,6 +266,35 @@ impl Hub {
             None => false,
         }
     }
+    /// Close every room this process holds and give up their leases, for a
+    /// process that is stopping. Without it a deploy left each workspace
+    /// leased to the stopped process for up to `GATEWAY_LEASE_MS`, and the
+    /// new process refused every desktop and runtime with
+    /// `workspace_gateway_owned_elsewhere` until it ran out (2026-12-16 on
+    /// staging: 20 s of refusals after a 13 s restart, so every open cloud
+    /// chat showed "Reconnecting" on every deploy). Returns once every room
+    /// has released, or after `limit`.
+    pub async fn shutdown(&self, limit: Duration) {
+        let close = async {
+            let entries: Vec<_> = lock(&self.rooms).values().cloned().collect();
+            let mut released = Vec::new();
+            for entry in entries {
+                // A room still taking its lease finishes first, so it is
+                // closed (and released) rather than missed.
+                let Some(room) = entry.lock().await.upgrade() else {
+                    continue;
+                };
+                released.push(room.released.subscribe());
+                room.close_all(RESTARTING);
+            }
+            for mut released in released {
+                let _ = released.wait_for(|done| *done).await;
+            }
+        };
+        if tokio::time::timeout(limit, close).await.is_err() {
+            tracing::warn!("Gateway rooms did not all release their leases before shutdown");
+        }
+    }
     pub fn permit(&self) -> Result<OwnedSemaphorePermit, ApiError> {
         self.sockets
             .clone()
@@ -323,7 +362,9 @@ impl Hub {
                     peers: HashMap::new(),
                     runtime: None,
                     closed: false,
+                    reason: None,
                 }),
+                released: watch::channel(false).0,
             });
             *slot = Arc::downgrade(&room);
             if let Some(changes) = changes {
@@ -351,6 +392,12 @@ impl Hub {
                         let mut state = lock(&room.state);
                         if state.peers.is_empty() {
                             state.closed = true;
+                            break;
+                        }
+                        // Closed from outside (this process is stopping):
+                        // renew nothing more and give the lease up now.
+                        if state.closed {
+                            end = state.reason.unwrap_or(end);
                             break;
                         }
                     }
@@ -425,6 +472,7 @@ impl Hub {
                 control
                     .release_gateway(&supervisor.workspace, &supervisor.token)
                     .await;
+                supervisor.released.send_replace(true);
             });
             Ok(Arc::new(SessionRoom(room)))
         })
@@ -1146,6 +1194,7 @@ impl Room {
     fn close_all(&self, reason: (u16, &'static str)) {
         let mut state = lock(&self.state);
         state.closed = true;
+        let reason = *state.reason.get_or_insert(reason);
         for peer in state.peers.values() {
             let _ = peer.close.send(Some(reason));
         }
@@ -1369,8 +1418,10 @@ mod backpressure_tests {
                 peers: HashMap::new(),
                 runtime: None,
                 closed: false,
+                reason: None,
             }),
             bytes: Arc::new(Semaphore::new(32 * 1024 * 1024)),
+            released: watch::channel(false).0,
         }
     }
     type Ends = (
@@ -1501,5 +1552,69 @@ mod backpressure_tests {
             .expect("a gone client releases the relay")
             .unwrap();
         assert_eq!(*client_closed.borrow(), None);
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Leases {
+        renewals: AtomicUsize,
+        released: Mutex<Vec<String>>,
+    }
+    #[async_trait::async_trait]
+    impl LeaseControl for Leases {
+        async fn gateway_lease(&self, _: &str, _: &str, _: (i64, i64)) -> Result<(), ApiError> {
+            self.renewals.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn release_gateway(&self, workspace: &str, _: &str) {
+            lock(&self.released).push(workspace.to_owned());
+        }
+    }
+
+    /// REGRESSION GUARD (2026-12-16): a deploy stopped the API without
+    /// giving up its gateway leases, so the new process refused every
+    /// desktop and runtime for the rest of the 25 s lease and every open
+    /// cloud chat showed "Reconnecting". Stopping now closes each peer with
+    /// "service restart" and releases the lease before the process exits.
+    #[tokio::test(start_paused = true)]
+    async fn stopping_closes_peers_as_restarting_and_releases_the_lease() {
+        let hub = Hub::default();
+        let leases = Arc::new(Leases::default());
+        let grant = Grant {
+            workspace: "ws-shutdown".into(),
+            generation: 1,
+            epoch: 1,
+            runtime: false,
+            protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
+            actor: "actor".into(),
+            permission: "edit".into(),
+            expires_at: now() + 60_000,
+        };
+        let room = hub.room_with_control(leases.clone(), &grant).await.unwrap();
+        let (tx, _rx) = mpsc::channel(1);
+        let (close, mut closed) = watch::channel(None);
+        lock(&room.0.state).peers.insert(
+            "desktop".into(),
+            Peer {
+                grant,
+                tx,
+                close,
+                pending_until: None,
+                ready: true,
+                detached: false,
+            },
+        );
+        hub.shutdown(Duration::from_secs(5)).await;
+        assert_eq!(*lock(&leases.released), vec!["ws-shutdown".to_owned()]);
+        assert_eq!(*closed.borrow_and_update(), Some(RESTARTING));
+        // The released lease is never taken again by this process.
+        let renewals = leases.renewals.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(leases.renewals.load(Ordering::SeqCst), renewals);
     }
 }

@@ -344,6 +344,9 @@ fn active(row: &Value) -> bool {
 }
 /// Updating steps, in order. A recreation backs the files up, retires the
 /// old machine for a new one on the target base, then restores the files.
+/// How soon an open computer menu reads again after a read that never
+/// reached Zuse cloud.
+const READ_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 pub(super) const BACKING_UP: &str = "Backing up files…";
 pub(super) const CREATING: &str = "Creating new computer…";
 pub(super) const RESTORING: &str = "Restoring files…";
@@ -602,6 +605,26 @@ impl CloudConversation {
                         this.computer.logs = value["preparationLogs"]["log"].clone();
                     }
                     Ok(_) => this.revoke(cx),
+                    // A read that never reached Zuse cloud says nothing about
+                    // the computer: the connection's health (the strip, the
+                    // header and this menu's status line) speaks for it, and
+                    // the menu reads again shortly while it is open.
+                    Err(error)
+                        if crate::state::connection_health::unreachable_error(
+                            &error.to_string(),
+                        ) =>
+                    {
+                        let executor = cx.background_executor().clone();
+                        this.computer.refresh = Some(cx.spawn(async move |this, cx| {
+                            executor.timer(READ_RETRY).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.computer.refresh = None;
+                                if this.computer.open {
+                                    this.refresh_computer(cx);
+                                }
+                            });
+                        }));
+                    }
                     Err(error) => this.computer.error = Some(error.to_string()),
                 }
                 this.publish_availability(cx);
@@ -1837,6 +1860,17 @@ impl CloudConversation {
                     .py(px(4.))
                     .text_color(theme.text_muted)
                     .child("Request in progress…"),
+            );
+        }
+        // The connection's health, as the strip says it: never a one-off
+        // failed read.
+        if let Some(notice) = self.connection_notice(cx) {
+            menu = menu.child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_color(theme.text_muted)
+                    .child(notice.text()),
             );
         }
         if let Some(error) = &self.computer.error {

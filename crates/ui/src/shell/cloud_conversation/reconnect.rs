@@ -1,16 +1,9 @@
-//! What a cloud chat shows while its live connection to its computer (files,
-//! terminal and the live transcript) is down. The controller owns every
-//! retry; this only words the wait and paces saved-history reads. The chat
-//! itself is saved on the server and its work keeps running on the computer
-//! either way.
+//! Paces a cloud chat's own waits (saved-history reads, a watch that could
+//! not open) and cuts them short when this machine wakes from sleep. The
+//! controller owns every connection retry, and `state::connection_health`
+//! decides what the user is told about it.
 use std::time::{Duration, SystemTime};
 
-/// The strip while the controller retries the computer's connection. It
-/// never blames the computer: work keeps running there either way.
-pub(super) const RECONNECTING: &str =
-    "Reconnecting to the computer… The chat is saved and work keeps running there.";
-/// A drop shorter than this shows nothing: most reconnect at once.
-pub(super) const GRACE: Duration = Duration::from_secs(5);
 /// How often a wait checks the wall clock for a sleep of the machine.
 const TICK: Duration = Duration::from_secs(1);
 /// A tick that lands this much later on the wall clock means the machine
