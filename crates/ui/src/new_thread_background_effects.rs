@@ -1,4 +1,6 @@
 //! Effects remain cached source-space images; a separate alpha mask follows layout.
+mod dither;
+
 use crate::new_thread_background_mask::{AnimationFrame, crop_for_adjustment};
 use crate::settings::{NewThreadBackgroundAdjustment, NewThreadBackgroundEffect};
 use crate::theme::Theme;
@@ -396,7 +398,9 @@ impl FrameData {
                     image::Rgba([b, g, r, a])
                 })
             }
-            NewThreadBackgroundEffect::Dither => self.dither_pixels(),
+            NewThreadBackgroundEffect::Dither => {
+                dither::dither(self.width, self.height, &self.colors, self.unit().max(2))
+            }
             NewThreadBackgroundEffect::Grain => self.grain_pixels(),
             NewThreadBackgroundEffect::Vignette => self.vignette_pixels(light),
             NewThreadBackgroundEffect::Scanlines => self.scanline_pixels(light),
@@ -473,22 +477,6 @@ impl FrameData {
                 .clamp(0.0, 255.0) as u8
             };
             image::Rgba([channel(b), channel(g), channel(r), a])
-        })
-    }
-
-    /// Ordered (Bayer) dither: each chunky dot is either its color at full
-    /// strength or near-black, so gradients turn into a dot pattern.
-    fn dither_pixels(&self) -> image::RgbaImage {
-        const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-        let dot = self.unit().max(2);
-        image::RgbaImage::from_fn(self.width, self.height, |x, y| {
-            let (dx, dy) = (x / dot, y / dot);
-            let [r, g, b, _] = dither_color(
-                self.rgba(dx * dot + dot / 2, dy * dot + dot / 2),
-                BAYER[dy as usize % 4][dx as usize % 4],
-            );
-            // RenderImage consumes BGRA.
-            image::Rgba([b, g, r, self.rgba(x, y)[3]])
         })
     }
 }
@@ -826,16 +814,4 @@ fn hash_unit(x: u32, y: u32) -> f32 {
     seed = (seed ^ (seed >> 16)).wrapping_mul(0x7feb_352d);
     seed = (seed ^ (seed >> 15)).wrapping_mul(0x846c_a68b);
     (seed ^ (seed >> 16)) as f32 / u32::MAX as f32
-}
-
-fn dither_color([r, g, b, a]: [u8; 4], threshold: u8) -> [u8; 4] {
-    let peak = r.max(g).max(b) as f32;
-    let bright = peak / 255.0 > (threshold as f32 + 0.5) / 16.0;
-    let gain = if bright { 255.0 / peak.max(1.0) } else { 0.08 };
-    [
-        (r as f32 * gain).round() as u8,
-        (g as f32 * gain).round() as u8,
-        (b as f32 * gain).round() as u8,
-        a,
-    ]
 }
