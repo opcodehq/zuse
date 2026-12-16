@@ -2098,8 +2098,11 @@ async fn entitlements(
 #[serde(rename_all = "camelCase")]
 struct WorkspaceQuery {
     project_id: Option<String>,
-    // `chats=true` ([`zuse_protocol::zappers::CHATS_ONLY_QUERY`]) is still
-    // sent by apps and ignored: the list never holds a Zapper computer.
+    /// `chats=true` ([`zuse_protocol::zappers::CHATS_ONLY_QUERY`]): sent by
+    /// every app that tells a Zapper's rows from chats. The list never holds
+    /// a Zapper computer; a Zapper thread computer is listed only to these.
+    #[serde(default)]
+    chats: bool,
 }
 async fn native_link(
     State(state): State<AppState>,
@@ -2251,7 +2254,7 @@ async fn workspaces(
     Query(query): Query<WorkspaceQuery>,
 ) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
-    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref()).await?});
+    let payload = json!({"workspaces":state.store.workspaces(&access, query.project_id.as_deref(), query.chats).await?});
     conditional_json_response(&headers, &payload)
 }
 async fn workspace_rename(

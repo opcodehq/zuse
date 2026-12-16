@@ -67,7 +67,9 @@ other way, so the newer-than-server cases above exist only during a rollback.
      a computer that hasn't started is judged by its base's runtime.
    An app tells the server what it understands by what it asks for: the
    account event ticket lists the newer event kinds it reads (`hintKinds`),
-   and the server sends those kinds only to tickets that asked.
+   and the server sends those kinds only to tickets that asked; the chat list
+   request carries `chats=true` from apps that tell a Zapper's rows from
+   chats, and only those apps are sent Zapper thread computers.
 6. **Never bump a shared version to add something.** `cloud_task_commands::VERSION`,
    `rustSessionCommandVersion`, `CommandEnvelope::eligible`'s protocol, schema
    and key versions, the projection `schema_version` and grant
@@ -100,7 +102,7 @@ other way, so the newer-than-server cases above exist only during a rollback.
 | app doesn't know a plan, model, agent or reasoning level | not offered in that app; the rest shows. |
 | app doesn't know an account event kind or frame | ignored; the sidebar refreshes on the next event it does know. |
 | app doesn't know a tool or message part kind | the tool chip shows under its own name; an unknown part renders as nothing. |
-| app predates cloud Zapper computers | they are never in its chat list. Its Zappers view doesn't show cloud Zappers; newer apps, the phone apps and Slack do. |
+| app predates cloud Zapper computers (sends no `chats=true`) | neither Zapper computers nor Zapper thread computers are in its chat list. Its Zappers view doesn't show cloud Zappers; newer apps and Slack do. |
 
 ## When the user is asked to update
 
@@ -124,7 +126,8 @@ other way, so the newer-than-server cases above exist only during a rollback.
 - `RuntimeCapabilities` unit tests: an older runtime lacks newer capabilities
   without an error.
 - `chat_lists_leave_zapper_computers_out` (PostgreSQL): no chat list holds a
-  Zapper computer, asked or not.
+  Zapper computer; a thread computer is listed only to an app that asks for
+  chats only.
 - Engine `account_invalidations_are_bounded_and_never_accept_command_frames`:
   an unknown event kind is dropped from its batch, never run and never fails
   the batch.
@@ -141,7 +144,7 @@ at the branch that added this page.
 | # | Break point | Who breaks | Fix |
 | --- | --- | --- | --- |
 | 1 | Cloud chat history: `MessagePart` and `ToolCall` are tagged enums with no fallback (`crates/model/src/parts.rs:223`, `crates/protocol/src/agent.rs:826`), read from the projection a newer runtime writes (`crates/cloud-projection/src/reader.rs:318`) and the live stream | app older than runtime: "Saved cloud history is unavailable" for the whole chat | unknown part → empty text, unknown tool → `ToolCall::Unknown` |
-| 2 | Zapper computers listed as chats to apps from before them (`crates/cloud/src/store.rs:488`; only apps sending `chats=true` were spared) | apps up to 0.28.0-preview.8 and the phone apps; archiving one failed with `zapper_computer_not_archivable` (`crates/cloud/src/runtime/lifecycle.rs:396`) | the server never lists a Zapper computer as a chat |
+| 2 | Zapper computers and Zapper thread computers listed as chats to apps from before them (`crates/cloud/src/store.rs`, `Store::workspaces`; only apps sending `chats=true` were spared the computers, and no app the thread computers) | apps up to 0.28.0-preview.8 and the phone apps; archiving a Zapper computer failed with `zapper_computer_not_archivable` (`crates/cloud/src/runtime/lifecycle.rs`) | the server never lists a Zapper computer, and lists a thread computer only to apps that send `chats=true` |
 | 3 | Run commands: `CloudSessionCommand`, `RuntimeBinding`, `RuntimeSession`, `CatalogUpdate` were `deny_unknown_fields` and the catalog's `ReasoningLevel`/`HarnessId` had no fallback (`crates/protocol/src/cloud_commands.rs:30`, `cloud_task_commands.rs:343`, `cloud_catalog.rs:119`, `agent.rs:461`); decoded at `crates/cloud-runtime/src/mailbox.rs:581` | runtime older than server: every message fails `command-payload-invalid` once the server adds a field or a reasoning level | fields ignored; unknown levels, models and agents dropped from the catalog |
 | 4 | Self-update: one combined poll (`crates/cloud-runtime/src/updates/checks.rs:110`) failed on any harness directive or urgency the runtime couldn't read; `CommandAdmissionReceipt` (`crates/cloud-runtime/src/capabilities.rs:14`) rejected a newer binary's receipt | old runtime can never update in place | harness directives read item by item, `Urgency` falls back to background, receipt ignores new fields |
 | 5 | Billing: `PlanId` gained `cloud-max-2x`/`-4x` with no fallback (`crates/protocol/src/cloud_billing.rs:369`), decoded at `crates/ui/src/settings/cloud_billing.rs:576` | older apps: whole billing page "invalid response" for those subscribers; catalog fell back to built-in prices | unknown plan in a summary reads as absent, unknown offers dropped, unknown hold reason reads as none |
@@ -150,7 +153,7 @@ at the branch that added this page.
 | 8 | Ad hoc capability reads: `runtime_capable` judged only the bootstrap receipt, also at admission (the live catalog sealed into a message, handoff to a device, the runtime update status), so a computer that hadn't started was "old": the bug class behind the Zapper first message `RUNTIME_UPDATE_UNAVAILABLE` (#1011). | new computers: catalog missing from the first message, "needs an update" for handoff and update status | one `RuntimeCapabilities`: `recorded` for calls from a running runtime, `of` (base runtime before the first start) for admission; `runtime_capable` deleted |
 | 9 | Strict records a newer peer writes: `SealedProviderGrant`, workload `Plain`, `MessageSend`/`ComposerInput`, `CheckoutPlan`, `EnvironmentRecipe` and nested, `MachineSkill`/`MachineFile`, `AccessScope`, zapper relay `Call`/`Reply`/`Page`, `AutomationDispatch`, parked `Wake`; runtime → server `Progress`, `BackgroundWork`, `ProviderGrantRequest`, `RuntimePreparationUpdate`; server → app `ComputerSize`, `WorkspaceAgreement`, `AgreementCapabilities`, `MemberLimit` | the older reader: sign-in, secrets, previews, Zapper calls, team commands, provider picker or billing fail on one added field | `deny_unknown_fields` removed; operator agreement files stay strict |
 | 10 | Bootstrap `launchIntent.runtimeMode` (`CloudRuntimeMode`, `crates/protocol/src/cloud.rs:63`), decoded at `crates/cloud-runtime/src/authority.rs:482` | runtime older than server: computer never enrolls on a new mode | unknown mode reads as approval required |
-| 11 | Zapper snapshots decoded as one list (`crates/ui/src/state.rs:2716`) | one unreadable Zapper hid all of them | read item by item |
+| 11 | Zapper snapshots decoded as one list (`crates/ui/src/state.rs:2757`) | one unreadable Zapper hid all of them | read item by item |
 | 12 | Pull request links: owned, inbox and mentions decoded as whole lists (`crates/engine/src/pull_request_links.rs:483`) | one new event kind stopped all pull request activity on that app | read item by item; unread events stay for an app that can read them |
 | 13 | `AcknowledgmentState`, `HarnessOutcome` from a newer runtime | server rollback: mailbox loop and harness attestations fail | fall back to outcome unknown and failed |
 
@@ -168,10 +171,10 @@ list the accepted parameters so the model corrects itself.
 | L2 | Lifecycle `Directive.action` (`crates/protocol/src/cloud_lifecycle.rs:14`, read at `crates/cloud-runtime/src/authority.rs:363`) and `RuntimeRequest` (`:59`) have no fallback | runtime older than server: sleep and park handshake fails on a new action | add an action only behind a capability |
 | L3 | `SessionCommandPayload` (tag `kind`) and the mailbox control lane kinds (`crates/cloud-runtime/src/mailbox.rs:852`, server filter `crates/cloud/src/runtime/mailbox.rs:401`) | runtime older than server: a new kind is rejected, or kills the mailbox loop in the control lane | new kinds only behind a capability |
 | L4 | `ExecutionState` (`crates/protocol/src/cloud_task_commands.rs:305`), `ProgressPhase`, `GrantReason`, `PreparationStage`, `CloudStoragePhase` read by the server from the runtime | server rollback with a newer runtime: progress reports fail | add values only after the server that reads them is deployed |
-| L5 | App-side enums without fallback: `BillingStatus` (`cloud_billing.rs:5`), `ZapperStatus` (`zappers.rs:488`), `Visibility` (`publications.rs:29`), handoff `State` (`cloud_handoff.rs:79`), `MessageSource` (`slack.rs:8`), `SubagentStatus`, `DoneStatus`, `ReasoningLevel`/`SandboxLevel` in a saved `ChatConfig` | app older than server or runtime | add a fallback when each next changes; snapshots and lists already drop what they can't read |
+| L5 | App-side enums without fallback: `BillingStatus` (`cloud_billing.rs:5`), `ZapperStatus` (`zappers.rs:515`), `Visibility` (`publications.rs:29`), handoff `State` (`cloud_handoff.rs:79`), `MessageSource` (`slack.rs:8`), `SubagentStatus`, `DoneStatus`, `ReasoningLevel`/`SandboxLevel` in a saved `ChatConfig` | app older than server or runtime | add a fallback when each next changes; snapshots and lists already drop what they can't read |
 | L6 | Equality version checks: task commands `VERSION == 2` (`crates/protocol/src/cloud_task_commands.rs:8`), envelope `eligible` (`cloud_commands.rs:138`), grant `protocolVersion == 1`, projection `schema_version == 1` (`crates/cloud-projection/src/reader.rs:318`), `CommandAdmissionReceipt::valid` (`crates/cloud-runtime/src/capabilities.rs:44`), provider picker `command_admission_version == Some(2)` (`crates/ui/src/pickers/cloud/providers.rs:45`) | everyone, the day one is bumped | rule 6: frozen; never bump |
 | L7 | `SignedRelease`, `SignedHarnessBundle` stay strict (`crates/protocol/src/cloud_runtime_updates.rs:104`, `cloud_harness_updates.rs:52`) | a new signed field fails verification on older runtimes | by design: a new signed format is a new domain string behind a capability |
-| L8 | Server request bodies stay strict (`CloudWorkspaceCreateRequest`, `crates/protocol/src/cloud.rs:363`, and the other `*Request` types) | newer app during a server rollback: 400 when it uses the new field | apps send a new field only when the server advertised it |
+| L8 | Server request bodies stay strict (`CloudWorkspaceCreateRequest`, `crates/protocol/src/cloud.rs:366`, and the other `*Request` types) | newer app during a server rollback: 400 when it uses the new field | apps send a new field only when the server advertised it |
 | L9 | Unknown 409/403 codes show "Cloud couldn't do this right now (code)" (`crates/engine/src/cloud.rs:132`, `:159`) | app older than server | new conflict codes need wording an older app can show; prefer existing codes |
 | L10 | `version_triple` drops `-preview.N` (`crates/protocol/src/lib.rs:85`), used for device-to-device gates | local devices only, not server or runtime | out of scope here |
 | L11 | Apps up to 0.28.0-preview.8 with Zappers turned on found cloud Zappers through the chat list | those apps no longer list cloud Zappers | expected: they predate Zapper computers; newer apps, phones and Slack show them |
