@@ -161,7 +161,10 @@ async fn publish_copies(
     loop {
         let boot = credentials.borrow().clone();
         let result = async {
-            let body = serde_json::to_string(&json!({ "zappers": copies(&core)? }))?;
+            // The copies read the Drive: never on a runtime worker.
+            let snapshot = core.clone();
+            let copies = tokio::task::spawn_blocking(move || copies(&snapshot)).await??;
+            let body = serde_json::to_string(&json!({ "zappers": copies }))?;
             if published.as_deref() != Some(body.as_str()) {
                 authority
                     .post(
@@ -256,33 +259,120 @@ async fn register_sessions(
     }
 }
 
+/// Server calls from the engine's synchronous Zapper code. They run on a
+/// runtime of their own, on its own thread and connections, and the caller
+/// waits on a plain channel. The answer never depends on the computer's main
+/// runtime: a caller may hold a Zapper lock that every main worker is
+/// waiting on, and the main runtime may then have no thread left to deliver
+/// it.
+struct ServerRequests {
+    jobs: tokio::sync::mpsc::UnboundedSender<ServerRequest>,
+}
+
+struct ServerRequest {
+    workspace: String,
+    suffix: Vec<String>,
+    credential: String,
+    body: serde_json::Value,
+    reply: std::sync::mpsc::SyncSender<Result<serde_json::Value>>,
+}
+
+/// Longest a caller waits for an answer. The client gives up on its own
+/// request first; this bounds the wait if its runtime is gone.
+const SERVER_REQUEST_WAIT: Duration = Duration::from_secs(30);
+
+impl ServerRequests {
+    fn start(name: &str, authority: Authority) -> Self {
+        let (jobs, mut queue) = tokio::sync::mpsc::unbounded_channel::<ServerRequest>();
+        let spawned = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        tracing::error!(%error, "Zapper server calls unavailable");
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    // Built here, so its connections belong to this runtime.
+                    let authority = match authority.own_connections() {
+                        Ok(authority) => std::sync::Arc::new(authority),
+                        Err(error) => {
+                            tracing::error!(%error, "Zapper server calls unavailable");
+                            return;
+                        }
+                    };
+                    while let Some(job) = queue.recv().await {
+                        let authority = authority.clone();
+                        tokio::spawn(async move {
+                            let suffix: Vec<&str> = job.suffix.iter().map(String::as_str).collect();
+                            let answer = authority
+                                .post(&job.workspace, &suffix, &job.credential, &job.body)
+                                .await;
+                            let _ = job.reply.send(answer);
+                        });
+                    }
+                });
+            });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "Zapper server calls unavailable");
+        }
+        Self { jobs }
+    }
+
+    /// Blocks this thread until the server answers. Callers are synchronous
+    /// engine code: never an async worker that holds nothing else.
+    fn post(
+        &self,
+        workspace: &str,
+        suffix: &[&str],
+        credential: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        self.jobs
+            .send(ServerRequest {
+                workspace: workspace.into(),
+                suffix: suffix.iter().map(|part| (*part).to_owned()).collect(),
+                credential: credential.into(),
+                body: body.clone(),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("zapper_server_calls_unavailable"))?;
+        match answer.recv_timeout(SERVER_REQUEST_WAIT) {
+            Ok(answer) => answer,
+            Err(_) => anyhow::bail!("zapper_server_call_timed_out"),
+        }
+    }
+}
+
 /// A Zapper's files on the scope Drive, through this computer's runtime
 /// credential (`runtime/zappers/{zapper}/files`). The engine's file code is
 /// synchronous, so each call blocks its thread until the server answers.
 pub struct DriveFiles {
-    authority: Authority,
+    requests: ServerRequests,
     credentials: watch::Receiver<CloudRuntimeBootstrap>,
-    handle: tokio::runtime::Handle,
 }
 
 impl DriveFiles {
     pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
         Self {
-            authority,
+            requests: ServerRequests::start("zapper-drive", authority),
             credentials,
-            handle: tokio::runtime::Handle::current(),
         }
     }
     fn request(&self, zapper: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         let boot = self.credentials.borrow().clone();
-        tokio::task::block_in_place(|| {
-            self.handle.block_on(self.authority.post(
-                &boot.workspace_id,
-                &["runtime", "zappers", zapper, "files"],
-                &boot.runtime_credential,
-                body,
-            ))
-        })
+        self.requests.post(
+            &boot.workspace_id,
+            &["runtime", "zappers", zapper, "files"],
+            &boot.runtime_credential,
+            body,
+        )
     }
     fn migration_call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
         self.request(zapper, &body).map_err(|error| {
@@ -803,47 +893,138 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (_tx, credentials) = watch::channel(boot());
         let drive = DriveFiles::new(authority, credentials);
-        let listing = drive.list("release").unwrap();
-        assert_eq!(
-            listing.files,
-            [RemoteFile {
-                item_id: None,
-                path: "NOTES.md".into(),
-                version: 2
-            }]
-        );
-        assert_eq!(listing.folders, ["reports"]);
-        assert_eq!(
-            drive.read("release", "NOTES.md", None).unwrap().content,
-            "plan"
-        );
-        assert_eq!(
-            drive.write("release", "c1", "NOTES.md", "next", 2).unwrap(),
-            3
-        );
-        let conflict = drive
-            .write("release", "c2", "NOTES.md", "stale", 1)
-            .unwrap_err();
-        assert!(conflict.to_string().contains("re-read it"), "{conflict}");
-        for code in DRIVE_REJECTIONS {
-            let error = drive
-                .migration_create_folder("release", "c3", code)
+        // Synchronous callers wait on a blocking thread, never a worker.
+        let drive = tokio::task::spawn_blocking(move || {
+            let listing = drive.list("release").unwrap();
+            assert_eq!(
+                listing.files,
+                [RemoteFile {
+                    item_id: None,
+                    path: "NOTES.md".into(),
+                    version: 2
+                }]
+            );
+            assert_eq!(listing.folders, ["reports"]);
+            assert_eq!(
+                drive.read("release", "NOTES.md", None).unwrap().content,
+                "plan"
+            );
+            assert_eq!(
+                drive.write("release", "c1", "NOTES.md", "next", 2).unwrap(),
+                3
+            );
+            let conflict = drive
+                .write("release", "c2", "NOTES.md", "stale", 1)
                 .unwrap_err();
-            assert!(error.is::<MigrationRejected>(), "{code}");
-            assert_eq!(error.downcast_ref::<Failure>().unwrap().code, *code);
-        }
-        for command in ["unknown", "unavailable"] {
-            let error = drive
-                .migration_create_folder("release", command, "reports")
-                .unwrap_err();
-            assert!(!error.is::<MigrationRejected>());
-        }
+            assert!(conflict.to_string().contains("re-read it"), "{conflict}");
+            for code in DRIVE_REJECTIONS {
+                let error = drive
+                    .migration_create_folder("release", "c3", code)
+                    .unwrap_err();
+                assert!(error.is::<MigrationRejected>(), "{code}");
+                assert_eq!(error.downcast_ref::<Failure>().unwrap().code, *code);
+            }
+            for command in ["unknown", "unavailable"] {
+                let error = drive
+                    .migration_create_folder("release", command, "reports")
+                    .unwrap_err();
+                assert!(!error.is::<MigrationRejected>());
+            }
+            drive
+        })
+        .await
+        .unwrap();
         server.abort();
         let _ = server.await;
-        let error = drive
-            .migration_create_folder("release", "lost", "reports")
-            .unwrap_err();
+        let error = tokio::task::spawn_blocking(move || {
+            drive.migration_create_folder("release", "lost", "reports")
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
         assert!(!error.is::<MigrationRejected>());
+    }
+
+    /// The Drive answers a synchronous caller even while every worker of the
+    /// computer's runtime is blocked, as when they all wait on a Zapper lock
+    /// that this caller holds. The answer must not depend on those workers.
+    #[test]
+    fn drive_answers_while_every_runtime_worker_is_blocked() {
+        async fn files(Json(_): Json<serde_json::Value>) -> Json<serde_json::Value> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Json(json!({"files":[{"path":"NOTES.md","version":2}],"folders":[]}))
+        }
+        // The server is another machine: its own runtime.
+        let server = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = server
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/cloud/workspaces/task/runtime/zappers/{zapper}/files",
+            post(files),
+        );
+        server.spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let computer = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let drive = {
+            let _inside = computer.enter();
+            let (_tx, credentials) = watch::channel(boot());
+            Arc::new(DriveFiles::new(
+                Authority::new(&origin).unwrap(),
+                credentials,
+            ))
+        };
+        // The computer has used the Drive before.
+        let warm = drive.clone();
+        computer
+            .block_on(async { tokio::task::spawn_blocking(move || warm.list("release")).await })
+            .unwrap()
+            .unwrap();
+
+        // A Zapper lock, held by the caller below; both workers wait on it.
+        let lock = Arc::new(std::sync::Mutex::new(()));
+        let held = lock.lock().unwrap();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let (lock, entered) = (lock.clone(), entered.clone());
+            computer.spawn(async move {
+                entered.send(()).unwrap();
+                drop(lock.lock().unwrap());
+            });
+        }
+        for _ in 0..2 {
+            waiting
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a worker never started");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        let caller = drive.clone();
+        let _inside = computer.handle().clone();
+        std::thread::spawn(move || {
+            let _inside = _inside.enter();
+            let _ = answered.send(caller.list("release").map(|listing| listing.files.len()));
+        });
+        let answer = answer.recv_timeout(Duration::from_secs(20));
+        drop(held);
+        assert_eq!(
+            answer
+                .expect("the Drive never answered while the workers were blocked")
+                .unwrap(),
+            1
+        );
+        computer.shutdown_background();
+        server.shutdown_background();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -878,25 +1059,30 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (_tx, credentials) = watch::channel(boot());
         let threads = OrchestrationThreads::new(authority, credentials);
-        let link = zuse_protocol::cloud_orchestration::ZapperThread {
-            zapper_id: "release".into(),
-            coordinator_chat_id: "zapper-release-0".into(),
-            worker_chat_id: "zapper-worker-1".into(),
-            name: "Fix login".into(),
-        };
-        let thread = threads.start(&link, "d1", "Fix the login").unwrap();
-        assert_eq!(
-            (thread.workspace.as_str(), thread.session.as_str()),
-            ("child", "child-chat")
-        );
-        threads.message(&thread, "m1", "Also add a test").unwrap();
-        threads.stop(&thread, "s1").unwrap();
-        threads.archive(&thread, "a1").unwrap();
-        assert_eq!(
-            threads.reply(&thread, "turn-one").unwrap().as_deref(),
-            Some("Status: done\nPR #4")
-        );
-        assert_eq!(threads.reply(&thread, "missing-turn").unwrap(), None);
+        // Synchronous callers wait on a blocking thread, never a worker.
+        tokio::task::spawn_blocking(move || {
+            let link = zuse_protocol::cloud_orchestration::ZapperThread {
+                zapper_id: "release".into(),
+                coordinator_chat_id: "zapper-release-0".into(),
+                worker_chat_id: "zapper-worker-1".into(),
+                name: "Fix login".into(),
+            };
+            let thread = threads.start(&link, "d1", "Fix the login").unwrap();
+            assert_eq!(
+                (thread.workspace.as_str(), thread.session.as_str()),
+                ("child", "child-chat")
+            );
+            threads.message(&thread, "m1", "Also add a test").unwrap();
+            threads.stop(&thread, "s1").unwrap();
+            threads.archive(&thread, "a1").unwrap();
+            assert_eq!(
+                threads.reply(&thread, "turn-one").unwrap().as_deref(),
+                Some("Status: done\nPR #4")
+            );
+            assert_eq!(threads.reply(&thread, "missing-turn").unwrap(), None);
+        })
+        .await
+        .unwrap();
         let seen = seen.lock().unwrap();
         // The computer's own conversation is the source; the Zapper link rides along.
         assert_eq!(seen[0]["chatId"], "session");
@@ -924,17 +1110,15 @@ mod tests {
 /// own conversation is the source, so a thread inherits its project, agent
 /// and access. Each call blocks its thread until the server answers.
 pub struct OrchestrationThreads {
-    authority: Authority,
+    requests: ServerRequests,
     credentials: watch::Receiver<CloudRuntimeBootstrap>,
-    handle: tokio::runtime::Handle,
 }
 
 impl OrchestrationThreads {
     pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
         Self {
-            authority,
+            requests: ServerRequests::start("zapper-threads", authority),
             credentials,
-            handle: tokio::runtime::Handle::current(),
         }
     }
     fn call(
@@ -950,14 +1134,12 @@ impl OrchestrationThreads {
                 action,
             },
         });
-        tokio::task::block_in_place(|| {
-            self.handle.block_on(self.authority.post(
-                &boot.workspace_id,
-                &["runtime", "orchestration"],
-                &boot.runtime_credential,
-                &body,
-            ))
-        })
+        self.requests.post(
+            &boot.workspace_id,
+            &["runtime", "orchestration"],
+            &boot.runtime_credential,
+            &body,
+        )
     }
     /// `wake` brings a sleeping thread computer up for the action.
     fn submit(

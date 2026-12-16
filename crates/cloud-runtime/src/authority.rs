@@ -124,6 +124,18 @@ impl Authority {
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.client
     }
+    /// The same server through connections of its own. A pooled connection
+    /// is driven by the runtime that opened it, so a client used from a
+    /// separate runtime must not share this one's pool.
+    pub(crate) fn own_connections(&self) -> Result<Self> {
+        let mut own = Self::new(self.origin.as_str())?;
+        #[cfg(unix)]
+        {
+            own.update_wake = self.update_wake.clone();
+            own.update_checks = self.update_checks.clone();
+        }
+        Ok(own)
+    }
     pub fn new(origin: &str) -> Result<Self> {
         let parsed = reqwest::Url::parse(origin)?;
         ensure!(
