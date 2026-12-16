@@ -64,6 +64,31 @@ fn a_zapper_computer_row_names_its_zapper() {
     assert!(public.get("computerPurpose").is_none() && public.get("zapperId").is_none());
 }
 
+/// A computer a Zapper started for a thread lists with its Zapper link, so
+/// apps show it under the Zapper and never as a project chat; it is no
+/// Zapper computer itself.
+#[test]
+fn a_zapper_thread_computer_row_carries_its_zapper_link() {
+    let link = json!({"zapperId": "seo", "coordinatorChatId": "zapper-seo-0",
+        "workerChatId": "zapper-worker-1", "name": "Audit titles"});
+    let thread = json!({"workspace_id": "w4", "idempotency_key": "agent-thread:x",
+        "request_config": {"computerPurpose": "zapper-thread", "zapperThread": link}});
+    assert!(!Workspace::zapper_computer(&thread) && Workspace::zapper_id(&thread).is_none());
+    let public = Workspace { row: thread }.public();
+    assert_eq!(public["computerPurpose"], "zapper-thread");
+    assert_eq!(public["zapperThread"], link);
+    assert!(public.get("zapperId").is_none());
+    assert!(zuse_protocol::zappers::zapper_owned_row(&public));
+    // A link without its purpose is not trusted.
+    let stray = json!({"workspace_id": "w5", "request_config": {"zapperThread": link}});
+    assert!(
+        Workspace { row: stray }
+            .public()
+            .get("zapperThread")
+            .is_none()
+    );
+}
+
 #[test]
 fn a_team_zapper_is_listed_for_every_member_and_a_personal_one_for_its_owner() {
     let row = zapper_row(

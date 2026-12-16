@@ -756,8 +756,27 @@ impl AppState {
             .is_some_and(|catalog| !catalog.projects.is_empty())
     }
     pub(crate) fn has_cloud_sidebar_workspaces(&self, cx: &App) -> bool {
-        self.cloud_catalog(cx)
-            .is_some_and(|catalog| catalog.workspaces.iter().any(|row| !archived_row(row)))
+        self.cloud_catalog(cx).is_some_and(|catalog| {
+            catalog
+                .workspaces
+                .iter()
+                .any(|row| !archived_row(row) && !self.zapper_row(row))
+        })
+    }
+    /// A listed computer a Zapper owns: its own, or one running a thread of
+    /// it ([`AppState::zapper_thread_owner`]). It is never a project chat.
+    fn zapper_row(&self, row: &Value) -> bool {
+        zuse_protocol::zappers::zapper_owned_row(row)
+            || row["workspaceId"].as_str().is_some_and(|workspace| {
+                self.zapper_thread_owner(
+                    crate::state::ThreadConversation::Cloud {
+                        workspace,
+                        session: None,
+                    },
+                    Some(row),
+                )
+                .is_some()
+            })
     }
     pub(crate) fn cloud_sidebar_workspace_project<'a>(
         &self,
@@ -771,10 +790,38 @@ impl AppState {
             .iter()
             .find(|project| project["projectId"].as_str() == Some(project_id))
     }
+    /// The cloud chats the sidebar, Activity and attention list: never a
+    /// Zapper's computer or one of its threads, which its Zapper shows.
     pub(crate) fn cloud_sidebar_workspaces(&self, cx: &App) -> Vec<Value> {
+        let mut rows = self
+            .cloud_catalog(cx)
+            .map(Catalog::workspaces)
+            .unwrap_or_default();
+        rows.retain(|row| !self.zapper_row(row));
+        rows
+    }
+    /// The listed computers running threads of Zapper `zapper`, with each
+    /// thread's id among the Zapper's `workers`.
+    pub(crate) fn cloud_zapper_thread_rows(
+        &self,
+        zapper: &str,
+        cx: &App,
+    ) -> Vec<(crate::state::ZapperThreadOwner, Value)> {
         self.cloud_catalog(cx)
             .map(Catalog::workspaces)
             .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let owner = self.zapper_thread_owner(
+                    crate::state::ThreadConversation::Cloud {
+                        workspace: row["workspaceId"].as_str()?,
+                        session: None,
+                    },
+                    Some(&row),
+                )?;
+                (owner.zapper_id == zapper).then_some((owner, row))
+            })
+            .collect()
     }
     /// The server confirmed creating a chat: list it now, from the create
     /// response and its launch request, and read the account list again so

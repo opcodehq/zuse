@@ -132,6 +132,7 @@ mod workspace_identity;
 mod workspace_layout;
 mod zapper_avatar;
 mod zapper_forms;
+mod zapper_thread_strip;
 mod zappers;
 use side_chats::SideChatTab;
 use sidebar_model::RowId;
@@ -14590,6 +14591,7 @@ impl ChatSurface {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
+                    .children(self.render_zapper_thread_strip(composer_width, cx))
                     .children(self.render_handoff_seam(composer_width, cx))
                     .children(sleeping_without_composer.map(|row| {
                         div()

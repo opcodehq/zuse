@@ -2553,17 +2553,41 @@ impl AppState {
         }
     }
 
+    /// The one answer to "is this conversation a Zapper's thread, and whose":
+    /// the sidebar leaves it out, the Zapper's strip lists it and the chat
+    /// chrome dresses it as a thread from this. A chat this app's computers
+    /// hold is a thread when a Zapper lists it among its workers. A cloud
+    /// conversation is one when its computer's row carries a Zapper link
+    /// (`zuse_protocol::zappers::THREAD_FIELD`, stamped by the server when it
+    /// created the computer), else when a cloud Zapper's published snapshot
+    /// maps one of its threads to that computer (rows from older servers).
+    /// `row` is the computer's listed row, when the app has it.
+    pub(crate) fn zapper_thread_owner(
+        &self,
+        conversation: ThreadConversation<'_>,
+        row: Option<&serde_json::Value>,
+    ) -> Option<ZapperThreadOwner> {
+        zapper_thread_owner_in(
+            &self.zappers,
+            &self.cloud_zapper_snapshots,
+            conversation,
+            row,
+        )
+    }
+
     /// The cloud Zapper that conversation `session` on cloud computer
     /// `workspace` belongs to, with chat ids as that computer names them:
     /// the Zapper whose coordinator it is, or the Zapper one of whose
-    /// threads it executes (that thread's logical chat id read as `session`).
-    /// A cloud conversation's own state carries it (`carry_zapper`), so the
-    /// Zapper surface reads the conversation in front the same way wherever
-    /// the Zapper runs.
+    /// threads it executes ([`Self::zapper_thread_owner`]; that thread's
+    /// logical chat id read as `session`). `row` is the computer's listed
+    /// row, when the app has it. A cloud conversation's own state carries it
+    /// (`carry_zapper`), so the Zapper surface reads the conversation in
+    /// front the same way wherever the Zapper runs.
     pub(crate) fn cloud_zapper_for_session(
         &self,
         workspace: &str,
         session: &str,
+        row: Option<&serde_json::Value>,
     ) -> Option<zuse_protocol::zappers::Zapper> {
         if workspace.is_empty() || session.is_empty() {
             return None;
@@ -2576,19 +2600,36 @@ impl AppState {
         if let Some(zapper) = coordinator {
             return Some(zapper.clone());
         }
-        self.cloud_zapper_snapshots.values().find_map(|snapshot| {
-            let (logical, _) = snapshot.threads.iter().find(|(_, thread)| {
-                thread.workspace_id == workspace && thread.session_id == session
-            })?;
-            let mut zapper = self
-                .zappers
-                .iter()
-                .find(|z| z.id == snapshot.zapper.id)?
-                .clone();
-            let worker = zapper.workers.iter_mut().find(|w| &w.chat_id == logical)?;
-            worker.chat_id = session.to_owned();
-            Some(zapper)
-        })
+        let owner = self.zapper_thread_owner(
+            ThreadConversation::Cloud {
+                workspace,
+                session: Some(session),
+            },
+            row,
+        )?;
+        let mut zapper = self
+            .zappers
+            .iter()
+            .find(|z| z.id == owner.zapper_id)?
+            .clone();
+        match zapper
+            .workers
+            .iter_mut()
+            .find(|w| w.chat_id == owner.thread_id)
+        {
+            Some(worker) => worker.chat_id = session.to_owned(),
+            // A thread the Zapper's last snapshot does not list yet (or no
+            // longer does) is still its thread.
+            None => zapper.workers.push(zuse_protocol::zappers::ZapperWorker {
+                chat_id: session.to_owned(),
+                device_id: String::new(),
+                space_id: String::new(),
+                objective: owner.name.clone(),
+                followups: 0,
+                queue_position: None,
+            }),
+        }
+        Some(zapper)
     }
 
     /// Carry the Zapper this (cloud conversation's) state belongs to, if any.
@@ -7350,6 +7391,85 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
     }
 }
 
+/// A conversation that may run a Zapper's thread (see
+/// [`AppState::zapper_thread_owner`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThreadConversation<'a> {
+    /// A chat on a computer this app talks to.
+    Chat(&'a str),
+    /// A conversation on a cloud computer; `None` asks about the computer.
+    Cloud {
+        workspace: &'a str,
+        session: Option<&'a str>,
+    },
+}
+
+/// The Zapper a thread works for, and the thread's id among its `workers`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ZapperThreadOwner {
+    pub zapper_id: String,
+    pub thread_id: String,
+    /// What the thread is for, when the link names it.
+    pub name: String,
+}
+
+/// [`AppState::zapper_thread_owner`] over its sources.
+pub(crate) fn zapper_thread_owner_in(
+    zappers: &[zuse_protocol::zappers::Zapper],
+    snapshots: &HashMap<String, zuse_protocol::zappers::ZapperSnapshot>,
+    conversation: ThreadConversation<'_>,
+    row: Option<&serde_json::Value>,
+) -> Option<ZapperThreadOwner> {
+    match conversation {
+        ThreadConversation::Chat(chat) => zappers
+            .iter()
+            .find(|z| z.workers.iter().any(|w| w.chat_id == chat))
+            .map(|z| ZapperThreadOwner {
+                zapper_id: z.id.clone(),
+                thread_id: chat.to_owned(),
+                name: String::new(),
+            }),
+        ThreadConversation::Cloud { workspace, session } => {
+            if workspace.is_empty() {
+                return None;
+            }
+            if let Some(link) = row
+                .filter(|row| row["workspaceId"].as_str() == Some(workspace))
+                .and_then(zuse_protocol::zappers::thread_link)
+            {
+                return Some(ZapperThreadOwner {
+                    zapper_id: link.zapper_id,
+                    thread_id: link.worker_chat_id,
+                    name: link.name,
+                });
+            }
+            let mut found: Vec<_> = snapshots
+                .values()
+                .flat_map(|snapshot| {
+                    snapshot
+                        .threads
+                        .iter()
+                        .filter_map(move |(logical, thread)| {
+                            (thread.workspace_id == workspace
+                                && session.is_none_or(|s| s == thread.session_id))
+                            .then(|| (snapshot.zapper.id.clone(), logical.clone()))
+                        })
+                })
+                .collect();
+            // Snapshots live in a map: pick the same one every time.
+            found.sort();
+            found
+                .into_iter()
+                .next()
+                .map(|(zapper_id, thread_id)| ZapperThreadOwner {
+                    zapper_id,
+                    thread_id,
+                    name: String::new(),
+                })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7434,13 +7554,21 @@ mod tests {
         let coordinator = state.zappers[0].coordinator_chat_id.clone();
         assert_eq!(
             state
-                .cloud_zapper_for_session("w1", &coordinator)
+                .cloud_zapper_for_session("w1", &coordinator, None)
                 .map(|z| z.id),
             Some("captain".into())
         );
         // The same session id on another computer is someone else's chat.
-        assert!(state.cloud_zapper_for_session("w2", &coordinator).is_none());
-        assert!(state.cloud_zapper_for_session("w1", "plain-chat").is_none());
+        assert!(
+            state
+                .cloud_zapper_for_session("w2", &coordinator, None)
+                .is_none()
+        );
+        assert!(
+            state
+                .cloud_zapper_for_session("w1", "plain-chat", None)
+                .is_none()
+        );
 
         let mut published = state.zappers[0].clone();
         published.revision = 2;
@@ -7457,15 +7585,60 @@ mod tests {
             &listed,
             HashMap::from([("w1".to_owned(), vec![snapshot])]),
         );
-        let thread = state.cloud_zapper_for_session("w9", "s-actual").unwrap();
+        let thread = state
+            .cloud_zapper_for_session("w9", "s-actual", None)
+            .unwrap();
         assert_eq!(thread.id, "captain");
         assert_eq!(thread.workers[0].chat_id, "s-actual");
+        // The server's stamp names a thread before any snapshot maps it,
+        // and only for the computer whose row carries it.
+        let row = serde_json::json!({"workspaceId": "w7", "computerPurpose": "zapper-thread",
+            "zapperThread": {"zapperId": "captain", "coordinatorChatId": coordinator,
+                "workerChatId": "zapper-worker-2", "name": "Audit"}});
+        let stamped = state
+            .cloud_zapper_for_session("w7", "s-7", Some(&row))
+            .unwrap();
+        assert!(
+            stamped
+                .workers
+                .iter()
+                .any(|w| w.chat_id == "s-7" && w.objective == "Audit")
+        );
+        assert!(
+            state
+                .cloud_zapper_for_session("w8", "s-7", Some(&row))
+                .is_none()
+        );
+        let computer = |workspace| ThreadConversation::Cloud {
+            workspace,
+            session: None,
+        };
+        assert_eq!(
+            state
+                .zapper_thread_owner(computer("w9"), None)
+                .map(|o| (o.zapper_id, o.thread_id)),
+            Some(("captain".into(), "zapper-worker-1".into()))
+        );
+        assert!(
+            state
+                .zapper_thread_owner(
+                    computer("w3"),
+                    Some(&serde_json::json!({"workspaceId": "w3"}))
+                )
+                .is_none()
+        );
+        assert_eq!(
+            state
+                .zapper_thread_owner(ThreadConversation::Chat("zapper-worker-1"), None)
+                .map(|o| o.zapper_id),
+            Some("captain".into())
+        );
 
         let mut carried = AppState::new();
         carried.selected_chat = Some(coordinator.clone());
-        assert!(carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator)));
+        assert!(carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator, None)));
         assert!(carried.selected_chat_is_zapper_coordinator());
-        assert!(!carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator)));
+        assert!(!carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator, None)));
         assert!(carried.carry_zapper(None));
         assert!(!carried.selected_chat_is_zapper_coordinator());
     }

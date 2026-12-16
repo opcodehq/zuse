@@ -45,6 +45,31 @@ UPDATE_HELPER=Path('/usr/local/libexec/zuse/runtime-update.py')
 UPDATE_ROLLBACK_WAIT=60
 SHA256=re.compile(r'[a-f0-9]{64}\Z')
 
+# A bound runtime that dies without being asked to (killed by an agent's
+# command, the kernel's OOM killer, a crash), or whose supervisor systemd
+# restarted, rejoins at once with its stored identity. The server never
+# relaunches the runtime of an awake computer, so before this it stayed gone
+# until the lost-runtime backstop slept the computer (2026-12-16). Bounded:
+# a runtime that keeps dying (fenced, broken) is left to the server.
+RELAUNCH_DELAYS=(1,5,15)
+RELAUNCH_WINDOW=600
+# Kept in the status directory with the runtime log and boot token, never in
+# the data directory or its .runtime-supervision IPC directory: the runtime
+# accepts only its exact known entries there when it enrolls a new store, and
+# any extra file fails the start with runtime_storage_boot_artifact_invalid.
+RELAUNCH_MARKER='.runtime-relaunch.json'
+RUST_PANIC=101
+BOOT_ID=Path('/proc/sys/kernel/random/boot_id')
+# Exit status of a supervisor ended by a signal while a runtime was bound: the
+# unit restarts it (RestartForceExitStatus) unless systemd itself stopped it.
+SIGNALLED_EXIT=75
+
+def boot_id(path=BOOT_ID):
+    try:return path.read_text().strip() or None
+    except OSError:return None
+
+def log(event,**fields):print(json.dumps(dict(event=event,**fields)),file=sys.stderr,flush=True)
+
 def require(value,code):
     if not value:raise Rejected(code)
 
@@ -141,6 +166,10 @@ class Supervisor:
         self.recovery_launcher=recovery_launcher or Path('/usr/local/lib/zuse/launch-rust-recovery')
         self.child=None;self.recoveries={};self.cancelled={};self.nonce=uuid.uuid4().hex;self.stopping=False
         self.repair_module=None;self.repair_launch=False
+        # Crash relaunch: (child it replaces, monotonic due time), past relaunch
+        # times, the exited child already judged, and the child a failed
+        # update's rollback took over.
+        self.relaunch_due=None;self.relaunches=[];self.relaunch_judged=None;self.update_owned=None;self.signalled=False
         module_path=Path(__file__).with_name('runtime-repair.py')
         if module_path.is_file() and not module_path.is_symlink():
             spec=importlib.util.spec_from_file_location('zuse_runtime_repair',module_path)
@@ -157,6 +186,7 @@ class Supervisor:
         self.rollbacks_path=data/'cloud-runtime-supervisor-update-rollbacks.json'
         self.rollbacks=load_private(self.rollbacks_path) if self.rollbacks_path.exists() else {}
         self.socket_path=self.ipc/'control.sock'
+        self.relaunch_marker=status_root/RELAUNCH_MARKER
         self.base_env={key:value for key,value in os.environ.items() if key in INHERIT}
         self.base_env.update(HOME=str(data.parent),USER=pwd.getpwuid(os.getuid()).pw_name,
             ZUSE_USER_DATA=str(data),ZUSE_CLOUD_WORKSPACE_ROOT=str(checkout),
@@ -172,7 +202,7 @@ class Supervisor:
     def alive(self):return self.child is not None and self.child.poll() is None
     def ping(self):
         self.reap()
-        return dict(version=VERSION,publicationStopVersion=1,repairVersion=1 if self.repair_module else None,recreationVersion=1 if self.recreation_module else None,bootNonce=self.nonce,residentPid=os.getpid(),bound=self.record is not None,**({'binding':{k:self.record['identity'].get(k) for k in ('version','workspaceId','generation','storageIncarnationId','apiUrl')}} if self.record else {}),childAlive=self.alive(),recoveryAlive=any(child.poll() is None for child in self.recoveries.values()),childPid=self.child.pid if self.alive() else None)
+        return dict(version=VERSION,publicationStopVersion=1,relaunchVersion=1,repairVersion=1 if self.repair_module else None,recreationVersion=1 if self.recreation_module else None,bootNonce=self.nonce,residentPid=os.getpid(),bound=self.record is not None,**({'binding':{k:self.record['identity'].get(k) for k in ('version','workspaceId','generation','storageIncarnationId','apiUrl')}} if self.record else {}),childAlive=self.alive(),recoveryAlive=any(child.poll() is None for child in self.recoveries.values()),childPid=self.child.pid if self.alive() else None)
     def publication_stop(self,request):
         # Only clean, credential-free builders may end this resident. This is
         # deliberately separate from retained-task pause/repair/recovery.
@@ -181,6 +211,7 @@ class Supervisor:
         self.reap()
         require(self.record is None and self.recovery_binding is None and not self.repairs and not self.alive() and not any(child.poll() is None for child in self.recoveries.values()) and not self.cancelled,'publication_stop_runtime_bound')
         require(os.getpid()!=1,'publication_stop_primary_owner_unsupported')
+        self.relaunch_marker.unlink(missing_ok=True)
         for root in (self.checkout,self.status_root,self.recovery_root):
             require(root.is_dir() and not root.is_symlink() and not any(root.iterdir()),'publication_stop_runtime_data_present')
         require(set(path.name for path in self.data.iterdir())=={'.runtime-supervision'},'publication_stop_runtime_data_present')
@@ -260,6 +291,72 @@ class Supervisor:
         try:self.child=subprocess.Popen([str(self.launcher),'--foreground'],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,preexec_fn=lambda:child_session(parent),close_fds=True)
         finally:os.close(log)
         self.launch_env=dict(env)
+        # Same boot only: after a reboot or restore the server's resume owns the
+        # launch. Best effort; without it a restarted supervisor waits as before.
+        boot=boot_id()
+        if boot:
+            try:atomic(self.relaunch_marker,dict(version=VERSION,bootId=boot,operationId=env.get('ZUSE_RUNTIME_OPERATION_ID')))
+            except OSError:pass
+    # ------------------------------------------------------------ crash relaunch
+    def relaunch_blocked(self):
+        """Why a dead bound runtime must stay down for now, or None."""
+        if self.stopping:return 'stopping'
+        if self.record is None:return 'unbound'
+        if self.alive():return 'alive'
+        if self.rollback_wait is not None or (self.child is not None and self.child is self.update_owned):return 'update-rollback'
+        if any(r.get('phase')!='ready' for r in self.repairs.values()):return 'repair'
+        if any(child.poll() is None for child in self.recoveries.values()) or self.cancelled:return 'recovery'
+        if not (self.data/'cloud-runtime-identity.json').is_file():return 'identity-missing'
+        if self.repair_module is None:return 'retirement-unavailable'
+        return None
+    def watch_runtime(self):
+        """Relaunch a bound runtime that was killed (a signal it does not
+        handle: SIGKILL from an agent's command or the OOM killer, a crash) or
+        panicked. It never exits that way when asked to stop: exit 0 is a
+        requested shutdown (pause, repair, capture) and any other status is
+        the runtime's own refusal (fenced, revoked), which the server owns."""
+        child=self.child
+        if self.relaunch_due is None:
+            if child is None or child.returncode is None or child is self.relaunch_judged:return
+            self.relaunch_judged=child
+            if not(child.returncode<0 or child.returncode==RUST_PANIC):
+                self.relaunch_marker.unlink(missing_ok=True);return
+            self.schedule_relaunch('runtime-killed',exitCode=child.returncode)
+            return
+        pending,due=self.relaunch_due
+        if pending is not self.child:self.relaunch_due=None;return
+        if time.monotonic()<due:return
+        self.relaunch_due=None
+        blocked=self.relaunch_blocked()
+        if blocked:return log('runtime_relaunch_skipped',reason=blocked)
+        self.relaunches.append(time.monotonic())
+        try:self.repair_module.retire_owned(os.getpid())
+        except Exception as error:return log('runtime_relaunch_failed',error=type(error).__name__)
+        identity=self.record['identity']
+        env=dict(self.launch_env or self.base_env,ZUSE_CLOUD_WORKSPACE_ID=identity['workspaceId'],ZUSE_API_URL=identity['apiUrl'],
+            ZUSE_RUNTIME_GENERATION=str(identity['generation']),ZUSE_STORAGE_INCARNATION_ID=identity['storageIncarnationId'],ZUSE_RUNTIME_RETAINED='true')
+        # The stored identity is the credential; a boot token was consumed by the first start.
+        env.pop('ZUSE_RUNTIME_BOOT_TOKEN_FILE',None)
+        if 'ZUSE_RUNTIME_OPERATION_ID' not in env and self.record.get('receipts'):env['ZUSE_RUNTIME_OPERATION_ID']=list(self.record['receipts'])[-1]
+        self.spawn(env);self.relaunch_judged=None
+        log('runtime_relaunched',childPid=self.child.pid,attempt=len(self.relaunches))
+    def schedule_relaunch(self,reason,**fields):
+        blocked=self.relaunch_blocked()
+        if blocked:return log('runtime_relaunch_skipped',reason=blocked,cause=reason,**fields)
+        now=time.monotonic();self.relaunches=[t for t in self.relaunches if now-t<RELAUNCH_WINDOW]
+        if len(self.relaunches)>=len(RELAUNCH_DELAYS):return log('runtime_relaunch_exhausted',cause=reason,attempts=len(self.relaunches),**fields)
+        self.relaunch_due=(self.child,now+RELAUNCH_DELAYS[len(self.relaunches)])
+        log('runtime_relaunch_scheduled',cause=reason,delay=RELAUNCH_DELAYS[len(self.relaunches)],**fields)
+    def resume_after_restart(self):
+        """systemd restarted this supervisor during the boot its runtime was
+        launched in (the old one was killed): bring that runtime back."""
+        marker=read_json(self.relaunch_marker,owner=os.getuid())
+        if not isinstance(marker,dict) or marker.get('version')!=VERSION:return
+        boot=boot_id()
+        if not boot or marker.get('bootId')!=boot:
+            self.relaunch_marker.unlink(missing_ok=True);return
+        self.schedule_relaunch('supervisor-restarted')
+        if self.relaunch_due:self.relaunch_due=(self.child,time.monotonic())
     # ------------------------------------------------------------ update watchdog
     def owned_layout(self):
         """Same rule as the runtime: an owned binary in a writable directory swaps
@@ -289,8 +386,8 @@ class Supervisor:
         return dict(layout='root',updateId=result['updateId'],sha256=result['sha256'])
     def watch_update(self):
         """Roll back an update whose new runtime died before it proved healthy,
-        then relaunch the previous runtime ONCE. Apart from this, the supervisor
-        never relaunches an exited child."""
+        then relaunch the previous runtime ONCE. A killed runtime outside an
+        update is relaunched by watch_runtime."""
         if self.rollback_wait:return self.finish_rollback()
         child=self.child
         if child is None or child.returncode is None or child is self.observed:return
@@ -304,6 +401,7 @@ class Supervisor:
         # also dies is left to normal recovery.
         if probation is None or probation['updateId'] in self.rollbacks:return
         update=probation['updateId']
+        self.update_owned=child
         self.rollbacks[update]=dict(sha256=probation['sha256'],layout=probation['layout'],exitCode=child.returncode,phase='rolling-back',at=int(time.time()))
         self.rollbacks=dict(list(self.rollbacks.items())[-8:]);atomic(self.rollbacks_path,self.rollbacks)
         print(json.dumps(dict(event='runtime_update_watchdog_rollback',updateId=update,exitCode=child.returncode)),file=sys.stderr,flush=True)
@@ -331,7 +429,7 @@ class Supervisor:
             # The failed start consumed any boot credential: resume the stored identity.
             if (self.data/'cloud-runtime-identity.json').is_file():
                 env['ZUSE_RUNTIME_RETAINED']='true';env.pop('ZUSE_RUNTIME_BOOT_TOKEN_FILE',None)
-            self.spawn(env);self.observed=None;record.update(phase='relaunched',childPid=self.child.pid)
+            self.spawn(env);self.observed=None;self.relaunch_judged=None;record.update(phase='relaunched',childPid=self.child.pid)
         atomic(self.rollbacks_path,self.rollbacks)
     def restore_owned(self,journal,entry):
         """Prized: put `previous` back over the binary (same user) and journal it."""
@@ -489,13 +587,17 @@ class Supervisor:
         server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(self.socket_path));os.chmod(self.socket_path,0o600);server.listen(8);server.settimeout(1)
         parent=self.ipc.lstat();owned_socket=self.socket_path.lstat();parent_identity=(parent.st_dev,parent.st_ino);socket_identity=(owned_socket.st_dev,owned_socket.st_ino)
         atomic(self.ipc/'supervisor.json',dict(version=VERSION,bootNonce=self.nonce,residentPid=os.getpid()))
-        def stop(*_):self.stopping=True
+        def stop(*_):self.stopping=True;self.signalled=True
         signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+        try:self.resume_after_restart()
+        except Exception as error:log('runtime_relaunch_failed',error=type(error).__name__)
         try:
             while not self.stopping:
                 self.reap()
                 try:self.watch_update()
                 except Exception as error:print(json.dumps(dict(event='runtime_update_watchdog_failed',error=type(error).__name__)),file=sys.stderr,flush=True)
+                try:self.watch_runtime()
+                except Exception as error:log('runtime_relaunch_failed',error=type(error).__name__)
                 for operation,started in list(self.cancelled.items()):
                     child=self.recoveries.get(operation)
                     if child and child.poll() is None and time.monotonic()-started>5:
@@ -606,7 +708,12 @@ def main():
             account=pwd.getpwnam('zuse');os.initgroups(account.pw_name,account.pw_gid);os.setgid(account.pw_gid);os.setuid(account.pw_uid)
         os.umask(0o077)
         warm_agent(args.data_dir)
-        Supervisor(args.data_dir,args.workspace_root,args.status_dir,args.launcher,args.binary,args.recovery_root,args.recovery_launcher,args.update_state,args.update_helper,args.update_layout).run();return
+        supervisor=Supervisor(args.data_dir,args.workspace_root,args.status_dir,args.launcher,args.binary,args.recovery_root,args.recovery_launcher,args.update_state,args.update_helper,args.update_layout)
+        supervisor.run()
+        # A stray signal (an agent's `pkill`) must not leave the computer
+        # without a supervisor: this status makes the unit restart it.
+        if supervisor.signalled and supervisor.record is not None:raise SystemExit(SIGNALLED_EXIT)
+        return
     if args.action=='rpc':
         payload=sys.stdin.buffer.read(LIMIT+1);require(len(payload)<=LIMIT,'supervisor_frame_invalid')
         print(json.dumps(rpc(args.data_dir,json.loads(payload))));return

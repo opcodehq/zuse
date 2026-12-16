@@ -30,6 +30,34 @@ pub(crate) const DRIVE_REJECTIONS: &[&str] = &[
     "drive_upload_expired",
     "drive_upload_changed",
 ];
+/// Why the server refused an orchestration call (a thread start, message,
+/// stop or read). These are refusals of the request, never of this runtime's
+/// credential: reporting them as `runtime_authority_fenced` hid a wrong
+/// source conversation behind a credential fence.
+pub(crate) const ORCHESTRATION_REJECTIONS: &[&str] = &[
+    "cloud_orchestration_access_escalation",
+    "cloud_orchestration_action_not_supported",
+    "cloud_orchestration_archive_target_invalid",
+    "cloud_orchestration_config_invalid",
+    "cloud_orchestration_create_invalid",
+    "cloud_orchestration_create_source_required",
+    "cloud_orchestration_cursor_invalid",
+    "cloud_orchestration_explicit_resume_unsupported",
+    "cloud_orchestration_invalid",
+    "cloud_orchestration_plan_mode",
+    "cloud_orchestration_plan_read_only",
+    "cloud_orchestration_selection_required",
+    "cloud_orchestration_self_message",
+    "cloud_orchestration_source_actor_unavailable",
+    "cloud_orchestration_source_changed",
+    "cloud_orchestration_source_config_missing",
+    "cloud_orchestration_source_invalid",
+    "cloud_orchestration_source_policy_invalid",
+    "cloud_orchestration_target_config_missing",
+    "cloud_orchestration_transcript_invalid",
+    "zapper_thread_coordinator_unknown",
+    "zapper_thread_invalid",
+];
 /// HTTPS, or plain HTTP to this machine, without embedded credentials.
 pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
     let loopback = url.host_str().is_some_and(|h| {
@@ -549,6 +577,7 @@ impl Authority {
             let code = CODES
                 .iter()
                 .chain(DRIVE_REJECTIONS)
+                .chain(ORCHESTRATION_REJECTIONS)
                 .copied()
                 .find(|code| body["error"].as_str() == Some(*code))
                 .unwrap_or(if [401, 403, 409].contains(&status.as_u16()) {

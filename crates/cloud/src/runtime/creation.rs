@@ -419,6 +419,12 @@ impl RuntimeControl {
             &serde_json::to_string(&body)
                 .map_err(|_| ApiError::bad_request("invalid_cloud_workspace_request"))?,
         );
+        let zapper_thread = source_fence
+            .as_ref()
+            .and_then(|fence| fence.zapper_thread)
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| ApiError::bad_request("zapper_thread_invalid"))?;
         let batched = self.authority.is_some() && self.admission_batch_available().await?;
         let mut tx = self
             .pool
@@ -1183,6 +1189,15 @@ impl RuntimeControl {
         }
         if zapper {
             config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        }
+        // A Zapper's thread computer is its Zapper's from the first listing.
+        if let Some(link) = zapper_thread {
+            config["computerPurpose"] = json!(zuse_protocol::zappers::THREAD_COMPUTER_PURPOSE);
+            // Named for its task, not the attributed first message.
+            if let Some(name) = link["name"].as_str().filter(|n| !n.trim().is_empty()) {
+                config["title"] = json!(name.chars().take(160).collect::<String>());
+            }
+            config[zuse_protocol::zappers::THREAD_FIELD] = link;
         }
         if let Some(command) = zapper_launch {
             config[zuse_protocol::zappers::LAUNCH_KEY] = command;

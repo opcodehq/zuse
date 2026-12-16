@@ -2,8 +2,7 @@
 use super::zapper_forms::{Form, Kind, ZapperAfter};
 use super::*;
 use zuse_protocol::presentation::zapper_panel::{
-    ThreadRank, ZAPPER_SECTIONS, ZapperPage, ZapperPanelTabs, ZapperTab, finished_zapper_threads,
-    ordered_zapper_threads,
+    ZAPPER_SECTIONS, ZapperPage, ZapperPanelTabs, ZapperTab, finished_zapper_threads,
 };
 use zuse_protocol::zappers::*;
 
@@ -336,16 +335,6 @@ fn pull_request_label(url: &str) -> String {
 /// draws (`zuse_protocol::presentation::zapper_threads`).
 use zuse_protocol::presentation::zapper_threads::ThreadMark as ThreadPhase;
 use zuse_viewport::zapper_issues::desktop_thread_label as thread_label;
-
-/// A Zapper thread row's phase. A thread waiting in the start queue has no
-/// chat yet, so the queue decides, not the (absent) conversation.
-fn worker_phase(worker: &ZapperWorker, chat: ThreadPhase) -> ThreadPhase {
-    if worker.queued() {
-        ThreadPhase::Queued
-    } else {
-        chat
-    }
-}
 
 /// What the main pane shows for a selected Zapper thread that has no
 /// conversation to render yet, instead of an empty transcript.
@@ -1255,6 +1244,25 @@ impl Shell {
             cx,
         );
         cx.notify();
+    }
+
+    /// The Zapper's threads as every list shows them
+    /// ([`super::zapper_thread_strip::zapper_thread_entries`]), on the
+    /// computer its pages act on; `hide_archived` leaves archived ones out.
+    fn zapper_thread_list(
+        &self,
+        zapper: &Zapper,
+        hide_archived: bool,
+        cx: &App,
+    ) -> Vec<super::zapper_thread_strip::ThreadEntry> {
+        let chats = self.zapper_state(cx);
+        super::zapper_thread_strip::zapper_thread_entries(
+            zapper,
+            chats.read(cx),
+            self.state.read(cx),
+            |chat| hide_archived && self.zapper_thread_archived(chat, cx),
+            cx,
+        )
     }
 
     fn zapper_thread_phase(
@@ -2234,14 +2242,14 @@ impl Shell {
                 None => p.show_list(cx),
             });
         }
-        let states: std::collections::HashMap<String, ThreadState> = zapper
-            .workers
-            .iter()
-            .map(|w| {
-                let state = if self.zapper_thread_archived(&w.chat_id, cx) {
+        let states: std::collections::HashMap<String, ThreadState> = self
+            .zapper_thread_list(zapper, false, cx)
+            .into_iter()
+            .map(|entry| {
+                let state = if self.zapper_thread_archived(&entry.chat_id, cx) {
                     ThreadState::Archived
                 } else {
-                    match worker_phase(w, self.zapper_thread_phase(&w.chat_id, cx).0) {
+                    match entry.mark {
                         ThreadPhase::Working => ThreadState::Working,
                         ThreadPhase::NeedsYou => ThreadState::NeedsYou,
                         ThreadPhase::Failed => ThreadState::Failed,
@@ -2249,7 +2257,7 @@ impl Shell {
                         ThreadPhase::Queued | ThreadPhase::Done => ThreadState::Idle,
                     }
                 };
-                (w.chat_id.clone(), state)
+                (entry.chat_id, state)
             })
             .collect();
         // Only a fresh session report confirms a run; a busy-looking row
@@ -2307,11 +2315,10 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use zuse_protocol::SessionStatus as S;
-        let working = zapper
-            .workers
+        let working = self
+            .zapper_thread_list(zapper, true, cx)
             .iter()
-            .filter(|w| self.zapper_thread_status(&w.chat_id, cx) == Some(S::Working))
+            .filter(|entry| entry.mark == ThreadPhase::Working)
             .count();
         let computer = self.state.read(cx).cloud_zapper_computer_status(&zapper.id);
         let (status_color, status) = match zapper.status {
@@ -2588,20 +2595,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let workers = ordered_zapper_threads(
-            zapper
-                .workers
-                .iter()
-                .filter(|w| !self.zapper_thread_archived(&w.chat_id, cx)),
-            |w| {
-                use zuse_protocol::SessionStatus as S;
-                match self.zapper_thread_status(&w.chat_id, cx) {
-                    Some(S::Working) => ThreadRank::Working,
-                    Some(S::AwaitingInput | S::Errored) => ThreadRank::NeedsYou,
-                    Some(S::Idle) | None => ThreadRank::Idle,
-                }
-            },
-        );
+        let workers = self.zapper_thread_list(zapper, true, cx);
         let new_zapper = zapper.clone();
         let mut threads = div().flex().flex_col().gap(px(2.0)).child(
             div()
@@ -2627,18 +2621,10 @@ impl Shell {
         }
         for worker in workers {
             let id = worker.chat_id.clone();
-            // Use the same mark and name shown on issues.
-            let mark = worker_phase(worker, self.zapper_thread_phase(&id, cx).0);
+            // The same mark and name the strip above the composer shows.
+            let mark = worker.mark;
             let status = mark.label();
-            let name = {
-                let state = self.zapper_state(cx).read(cx);
-                let title = state
-                    .chats
-                    .iter()
-                    .find(|c| c.id == id)
-                    .and_then(|c| c.title.as_deref());
-                thread_label(zapper, &id, title)
-            };
+            let name = worker.name.clone();
             let open = id.clone();
             let row_group = SharedString::from(format!("zapper-thread-row-{id}"));
             let mut actions = div()
@@ -2746,7 +2732,10 @@ impl Shell {
                             .child(cost)
                     }))
                     .child(actions)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_chat(open.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let computer = this.zapper_ui.computer.clone();
+                        this.open_zapper_chat_on(&computer, open.clone(), cx)
+                    })),
             );
         }
         let mut view = div().flex().flex_col().gap(px(14.0)).child(threads);
@@ -3696,6 +3685,11 @@ fn zapper_thread_phase_in(
     )
 }
 
+/// A local Zapper thread's mark: its chat's state on its computer.
+pub(super) fn local_thread_mark(state: &AppState, chat: &str) -> ThreadPhase {
+    zapper_thread_phase_in(state, chat).0
+}
+
 /// Resolve a logical worker chat only after its executing computer is known.
 fn cloud_zapper_session(
     workspace: &str,
@@ -3819,13 +3813,30 @@ impl Shell {
             .get(&zapper.id)
             .map(|s| &s.threads);
         let worker = zapper.workers.iter().any(|worker| worker.chat_id == chat);
-        let Some((workspace, session)) = cloud_zapper_session(&workspace, chat, worker, threads)
+        // A thread's computer is known from the Zapper's snapshot, else from
+        // the account's list, whose row carries the thread's Zapper link.
+        let listed = worker
+            .then(|| {
+                state
+                    .cloud_zapper_thread_rows(&zapper.id, cx)
+                    .into_iter()
+                    .find(|(owner, _)| owner.thread_id == chat)
+            })
+            .flatten()
+            .and_then(|(_, row)| {
+                Some((
+                    row["workspaceId"].as_str()?.to_owned(),
+                    row["initialSessionId"].as_str()?.to_owned(),
+                ))
+            });
+        let Some((workspace, session)) =
+            cloud_zapper_session(&workspace, chat, worker, threads).or(listed)
         else {
             self.show_notice(crate::toast::ToastKind::Info, "Thread is starting…", cx);
             return true;
         };
-        // The Zapper's own computer is no chat in the sidebar; a worker's
-        // task computer may be.
+        // Neither the Zapper's own computer nor a thread's is a sidebar chat;
+        // the account's list still carries a thread's row.
         let mut row = state
             .cloud_zapper_computers
             .values()

@@ -1,7 +1,9 @@
 //! Keeps the runtime alive when an agent's work runs the computer out of
-//! memory. A large build used to make the kernel kill the runtime itself: the
-//! supervisor does not relaunch an exited runtime, so the turn was lost until
-//! the server's quiet-awake backstop slept the computer.
+//! memory. A large build used to make the kernel kill the runtime itself, and
+//! the turn was lost until the server's quiet-awake backstop slept the
+//! computer. (The supervisor now relaunches a killed runtime, but the turn in
+//! flight still ends; agent work also runs in its own systemd scopes, see
+//! `zuse_providers::process::scope`.)
 //!
 //! Everything the runtime starts (agent CLIs, terminals, previews and the
 //! builds they run) is marked as the kernel's first choice instead. Raising a
