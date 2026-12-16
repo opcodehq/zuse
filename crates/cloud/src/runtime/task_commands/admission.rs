@@ -110,7 +110,7 @@ impl RuntimeControl {
                 &cipher,
             )
             .map_err(|_| ApiError::unavailable("cloud_task_policy_unavailable"))?;
-        let policy: Policy = serde_json::from_slice(&text)
+        let mut policy: Policy = serde_json::from_slice(&text)
             .map_err(|_| ApiError::unavailable("cloud_task_policy_unavailable"))?;
         if row["request_config"]["agentConnectionId"].as_str() != policy.connection_id.as_deref()
             || row["request_config"]["agentConnectionOwnerId"].as_str()
@@ -118,6 +118,32 @@ impl RuntimeControl {
             || row["request_config"]["agent"] != policy.agent
         {
             return Err(error("cloud_task_policy_changed"));
+        }
+        // Policies sealed while a subscription launch dropped the computer's
+        // credit models get them back once, under a new revision so a
+        // running computer receives the catalog with its next command. A
+        // concurrent reader that repaired it first wins; this read still
+        // sees the credits.
+        if policy.keep_sealed_credits(&row["request_config"]) {
+            let next = revision
+                .checked_add(1)
+                .filter(|r| *r <= 9_007_199_254_740_991)
+                .ok_or_else(|| error("cloud_task_policy_invalid"))?;
+            return match self
+                .save_task_policy_tx(
+                    tx,
+                    row,
+                    &policy,
+                    revision,
+                    next,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+            {
+                Ok(()) => Ok((policy, next)),
+                Err(e) if e.code == "cloud_task_policy_changed" => Ok((policy, revision)),
+                Err(e) => Err(e),
+            };
         }
         Ok((policy, revision))
     }

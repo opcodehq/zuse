@@ -58,9 +58,7 @@ pub(super) fn policy_catalogs(
     agent: &str,
 ) -> Result<(CloudAgentModels, BTreeMap<String, CloudAgentModels>), ApiError> {
     let mut catalogs = installed_catalogs(release)?;
-    if let Some(credits) = config.get("managedInferenceCatalog") {
-        let credits: CloudAgentModels = serde_json::from_value(credits.clone())
-            .map_err(|_| error("cloud_task_model_catalog_missing"))?;
+    if let Some(credits) = sealed_credits(config)? {
         catalogs.insert("zuse".into(), credits);
     }
     let catalog = match catalogs.get(agent) {
@@ -75,6 +73,51 @@ pub(super) fn policy_catalogs(
         }
     };
     Ok((catalog, catalogs))
+}
+
+/// The credit models the server sealed into this computer at creation
+/// (`managedInferenceCatalog`), if any.
+fn sealed_credits(config: &Value) -> Result<Option<CloudAgentModels>, ApiError> {
+    config
+        .get("managedInferenceCatalog")
+        .filter(|credits| !credits.is_null())
+        .map(|credits| {
+            serde_json::from_value(credits.clone())
+                .map_err(|_| error("cloud_task_model_catalog_missing"))
+        })
+        .transpose()
+}
+
+/// Append `extra`'s models that `catalog` lacks; whether any were added.
+fn add_missing(catalog: &mut CloudAgentModels, extra: &[zuse_protocol::Model]) -> bool {
+    let before = catalog.models.len();
+    for model in extra {
+        if !catalog.models.iter().any(|m| m.id == model.id) {
+            catalog.models.push(model.clone());
+        }
+    }
+    catalog.models.len() != before
+}
+
+impl Policy {
+    /// Keep the computer's sealed credit models on its Zuse catalog. A chat
+    /// launched on a subscription model (`chatgpt/…`, `supergrok/…`) runs in
+    /// the same Zuse harness as credits, so its credit models stay offered
+    /// and admissible beside the subscription ones. Repairs policies sealed
+    /// before native launches kept them. Whether anything was added.
+    pub(in crate::runtime) fn keep_sealed_credits(&mut self, config: &Value) -> bool {
+        let Ok(Some(credits)) = sealed_credits(config) else {
+            return false;
+        };
+        let mut changed = false;
+        if self.catalog.id == HarnessId::Zuse {
+            changed |= add_missing(&mut self.catalog, &credits.models);
+        }
+        if let Some(zuse) = self.catalogs.get_mut("zuse") {
+            changed |= add_missing(zuse, &credits.models);
+        }
+        changed
+    }
 }
 
 pub(super) fn policy_connection(
@@ -156,6 +199,14 @@ pub(super) fn native_launch_catalogs(
         .or_insert_with(|| catalog.clone());
     let native = zuse_protocol::cloud_catalog::native_catalog(catalog.clone(), provider);
     let mut merged = native.clone();
+    // Credits sealed for this computer share the Zuse harness: keep them.
+    let credits: Vec<_> = catalogs
+        .get("zuse")
+        .into_iter()
+        .flat_map(|zuse| zuse.models.iter())
+        .filter(|m| zuse_protocol::cloud_launch::is_credit_model(&m.id))
+        .cloned()
+        .collect();
     for (name, base) in catalogs
         .iter()
         .filter(|(name, _)| matches!(name.as_str(), "codex" | "grok"))
@@ -166,6 +217,7 @@ pub(super) fn native_launch_catalogs(
             }
         }
     }
+    add_missing(&mut merged, &credits);
     *catalog = merged.clone();
     catalogs.insert("zuse".into(), merged);
     Ok(())
@@ -187,6 +239,39 @@ mod native_tests {
             native_launch_catalogs(&mut catalog, &mut catalogs, "codex", "supergrok/future")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_subscription_launch_keeps_the_computers_credit_models() {
+        let credits = json!({"id":"zuse","name":"Zuse","defaultModel":"","models":[{"id":"managed/kimi","label":"Kimi"}]});
+        let config = json!({"agent":"codex","managedInferenceCatalog":credits});
+        let codex = json!({"id":"codex","name":"Codex","defaultModel":"gpt","models":[{"id":"gpt","label":"GPT"}]});
+        let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},
+            "harnesses":[{"agent":"codex","catalog":codex}]});
+        let (mut catalog, mut catalogs) = policy_catalogs(&config, &release, "codex").unwrap();
+        native_launch_catalogs(&mut catalog, &mut catalogs, "codex", "chatgpt/gpt").unwrap();
+        let ids = |c: &CloudAgentModels| c.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        // Subscription models first, then the sealed credits, on both.
+        assert_eq!(ids(&catalog), ["chatgpt/gpt", "managed/kimi"]);
+        assert_eq!(ids(&catalogs["zuse"]), ["chatgpt/gpt", "managed/kimi"]);
+        assert_eq!(catalog.default_model, "chatgpt/gpt");
+
+        // A policy sealed before this fix gets them back, once.
+        let mut policy: Policy = serde_json::from_value(json!({"agent":"codex",
+            "connectionId":"c","connectionOwnerId":"owner","runtimeMode":"approval-required",
+            "initialModel":"chatgpt/gpt","reasoning":null,"modelOptions":{},
+            "catalog":{"id":"zuse","name":"Zuse","defaultModel":"chatgpt/gpt","models":[{"id":"chatgpt/gpt","label":"GPT"}]},
+            "catalogs":{"codex":codex,"zuse":{"id":"zuse","name":"Zuse","defaultModel":"chatgpt/gpt","models":[{"id":"chatgpt/gpt","label":"GPT"}]}}}))
+        .unwrap();
+        assert!(policy.keep_sealed_credits(&config));
+        assert_eq!(ids(&policy.catalog), ["chatgpt/gpt", "managed/kimi"]);
+        assert_eq!(
+            ids(&policy.catalogs["zuse"]),
+            ["chatgpt/gpt", "managed/kimi"]
+        );
+        assert!(!policy.keep_sealed_credits(&config));
+        // A computer sealed without credits is left alone.
+        assert!(!policy.keep_sealed_credits(&json!({"agent":"codex"})));
     }
 }
 
