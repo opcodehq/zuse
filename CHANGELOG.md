@@ -27,6 +27,7 @@
 - Native Grok models work, instead of failing with http_426.
 - Replies are no longer partly hidden as [redacted].
 - Cloud computers pick up updates in place again.
+- Cloud chats reconnect on their own instead of asking you to Reconnect.
 - Slack settings let you choose a repository and connect Slack, with a cleaner layout.
 - Cloud agent sign-ins stay connected when their token refreshes, instead of showing "Signed out".
 - A cloud computer no longer freezes while a Zapper is working.
