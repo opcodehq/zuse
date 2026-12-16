@@ -90,6 +90,16 @@ pub fn content_security_policy() -> &'static str {
     })
 }
 
+/// [`content_security_policy`] for a page whose form posts here and is then
+/// redirected to `origin` (an OAuth provider). Browsers apply `form-action` to
+/// every redirect after the submit, so the provider must be listed too.
+pub fn content_security_policy_redirecting_to(origin: &str) -> String {
+    content_security_policy().replace(
+        "form-action 'self'",
+        &format!("form-action 'self' {origin}"),
+    )
+}
+
 /// A complete `HTTP/1.1` response for loopback listeners that write raw
 /// sockets instead of going through a web framework.
 pub fn http_response(status: &str, html: &str) -> String {
@@ -778,6 +788,16 @@ mod tests {
         let page = integration("ChatGPT", Outcome::Failure, Some(&long));
         assert!(!page.contains(&long));
         assert!(page.contains('…'));
+    }
+
+    #[test]
+    fn redirecting_policy_lists_the_provider_for_form_posts() {
+        let csp = content_security_policy_redirecting_to("https://slack.com");
+        assert!(csp.contains("form-action 'self' https://slack.com;"));
+        assert_eq!(
+            csp.replace(" https://slack.com", ""),
+            content_security_policy()
+        );
     }
 
     #[test]
