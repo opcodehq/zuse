@@ -127,7 +127,14 @@ while True:time.sleep(.1)
         time.sleep(2.5)
         self.assertFalse((self.data/'child.json').exists())
         self.assertFalse(helper.rpc(self.data,{'version':1,'action':'ping'})['childAlive'])
-        self.assertFalse((self.data/'.runtime-supervision'/helper.RELAUNCH_MARKER).exists())
+        self.assertFalse((self.status/helper.RELAUNCH_MARKER).exists())
+    def test_a_launch_leaves_the_runtime_ipc_directory_as_the_runtime_expects(self):
+        # The runtime enrolls a new store only when .runtime-supervision holds
+        # exactly these three entries (runtime_storage_boot_artifact_invalid
+        # otherwise); the relaunch marker lives in the status directory.
+        helper.rpc(self.data,self.request());self.child()
+        self.assertEqual({p.name for p in (self.data/'.runtime-supervision').iterdir()},{'supervisor.lock','supervisor.json','control.sock'})
+        self.assertTrue((self.status/helper.RELAUNCH_MARKER).exists())
     def test_a_killed_supervisor_restarted_in_the_same_boot_relaunches_its_runtime(self):
         # The 2026-12-16 incident: everything in the service died, systemd
         # restarted the supervisor, and nothing launched the runtime again.
@@ -139,7 +146,7 @@ while True:time.sleep(.1)
     def test_a_supervisor_started_after_a_reboot_waits_for_the_server(self):
         helper.rpc(self.data,self.request());first=self.child()
         self.server.kill();self.server.wait(timeout=5);os.kill(first['pid'],signal.SIGKILL)
-        marker=self.data/'.runtime-supervision'/helper.RELAUNCH_MARKER
+        marker=self.status/helper.RELAUNCH_MARKER
         value=json.loads(marker.read_text());value['bootId']='another-boot';marker.write_text(json.dumps(value))
         (self.data/'child.json').unlink();self.start();time.sleep(2)
         self.assertFalse((self.data/'child.json').exists());self.assertFalse(marker.exists())

@@ -53,7 +53,11 @@ SHA256=re.compile(r'[a-f0-9]{64}\Z')
 # a runtime that keeps dying (fenced, broken) is left to the server.
 RELAUNCH_DELAYS=(1,5,15)
 RELAUNCH_WINDOW=600
-RELAUNCH_MARKER='relaunch.json'
+# Kept in the status directory with the runtime log and boot token, never in
+# the data directory or its .runtime-supervision IPC directory: the runtime
+# accepts only its exact known entries there when it enrolls a new store, and
+# any extra file fails the start with runtime_storage_boot_artifact_invalid.
+RELAUNCH_MARKER='.runtime-relaunch.json'
 RUST_PANIC=101
 BOOT_ID=Path('/proc/sys/kernel/random/boot_id')
 # Exit status of a supervisor ended by a signal while a runtime was bound: the
@@ -182,6 +186,7 @@ class Supervisor:
         self.rollbacks_path=data/'cloud-runtime-supervisor-update-rollbacks.json'
         self.rollbacks=load_private(self.rollbacks_path) if self.rollbacks_path.exists() else {}
         self.socket_path=self.ipc/'control.sock'
+        self.relaunch_marker=status_root/RELAUNCH_MARKER
         self.base_env={key:value for key,value in os.environ.items() if key in INHERIT}
         self.base_env.update(HOME=str(data.parent),USER=pwd.getpwuid(os.getuid()).pw_name,
             ZUSE_USER_DATA=str(data),ZUSE_CLOUD_WORKSPACE_ROOT=str(checkout),
@@ -206,11 +211,11 @@ class Supervisor:
         self.reap()
         require(self.record is None and self.recovery_binding is None and not self.repairs and not self.alive() and not any(child.poll() is None for child in self.recoveries.values()) and not self.cancelled,'publication_stop_runtime_bound')
         require(os.getpid()!=1,'publication_stop_primary_owner_unsupported')
+        self.relaunch_marker.unlink(missing_ok=True)
         for root in (self.checkout,self.status_root,self.recovery_root):
             require(root.is_dir() and not root.is_symlink() and not any(root.iterdir()),'publication_stop_runtime_data_present')
         require(set(path.name for path in self.data.iterdir())=={'.runtime-supervision'},'publication_stop_runtime_data_present')
         require(not Path('/proc/self/task/'+str(os.getpid())+'/children').read_text().split(),'publication_stop_live_descendants')
-        (self.ipc/RELAUNCH_MARKER).unlink(missing_ok=True)
         require(set(path.name for path in self.ipc.iterdir())=={'supervisor.lock','supervisor.json','control.sock'},'publication_stop_unknown_ipc')
         for name,socket_file in [('supervisor.lock',False),('supervisor.json',False),('control.sock',True)]:
             meta=(self.ipc/name).lstat()
@@ -290,7 +295,7 @@ class Supervisor:
         # launch. Best effort; without it a restarted supervisor waits as before.
         boot=boot_id()
         if boot:
-            try:atomic(self.ipc/RELAUNCH_MARKER,dict(version=VERSION,bootId=boot,operationId=env.get('ZUSE_RUNTIME_OPERATION_ID')))
+            try:atomic(self.relaunch_marker,dict(version=VERSION,bootId=boot,operationId=env.get('ZUSE_RUNTIME_OPERATION_ID')))
             except OSError:pass
     # ------------------------------------------------------------ crash relaunch
     def relaunch_blocked(self):
@@ -315,7 +320,7 @@ class Supervisor:
             if child is None or child.returncode is None or child is self.relaunch_judged:return
             self.relaunch_judged=child
             if not(child.returncode<0 or child.returncode==RUST_PANIC):
-                (self.ipc/RELAUNCH_MARKER).unlink(missing_ok=True);return
+                self.relaunch_marker.unlink(missing_ok=True);return
             self.schedule_relaunch('runtime-killed',exitCode=child.returncode)
             return
         pending,due=self.relaunch_due
@@ -345,11 +350,11 @@ class Supervisor:
     def resume_after_restart(self):
         """systemd restarted this supervisor during the boot its runtime was
         launched in (the old one was killed): bring that runtime back."""
-        marker=read_json(self.ipc/RELAUNCH_MARKER,owner=os.getuid())
+        marker=read_json(self.relaunch_marker,owner=os.getuid())
         if not isinstance(marker,dict) or marker.get('version')!=VERSION:return
         boot=boot_id()
         if not boot or marker.get('bootId')!=boot:
-            (self.ipc/RELAUNCH_MARKER).unlink(missing_ok=True);return
+            self.relaunch_marker.unlink(missing_ok=True);return
         self.schedule_relaunch('supervisor-restarted')
         if self.relaunch_due:self.relaunch_due=(self.child,time.monotonic())
     # ------------------------------------------------------------ update watchdog
