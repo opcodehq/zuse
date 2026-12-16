@@ -129,6 +129,9 @@ impl RuntimeControl {
         let accepted = self
             .insert_task_envelope_tx(&mut tx, &row, &envelope, &lane(zapper), now)
             .await?;
+        // A call is someone using the Zapper: like a message, it starts a
+        // fresh idle window, so the computer can't go to sleep under it.
+        self.record_activity_tx(&mut tx, &row, now, true).await?;
         // A running computer takes the call at once; a sleeping one wakes
         // for it the way it does for a message.
         let running = row["state"] == "ready"

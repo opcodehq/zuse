@@ -46,7 +46,9 @@ pub fn next_check(now: i64, due: Option<i64>, sweep_ms: i64) -> i64 {
 /// idle window from when it was recorded, like a completed turn. Counting it
 /// as live kept computers whose turn was cut off awake until someone paused
 /// them by hand.
-const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running','waiting-input') OR updated_at>$2))";
+/// A Zapper call still on its way to or through the computer holds it too:
+/// it has no execution row (see `runtime::zapper_calls`).
+const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running','waiting-input') OR updated_at>$2)) OR EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands z WHERE z.workspace_id=$1 AND z.envelope->>'kind'='zuse.zapper.call' AND z.state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown'))";
 
 const MEMBER_HOLD: &str = "EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}')";
 

@@ -63,6 +63,7 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
         jobs::MIGRATION,
         MIGRATION,
         include_str!("../../../../migrations/0012_provider_receipts.sql"),
+        crate::runtime::mailbox::MIGRATION,
     ] {
         sqlx::raw_sql(ddl).execute(&pool).await.unwrap();
     }
@@ -169,6 +170,55 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
     .execute(&pool)
     .await
     .unwrap();
+    // A Zapper call has no execution row, yet until the computer answers it
+    // the computer must stay awake: sleeping under it left the call waiting
+    // for a computer nobody would wake (a pause that never finished).
+    sqlx::query(
+        "INSERT INTO zuse_rust_mailboxes(workspace_id) VALUES('ws-bob') ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for state in ["accepted", "leased", "lease-expired-awaiting-fence"] {
+        sqlx::query("INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES('ws-bob','pause-call',1,1,'zapper:team-bot','fingerprint',$1,64,$2,1,1) ON CONFLICT(workspace_id,command_id) DO UPDATE SET state=excluded.state")
+            .bind(json!({"kind":zuse_protocol::zapper_relay::KIND}))
+            .bind(state)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !control.idle_sleep_once(now).await.unwrap(),
+            "an unanswered Zapper call ({state}) holds the computer"
+        );
+        assert!(
+            control
+                .idle_sleep_due(now)
+                .await
+                .unwrap()
+                .is_none_or(|at| at == 1 + control.max_quiet_awake_ms()),
+            "an unanswered Zapper call has no idle deadline ({state})"
+        );
+    }
+    // Answered, it no longer does; other mailbox commands never did.
+    sqlx::query(
+        "UPDATE zuse_rust_mailbox_commands SET state='applied' WHERE command_id='pause-call'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_mailbox_commands(workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES('ws-bob','other-command',2,2,'session:other','fingerprint','{\"kind\":\"messages.send\"}',64,'accepted',1,1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        control.idle_sleep_due(now).await.unwrap(),
+        Some(1 + quiet),
+        "an answered call no longer holds the computer"
+    );
+    sqlx::query("DELETE FROM zuse_rust_mailbox_commands")
+        .execute(&pool)
+        .await
+        .unwrap();
     for patch in [
         json!({"runtimeReleaseChangeRequested":true}),
         json!({"runtimeActivation":{"phase":"preparing"}}),

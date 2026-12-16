@@ -215,6 +215,16 @@ async fn the_owner_changes_a_team_zapper_through_the_relay_and_a_teammate_is_ref
             .await
             .unwrap();
         assert_eq!(accepted["commandId"], id);
+        // Like a message, a call starts a fresh idle window, so the computer
+        // is not put to sleep under it.
+        let active: Option<i64> = sqlx::query_scalar(
+            "SELECT last_activity_at FROM api_cloud_workspaces WHERE workspace_id=$1",
+        )
+        .bind(WS)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(active, Some(now), "{id} records activity");
         let pending = control.zapper_call_status(WS, &alice, id).await.unwrap();
         assert_ne!(pending["state"], "applied");
         let delivered = run_on_computer(&control, &key, id, None, now).await;
@@ -262,6 +272,12 @@ async fn the_owner_changes_a_team_zapper_through_the_relay_and_a_teammate_is_ref
         serde_json::from_value::<relay::Page>(first["page"].clone()).unwrap(),
         page
     );
+    // Replaying an answered call is no new activity.
+    sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=1 WHERE workspace_id=$1")
+        .bind(WS)
+        .execute(&pool)
+        .await
+        .unwrap();
     // Retrying the same call returns it; another under its identity is refused.
     assert_eq!(
         control
@@ -279,6 +295,14 @@ async fn the_owner_changes_a_team_zapper_through_the_relay_and_a_teammate_is_ref
             .unwrap()["state"],
         "applied"
     );
+    let active: Option<i64> = sqlx::query_scalar(
+        "SELECT last_activity_at FROM api_cloud_workspaces WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active, Some(1));
     assert!(
         control
             .zapper_call_submit(

@@ -44,3 +44,5 @@ WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
     SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id
       AND e.state IN('queued','starting','running','waiting-input')
   )
+  -- A Zapper call not yet answered holds the computer like a live turn.
+  AND NOT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands z WHERE z.workspace_id=w.workspace_id AND z.envelope->>'kind'='zuse.zapper.call' AND z.state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown'))
