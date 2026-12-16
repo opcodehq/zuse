@@ -495,9 +495,14 @@ impl crate::sessions::SessionsEngine {
                 answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()] });
                 return false;
             };
+            // An agent's own reviewer decides its work, except the Zapper's
+            // own Zuse tools: it treats those as outside services and would
+            // ask about every one.
+            let reviewer = zuse_protocol::SandboxLevel::automatic_review_support(&harness).is_ok()
+                && !crate::zappers::autonomy::own_tool(&approval.tool);
             let routine = mode.sandbox.automatic_review()
                 && !mode.plan
-                && zuse_protocol::SandboxLevel::automatic_review_support(&harness).is_err()
+                && !reviewer
                 && !approval.force_prompt
                 && !declared_escalation(&approval.input)
                 && self.zapper_chat(chat)
