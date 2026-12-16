@@ -484,10 +484,18 @@ async fn run(
                                     "reconnecting",
                                     "Cloud connection interrupted. Accepted work continues in the runtime.",
                                 ),
-                                Held::Replaced => transient(
-                                    "reconnecting",
-                                    "Reconnecting to the cloud workspace…",
-                                ),
+                                // Someone asked for it (Reconnect): open the
+                                // next connection now, never after a backoff.
+                                Held::Replaced => {
+                                    status.send_replace(Status {
+                                        workspace_id: workspace.clone(),
+                                        state: "reconnecting",
+                                        epoch: control.generation(),
+                                        message: "Reconnecting to the cloud workspace…".into(),
+                                        reason: None,
+                                    });
+                                    continue;
+                                }
                                 // The next grant says why, typed.
                                 Held::AccountChanged => continue,
                             }
