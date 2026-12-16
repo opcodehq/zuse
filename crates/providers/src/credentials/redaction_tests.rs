@@ -113,3 +113,35 @@ fn trivially_short_values_are_never_hidden() {
     assert_eq!(secrets.mask("éééééééé"), "[redacted]");
     assert_eq!(MIN_SECRET_CHARS, 8);
 }
+
+/// The filter holds back text that could start a secret until it knows. When
+/// the text ends there (a whole string, or a reply cut by another event), a
+/// held tail too short to reveal a secret is ordinary text and stays. With a
+/// token starting `e`, a reply cut after `e2e` used to read `e2[redacted]-ok`.
+#[test]
+fn a_short_held_tail_is_text_not_a_secret() {
+    let secrets = Arc::new(Secrets::default());
+    secrets.record("eyJhbGciOiJ-session-token").unwrap();
+    assert_eq!(secrets.mask("update the file"), "update the file");
+    let mut events = Events::new(secrets.clone());
+    let mut out = events.push(AgentEvent::TextDelta { text: "e2e".into() });
+    out.extend(events.push(AgentEvent::RequestUsage {
+        details: serde_json::json!({}),
+    }));
+    out.extend(events.push(AgentEvent::TextDelta { text: "-ok".into() }));
+    out.extend(events.finish());
+    let text = out
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(text, "e2e-ok");
+    // A tail long enough to reveal part of a secret is still hidden.
+    assert_eq!(secrets.mask("cut eyJhbGciOi"), "cut [redacted]");
+    assert_eq!(
+        secrets.mask("whole eyJhbGciOiJ-session-token"),
+        "whole [redacted]"
+    );
+}

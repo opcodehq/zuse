@@ -227,10 +227,16 @@ impl Text {
         self.pending.drain(..at);
         out
     }
-    /// A final possible secret prefix is conservatively hidden, not flushed raw.
+    /// The held tail is only ever the start of some secret. One long enough
+    /// to reveal part of a secret is hidden, not flushed raw. A shorter one
+    /// is ordinary text: every secret starting with `e` used to turn a reply
+    /// cut after `e2e` by another event into `e2[redacted]-ok`, and any
+    /// masked string ending in `e` lost its last letter the same way.
     pub fn finish(&mut self) -> Vec<u8> {
         let out = if self.pending.is_empty() {
             vec![]
+        } else if String::from_utf8_lossy(&self.pending).chars().count() < MIN_SECRET_CHARS {
+            self.pending.to_vec()
         } else {
             b"[redacted]".to_vec()
         };
