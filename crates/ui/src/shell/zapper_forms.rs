@@ -1125,7 +1125,15 @@ impl Shell {
                     request["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
                     request["expectedOrganizationId"] =
                         serde_json::json!(state.cloud_organization_id());
-                    Some(request)
+                    let Some(create) = CloudZapperTarget::create(request) else {
+                        self.show_notice(
+                            crate::toast::ToastKind::Error,
+                            "Choose a Cloud project",
+                            cx,
+                        );
+                        return;
+                    };
+                    Some(create)
                 }
                 Err(error) => {
                     self.show_notice(crate::toast::ToastKind::Error, error, cx);
@@ -1135,13 +1143,16 @@ impl Shell {
         } else {
             None
         };
-        let cloud_workspace = self
-            .state
-            .read(cx)
-            .cloud_zapper_workspaces
-            .get(&id)
-            .cloned();
-        let engine = if cloud_create.is_some() || cloud_workspace.is_some() {
+        // A cloud Zapper's every call names its computer: a new one for a
+        // Zapper being created, else the one it lives on.
+        let cloud = cloud_create.or_else(|| {
+            self.state
+                .read(cx)
+                .cloud_zapper_workspaces
+                .get(&id)
+                .and_then(|workspace| CloudZapperTarget::computer(workspace))
+        });
+        let engine = if cloud.is_some() {
             crate::computers::local_engine(cx)
         } else {
             self.zapper_state(cx).read(cx).engine().cloned()
@@ -1199,17 +1210,15 @@ impl Shell {
         if matches!(after, ZapperAfter::Created) {
             params["introduce"] = true.into();
         }
-        if let Some(create) = cloud_create {
-            params["cloudCreate"] = create;
-        } else if let Some(workspace) = cloud_workspace {
-            params["cloudWorkspaceId"] = workspace.into();
+        if let Some(cloud) = cloud {
+            let state = self.state.read(cx);
+            cloud.attach(
+                &mut params,
+                state.cloud_user_id(),
+                state.cloud_organization_id(),
+            );
         } else if let Some(home) = home {
             params["targetDeviceId"] = serde_json::json!(home);
-        }
-        if params.get("cloudCreate").is_some() || params.get("cloudWorkspaceId").is_some() {
-            let state = self.state.read(cx);
-            params["expectedAccountId"] = serde_json::json!(state.cloud_user_id());
-            params["expectedOrganizationId"] = serde_json::json!(state.cloud_organization_id());
         }
         let organization = self
             .state
@@ -1251,7 +1260,7 @@ impl Shell {
                                 cx.notify();
                             });
                         }
-                        if let Some(workspace) = value["cloudWorkspaceId"].as_str() {
+                        if let Some(workspace) = value["cloudWorkspaceId"].as_str().filter(|id| !id.is_empty()) {
                             if let Ok(zapper) = serde_json::from_value::<Zapper>(value.clone()) {
                                 this.state.update(cx, |state, cx| {
                                     // Its computer is the Zapper's own, not a chat: the

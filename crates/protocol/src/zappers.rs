@@ -203,6 +203,102 @@ pub fn computer_key(zapper_id: &str) -> String {
     format!("zapper:{zapper_id}")
 }
 
+/// Where a desktop's call to a cloud Zapper goes: a new computer created
+/// for it, or the computer it already lives on. It is the only way a call
+/// names a cloud Zapper, so no call reaches the relay without one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudZapperTarget {
+    /// Create the Zapper's computer with this launch request (an object).
+    Create(serde_json::Value),
+    /// The non-empty workspace id of the computer the Zapper lives on.
+    Computer(String),
+}
+
+/// Call fields carrying a [`CloudZapperTarget`] and the account it was
+/// chosen under. Private to this type: senders and the engine go through it.
+const TARGET_CREATE: &str = "cloudCreate";
+const TARGET_COMPUTER: &str = "cloudWorkspaceId";
+const TARGET_ACCOUNT: &str = "expectedAccountId";
+const TARGET_ORGANIZATION: &str = "expectedOrganizationId";
+
+/// Why a call that names a cloud Zapper cannot be made, in the owner's words.
+pub const TARGET_UNKNOWN: &str =
+    "This Zapper's cloud computer isn't ready yet. Wait a moment and try again.";
+
+impl CloudZapperTarget {
+    /// The computer `workspace` names, unless it names none.
+    pub fn computer(workspace: &str) -> Option<Self> {
+        let workspace = workspace.trim();
+        (!workspace.is_empty()).then(|| Self::Computer(workspace.to_owned()))
+    }
+
+    /// A launch request for a new Zapper computer, unless it is not one.
+    pub fn create(request: serde_json::Value) -> Option<Self> {
+        request.is_object().then_some(Self::Create(request))
+    }
+
+    /// Address `params` to this target, for the account the target was
+    /// chosen under.
+    pub fn attach(
+        self,
+        params: &mut serde_json::Value,
+        account: Option<&str>,
+        organization: Option<&str>,
+    ) {
+        let Some(fields) = params.as_object_mut() else {
+            return;
+        };
+        fields.remove(TARGET_CREATE);
+        fields.remove(TARGET_COMPUTER);
+        match self {
+            Self::Create(request) => fields.insert(TARGET_CREATE.into(), request),
+            Self::Computer(workspace) => fields.insert(TARGET_COMPUTER.into(), workspace.into()),
+        };
+        fields.insert(TARGET_ACCOUNT.into(), serde_json::json!(account));
+        fields.insert(TARGET_ORGANIZATION.into(), serde_json::json!(organization));
+    }
+
+    /// Whether `params` is addressed to a cloud Zapper at all.
+    pub fn addressed(params: &serde_json::Value) -> bool {
+        params.get(TARGET_CREATE).is_some() || params.get(TARGET_COMPUTER).is_some()
+    }
+
+    /// Take the target and its account out of `params` an engine received:
+    /// `(target, expected account, expected organization)`. A call that
+    /// names no usable target is refused with [`TARGET_UNKNOWN`].
+    pub fn take(
+        params: &mut serde_json::Value,
+    ) -> Result<(Self, Option<String>, Option<String>), String> {
+        let fields = params.as_object_mut().ok_or(TARGET_UNKNOWN)?;
+        let create = fields.remove(TARGET_CREATE);
+        let computer = fields.remove(TARGET_COMPUTER);
+        let text = |value: Option<serde_json::Value>| {
+            value.and_then(|value| value.as_str().map(str::to_owned))
+        };
+        let account = text(fields.remove(TARGET_ACCOUNT));
+        let organization = text(fields.remove(TARGET_ORGANIZATION));
+        let target = match (create, computer) {
+            (Some(create), None) => Self::create(create),
+            (None, Some(computer)) => computer.as_str().and_then(Self::computer),
+            _ => None,
+        }
+        .ok_or_else(|| TARGET_UNKNOWN.to_owned())?;
+        Ok((target, account, organization))
+    }
+}
+
+/// The computer a `cloud.create` reply carries: the engine wraps the
+/// server's `{"workspace": row}` answer as `{"workspace": answer}`. `None`
+/// when the reply names no computer.
+pub fn created_computer(reply: &serde_json::Value) -> Option<&serde_json::Value> {
+    let answer = &reply["workspace"];
+    let row = answer.get("workspace").unwrap_or(answer);
+    row["workspaceId"]
+        .as_str()
+        .is_some_and(|id| !id.trim().is_empty())
+        .then_some(row)
+}
+
 /// A cloud workspace row that is a Zapper's computer, not a chat.
 pub fn is_computer_row(row: &serde_json::Value) -> bool {
     row[COMPUTER_PURPOSE_FIELD] == COMPUTER_PURPOSE
@@ -1505,6 +1601,55 @@ impl Zapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cloud_zapper_call_names_a_new_or_known_computer_or_is_refused() {
+        let mut params = serde_json::json!({"zapperId":"z","cloudWorkspaceId":""});
+        assert_eq!(
+            CloudZapperTarget::take(&mut params),
+            Err(TARGET_UNKNOWN.to_owned())
+        );
+        let mut params = serde_json::json!({"cloudWorkspaceId":7});
+        assert!(CloudZapperTarget::take(&mut params).is_err());
+        let mut params = serde_json::json!({"cloudCreate":null});
+        assert!(CloudZapperTarget::take(&mut params).is_err());
+        let mut params = serde_json::json!({"cloudCreate":{},"cloudWorkspaceId":"w"});
+        assert!(CloudZapperTarget::take(&mut params).is_err());
+        assert_eq!(CloudZapperTarget::computer("  "), None);
+        assert_eq!(CloudZapperTarget::create(serde_json::Value::Null), None);
+
+        let mut params = serde_json::json!({"zapperId":"z","targetDeviceId":"d"});
+        CloudZapperTarget::computer("w1")
+            .unwrap()
+            .attach(&mut params, Some("user"), None);
+        assert!(CloudZapperTarget::addressed(&params));
+        assert_eq!(
+            CloudZapperTarget::take(&mut params),
+            Ok((
+                CloudZapperTarget::Computer("w1".into()),
+                Some("user".into()),
+                None
+            ))
+        );
+        assert_eq!(
+            params,
+            serde_json::json!({"zapperId":"z","targetDeviceId":"d"})
+        );
+        assert!(!CloudZapperTarget::addressed(&params));
+    }
+
+    #[test]
+    fn a_created_zapper_computer_is_read_from_the_engine_wrapped_server_reply() {
+        // `cloud.create` = {"workspace": <server answer>}, and the server
+        // answers {"workspace": row}: reading one level up found no id and
+        // refused every new cloud Zapper with "Select a cloud computer".
+        let reply = serde_json::json!({"accountId":"u","workspace":{
+            "workspace":{"workspaceId":"w1","status":"provisioning"},"chatId":null}});
+        assert_eq!(created_computer(&reply).unwrap()["workspaceId"], "w1");
+        let flat = serde_json::json!({"workspace":{"workspaceId":"w2"}});
+        assert_eq!(created_computer(&flat).unwrap()["workspaceId"], "w2");
+        assert!(created_computer(&serde_json::json!({"workspace":{"workspace":{}}})).is_none());
+    }
 
     /// A Zapper computer is told apart from chats by its row, its status
     /// follows its state, and its launch stands in for the Zapper until the

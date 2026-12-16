@@ -509,6 +509,7 @@ impl Shell {
                 .read(cx)
                 .cloud_zapper_workspaces
                 .get(zapper)
+                .filter(|workspace| !workspace.trim().is_empty())
                 .map(|workspace| (workspace.clone(), zapper.clone()))
         });
         if let Some((workspace, zapper)) = &cloud {
