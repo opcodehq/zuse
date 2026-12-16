@@ -16,9 +16,28 @@ impl Zappers {
     }
 }
 
+/// The Zapper's own Zuse tool, as an approval names it: bare (the native
+/// harness) or through the `zuse` MCP server (`claude:mcp__zuse__…`).
+fn zuse_tool(tool: &str) -> &str {
+    let name = tool.rsplit(':').next().unwrap_or(tool);
+    name.strip_prefix("mcp__zuse__").unwrap_or(name)
+}
+
+/// Whether this is one of the Zapper's own tools on the Zuse server. These run
+/// inside Zuse, so an agent's own reviewer (which treats every MCP tool as an
+/// outside service) does not decide them: [`asks_owner`] does.
+pub(crate) fn own_tool(tool: &str) -> bool {
+    let name = tool.rsplit(':').next().unwrap_or(tool);
+    let bare = zuse_tool(tool);
+    // Another server's tool of the same name is not ours.
+    (name.starts_with("mcp__zuse__") || !name.starts_with("mcp__"))
+        && (zuse_protocol::view::is_zapper_tool_name(bare)
+            || matches!(bare, "zapper_automation" | "zapper_slack" | "read_chat"))
+}
+
 /// Whether the owner should decide this one.
 pub(crate) fn asks_owner(tool: &str, input: &Value) -> bool {
-    let name = tool.rsplit(':').next().unwrap_or(tool);
+    let name = zuse_tool(tool);
     match name {
         "zapper_command" => {
             return serde_json::from_value::<ZapperCommand>(input.clone())
@@ -283,6 +302,20 @@ mod tests {
         ] {
             assert!(command(action.clone()), "{action}");
         }
+        // Claude names them through the zuse MCP server.
+        assert!(own_tool("claude:mcp__zuse__zapper_command"));
+        assert!(own_tool("claude:mcp__zuse__zapper_acknowledge"));
+        assert!(own_tool("zuse:zapper_files"));
+        assert!(!own_tool("claude:mcp__mail__zapper_command"));
+        assert!(!own_tool("claude:mcp__zuse__mcp_call"));
+        assert!(!asks_owner(
+            "claude:mcp__zuse__zapper_command",
+            &json!({"commandId":"one","zapperId":"board","action":{"type":"trackWork"}})
+        ));
+        assert!(asks_owner(
+            "claude:mcp__zuse__zapper_command",
+            &json!({"commandId":"one","zapperId":"board","action":{"type":"delete"}})
+        ));
         assert!(asks_owner(
             "zuse:mcp_call",
             &json!({"server":"mail","tool":"send"})
