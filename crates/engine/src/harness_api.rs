@@ -172,6 +172,7 @@ impl ApiModels {
                 allowed_reasoning: c.allowed_reasoning.clone(),
                 tool_namespace: c.tool_namespace.clone(),
                 include_encrypted_reasoning: c.include_encrypted_reasoning,
+                client_version: None,
             }
             .validate_authentication()
             .map_err(|_| error())?;
@@ -274,6 +275,7 @@ impl ApiModels {
                     allowed_reasoning: c.allowed_reasoning.clone(),
                     tool_namespace: c.tool_namespace.clone(),
                     include_encrypted_reasoning: c.include_encrypted_reasoning,
+                    client_version: None,
                 },
             },
         ))

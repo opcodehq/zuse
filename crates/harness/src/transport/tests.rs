@@ -206,6 +206,12 @@ async fn encoded_fixture(
         if authentication == Authentication::GrokOauth {
             assert!(lower.contains("x-xai-token-auth: xai-grok-cli\r\n"));
             assert!(lower.contains("x-grok-model-override: fixture\r\n"));
+            // Without it the Grok login endpoint answers 426.
+            assert!(lower.contains(&format!(
+                "x-grok-client-version: {GROK_CLIENT_VERSION_FALLBACK}\r\n"
+            )));
+        } else {
+            assert!(!lower.contains("x-grok-client-version:"));
         }
         let length = headers
             .lines()
@@ -294,6 +300,7 @@ async fn encoded_fixture(
                 allowed_reasoning: None,
                 tool_namespace: None,
                 include_encrypted_reasoning: false,
+                client_version: None,
             },
         },
         rx,
@@ -563,4 +570,36 @@ async fn generated_content_preserves_usage_trailer_and_finishes_held_connections
             assert_eq!(usage.output_tokens, 9);
         }
     }
+}
+
+#[test]
+fn grok_client_version_is_the_installed_cli_or_the_pinned_fallback() {
+    let route = |version: Option<&str>| Route {
+        client_version: version.map(str::to_owned),
+        ..Route::subscription("supergrok").unwrap()
+    };
+    assert_eq!(route(Some("1.0.71")).grok_client_version(), "1.0.71");
+    assert_eq!(
+        route(Some("1.1.0-beta.2+abc")).grok_client_version(),
+        "1.1.0-beta.2+abc"
+    );
+    for unusable in [
+        None,
+        Some(""),
+        Some("grok 1.0.70"),
+        Some("1.0.70\r\nx: y"),
+        Some("v1.0.70"),
+    ] {
+        assert_eq!(
+            route(unusable).grok_client_version(),
+            GROK_CLIENT_VERSION_FALLBACK,
+            "{unusable:?}"
+        );
+    }
+    // The endpoint accepts 1.0.13 or later.
+    let fallback: Vec<u32> = GROK_CLIENT_VERSION_FALLBACK
+        .split('.')
+        .map(|part| part.parse().unwrap())
+        .collect();
+    assert!(fallback >= vec![1, 0, 13]);
 }
