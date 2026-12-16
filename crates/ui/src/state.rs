@@ -2355,6 +2355,15 @@ impl AppState {
     }
 
     pub fn zappers_enabled(&self, cx: &gpui::App) -> bool {
+        // A cloud conversation's state has no account of its own (and may
+        // know its computer's device): the experiment is the signed-in
+        // user's here, so it is this computer's.
+        if self.hosted_on_cloud_computer {
+            return crate::computers::this_computer_state(cx).is_some_and(|local| {
+                let local = local.read(cx);
+                !local.hosted_on_cloud_computer && local.zappers_enabled(cx)
+            });
+        }
         self.experiment_scope()
             .is_some_and(|scope| crate::settings::zappers_enabled(&scope, cx))
     }

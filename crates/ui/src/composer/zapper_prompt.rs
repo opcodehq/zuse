@@ -42,9 +42,8 @@ type Pending = Option<(String, Vec<UserInputQuestion>)>;
 impl Composer {
     pub(super) fn sync_zapper_prompt(&mut self, pending: Pending, cx: &App) -> Pending {
         let state = self.state.read(cx);
-        // Like the hint and send button: a cloud conversation's state
-        // carries its Zapper only while Zappers are on (`carry_zapper`).
         if !state.selected_chat_is_zapper_coordinator()
+            || !state.zappers_enabled(cx)
             || pending.as_ref().is_some_and(|(_, questions)| {
                 questions
                     .iter()
@@ -168,7 +167,9 @@ impl Composer {
         !self.answered_requests.contains(&wizard.request_id)
             && state.selected_chat.as_ref() == Some(&self.current_key)
             && state.zappers_enabled(cx)
-            && state.engine().is_some()
+            // An answer has a way to the computer that asked (see
+            // `queue_input_answers`).
+            && (self.cloud_command_target().is_some() || state.engine().is_some())
             && pending_input_request(&state.transcript)
                 .is_some_and(|(id, _)| id == wizard.request_id)
     }
