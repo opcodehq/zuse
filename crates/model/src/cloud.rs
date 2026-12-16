@@ -124,6 +124,11 @@ pub struct Workspace {
     /// The Zapper owning this computer, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zapper_id: Option<String>,
+    /// The Zapper whose thread this computer runs
+    /// (`zuse_protocol::zappers::THREAD_FIELD`): it is that Zapper's, never
+    /// a project chat. Older servers leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zapper_thread: Option<zuse_protocol::cloud_orchestration::ZapperThread>,
     /// How this chat is shared in its workspace, from the caller's point of view.
     #[serde(
         default,
@@ -374,6 +379,7 @@ mod tests {
             machine_setup: false,
             computer_purpose: None,
             zapper_id: None,
+            zapper_thread: None,
             sharing: None,
         }
     }
