@@ -457,6 +457,18 @@ impl Shell {
                     .or_else(|| settings::remembered_cloud_agent(&workspace, cx))
             })
             .flatten();
+        // A credit or native model on Zuse's harness wears its maker's mark,
+        // read from the chat's own choice while it is open.
+        let model = self
+            .chat(cx)
+            .cloud_tabs
+            .view(
+                &workspace,
+                row.raw["initialSessionId"].as_str().unwrap_or_default(),
+                cx,
+            )
+            .and_then(|view| view.read(cx).tab_model(cx))
+            .or_else(|| row.raw["model"].as_str().map(str::to_owned));
         // Under a project or device heading, rows take the nested shape.
         let project_group = compact.is_none()
             && self.settings.sidebar_organization != SidebarOrganization::InOneList;
@@ -495,6 +507,7 @@ impl Shell {
             project_group,
             None,
             compact,
+            model,
             theme,
             cx,
         );

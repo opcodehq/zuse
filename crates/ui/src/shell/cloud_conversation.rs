@@ -758,6 +758,14 @@ impl CloudConversation {
             })
     }
 
+    /// The model this chat runs on, which names the maker a Zuse-harness
+    /// chat (a credit or native subscription model) wears on its tab.
+    pub(super) fn tab_model(&self, cx: &App) -> Option<String> {
+        self.current_choice(cx)
+            .and_then(|choice| choice.model)
+            .or_else(|| self.config["model"].as_str().map(str::to_owned))
+    }
+
     /// Adopt the agent the chat's config now names, and remember it for the
     /// next time this workspace opens. A config without one changes nothing.
     fn learn_harness(&mut self, cx: &mut Context<Self>) {

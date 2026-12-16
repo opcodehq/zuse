@@ -1646,6 +1646,7 @@ impl Pickers {
                 harnesses: &self.cloud.harnesses,
                 models: &self.cloud.models,
                 source: run_selection::Source::Cloud(self.cloud.catalog.as_ref()),
+                offers: Some(&self.cloud.offers),
             }
         } else {
             run_selection::Catalog {
@@ -1655,6 +1656,7 @@ impl Pickers {
                     harnesses_stale: self.harnesses_stale,
                     stale_models: &self.stale_models,
                 },
+                offers: None,
             }
         }
     }

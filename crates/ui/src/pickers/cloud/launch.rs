@@ -32,6 +32,22 @@ impl Pickers {
         self.legacy_offers(provider.as_deref())
     }
 
+    /// Whether the server published offers for the current destination
+    /// (else the picker lists an older per-provider catalogue).
+    pub(crate) fn cloud_offers_published(&self) -> bool {
+        let provider = match &self.cloud.task_binding {
+            Some(binding) => Some(binding.provider.clone()),
+            None => providers::select(&self.cloud.context).ok(),
+        };
+        !offers_in(
+            &self.cloud.context,
+            provider.as_deref(),
+            self.cloud.task_binding.as_ref(),
+        )
+        .offers
+        .is_empty()
+    }
+
     /// Servers without offers: the loaded per-harness catalog, paid by the
     /// connection picked for each agent or, for credit models, by credits.
     fn legacy_offers(&self, provider: Option<&str>) -> Offers {

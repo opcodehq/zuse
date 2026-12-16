@@ -10078,6 +10078,9 @@ impl Shell {
         // Activity shelves set the shape themselves: `Some(true)` for a
         // compact parked row, `Some(false)` for a card.
         compact_override: Option<bool>,
+        // The row's model when it isn't one of `on`'s listed chats (a cloud
+        // chat's, from its own choice).
+        model: Option<String>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -10088,7 +10091,8 @@ impl Shell {
             .chats
             .iter()
             .find(|chat| chat.id == id)
-            .and_then(|chat| chat.config.as_ref()?.model.clone());
+            .and_then(|chat| chat.config.as_ref()?.model.clone())
+            .or(model);
         // The Plugins page owns the main area, so no chat reads as current.
         let selected = selected
             && !matches!(

@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
 use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels};
+use zuse_protocol::cloud_launch::{LaunchChoice, Offers, Preference, Refusal};
 use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
 
@@ -128,6 +129,10 @@ pub(super) struct Catalog<'a> {
     pub harnesses: &'a Loadable<Vec<HarnessDescriptor>>,
     pub models: &'a HashMap<HarnessId, Loadable<Vec<Model>>>,
     pub source: Source<'a>,
+    /// A cloud catalogue's offers. When present, a pick the catalogue
+    /// doesn't list is settled by the shared Launch resolver
+    /// ([`Offers::choose_preferring`]), never by a second defaulting rule.
+    pub offers: Option<&'a Offers>,
 }
 
 pub(super) enum Source<'a> {
@@ -278,12 +283,18 @@ pub(super) struct Selection<'a> {
     /// doesn't list has no row: it keeps its identity rather than becoming
     /// the catalog default.
     pub model: Option<&'a Model>,
+    /// Why the shared Launch resolver found nothing for a new cloud chat.
+    pub cloud_refusal: Option<Refusal>,
 }
 
 pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selection<'a> {
-    let resolved = resolve_harness(&sources, &catalog);
+    let cloud_choice = cloud_choice(&sources, &catalog);
+    let fallback = cloud_choice
+        .as_ref()
+        .and_then(|choice| choice.as_ref().ok());
+    let resolved = resolve_harness(&sources, &catalog, fallback);
     let harness = resolved.map(|(harness, _)| harness);
-    let mut model_id = resolve_model_id(&sources, &catalog, harness);
+    let mut model_id = resolve_model_id(&sources, &catalog, harness, fallback);
     let model = harness
         .and_then(|harness| Some((harness, catalog.models_of(harness)?)))
         .and_then(|(harness, models)| match (&sources.mode, model_id) {
@@ -308,7 +319,76 @@ pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selectio
         harness,
         model_id,
         model,
+        cloud_refusal: cloud_choice.and_then(Result::err),
     }
+}
+
+/// Whether the canvas's own pick is one the cloud catalogue lists: an
+/// agent it offers, with no model or a model it resolves.
+fn cloud_draft_fits(s: &Sources, catalog: &CloudAgentCatalog) -> bool {
+    let Some(harness) = s.draft.harness else {
+        return false;
+    };
+    catalog.providers.iter().any(|provider| {
+        provider.id == harness
+            && s.draft
+                .model
+                .as_deref()
+                .is_none_or(|model| provider.resolve_model(model).is_some())
+    })
+}
+
+/// The Launch choice for a new cloud chat whose pick the catalogue doesn't
+/// list: the canvas's pick (a local model asks for the same model on
+/// Cloud), then Settings → default model, then the remembered agent, each
+/// as a soft preference. `None` when the canvas's pick stands, for a
+/// stored cloud choice, or without offers.
+fn cloud_choice(s: &Sources, c: &Catalog) -> Option<Result<LaunchChoice, Refusal>> {
+    let offers = c.offers?;
+    let catalog = c.cloud()?;
+    if matches!(
+        s.mode,
+        Mode::CloudTask(Some(_)) | Mode::Titles(_) | Mode::DefaultModel
+    ) || matches!(s.chat(), Chat::Listed(_))
+        || cloud_draft_fits(s, catalog)
+    {
+        return None;
+    }
+    let pick = |harness: HarnessId, model: Option<&str>| -> Vec<Preference> {
+        match model {
+            Some(model) => zuse_protocol::cloud_launch::cloud_candidates(harness, model)
+                .into_iter()
+                .map(|(harness, model)| {
+                    Preference::from_pick(harness, Some(&model), None, Options::new(), None)
+                })
+                .collect(),
+            None => vec![Preference::from_pick(
+                harness,
+                None,
+                None,
+                Options::new(),
+                None,
+            )],
+        }
+    };
+    // Credits are spent only on a model picked on this canvas.
+    fn remembered(model: Option<&str>) -> Option<&str> {
+        model.filter(|id| !super::is_billed_by_zuse(id))
+    }
+    let mut wanted = Vec::new();
+    if let Some(harness) = s.draft.harness {
+        wanted.extend(pick(harness, s.draft.model.as_deref()));
+    }
+    if let Some(saved) = s.saved_default {
+        if let Some(model) = remembered(Some(&saved.model)) {
+            wanted.extend(pick(saved.provider, Some(model)));
+        }
+    }
+    if let Some(harness) = s.sticky.harness {
+        let model = remembered(s.sticky.model_for(harness).map(|m| m.id.as_str()));
+        wanted.extend(pick(harness, model));
+    }
+    Some(offers.choose_preferring(&wanted))
 }
 
 fn default_model(models: &[Model]) -> Option<&Model> {
@@ -355,7 +435,11 @@ impl<'a> Sources<'a> {
     }
 }
 
-fn resolve_harness(s: &Sources, c: &Catalog) -> Option<(HarnessId, Origin)> {
+fn resolve_harness(
+    s: &Sources,
+    c: &Catalog,
+    cloud_choice: Option<&LaunchChoice>,
+) -> Option<(HarnessId, Origin)> {
     let titles = matches!(s.mode, Mode::Titles(_));
     let first_offered = || {
         c.fresh_harnesses()
@@ -383,6 +467,11 @@ fn resolve_harness(s: &Sources, c: &Catalog) -> Option<(HarnessId, Origin)> {
     }
     if let Source::Cloud(catalog) = c.source {
         let providers = &catalog?.providers;
+        if let Some(choice) = cloud_choice
+            && providers.iter().any(|p| p.id == choice.harness())
+        {
+            return Some((choice.harness(), Origin::Explicit));
+        }
         return [s.draft.harness, s.saved_harness(c), s.sticky.harness]
             .into_iter()
             .flatten()
@@ -440,6 +529,7 @@ fn resolve_model_id<'a>(
     s: &Sources<'a>,
     c: &Catalog<'a>,
     harness: Option<HarnessId>,
+    cloud_choice: Option<&LaunchChoice>,
 ) -> Option<&'a str> {
     match s.mode {
         Mode::CloudTask(Some(choice)) => return choice.model.as_deref(),
@@ -472,6 +562,11 @@ fn resolve_model_id<'a>(
     if c.is_cloud() {
         // The cloud catalogue resolves aliases and offers its own default.
         let provider = c.cloud_provider(harness?)?;
+        if let Some(choice) = cloud_choice.filter(|choice| choice.harness() == provider.id)
+            && let Some(model) = provider.resolve_model(&choice.model)
+        {
+            return Some(model.id.as_str());
+        }
         return s
             .draft_model(provider.id)
             .and_then(|id| provider.resolve_model(id))
@@ -744,8 +839,10 @@ impl<'a> Selection<'a> {
         let s = &self.sources;
         let remembered = self.harness.and_then(|h| s.sticky.model_for(h));
         let Some(id) = self.model_id else {
+            // A cloud catalogue names only what it lists: never a model
+            // remembered from this computer.
             return remembered
-                .filter(|_| !s.revalidate_local_model(&self.catalog))
+                .filter(|_| !s.revalidate_local_model(&self.catalog) && !self.catalog.is_cloud())
                 .map(|m| m.label.clone());
         };
         Some(
@@ -889,6 +986,8 @@ mod tests {
         stale_models: HashSet<HarnessId>,
         /// `Some` for a cloud chat: its catalogue, `None` while it loads.
         cloud: Option<Option<CloudAgentCatalog>>,
+        /// The server's offers behind a cloud catalogue.
+        offers: Option<Offers>,
     }
 
     impl World {
@@ -911,6 +1010,7 @@ mod tests {
                 models: HashMap::new(),
                 stale_models: HashSet::new(),
                 cloud: None,
+                offers: None,
             }
         }
 
@@ -963,6 +1063,7 @@ mod tests {
                     harnesses: &self.harnesses,
                     models: &self.models,
                     source,
+                    offers: self.offers.as_ref(),
                 },
             )
         }
@@ -1108,6 +1209,148 @@ mod tests {
     /// A cloud chat with no stored choice yet accepts only what its
     /// computer lists: a remembered local agent or retired model falls to
     /// the catalogue's own default, and a family alias resolves to a row.
+    /// The owner's Cloud offers: Codex connected (its models native, so
+    /// listed under Zuse's harness), Claude not, and credits. The catalogue
+    /// is what the picker lists from them.
+    fn codex_and_credits() -> World {
+        use zuse_protocol::cloud_connections::ConnectionOwner;
+        use zuse_protocol::cloud_launch::{Offer, OfferPayer};
+        let models = |ids: &[&str]| ids.iter().map(|id| laddered(id, id)).collect::<Vec<_>>();
+        let offers = Offers {
+            offers: vec![
+                Offer {
+                    id: "claude:connect".into(),
+                    agent: HarnessId::ClaudeCode,
+                    name: "Claude".into(),
+                    payer: OfferPayer::ConnectRequired,
+                    models: vec![],
+                    default_model: None,
+                },
+                Offer {
+                    id: "codex:c1".into(),
+                    agent: HarnessId::Codex,
+                    name: "Codex".into(),
+                    payer: OfferPayer::Connection {
+                        connection_id: "c1".into(),
+                        owner: ConnectionOwner::Member,
+                        label: None,
+                    },
+                    models: models(&["chatgpt/gpt-6.1-sol", "chatgpt/gpt-6.3-astra"]),
+                    default_model: Some("chatgpt/gpt-6.1-sol".into()),
+                },
+                Offer {
+                    id: "zuse:credits".into(),
+                    agent: HarnessId::Zuse,
+                    name: "Zuse".into(),
+                    payer: OfferPayer::Credits,
+                    models: models(&["managed/deepseek-v4-flash"]),
+                    default_model: None,
+                },
+            ],
+        };
+        let mut world = World::cloud(Some(cloud_catalog(&[(
+            HarnessId::Zuse,
+            "chatgpt/gpt-6.1-sol",
+            &[
+                "chatgpt/gpt-6.1-sol",
+                "chatgpt/gpt-6.3-astra",
+                "managed/deepseek-v4-flash",
+            ],
+        )])));
+        world.offers = Some(offers);
+        world
+    }
+
+    /// Switching a new chat to Cloud with a model this computer signs in to
+    /// itself: the same model on Cloud, chosen by the Launch resolver, and
+    /// never the local label on the chip.
+    #[test]
+    fn a_local_pick_on_cloud_runs_the_same_model_through_the_resolver() {
+        let mut world = codex_and_credits();
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("local/codex/gpt-6.3-astra".into());
+        world.sticky.remember_model(
+            HarnessId::Zuse,
+            "local/codex/gpt-6.3-astra".into(),
+            "GPT-6.3-Astra · codex (local)".into(),
+        );
+        let selection = world.new_chat();
+        assert_eq!(selection.harness, Some(HarnessId::Zuse));
+        assert_eq!(selection.model_id, Some("chatgpt/gpt-6.3-astra"));
+        assert!(selection.model.is_some());
+        assert_eq!(selection.cloud_refusal, None);
+        assert_eq!(selection.label().as_deref(), Some("chatgpt/gpt-6.3-astra"));
+
+        // A local model Cloud doesn't list: the connected agent's default,
+        // never credits.
+        world.sticky = ComposerDefaults::default();
+        world.draft.model = Some("local/codex/gpt-retired".into());
+        let selection = world.new_chat();
+        assert_eq!(selection.model_id, Some("chatgpt/gpt-6.1-sol"));
+
+        // A Claude pick with Claude unconnected: Settings' default next.
+        world.draft.harness = Some(HarnessId::ClaudeCode);
+        world.draft.model = Some("claude-opus-5-5".into());
+        world.saved_default = Some(saved_default(
+            HarnessId::Zuse,
+            "chatgpt/gpt-6.3-astra",
+            "GPT-6.3-Astra",
+        ));
+        assert_eq!(world.new_chat().model_id, Some("chatgpt/gpt-6.3-astra"));
+    }
+
+    /// Only credits and no pick of one: no model, a remembered local label
+    /// never shows, and the refusal says what to do.
+    #[test]
+    fn a_cloud_chat_with_nothing_connected_says_what_to_do() {
+        let mut world = codex_and_credits();
+        let offers = world.offers.as_mut().unwrap();
+        offers
+            .offers
+            .retain(|offer| offer.agent != HarnessId::Codex);
+        world.cloud = Some(Some(cloud_catalog(&[(
+            HarnessId::Zuse,
+            "",
+            &["managed/deepseek-v4-flash"],
+        )])));
+        world.models = HashMap::from([(
+            HarnessId::Zuse,
+            Loadable::Ready(vec![laddered(
+                "managed/deepseek-v4-flash",
+                "managed/deepseek-v4-flash",
+            )]),
+        )]);
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("local/codex/gpt-6.3-astra".into());
+        world.sticky.remember_model(
+            HarnessId::Zuse,
+            "local/codex/gpt-6.3-astra".into(),
+            "GPT-6.3-Astra · codex (local)".into(),
+        );
+        let selection = world.new_chat();
+        assert!(selection.model.is_none());
+        assert_eq!(selection.label(), None);
+        assert_eq!(selection.cloud_refusal, Some(Refusal::CreditsNeedPick));
+    }
+
+    /// A started chat's saved choice is the whole answer, a credit model
+    /// and a Codex model alike.
+    #[test]
+    fn a_started_cloud_chat_keeps_its_credit_or_codex_model() {
+        let world = codex_and_credits();
+        for (harness, model) in [
+            (HarnessId::Zuse, "managed/deepseek-v4-flash"),
+            (HarnessId::Zuse, "chatgpt/gpt-6.3-astra"),
+        ] {
+            let choice = chat_config(harness, model, json!({}));
+            let selection = world.select(Mode::CloudTask(Some(&choice)));
+            assert_eq!(selection.model_id, Some(model));
+            assert_eq!(selection.model.map(|m| m.id.as_str()), Some(model));
+            assert_eq!(selection.cloud_refusal, None);
+            assert_eq!(selection.resolved().model.as_deref(), Some(model));
+        }
+    }
+
     #[test]
     fn a_cloud_catalogue_accepts_only_what_it_lists() {
         let mut world = World::cloud(Some(cloud_catalog(&[

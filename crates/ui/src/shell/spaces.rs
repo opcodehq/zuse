@@ -4612,6 +4612,7 @@ impl Shell {
                     nested_rows,
                     None,
                     None,
+                    None,
                     theme,
                     cx,
                 );

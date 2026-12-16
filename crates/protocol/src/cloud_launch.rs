@@ -111,6 +111,32 @@ pub fn cloud_agent(harness: HarnessId) -> HarnessId {
     }
 }
 
+/// What a pick made for a computer asks of Cloud, as harness and model
+/// pairs, most exact first. A model Zuse's harness runs through this
+/// computer's own sign-in (`local/codex/gpt-6`) is that agent's model on
+/// Cloud: its native subscription id (`chatgpt/gpt-6`), then the agent's
+/// own id. Anything else asks for itself, with [`cloud_agent`] applied.
+pub fn cloud_candidates(harness: HarnessId, model: &str) -> Vec<(HarnessId, String)> {
+    let Some((login, id)) = model
+        .strip_prefix("local/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return vec![(cloud_agent(harness), model.to_owned())];
+    };
+    let (agent, native) = match login {
+        "codex" => (HarnessId::Codex, Some("chatgpt")),
+        "grok" => (HarnessId::Grok, Some("supergrok")),
+        "claude" => (HarnessId::ClaudeCode, None),
+        _ => return vec![],
+    };
+    let mut candidates = Vec::new();
+    if let Some(prefix) = native {
+        candidates.push((HarnessId::Zuse, format!("{prefix}/{id}")));
+    }
+    candidates.push((agent, id.to_owned()));
+    candidates
+}
+
 /// Who pays for a chosen model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -428,15 +454,30 @@ impl Offers {
     /// requirement, so an agent the member hasn't connected here, or a
     /// local-only agent, can't refuse a launch another offer can serve.
     pub fn choose_default(&self, default: &Preference) -> Result<LaunchChoice, Refusal> {
-        self.choose(default)
-            .or_else(|refusal| match default.agent {
-                Some(agent) => self.choose(&Preference {
+        self.choose_preferring(std::slice::from_ref(default))
+    }
+
+    /// [`Self::choose_default`] over several defaults, most wanted first:
+    /// the first that fits as given; else the first named agent that is
+    /// connected (its default model); else the offers' own pick.
+    pub fn choose_preferring(&self, defaults: &[Preference]) -> Result<LaunchChoice, Refusal> {
+        if let Some(choice) = defaults.iter().find_map(|wanted| self.choose(wanted).ok()) {
+            return Ok(choice);
+        }
+        if let Some(choice) = defaults
+            .iter()
+            .filter_map(|wanted| wanted.agent)
+            .find_map(|agent| {
+                self.choose(&Preference {
                     agent: Some(agent),
                     ..Default::default()
-                }),
-                None => Err(refusal),
+                })
+                .ok()
             })
-            .or_else(|_| self.choose(&Preference::default()))
+        {
+            return Ok(choice);
+        }
+        self.choose(&Preference::default())
     }
 
     /// Re-check a choice made elsewhere (by a client, or sealed earlier)

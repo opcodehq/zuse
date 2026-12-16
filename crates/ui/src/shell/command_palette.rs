@@ -1276,6 +1276,7 @@ impl Shell {
                     false,
                     Some(query),
                     None,
+                    None,
                     theme,
                     cx,
                 )

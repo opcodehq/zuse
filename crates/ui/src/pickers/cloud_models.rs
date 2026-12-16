@@ -76,11 +76,24 @@ impl Pickers {
                     .iter()
                     .any(|agent| !agent.models.is_empty()) =>
             {
-                if let Some(binding) = &self.cloud.task_binding {
+                // Offers already list exactly the credit models this member
+                // can pay for. Only an older catalogue is narrowed to the
+                // credit models the chat's computer was sealed with, and
+                // never below the model the chat runs on.
+                if let Some(binding) = &self.cloud.task_binding
+                    && !self.cloud_offers_published()
+                {
+                    let running = binding
+                        .choice
+                        .iter()
+                        .chain(binding.running_choice.iter())
+                        .filter_map(|choice| choice.model.clone())
+                        .collect::<Vec<_>>();
                     for agent in &mut catalog.providers {
                         agent.models.retain(|model| {
                             !super::is_billed_by_zuse(&model.id)
                                 || binding.managed_models.contains(&model.id)
+                                || running.contains(&model.id)
                         });
                     }
                     catalog.providers.retain(|agent| !agent.models.is_empty());
@@ -124,6 +137,7 @@ impl Pickers {
                         .collect(),
                 );
                 self.cloud.catalog = Some(catalog);
+                self.cloud.offers = self.cloud_offers();
             }
             Ok(_) | Err(_) => {
                 self.cloud.model_waiting = false;
@@ -139,8 +153,15 @@ impl Pickers {
         cx.notify();
     }
 
+    /// A Cloud model is chosen: the new chat's selection names a listed
+    /// model, or a started chat has its saved choice (credit models
+    /// included), whatever the catalogue currently lists.
     pub(crate) fn cloud_model_ready(&self, cx: &App) -> bool {
-        self.cloud_models_active(cx) && self.selection(cx).model.is_some()
+        self.cloud_models_active(cx)
+            && (self
+                .cloud_task_choice()
+                .is_some_and(|choice| choice.model.is_some())
+                || self.selection(cx).model.is_some())
     }
 
     /// Whether a new cloud chat can pick reasoning and model options. Only
@@ -179,7 +200,14 @@ impl Pickers {
         // later reads as something going wrong.
         match &self.cloud.harnesses {
             Loadable::Error(error) => Some((error.clone(), true)),
-            Loadable::Ready(_) => Some(("Choose a Cloud model before starting.".into(), true)),
+            // Say what to connect when the Launch resolver found nothing.
+            Loadable::Ready(_) => Some((
+                self.selection(cx).cloud_refusal.map_or_else(
+                    || "Choose a Cloud model before starting.".into(),
+                    |refusal| refusal.message(zuse_protocol::cloud_launch::Purpose::NewChat),
+                ),
+                true,
+            )),
             _ => None,
         }
     }
