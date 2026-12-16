@@ -57,16 +57,7 @@ pub fn attach_project(
     checkout: &Path,
 ) -> Result<()> {
     core.set_hosted_thread(&bootstrap.chat_id);
-    let id = format!("cloud-project:{}", bootstrap.workspace_id);
-    core.workspace.create_space(
-        &id,
-        &core.device_id,
-        checkout
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Invalid checkout path"))?,
-        Some("Cloud project".into()),
-        true,
-    )?;
+    let id = crate::zappers::register_checkout(core, bootstrap, checkout)?;
     for mut chat in core.workspace.read_chats()? {
         if chat.device_id == core.device_id
             && (chat.id == bootstrap.chat_id

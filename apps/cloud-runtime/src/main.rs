@@ -712,6 +712,12 @@ async fn run() -> Result<()> {
     core.sessions.set_secret_filter(secret_filter.clone());
     core.doc_host.set_secret_filter(secret_filter.clone());
     core.doc_host.disable_native_provider_import();
+    // The checkout is this computer's project, before any request can reach
+    // the engine: a Zapper made here works in it.
+    if let Err(error) = zuse_cloud_runtime::zappers::register_checkout(&core, &bootstrap, &checkout)
+    {
+        tracing::warn!(%error, "cloud project unavailable for this runtime start");
+    }
     core.require_github_launcher();
     let canonical_task = bootstrap.extra.get("commandDeliveryMode")
         == Some(&serde_json::json!(zuse_protocol::cloud_task_commands::MODE))
@@ -1630,6 +1636,18 @@ async fn run() -> Result<()> {
                 ),
             ))
         });
+        // Zappers made before their checkout was registered get it now. It
+        // may read the Drive, so it never holds up startup.
+        let _linked_checkout = {
+            let core = core.clone();
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                match zuse_cloud_runtime::zappers::link_checkout(&core).await {
+                    Ok(0) => {}
+                    Ok(linked) => tracing::info!(linked, "Zappers linked to this computer's checkout"),
+                    Err(error) => tracing::warn!(%error, "Zapper checkout link deferred"),
+                }
+            }))
+        };
         // Enrolled, storage committed, engine adopted: an updated runtime in
         // probation is now healthy and keeps the new binary.
         #[cfg(unix)]

@@ -278,6 +278,12 @@ impl RuntimeControl {
         let launch_choice = launch_choice(&body, credits)?;
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        // A Zapper runs on "Approve for me" whatever the app sent: routine
+        // work goes ahead, what is hard to take back asks (the engine's
+        // `zappers::autonomy`). Its threads inherit this computer's mode.
+        if zapper {
+            body.runtime_mode = Some(CloudRuntimeMode::Auto);
+        }
         // A Zapper computer's launch carries its Zapper: checked once here,
         // sealed with the computer, created by the computer when it starts.
         let zapper_launch = zapper_launch(&body, zapper)?;

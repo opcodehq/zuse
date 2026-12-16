@@ -316,22 +316,18 @@ impl EngineRpc {
                 }
                 config.home_device_id = self.doc_host.device_id().to_owned();
                 config.worker_device_id = config.home_device_id.clone();
-                config.repositories = self
-                    .workspace
-                    .watch_spaces()
-                    .borrow()
-                    .iter()
-                    .filter(|space| space.device_id == config.home_device_id)
-                    .map(|space| zuse_protocol::zappers::ZapperRepository {
-                        device_id: space.device_id.clone(),
-                        space_id: space.id.clone(),
-                    })
-                    .collect();
+                config.repositories = self.computer_repositories()?;
             }
             claude_model(&mut config.coordinator_model, None)?;
         }
         match &mut command.action {
             ZapperAction::Create { config } | ZapperAction::Configure { config } => {
+                // A cloud Zapper works in its computer's checkout. The app
+                // names it by cloud project, not by this computer's spaces,
+                // so it sends none; the computer fills them in.
+                if config.repositories.is_empty() && self.on_cloud_computer(zappers) {
+                    config.repositories = self.computer_repositories()?;
+                }
                 for repository in &mut config.repositories {
                     if repository.device_id.is_empty() {
                         repository.device_id = self.doc_host.device_id().to_owned();
@@ -527,6 +523,33 @@ impl EngineRpc {
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// A cloud computer: it hosts its thread's chats and imports nothing
+    /// from a person's own agents.
+    fn on_cloud_computer(&self, zappers: &crate::zappers::Zappers) -> bool {
+        !self.doc_host.native_provider_import_allowed() && zappers.hosted_thread().is_some()
+    }
+
+    /// The projects on this computer. On a cloud computer that is its
+    /// checkout (`cloud-project:<workspace>`).
+    /// Read from the registry itself: the spaces watch is published after
+    /// the write, so a space registered a moment ago may not be in it yet.
+    fn computer_repositories(
+        &self,
+    ) -> Result<Vec<zuse_protocol::zappers::ZapperRepository>, RpcError> {
+        let device = self.doc_host.device_id();
+        Ok(self
+            .workspace
+            .read_spaces()
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .into_iter()
+            .filter(|space| space.device_id == device)
+            .map(|space| zuse_protocol::zappers::ZapperRepository {
+                device_id: space.device_id,
+                space_id: space.id,
+            })
+            .collect())
     }
 }
 
@@ -791,6 +814,74 @@ mod tests {
                 .all(|r| r.device_id == core.device_id)
         );
         assert_eq!(core.zappers.list().unwrap().len(), 1);
+    }
+
+    /// A cloud Zapper works in its computer's checkout: created, launched or
+    /// configured with no repositories, it names the computer's project.
+    #[tokio::test]
+    async fn a_cloud_zapper_works_in_its_computers_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("coordinator-computer");
+        // Registered just before: read from the registry, not its watch.
+        core.workspace
+            .create_space(
+                "cloud-project:computer",
+                &core.device_id,
+                dir.path().to_str().unwrap(),
+                Some("Cloud project".into()),
+                true,
+            )
+            .unwrap();
+        let checkout = vec![zuse_protocol::zappers::ZapperRepository {
+            device_id: core.device_id.clone(),
+            space_id: "cloud-project:computer".into(),
+        }];
+        let service = core.rpc_service();
+        let mut config = crate::zappers::tests::config();
+        config.home_device_id = core.device_id.clone();
+        config.worker_device_id = core.device_id.clone();
+        config.repositories.clear();
+        let create = crate::zappers::tests::command(
+            "seo",
+            "create-seo",
+            ZapperAction::Create {
+                config: config.clone(),
+            },
+        );
+        service
+            .handle(
+                zuse_protocol::control::ZAPPER_COMMAND,
+                serde_json::to_value(create).unwrap(),
+            )
+            .await
+            .unwrap();
+        let zapper = core.zappers.get("seo").unwrap();
+        assert_eq!(zapper.config.repositories, checkout);
+        let mut configure = crate::zappers::tests::command(
+            "seo",
+            "configure-seo",
+            ZapperAction::Configure { config },
+        );
+        configure.expected_revision = Some(zapper.revision);
+        service
+            .handle(
+                zuse_protocol::control::ZAPPER_COMMAND,
+                serde_json::to_value(configure).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            core.zappers.get("seo").unwrap().config.repositories,
+            checkout
+        );
     }
 
     #[tokio::test]
