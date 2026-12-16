@@ -74,4 +74,25 @@ class RuntimeRepairTest(unittest.TestCase):
    self.assertEqual(db.execute('SELECT bytes FROM snapshots').fetchone()[0],b'preserved-real-engine-snapshot')
    self.assertEqual(db.execute('SELECT bytes FROM tool_blobs').fetchone()[0],b'preserved-tool-output')
    self.assertEqual(db.execute('SELECT count(*) FROM schema_migrations').fetchone()[0],len(migrations))
+ def service_cgroup(self,members):
+  """A fake cgroup v2 tree holding `members` in the supervisor service."""
+  root=self.data/'cgroup';group=root/'system.slice'/repair.SERVICE;(group/'runtime').mkdir(parents=True)
+  (group/'cgroup.procs').write_text(str(members[0])+'\n');(group/'runtime'/'cgroup.procs').write_text('\n'.join(map(str,members[1:]))+'\n')
+  cgroup=self.data/'self-cgroup';cgroup.write_text('0::/system.slice/'+repair.SERVICE+'/runtime\n')
+  return cgroup,root
+ def test_a_process_started_inside_the_service_never_claims_the_rest_of_it(self):
+  # An agent runs the repair fixture on a cloud computer: it and its parent
+  # both sit in the real service cgroup. Sweeping from there killed the real
+  # supervisor, its runtime and the agent (2026-12-16).
+  # Its parent (the caller) and PID 1 stand in for the real supervisor and
+  # runtime: members of the service, not descendants of the fixture.
+  cgroup,root=self.service_cgroup([os.getppid(),os.getpid(),1])
+  owned={p['pid'] for p in repair.owned_processes(os.getpid(),cgroup,root)}
+  self.assertNotIn(1,owned);self.assertNotIn(os.getppid(),owned)
+ def test_the_service_supervisor_still_claims_detached_members(self):
+  # The service's own top process (parent outside the cgroup) owns members
+  # that are not its descendants, as a detached tool reparented elsewhere.
+  cgroup,root=self.service_cgroup([os.getpid(),1])
+  owned={p['pid'] for p in repair.owned_processes(os.getpid(),cgroup,root)}
+  self.assertIn(1,owned)
 if __name__=='__main__':unittest.main()
