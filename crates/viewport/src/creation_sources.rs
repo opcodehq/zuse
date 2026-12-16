@@ -2,9 +2,10 @@
 use crate::localization::message as tr;
 use crate::{
     assets::icon,
+    composer_menu as menu,
     input::TextInput,
     palette, settings_style as s,
-    shell::{BORDER, MUTED, TEXT},
+    shell::{MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -219,11 +220,7 @@ impl SourcePicker {
         cx.notify();
     }
     fn filtered(&self, cx: &App) -> Vec<Row> {
-        let query = self
-            .search
-            .as_ref()
-            .map(|s| s.read(cx).value(cx))
-            .unwrap_or_default();
+        let query = self.query(cx);
         self.rows
             .iter()
             .filter(|r| r.matches(&query))
@@ -335,24 +332,148 @@ impl SourcePicker {
         cx.stop_propagation();
     }
 }
+impl SourcePicker {
+    fn query(&self, cx: &App) -> String {
+        self.search
+            .as_ref()
+            .map(|search| search.read(cx).value(cx))
+            .unwrap_or_default()
+    }
+    fn render_tabs(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().gap(px(4.)).px(px(8.)).pb(px(6.)).children(
+            Tab::ALL.into_iter().enumerate().map(|(i, tab)| {
+                let selected = tab == self.tab;
+                div()
+                    .id(("source-tab", i))
+                    .role(Role::Tab)
+                    .aria_label(tab.label())
+                    .aria_selected(selected)
+                    .cursor_pointer()
+                    .h(px(22.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette::rgb(if selected { TEXT } else { MUTED }))
+                    .when(selected, |tab| tab.bg(menu::highlight()))
+                    .hover(|tab| tab.text_color(palette::rgb(TEXT)))
+                    .child(tab.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = tab;
+                        this.focus_search = true;
+                        this.load(cx)
+                    }))
+            }),
+        )
+    }
+    fn render_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let list = menu::list("creation-source-list", &self.scroll);
+        if self.loading {
+            return list
+                .aria_label(tr(cx, msg::common::loading))
+                .children(menu::skeleton_rows("creation-source-skeleton"));
+        }
+        if let Some(error) = self.error.clone() {
+            return list.child(
+                menu::note("danger-triangle", error).child(
+                    menu::retry("source-list-retry", tr(cx, msg::chat::attempts_retry))
+                        .aria_label(tr(cx, msg::native::retry_source_list))
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                ),
+            );
+        }
+        let rows = self.filtered(cx);
+        if rows.is_empty() {
+            let query = self.query(cx);
+            let (glyph, text) = if !query.trim().is_empty() {
+                ("magnifer", format!("No matches for “{}”", query.trim()))
+            } else {
+                match self.tab {
+                    Tab::Branches => ("git-branch", "No other branches".into()),
+                    Tab::PullRequests => ("pull-request", "No open PRs".into()),
+                    Tab::Issues => ("info-circle", "No open issues".into()),
+                }
+            };
+            return list.child(menu::note(glyph, text));
+        }
+        list.children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(i, row)| self.render_row(i, row, cx)),
+        )
+    }
+    fn render_row(&self, i: usize, row: Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = i == self.active;
+        let glyph = match row.source {
+            // Issues get a drawn open circle, matching GitHub's open-issue mark.
+            Source::Issue { .. } => div()
+                .size(px(14.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(10.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette::rgb(MUTED)),
+                )
+                .into_any_element(),
+            Source::Branch { .. } => icon("git-branch").size(px(14.)).into_any_element(),
+            Source::Pr { .. } => icon("pull-request").size(px(14.)).into_any_element(),
+        };
+        let hint = if row.in_use {
+            crate::localization::text("chat-create_from_menu_in_use", cx)
+        } else if active {
+            crate::localization::text("chat-create_from_menu_select", cx)
+        } else {
+            String::new()
+        };
+        menu::row(("creation-source", i), active)
+            .role(Role::Button)
+            .aria_label(format!("{} {}", row.lead, row.title).trim().to_owned())
+            .on_hover(cx.listener(move |this, hover, _, cx| {
+                if *hover {
+                    this.active = i;
+                    cx.notify()
+                }
+            }))
+            .child(glyph)
+            .when(!row.lead.is_empty(), |item| {
+                item.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(palette::rgb(MUTED))
+                        .font_family("Geist Mono")
+                        .child(row.lead.clone()),
+                )
+            })
+            .child(menu::title(row.title.clone()))
+            .child(menu::trailing().child(hint))
+            .on_click(cx.listener(move |this, _, _, cx| this.choose(row.clone(), cx)))
+    }
+}
 impl Render for SourcePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.search.is_none() {
-            let search = cx.new(|cx| {
-                TextInput::new("Search by title, number, or author", window, cx)
-                    .with_single_line_metrics(14., 20.)
-            });
-            cx.observe(&search, |this, _, cx| {
-                this.active = 0;
-                this.scroll.set_offset(Point::default());
-                cx.notify();
+        let search = self
+            .search
+            .get_or_insert_with(|| {
+                let search = menu::search_input("Search by title, number, or author", window, cx);
+                cx.observe(&search, |this, _, cx| {
+                    this.active = 0;
+                    this.scroll.set_offset(Point::default());
+                    cx.notify();
+                })
+                .detach();
+                search
             })
-            .detach();
-            self.search = Some(search);
-        }
-        if self.focus_search {
-            self.focus_search = false;
-            window.focus(&self.search.as_ref().unwrap().read(cx).focus_handle(cx), cx);
+            .clone();
+        if std::mem::take(&mut self.focus_search) {
+            window.focus(&search.read(cx).focus_handle(cx), cx);
         }
         let label = self.selection.as_ref().map(|r| match r {
             Resolution::Checkout { label, .. } | Resolution::CloudRef { label, .. } => {
@@ -479,241 +600,29 @@ impl Render for SourcePicker {
         );
         if self.open {
             let bounds = self.bounds.clone();
-            let mut card = div()
-                .id("creation-source-menu")
+            let card = menu::card("creation-source-menu", window)
                 .debug_selector(|| "creation-source-menu".into())
-                .relative()
                 .role(Role::Dialog)
                 .aria_label(tr(cx, msg::chat::create_from_menu_create_from))
-                .occlude()
                 .key_context("CreationSourcePicker")
                 .on_action(cx.listener(|this, _: &DismissSourceMenu, _, cx| {
                     this.close(None, cx);
                     cx.stop_propagation();
                 }))
-                .w(px(340.).min(window.viewport_size().width - px(32.)))
-                .h(px(256.).min(window.viewport_size().height - px(16.)))
-                .rounded(px(14.))
-                .bg(palette::tone(hsla(132. / 360., 0.05, 0.105, 0.72), white()))
-                .shadow_lg()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .text_color(palette::rgb(TEXT))
-                .text_size(px(14.))
-                .line_height(px(18.9))
-                .when(!palette::is_light(), |view| {
-                    view.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(14.))
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(white().opacity(0.043), 0.),
-                                linear_color_stop(white().opacity(0.008), 1.),
-                            ))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(14.))
-                                    .border_1()
-                                    .border_color(white().opacity(0.065)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(8.))
-                                    .right(px(8.))
-                                    .h(px(1.))
-                                    .bg(white().opacity(0.09)),
-                            ),
-                    )
-                })
                 .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.key(e, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if !bounds.get().is_some_and(|b| b.contains(&e.position)) {
                         this.close(Some(e.position), cx)
                     }
-                }));
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .border_b_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.5))
-                    .child(icon("palette-search").size(px(16.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(14.))
-                            .child(self.search.clone().unwrap()),
-                    ),
-            );
-            card = card.child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(palette::rgb(BORDER).opacity(0.5))
-                    .children(Tab::ALL.into_iter().enumerate().map(|(i, tab)| {
-                        div()
-                            .id(("source-tab", i))
-                            .role(Role::Tab)
-                            .aria_label(tab.label())
-                            .aria_selected(tab == self.tab)
-                            .cursor_pointer()
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded(px(7.))
-                            .text_size(px(13.))
-                            .line_height(px(17.55))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette::rgb(if tab == self.tab { TEXT } else { MUTED }))
-                            .when(tab == self.tab, |v| v.bg(source_accent()))
-                            .child(tab.label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tab = tab;
-                                this.focus_search = true;
-                                this.load(cx)
-                            }))
-                    })),
-            );
-            let rows = self.filtered(cx);
-            let mut list = div()
-                .id("creation-source-list")
-                .flex_1()
-                .min_h_0()
-                .py(px(4.))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll);
-            if self.loading {
-                list = list.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(24.))
-                        .text_center()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .child(tr(cx, msg::common::loading)),
-                );
-            } else if let Some(error) = self.error.clone() {
-                list = list
-                    .child(div().p(px(12.)).text_size(px(13.)).child(error))
-                    .child(
-                        div()
-                            .id("source-list-retry")
-                            .role(Role::Button)
-                            .aria_label(tr(cx, msg::native::retry_source_list))
-                            .cursor_pointer()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .text_size(px(13.))
-                            .child(tr(cx, msg::chat::attempts_retry))
-                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                    );
-            } else if rows.is_empty() {
-                list = list.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(24.))
-                        .text_center()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(palette::rgb(MUTED))
-                        .child(match self.tab {
-                            Tab::Branches => "No other branches",
-                            Tab::PullRequests => "No open PRs found",
-                            Tab::Issues => "No open issues found",
-                        }),
-                );
-            } else {
-                list = list.children(rows.into_iter().enumerate().map(|(i, row)| {
-                    let glyph = match row.source {
-                        Source::Branch { .. } => "git-branch",
-                        Source::Pr { .. } => "pull-request",
-                        Source::Issue { .. } => "info-circle",
-                    };
-                    let mut item = div()
-                        .id(("creation-source", i))
-                        .role(Role::Button)
-                        .aria_label(format!("{} {}", row.lead, row.title).trim().to_owned())
-                        .cursor_pointer()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .when(i == self.active, |v| v.bg(source_accent()))
-                        .on_hover(cx.listener(move |this, hover, _, cx| {
-                            if *hover {
-                                this.active = i;
-                                cx.notify()
-                            }
-                        }))
-                        .child(if matches!(row.source, Source::Issue { .. }) {
-                            div()
-                                .size(px(16.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .size(px(11.66667))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(palette::rgb(MUTED)),
-                                )
-                                .into_any_element()
-                        } else {
-                            icon(glyph).size(px(16.)).flex_none().into_any_element()
-                        });
-                    if !row.lead.is_empty() {
-                        item = item.child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(palette::rgb(MUTED))
-                                .font_family("Geist Mono")
-                                .child(row.lead.clone()),
-                        );
-                    }
-                    item.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .child(row.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(palette::rgb(MUTED))
-                            .child(if row.in_use {
-                                crate::localization::text("chat-create_from_menu_in_use", cx)
-                            } else if i == self.active {
-                                crate::localization::text("chat-create_from_menu_select", cx)
-                            } else {
-                                ("").to_string()
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(row.clone(), cx)))
-                }));
-            }
-            card = card.child(list);
-            let height = px(256.).min(window.viewport_size().height - px(16.));
+                }))
+                // No header: the tabs already say what the menu lists.
+                .child(menu::search(&search, window, cx).pt(px(8.)))
+                .child(self.render_tabs(cx))
+                .child(menu::divider())
+                .child(self.render_list(cx));
+            // Search and tabs above a full list.
+            let height = px(menu::LIST_HEIGHT + 72.).min(window.viewport_size().height - px(16.));
             let below = self
                 .bounds
                 .get()
@@ -731,19 +640,12 @@ impl Render for SourcePicker {
                             } else {
                                 Anchor::BottomRight
                             })
-                            .offset(point(px(0.), px(if below { 6. } else { -6. })))
+                            .offset(point(px(0.), px(if below { 4. } else { -4. })))
                             .snap_to_window_with_margin(px(8.))
-                            .child(crate::glass::menu_with_radius(card, 14.)),
+                            .child(card),
                     )),
             );
         }
         view
     }
-}
-
-fn source_accent() -> Hsla {
-    palette::tone(
-        hsla(130. / 360., 0.06, 0.165, 1.),
-        hsla(106. / 360., 0.16, 0.89, 1.),
-    )
 }

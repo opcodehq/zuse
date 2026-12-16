@@ -2,7 +2,7 @@
 use crate::localization::message as tr;
 use crate::{
     assets::icon,
-    creation_style,
+    composer_menu as menu, creation_style,
     input::TextInput,
     palette, settings_style as s,
     shell::{MUTED, TEXT},
@@ -169,11 +169,7 @@ impl ImportMenu {
         cx.notify();
     }
     fn filtered(&self, cx: &App) -> Vec<Row> {
-        let query = self
-            .search
-            .as_ref()
-            .map(|s| s.read(cx).value(cx))
-            .unwrap_or_default();
+        let query = self.query(cx);
         self.rows
             .iter()
             .filter(|row| row.matches(&query))
@@ -238,39 +234,103 @@ impl ImportMenu {
             }
             _ => return,
         }
-        let row_height = 42.;
-        let y = self.active as f32 * row_height;
-        let mut offset = self.scroll.offset();
-        if -f32::from(offset.y) > y {
-            offset.y = px(-y);
-        } else if -f32::from(offset.y) + 208. < y + row_height {
-            offset.y = px(208. - y - row_height);
-        }
-        self.scroll.set_offset(offset);
+        self.scroll.scroll_to_item(self.active);
         cx.stop_propagation();
         cx.notify();
     }
 }
+impl ImportMenu {
+    fn query(&self, cx: &App) -> String {
+        self.search
+            .as_ref()
+            .map(|search| search.read(cx).value(cx))
+            .unwrap_or_default()
+    }
+    fn render_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let list = menu::list("import-chat-list", &self.scroll);
+        if self.rows.is_empty() {
+            return if self.loading {
+                list.aria_label("Finding chats")
+                    .children(menu::skeleton_rows("import-chat-skeleton"))
+            } else if self.error.is_some() {
+                list.child(
+                    menu::note("danger-triangle", "Couldn't load chats").child(
+                        menu::retry("import-chat-retry", "Try again")
+                            .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                    ),
+                )
+            } else {
+                list.child(menu::note("chat-round-line", "No recent chats"))
+            };
+        }
+        let rows = self.filtered(cx);
+        if rows.is_empty() {
+            let query = self.query(cx);
+            return list.child(menu::note(
+                "magnifer",
+                format!("No chats match “{}”", query.trim()),
+            ));
+        }
+        list.children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, row)| self.render_row(index, row, cx)),
+        )
+    }
+    fn render_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let provider = match row.provider {
+            zuse_protocol::HarnessId::ClaudeCode => "claude-mark",
+            _ => "codex-mark",
+        };
+        let project =
+            (row.project_name.trim().chars().count() > 1).then(|| row.project_name.clone());
+        let importing_this =
+            self.importing && self.attempt.as_ref().is_some_and(|a| a.id == row.id);
+        let trailing = if importing_this {
+            menu::trailing().child(crate::acp_catalog::spinner("import-chat-spinner", 11.))
+        } else {
+            menu::trailing()
+                .when_some(project, |view, project| {
+                    view.child(div().min_w_0().truncate().child(project))
+                })
+                .child(div().flex_none().child(relative_time(row.updated_at)))
+        };
+        menu::row(("import-chat-row", index), index == self.active)
+            .role(Role::MenuItem)
+            .aria_label(format!("{} · {}", row.title, row.project_path))
+            .when(self.importing && !importing_this, |row| row.opacity(0.5))
+            .on_hover(cx.listener(move |this, hover, _, cx| {
+                if *hover {
+                    this.active = index;
+                    cx.notify();
+                }
+            }))
+            .child(icon(provider).size(px(14.)).text_color(palette::rgb(TEXT)))
+            .child(menu::title(row.title.clone()))
+            .child(trailing)
+            .on_click(cx.listener(move |this, _, _, cx| this.choose(row.clone(), cx)))
+    }
+}
 impl Render for ImportMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.search.is_none() {
-            let search = cx.new(|cx| {
-                TextInput::new("Search chats…", window, cx).with_single_line_metrics(12., 16.2)
-            });
-            cx.observe(&search, |this, _, cx| {
-                this.active = 0;
-                this.scroll.set_offset(Point::default());
-                cx.notify();
+        let search = self
+            .search
+            .get_or_insert_with(|| {
+                let search = menu::search_input("Search chats…", window, cx);
+                cx.observe(&search, |this, _, cx| {
+                    this.active = 0;
+                    this.scroll.set_offset(Point::default());
+                    cx.notify();
+                })
+                .detach();
+                search
             })
-            .detach();
-            self.search = Some(search);
-        }
-        if self.focus_search {
-            self.focus_search = false;
-            window.focus(&self.search.as_ref().unwrap().read(cx).focus_handle(cx), cx);
+            .clone();
+        if std::mem::take(&mut self.focus_search) {
+            window.focus(&search.read(cx).focus_handle(cx), cx);
         }
         let measure = self.bounds.clone();
-        let mut view = div().relative().flex_none().child(
+        let view = div().relative().flex_none().child(
             creation_style::chip("import-chat-trigger", "Import chat", "chat-import")
                 .track_focus(&self.focus)
                 .aria_expanded(self.open)
@@ -295,128 +355,11 @@ impl Render for ImportMenu {
             return view;
         }
         let bounds = self.bounds.clone();
-        let rows = self.filtered(cx);
-        let mut list = div()
-            .id("import-chat-list")
-            .max_h(px(208.))
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
-        if self.rows.is_empty() {
-            let caption = if self.loading {
-                "Finding chats…"
-            } else if self.error.is_some() {
-                "Couldn't load chats. Close and reopen this menu to retry."
-            } else {
-                "No recent chats found."
-            };
-            list = list.child(
-                div()
-                    .px(px(8.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .line_height(px(16.2))
-                    .text_color(palette::rgb(MUTED))
-                    .child(caption),
-            );
-        } else if rows.is_empty() {
-            let query = self.search.as_ref().unwrap().read(cx).value(cx);
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_3()
-                    .text_size(px(12.))
-                    .child(format!("No chats match “{}”.", query.trim())),
-            );
-        } else {
-            list = list.children(rows.into_iter().enumerate().map(|(index, row)| {
-                let provider = match row.provider {
-                    zuse_protocol::HarnessId::ClaudeCode => "claude-mark",
-                    _ => "codex-mark",
-                };
-                let project = (!matches!(row.project_name.trim().chars().count(), 0 | 1))
-                    .then(|| row.project_name.clone());
-                let current = self.attempt.as_ref().is_some_and(|a| a.id == row.id);
-                let chosen = row.clone();
-                div()
-                    .id(("import-chat-row", index))
-                    .role(Role::MenuItem)
-                    .aria_label(format!("{} · {}", row.title, row.project_path))
-                    .min_h(px(32.))
-                    .px_2()
-                    .py_1()
-                    .rounded(px(7.))
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .cursor_pointer()
-                    .text_color(palette::rgb(TEXT))
-                    .when(index == self.active, |v| v.bg(s::frame_bg()))
-                    .when(self.importing, |v| v.opacity(0.64))
-                    .on_hover(cx.listener(move |this, hover, _, cx| {
-                        if *hover {
-                            this.active = index;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(chosen.clone(), cx)))
-                    .child(icon(provider).mx(px(-2.)).mt(px(2.)).size(px(14.)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(row.title),
-                            )
-                            .when_some(project, |v, p| {
-                                v.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(9.))
-                                        .line_height(px(12.))
-                                        .text_color(palette::rgb(MUTED))
-                                        .child(p),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(2.))
-                            .text_size(px(9.))
-                            .line_height(px(12.))
-                            .text_color(palette::rgb(MUTED))
-                            .when(self.importing && current, |view| {
-                                view.child(icon("loading").size(px(12.)))
-                            })
-                            .when(!(self.importing && current), |view| {
-                                view.child(relative_time(row.updated_at))
-                            }),
-                    )
-            }));
-        }
-        let mut card = div()
-            .id("import-chat-menu")
+        let title = tr(cx, msg::chat::chat_landing_recent_provider_chats);
+        let card = menu::card("import-chat-menu", window)
             .role(Role::Menu)
-            .aria_label(tr(cx, msg::chat::chat_landing_recent_provider_chats))
-            .occlude()
+            .aria_label(title.clone())
             .key_context("ImportChatMenu")
-            .w(px(288.).min(window.viewport_size().width - px(16.)))
-            .p(px(3.))
-            .rounded(px(10.))
-            .bg(s::frame_bg())
-            .border_1()
-            .border_color(s::card_border())
-            .shadow_lg()
-            .text_color(palette::rgb(TEXT))
             .on_action(cx.listener(|this, _: &DismissImportMenu, _, cx| {
                 this.close(None, cx);
                 cx.stop_propagation();
@@ -428,63 +371,15 @@ impl Render for ImportMenu {
                     this.close(Some(e.position), cx);
                 }
             }))
-            .child(
-                div()
-                    .p(px(4.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px_2()
-                            .pt(px(6.))
-                            .pb_1()
-                            .text_size(px(11.))
-                            .line_height(px(14.85))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette::rgb(MUTED))
-                            .child(tr(cx, msg::chat::chat_landing_recent_provider_chats)),
-                    )
-                    .child(
-                        div().px_1().pb(px(6.)).child(
-                            div()
-                                .h(px(28.))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(s::card_border())
-                                .when(
-                                    self.search
-                                        .as_ref()
-                                        .unwrap()
-                                        .read(cx)
-                                        .focus_handle(cx)
-                                        .is_focused(window),
-                                    |view| view.border_color(palette::rgb(0x89ca21)),
-                                )
-                                .bg(palette::tone(
-                                    rgba(0x090b0980).into(),
-                                    rgba(0xffffff80).into(),
-                                ))
-                                .child(icon("magnifer").size(px(14.)))
-                                .child(self.search.as_ref().unwrap().clone()),
-                        ),
-                    )
-                    .child(list),
+            .child(menu::header(title))
+            .child(menu::search(&search, window, cx))
+            .child(menu::divider())
+            .child(self.render_list(cx))
+            .when_some(
+                self.error.clone().filter(|_| !self.rows.is_empty()),
+                |card, error| card.child(menu::error(error)),
             );
-        if self.error.is_some() && !self.rows.is_empty() {
-            card = card.child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_size(px(11.))
-                    .text_color(palette::rgb(0xef7878))
-                    .child(self.error.clone().unwrap()),
-            );
-        }
-        view = view.child(
+        view.child(
             div().absolute().bottom_full().left_0().child(deferred(
                 anchored()
                     .anchor(Anchor::BottomLeft)
@@ -492,8 +387,7 @@ impl Render for ImportMenu {
                     .snap_to_window_with_margin(px(8.))
                     .child(card),
             )),
-        );
-        view
+        )
     }
 }
 fn relative_time(timestamp: i64) -> String {

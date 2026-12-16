@@ -32,6 +32,7 @@ pub mod cloud_queue;
 pub mod cloud_repositories;
 pub mod cloud_settings;
 mod composer_alerts;
+mod composer_menu;
 pub mod composer_style;
 pub mod connect_dialog;
 mod connection;
