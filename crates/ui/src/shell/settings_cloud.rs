@@ -385,145 +385,63 @@ impl Shell {
 /// the chat's purpose.
 pub(crate) const SETUP_PROJECT_FLAG: &str = "machineSetup";
 
-/// One-click starts for a setup chat.
-const SETUP_CHAT_PROMPTS: [&str; 3] = [
-    "Read my repositories and set up what they need",
-    "Install Rust and cargo",
-    "Add bun and pnpm",
-];
-
-/// What a setup chat's agent does, in order.
-const SETUP_CHAT_STEPS: [&str; 3] = [
-    "Reads your repositories",
-    "Proposes what to install",
-    "You review, then Rebuild",
-];
-
 impl ChatSurface {
     /// Above a setup chat's composer: what the base computer is, how its
     /// build is going and what this chat's agent does with it.
-    fn machine_setup_guide(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn machine_setup_guide(&self, theme: &Theme, _cx: &mut Context<Self>) -> AnyElement {
         use zuse_viewport::cloud_repositories::BaseBuild;
         let base = self.chrome.base_computer.clone();
-        let mut prompts = div().flex().flex_wrap().justify_center().gap(px(6.));
-        for (i, prompt) in SETUP_CHAT_PROMPTS.iter().enumerate() {
-            prompts = prompts.child(
-                div()
-                    .id(("machine-setup-prompt", i))
-                    .role(gpui::Role::Button)
-                    .aria_label(*prompt)
-                    .tab_index(0)
-                    .h(px(28.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text)
-                    .hover(|v| v.bg(theme.element_hover))
-                    .child(*prompt)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.chat
-                            .composer()
-                            .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
-                    })),
-            );
-        }
-        let mut steps = div().flex().items_center().justify_center().gap(px(8.));
-        for (i, step) in SETUP_CHAT_STEPS.iter().enumerate() {
-            if i > 0 {
-                steps = steps.child(
-                    icon(icons::ALT_ARROW_RIGHT)
-                        .size(px(11.))
-                        .text_color(theme.text_faint),
-                );
-            }
-            steps = steps.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .flex_none()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(9.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_muted)
-                            .child(format!("{}", i + 1)),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.text)
-                            .child(*step),
-                    ),
-            );
-        }
-        // How the build is going, with every repository it carries.
+        // One quiet line: how the build is going and what it carries.
         let status = base.as_ref().map(|base| {
-            let count = base.repositories.len();
-            let carries = match count {
+            let names = match base.repositories.len() {
                 0 => String::new(),
-                1 => " · 1 repository".into(),
-                n => format!(" · {n} repositories"),
+                1..=3 => format!(" · {}", base.repositories.join(", ")),
+                n => format!(
+                    " · {} and {} more",
+                    base.repositories[..2].join(", "),
+                    n - 2
+                ),
             };
             let (dot, label, fraction) = match &base.build {
                 BaseBuild::Loading => (theme.text_faint, "Checking the build…".to_owned(), None),
                 BaseBuild::Starting | BaseBuild::Queued => (
                     theme.busy,
-                    format!("Waiting for a build machine{carries}"),
+                    format!("Waiting for a build machine{names}"),
                     Some(0.04),
                 ),
                 BaseBuild::Building { phase, fraction } => (
                     theme.busy,
-                    format!("Building · {phase}{carries}"),
+                    format!("Building · {phase}{names}"),
                     Some(*fraction),
                 ),
-                BaseBuild::Ready => (theme.success, format!("Ready{carries}"), None),
+                BaseBuild::Ready => (theme.success, format!("Base computer ready{names}"), None),
                 BaseBuild::Failed(reason) => (theme.danger, (*reason).to_owned(), None),
             };
             div()
-                .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_card)
+                .items_center()
+                .gap(px(6.))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .child(div().size(px(7.)).flex_none().rounded_full().bg(dot))
+                        .gap(px(6.))
+                        .child(div().size(px(6.)).flex_none().rounded_full().bg(dot))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .max_w(px(420.))
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
-                                .text_color(theme.text)
+                                .text_color(theme.text_muted)
                                 .child(label),
                         ),
                 )
                 .when_some(fraction, |v, fraction| {
                     v.child(
                         div()
-                            .w_full()
-                            .h(px(4.))
+                            .w(px(200.))
+                            .h(px(3.))
                             .rounded_full()
                             .bg(theme.border)
                             .child(
@@ -535,71 +453,24 @@ impl ChatSurface {
                             ),
                     )
                 })
-                .when(count > 0, |v| {
-                    let mut names = base
-                        .repositories
-                        .iter()
-                        .take(3)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if count > 3 {
-                        names.push(format!("{} more", count - 3));
-                    }
-                    v.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.text_muted)
-                            .truncate()
-                            .child(names.join(" · ")),
-                    )
-                })
         });
         div()
             .id("machine-setup-guide")
             .relative()
             .w_full()
-            .max_w(px(520.))
+            .max_w(px(460.))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(
                 div()
-                    .size(px(36.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface_card)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(icons::MONITOR).size(px(18.)).text_color(theme.text)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_strong)
-                            .child("Your base computer"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(480.))
-                            .text_center()
-                            .text_size(crate::typography::text_sm())
-                            .text_color(theme.text_muted)
-                            .child("Every cloud chat starts from it. This chat's agent reads your repositories, tells you what it wants to install and why, and tests a setup script. Nothing changes until you press Rebuild."),
-                    ),
+                    .text_center()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text_muted)
+                    .child("Every cloud chat starts from this computer. Send the message below: the agent reads your repositories and proposes what to install. Nothing changes until you press Rebuild."),
             )
             .children(status)
-            .child(steps)
-            .child(prompts)
             .child(crate::tour::anchor(crate::tour::Anchor::SetupChat))
             .into_any_element()
     }
