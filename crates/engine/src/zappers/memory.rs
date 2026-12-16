@@ -12,13 +12,14 @@ pub(super) struct Index {
 }
 
 impl Zappers {
-    pub(super) fn record_decision(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
+    /// A decision record's path, text and the version it replaces. Reads
+    /// only: callers write it where the Zapper's files live.
+    pub(super) fn decision_record(
+        tx: &rusqlite::Connection,
         zapper: &Zapper,
         command: &ZapperCommand,
         actor: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<(String, String, u32)> {
         let ZapperAction::RecordDecision {
             key,
             scope,
@@ -58,16 +59,21 @@ impl Zappers {
             actor.unwrap_or("owner"),
             command.command_id
         );
-        if let Some(remote) = self.remote_files() {
-            remote.write(
-                &zapper.id,
-                &command.command_id,
-                &path,
-                &body,
-                *expected_version,
-            )?;
-        } else {
-            write_file(tx, &zapper.id, &path, &body, *expected_version)?;
+        Ok((path, body, *expected_version))
+    }
+
+    /// Records a decision in the local store. On the Drive it was written
+    /// before the transaction (see `Zappers::drive_effects`).
+    pub(super) fn record_decision(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        zapper: &Zapper,
+        command: &ZapperCommand,
+        actor: Option<&str>,
+    ) -> Result<()> {
+        let (path, body, expected_version) = Self::decision_record(tx, zapper, command, actor)?;
+        if self.remote_files().is_none() {
+            write_file(tx, &zapper.id, &path, &body, expected_version)?;
         }
         Ok(())
     }
@@ -166,6 +172,8 @@ impl Zappers {
     }
 
     /// Runs `read` over this Zapper's notes, indexing what changed since.
+    /// Drive reads happen with no lock held: the index is snapshotted under
+    /// a short lock, changed notes are fetched, then applied under it again.
     fn with_notes<T>(&self, id: &str, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let include = |path: &str| {
             matches!(path, "MEMORY.md" | "USER.md" | "SOUL.md" | "NOTES.md")
@@ -174,87 +182,117 @@ impl Zappers {
                         .iter()
                         .any(|s| path.starts_with(s)))
         };
-        let mut cache = self
-            .inner
-            .memory_index
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Memory search unavailable"))?;
         let remote = self.remote_files();
-        if cache
+        let lock_index = || {
+            let mut cache = self
+                .inner
+                .memory_index
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Memory search unavailable"))?;
+            if cache
+                .as_ref()
+                .is_none_or(|i| i.owner != id || i.remote != remote.is_some())
+            {
+                let db = Connection::open_in_memory()?;
+                db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(path, body, version UNINDEXED, tokenize='porter unicode61')")?;
+                *cache = Some(Index {
+                    owner: id.into(),
+                    remote: remote.is_some(),
+                    db,
+                    files: Default::default(),
+                });
+            }
+            anyhow::Ok(cache)
+        };
+        let known = lock_index()?
             .as_ref()
-            .is_none_or(|i| i.owner != id || i.remote != remote.is_some())
-        {
-            let db = Connection::open_in_memory()?;
-            db.execute_batch("CREATE VIRTUAL TABLE docs USING fts5(path, body, version UNINDEXED, tokenize='porter unicode61')")?;
-            *cache = Some(Index {
-                owner: id.into(),
-                remote: remote.is_some(),
-                db,
-                files: Default::default(),
-            });
-        }
-        let index = cache.as_mut().expect("initialized above");
-        let local = if remote.is_none() {
-            Some(
-                self.inner
-                    .db
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?,
-            )
-        } else {
-            None
-        };
-        let listing = match (&remote, &local) {
-            (Some(drive), _) => drive.list(id)?.files,
-            (_, Some(db)) => files::live(db, id)?
-                .into_iter()
-                .map(|(path, version)| RemoteFile {
-                    path,
-                    version,
-                    item_id: None,
-                })
-                .collect(),
-            _ => unreachable!(),
-        };
-        let live: std::collections::BTreeMap<_, _> = listing
-            .into_iter()
-            .filter(|f| include(&f.path))
-            .map(|f| (f.path.clone(), f))
-            .collect();
-        let tx = index.db.transaction()?;
-        for (path, previous) in &index.files {
-            if live.get(path) != Some(previous) {
-                tx.execute("DELETE FROM docs WHERE path=?", [path])?;
-            }
-        }
-        for (path, f) in &live {
-            if index.files.get(path) == Some(f) {
-                continue;
-            }
-            let body: String = match (&remote, &local) {
-                (Some(drive), _) => {
+            .expect("initialized above")
+            .files
+            .clone();
+        let (live, bodies) = match &remote {
+            Some(drive) => {
+                let live: std::collections::BTreeMap<_, _> = drive
+                    .list(id)?
+                    .files
+                    .into_iter()
+                    .filter(|f| include(&f.path))
+                    .map(|f| (f.path.clone(), f))
+                    .collect();
+                let mut bodies = std::collections::BTreeMap::new();
+                for (path, f) in &live {
+                    if known.get(path) == Some(f) {
+                        continue;
+                    }
                     let doc = drive.read(id, path, None)?;
                     ensure!(
                         doc.item_id == f.item_id && doc.version == f.version,
                         "Drive changed during search. Search again."
                     );
-                    doc.content
+                    bodies.insert(path.clone(), doc.content);
                 }
-                (_, Some(db)) => db.query_row(
-                    "SELECT content FROM zapper_files WHERE zapper=?1 AND path=?2 AND version=?3",
-                    params![id, path, f.version],
-                    |r| r.get(0),
-                )?,
-                _ => unreachable!(),
+                (live, bodies)
+            }
+            None => {
+                let db = self
+                    .inner
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+                let live: std::collections::BTreeMap<_, _> = files::live(&db, id)?
+                    .into_iter()
+                    .filter(|(path, _)| include(path))
+                    .map(|(path, version)| {
+                        let file = RemoteFile {
+                            path: path.clone(),
+                            version,
+                            item_id: None,
+                        };
+                        (path, file)
+                    })
+                    .collect();
+                let mut bodies = std::collections::BTreeMap::new();
+                for (path, f) in &live {
+                    if known.get(path) == Some(f) {
+                        continue;
+                    }
+                    let body: String = db.query_row(
+                        "SELECT content FROM zapper_files WHERE zapper=?1 AND path=?2 AND version=?3",
+                        params![id, path, f.version],
+                        |r| r.get(0),
+                    )?;
+                    bodies.insert(path.clone(), body);
+                }
+                (live, bodies)
+            }
+        };
+        let mut cache = lock_index()?;
+        let index = cache.as_mut().expect("initialized above");
+        let tx = index.db.transaction()?;
+        let mut indexed = std::collections::BTreeMap::new();
+        for (path, previous) in &index.files {
+            if live.get(path) == Some(previous) {
+                indexed.insert(path.clone(), previous.clone());
+            } else {
+                tx.execute("DELETE FROM docs WHERE path=?", [path])?;
+            }
+        }
+        for (path, f) in &live {
+            if indexed.contains_key(path) {
+                continue;
+            }
+            // Another refresh changed the index meanwhile; the next one
+            // picks this note up.
+            let Some(body) = bodies.get(path) else {
+                continue;
             };
             tx.execute(
                 "INSERT INTO docs VALUES(?,?,?)",
                 params![path, body, f.version],
             )?;
+            indexed.insert(path.clone(), f.clone());
         }
-        drop(local);
         tx.commit()?;
-        index.files = live;
+        index.files = indexed;
         read(&index.db)
     }
 }

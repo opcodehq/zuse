@@ -169,8 +169,14 @@ impl Zappers {
     /// wait. Before the switch, failure leaves the live files retryable.
     /// Without a Drive fence, even successful confirmations cannot authorize
     /// discarding the original data in the recovery tables.
+    ///
+    /// The one command that holds the admission across Drive calls: local
+    /// files must not change while they move. It runs once, at startup and
+    /// off the async workers, and every wait on it is off them too: a
+    /// command meanwhile waits for the move, never the runtime. Confirming
+    /// the copies afterwards holds nothing.
     pub fn use_remote_files(&self, remote: Arc<dyn RemoteFiles>) -> Result<usize> {
-        let _admission = self.admission()?;
+        let admission = self.admission()?;
         if self.files_are_remote() {
             return Ok(0);
         }
@@ -201,6 +207,7 @@ impl Zappers {
         tx.commit()?;
         let _ = self.inner.remote_files.set(remote.clone());
         drop(db);
+        drop(admission);
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         for snapshot in verified {
             if let Err(error) = snapshot.confirm(remote.as_ref()) {

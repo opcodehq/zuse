@@ -530,21 +530,15 @@ impl Zappers {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Commands, one at a time. A command can hold this across Drive
-    /// calls, so waiting for it hands an async worker's tasks to another
-    /// thread first: otherwise enough waiters stop the runtime that has to
-    /// deliver the Drive's answer.
+    /// Commands, one at a time. A holder may wait on the Drive, so this is
+    /// only ever taken off the async runtime's workers: async callers reach
+    /// Zapper commands through `spawn_blocking`, and the Drive answers on a
+    /// runtime of its own.
     pub(crate) fn admission(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
-        let wait = || self.inner.admission.lock();
-        let lock = match tokio::runtime::Handle::try_current() {
-            Ok(runtime)
-                if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-            {
-                tokio::task::block_in_place(wait)
-            }
-            _ => wait(),
-        };
-        lock.map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
+        self.inner
+            .admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
     }
 
     fn hydrate(&self, db: &Connection, state: &str) -> Result<Zapper> {
@@ -882,9 +876,11 @@ impl Zappers {
         &self,
         remote: &dyn RemoteFiles,
         command: &ZapperCommand,
+        actor: Option<&str>,
         coordinator: bool,
     ) -> Result<DriveEffects> {
         let mut effects = DriveEffects::default();
+        let mut decision = None;
         let zapper = {
             let mut db = self
                 .inner
@@ -916,10 +912,16 @@ impl Zappers {
                 return Ok(effects);
             };
             check_revision(&tx, &zapper, command)?;
+            if matches!(command.action, ZapperAction::RecordDecision { .. }) {
+                decision = Some(Self::decision_record(&tx, &zapper, command, actor)?);
+            }
             tx.commit()?;
             zapper
         };
         let id = &zapper.id;
+        if let Some((path, body, expected_version)) = decision {
+            remote.write(id, &command.command_id, &path, &body, expected_version)?;
+        }
         match &command.action {
             ZapperAction::Create { .. } => {
                 Self::seed_remote(remote, &zapper, &command.command_id)?;
@@ -984,10 +986,13 @@ impl Zappers {
         valid_id(&command.zapper_id)?;
         valid_id(&command.command_id)?;
         // Drive changes happen before the transaction: the store is never
-        // locked across a network call. Admission keeps commands in order.
+        // locked across a network call. Admission keeps commands in order;
+        // it is only waited on off the async workers, and the Drive answers
+        // (or times out) on its own runtime, so a slow Drive delays commands
+        // but cannot stop the computer.
         let remote = self.remote_files().cloned();
         let mut drive = match &remote {
-            Some(remote) => self.drive_effects(remote.as_ref(), &command, coordinator)?,
+            Some(remote) => self.drive_effects(remote.as_ref(), &command, actor, coordinator)?,
             None => DriveEffects::default(),
         };
         let mut db = self
@@ -1768,6 +1773,19 @@ impl Zappers {
                 params![id, phase, error],
             )?;
         Ok(())
+    }
+    /// Whether an outbox row is still waiting to be sent.
+    pub(crate) fn outbox_sending(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM zapper_outbox WHERE id=?1 AND phase='sending')",
+                [id],
+                |r| r.get(0),
+            )?)
     }
     pub fn active_dispatches(&self, zapper: &str) -> Result<u32> {
         Ok(self

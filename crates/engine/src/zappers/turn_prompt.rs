@@ -551,6 +551,10 @@ impl Zappers {
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
     ) -> Result<()> {
+        // The files come first, with no lock held: on a cloud computer they
+        // are on the Drive, and nothing may wait for this turn's admission
+        // while a network call is in flight.
+        let (files, others) = self.turn_files(&zapper.id)?;
         let _admission = self.admission()?;
         // The caller may have loaded the Zapper before a concurrent command.
         let zapper = self.get(&zapper.id)?;
@@ -562,7 +566,6 @@ impl Zappers {
             zapper.coordinator_chat_id == chat,
             "coordinator conversation changed; open the current conversation"
         );
-        let (files, others) = self.turn_files(&zapper.id)?;
         let (holds, previous, introduction, reactions) = {
             let db = self
                 .inner

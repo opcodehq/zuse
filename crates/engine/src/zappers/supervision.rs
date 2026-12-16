@@ -49,12 +49,20 @@ impl ZapperSupervisor {
             loop {
                 tokio::select! { _ = tick.tick() => {}, value = changed.changed() => { if value.is_err() { break; } }, value = statuses.changed() => { if value.is_err() { break; } } }
                 let bindings=match zappers.sync_worker_bindings().await {Ok(bindings)=>bindings,Err(error)=>{tracing::warn!(%error,"worker binding reconciliation failed");continue;}};
-                match zappers.attention_bindings() {
-                    Ok(links) => workspace.sync_zapper_bindings(&links),
-                    Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
-                }
-                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings) {
-                    tracing::warn!(%error, "Zapper supervision needs reconciliation");
+                // The pass takes the Zappers locks and may wait on the
+                // network, so it never runs on a runtime worker.
+                let (zappers, sessions, workspace, docs, chats) = (zappers.clone(), sessions.clone(), workspace.clone(), docs.clone(), chats.clone());
+                let pass = tokio::task::spawn_blocking(move || {
+                    match zappers.attention_bindings() {
+                        Ok(links) => workspace.sync_zapper_bindings(&links),
+                        Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
+                    }
+                    reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings)
+                });
+                match pass.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(%error, "Zapper supervision needs reconciliation"),
+                    Err(error) => tracing::warn!(%error, "Zapper supervision pass failed"),
                 }
             }
         }), recover, learn]))
@@ -308,8 +316,11 @@ fn reconcile_with_pending(
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
 ) -> Result<()> {
-    let _admission = zappers.admission()?;
+    let admission = zappers.admission()?;
     let all = zappers.list()?;
+    // Deliveries to a worker on another computer go over the network; they
+    // are sent after the admission is released (see below).
+    let mut remote_sends = Vec::new();
     let mut pending_wakes = match read_pending(&all, docs) {
         Ok(pending) => Some(pending),
         Err(error) => {
@@ -764,11 +775,13 @@ fn reconcile_with_pending(
             tx.execute("DELETE FROM zapper_queue WHERE id=?1", [&id])?;
             tx.commit()?;
         }
+        // On a cloud computer each worker runs on its own computer: the row
+        // is committed as sending, and the network call happens below.
+        if zappers.remote_threads().is_some() {
+            remote_sends.push((zapper.clone(), id, chat, action, stopping));
+            continue;
+        }
         let sent: Result<()> = (|| {
-            // On a cloud computer each worker runs on its own computer.
-            if let Some(remote) = zappers.remote_threads() {
-                return zappers.deliver_remote(remote.as_ref(), zapper, &id, &chat, &action);
-            }
             if stopping && workspace.chat(&chat)?.is_none() {
                 // A cancelled queued delegate never created a conversation.
                 // Stop has nothing to interrupt; archive still needs a durable
@@ -833,25 +846,53 @@ fn reconcile_with_pending(
             }
             Ok(())
         })();
-        match sent {
-            Ok(()) => zappers.outbox_phase(&id, if stopping { "settled" } else { "sent" }, None)?,
-            Err(error) => {
-                zappers.outbox_phase(&id, "sending", Some(&error.to_string()))?;
-                zappers.record_event(&ZapperEvent {
-                    id: event_id(&[&id, "delivery"]),
-                    zapper_id: zapper.id.clone(),
-                    worker_chat_id: chat,
-                    kind: "deliveryPending".into(),
-                    summary: error.to_string(),
-                    acknowledged: false,
-                })?;
-            }
-        }
+        settle_delivery(zappers, zapper, &id, chat, stopping, sent)?;
     }
     if let Some(pending) = pending_wakes {
         zappers.prune_turn_summaries(pending)?;
     }
+    // No Zappers lock is held across a network call: a command that commits
+    // meanwhile cancels the row, and a cancelled row is not sent.
+    drop(admission);
+    let Some(remote) = zappers.remote_threads() else {
+        return Ok(());
+    };
+    for (zapper, id, chat, action, stopping) in remote_sends {
+        if !zappers.outbox_sending(&id)? {
+            continue;
+        }
+        let sent = zappers.deliver_remote(remote.as_ref(), &zapper, &id, &chat, &action);
+        let _admission = zappers.admission()?;
+        if zappers.outbox_sending(&id)? {
+            settle_delivery(zappers, &zapper, &id, chat, stopping, sent)?;
+        }
+    }
     Ok(())
+}
+
+/// Records how one outbox delivery went.
+fn settle_delivery(
+    zappers: &Zappers,
+    zapper: &Zapper,
+    id: &str,
+    chat: String,
+    stopping: bool,
+    sent: Result<()>,
+) -> Result<()> {
+    match sent {
+        Ok(()) => zappers.outbox_phase(id, if stopping { "settled" } else { "sent" }, None),
+        Err(error) => {
+            zappers.outbox_phase(id, "sending", Some(&error.to_string()))?;
+            zappers.record_event(&ZapperEvent {
+                id: event_id(&[id, "delivery"]),
+                zapper_id: zapper.id.clone(),
+                worker_chat_id: chat,
+                kind: "deliveryPending".into(),
+                summary: error.to_string(),
+                acknowledged: false,
+            })
+        }
+    }
 }
 
 #[cfg(test)]

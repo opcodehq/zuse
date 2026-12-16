@@ -1,6 +1,9 @@
 use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
+/// A new Zapper's first turn, for its computer to admit.
+type Introduction = (String, zuse_doc::SessionCommandEntry);
+
 impl EngineRpc {
     /// Provision through the account authority, then call the computer's
     /// engine through the server's relay. Stable create and command
@@ -254,8 +257,21 @@ impl EngineRpc {
 
     pub(super) async fn zapper_command(
         &self,
-        mut params: serde_json::Value,
+        params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
+        let rpc = self.clone();
+        let (result, introduction) =
+            super::blocking_zappers(move || rpc.zapper_command_blocking(params)).await?;
+        self.admit_introduction(introduction).await?;
+        RpcReply::value(&result)
+    }
+
+    /// The command itself. It takes the Zappers locks and may wait on the
+    /// Drive, so it never runs on a runtime worker.
+    fn zapper_command_blocking(
+        &self,
+        mut params: serde_json::Value,
+    ) -> Result<(serde_json::Value, Option<Introduction>), RpcError> {
         let initialize = params["cloudInitialize"] == true;
         if let Some(object) = params.as_object_mut() {
             object.remove("cloudInitialize");
@@ -290,9 +306,9 @@ impl EngineRpc {
         }
 
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
-            self.repair_zapper_conversation(&command.command_id, introduce)
-                .await?;
-            return RpcReply::value(&result);
+            let introduction = self.repair_zapper_conversation(&command.command_id, introduce)?;
+            let result = serde_json::to_value(&result).map_err(|e| failed(e.into()))?;
+            return Ok((result, introduction));
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
         if let ZapperAction::Create { config } = &mut command.action {
@@ -440,11 +456,15 @@ impl EngineRpc {
             }
             _ => {}
         }
-        self.repair_zapper_conversation(&command.command_id, introduce)
-            .await?;
-        RpcReply::value(&result)
+        let introduction = self.repair_zapper_conversation(&command.command_id, introduce)?;
+        let result = serde_json::to_value(&result).map_err(|e| failed(e.into()))?;
+        Ok((result, introduction))
     }
-    async fn repair_zapper_conversation(&self, id: &str, introduce: bool) -> Result<(), RpcError> {
+    fn repair_zapper_conversation(
+        &self,
+        id: &str,
+        introduce: bool,
+    ) -> Result<Option<Introduction>, RpcError> {
         let zappers = self
             .zappers
             .as_ref()
@@ -498,8 +518,12 @@ impl EngineRpc {
                 Ok(())
             })
             .map_err(|error| RpcError::Failed(error.to_string()))?;
-        // A cloud computer starts the introduction itself, through the same
-        // durable admission as its mailbox, once the Zapper is stored.
+        Ok(introduction)
+    }
+
+    /// A cloud computer starts the introduction itself, through the same
+    /// durable admission as its mailbox, once the Zapper is stored.
+    async fn admit_introduction(&self, introduction: Option<Introduction>) -> Result<(), RpcError> {
         if let Some((chat, entry)) = introduction {
             self.doc_host
                 .admit_computer_command(&chat, entry)
