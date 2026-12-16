@@ -616,7 +616,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var workspacesLoadedAt: Long? = null
 
-    fun refreshWorkspaces() = action { refreshWorkspacesNow() }
+    fun refreshWorkspaces() = action {
+        // Moved to another workspace: its chats replace the ones that went with the last.
+        if (refreshWorkspacesNow()) refreshCloudNow()
+    }
 
     /**
      * Lists the account's workspaces again. When the selected one can't be opened any more, moves
@@ -642,7 +645,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         // Compared after the request: another workspace may have been picked meanwhile.
         val previous = account.workspace
         val next = AccountWorkspace.choose(listed, previous.id)
-        if (next.id == previous.id || !account.workspaceSettled) {
+        if (next.id == previous.id) {
             account.settle(next)
             return false
         }
@@ -1135,6 +1138,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Files for the new chat's first message. They outlive switching computers. */
     val newChatFiles = mutableStateListOf<NewChatFile>()
+
+    /** Clears a message that went through, unless it was changed since into another one. */
+    fun newChatSent(message: String, files: List<String>) {
+        if (newChatPrompt.trim() != message.trim() || newChatFiles.map { it.id } != files) return
+        newChatPrompt = ""
+        newChatFiles.clear()
+    }
 
     /** Files already on a computer, so a retry doesn't send them again. Keyed by computer and file. */
     private val newChatUploads = HashMap<String, JsonElement>()

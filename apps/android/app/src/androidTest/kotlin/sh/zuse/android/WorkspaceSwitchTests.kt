@@ -28,6 +28,19 @@ class WorkspaceSwitchTests {
     /** Slows each answer by a different amount, so they come back out of order. */
     @Volatile private var slow = false
 
+    /** Creating a chat and uploading a file wait for this. */
+    @Volatile private var held = java.util.concurrent.CountDownLatch(0)
+    @Volatile private var listsWorkspaces = true
+    @Volatile private var hasPersonal = true
+
+    private val context =
+        """{"ownerId":"u","projects":[{"projectId":"p","displayName":"acme/web","defaultBranch":"main"}],
+            "agentCatalog":{"providers":[{"id":"claude-code","name":"Claude","defaultModel":"m","models":[{"id":"m","label":"M"}]}]},
+            "launchAttachmentLimit":4}"""
+    private val capabilities =
+        """{"providers":[{"id":"e2b","configured":true,"managedBaseReady":true,"commandAdmissionVersion":2,"preservesDisk":true,
+            "sizes":[{"id":"default","label":"Standard","vcpus":2,"memoryMib":2048,"diskGib":8}]}],"canAllocate":true,"allocationBlockers":[]}"""
+
     private fun chat(id: String, title: String, sharing: String) =
         """{"workspaceId":"$id","projectId":"p","chatId":"chat-$id","initialSessionId":"session-$id","title":"$title","repositoryDisplayName":"$id repo","state":"paused","desiredState":"paused","sharing":$sharing}"""
 
@@ -36,17 +49,30 @@ class WorkspaceSwitchTests {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl!!.encodedPath
                 val scope = request.getHeader("x-zuse-workspace")
-                requests += path to scope
+                requests += "${request.method} $path" to scope
                 if (slow) Thread.sleep((10L..250L).random())
                 val acme = scope == "organization:org_acme"
                 if (acme && !memberOfAcme)
                     return MockResponse().setResponseCode(403).setBody("""{"error":"organization_access_denied"}""")
+                if (request.method == "POST" && path == "/v1/cloud/projects")
+                    return MockResponse().setBody("""{"projectId":"p"}""")
+                if (request.method == "POST" && path == "/v1/cloud/workspaces") {
+                    held.await()
+                    return MockResponse().setBody("""{"workspace":{"workspaceId":"new","state":"queued"},"chatId":"c","initialSessionId":"s"}""")
+                }
+                if (request.method == "POST" && "launch" in path) {
+                    held.await()
+                    return MockResponse().setBody("""{"asset":{"assetId":"a"}}""")
+                }
+                if (path == "/v1/workspaces" && !listsWorkspaces) return MockResponse().setResponseCode(503).setBody("{}")
                 return when (path) {
+                    "/v1/cloud/context" -> MockResponse().setBody(context)
+                    "/v1/cloud/capabilities" -> MockResponse().setBody(capabilities)
                     "/v1/workspaces" ->
                         MockResponse().setBody(
-                            """{"available":true,"workspaces":[{"id":"personal","name":null,"role":"owner","legacy":true}""" +
-                                (if (memberOfAcme) """,{"id":"org_acme","name":"Acme","role":"member"}""" else "") +
-                                """,{"id":"org_books","name":"Books","role":"billing"}]}"""
+                            """{"available":true,"workspaces":[{"id":"org_books","name":"Books","role":"billing"}""" +
+                                (if (hasPersonal) """,{"id":"personal","name":null,"role":"owner","legacy":true}""" else "") +
+                                (if (memberOfAcme) """,{"id":"org_acme","name":"Acme","role":"member"}""" else "") + "]}"
                         )
                     "/v1/cloud/workspaces" ->
                         MockResponse().setBody(
@@ -70,7 +96,7 @@ class WorkspaceSwitchTests {
         server.start(28700)
         val claims = """{"sub":"user_test","email":"ada@zuse.invalid","exp":4102444800}""".toByteArray().base64Url()
         app.vault.write("account", """{"access_token":"e30.$claims.test","refresh_token":"test","user":{"first_name":"Sam"}}""")
-        listOf("account-workspace", "last-source").forEach { app.vault.write(it, null) }
+        listOf("account-workspace", "last-source", launchKey, repositoryKey).forEach { app.vault.write(it, null) }
     }
 
     @After
@@ -79,6 +105,15 @@ class WorkspaceSwitchTests {
         app.account.signOut()
         server.shutdown()
     }
+
+    private val acme = AccountWorkspace("org_acme", "Acme", "member")
+    private val identity = "${BuildConfig.API_URL}|user_test|personal"
+    private val launchKey = "cloud-intent:$identity:launch"
+    private val repositoryKey = "cloud-intent:$identity:repository"
+
+    private fun saved(key: String) = runBlocking { app.vault.read(key) }
+
+    private fun sent(name: String) = requests.filter { it.first == "POST $name" }
 
     private fun waitForText(text: String) =
         compose.waitUntil(20_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
@@ -119,7 +154,7 @@ class WorkspaceSwitchTests {
             compose.onNode(hasText("Acme") and isSelectable()).assertIsSelected()
             screenshot("picker")
             // Computers are the account's: never asked for in a workspace.
-            assertTrue(requests.filter { it.first == "/v1/environments" }.all { it.second == null })
+            assertTrue(requests.filter { it.first == "GET /v1/environments" }.all { it.second == null })
             // The pick outlives the app.
             runBlocking {
                 val next = Account(app.vault).apply { hydrate() }
@@ -146,7 +181,6 @@ class WorkspaceSwitchTests {
 
     @Test
     fun fastSwitchingNeverMixesWorkspaces() {
-        val acme = AccountWorkspace("org_acme", "Acme", "member")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var model: WorkspaceViewModel
             scenario.onActivity { model = ViewModelProvider(it)[WorkspaceViewModel::class.java] }
@@ -163,6 +197,12 @@ class WorkspaceSwitchTests {
                 model.syncConnections()
             }
             compose.waitUntil(20_000) { model.chatRows().any { it.title == "On my laptop" } }
+
+            // Each workspace saves its list at least once; the switches below may cut later loads short.
+            scenario.onActivity { model.selectWorkspace(acme) }
+            compose.waitUntil(20_000) { runBlocking { cachedTitles(AccountWorkspace.identity(identity, acme)) } == listOf("Team rollout") }
+            scenario.onActivity { model.selectWorkspace(AccountWorkspace.Personal) }
+            compose.waitUntil(20_000) { model.cloudChats.singleOrNull()?.title == "My own chat" && !model.cloudLoading }
 
             slow = true
             val mixed = CopyOnWriteArrayList<String>()
@@ -212,6 +252,133 @@ class WorkspaceSwitchTests {
             }
             runBlocking { app.vault.write("catalog:device:pc", null) }
             assertNull(model.error)
+        }
+    }
+
+    /** Opens the app in the personal workspace, its launch choices loaded. */
+    private fun launching(block: (ActivityScenario<MainActivity>, WorkspaceViewModel, CloudViewModel) -> Unit) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var model: WorkspaceViewModel
+            lateinit var cloud: CloudViewModel
+            scenario.onActivity {
+                model = ViewModelProvider(it)[WorkspaceViewModel::class.java]
+                cloud = ViewModelProvider(it)[CloudViewModel::class.java]
+            }
+            waitForText("My own chat")
+            assertEquals(identity, model.account.identity)
+            compose.waitUntil(20_000) { model.accountWorkspaces.size == 2 }
+            scenario.onActivity { cloud.load() }
+            compose.waitUntil(20_000) { cloud.provider.isNotEmpty() && !cloud.busy }
+            val allowed = AIConsent.allowed
+            scenario.onActivity { AIConsent.allowed = true }
+            try {
+                block(scenario, model, cloud)
+            } finally {
+                held.countDown()
+                scenario.onActivity { AIConsent.allowed = allowed }
+            }
+        }
+    }
+
+    private fun message(cloud: CloudViewModel, files: List<CloudViewModel.LaunchFile> = emptyList()) =
+        CloudViewModel.Launch(cloud.projects.single(), "claude-code", "m", null, AccessLevel.ASK, null, "main", "Fix it", files)
+
+    @Test
+    fun aRepositoryIsConnectedWhereItWasAdded() = launching { scenario, model, cloud ->
+        scenario.onActivity {
+            cloud.connectRepository("https://github.com/acme/api", "main", true) { }
+            model.selectWorkspace(acme)
+        }
+        compose.waitUntil(20_000) { sent("/v1/cloud/projects").isNotEmpty() }
+        assertEquals(listOf<String?>(null), sent("/v1/cloud/projects").map { it.second })
+        compose.waitUntil(20_000) { saved(repositoryKey) == null }
+    }
+
+    @Test
+    fun aChatCreatedAfterSwitchingIsSettled() = launching { scenario, model, cloud ->
+        held = java.util.concurrent.CountDownLatch(1)
+        var opened = 0
+        scenario.onActivity {
+            model.newChatPrompt = "Fix it"
+            cloud.launch(message(cloud), accepted = { model.newChatSent("Fix it", emptyList()) }) { opened++ }
+        }
+        compose.waitUntil(20_000) { sent("/v1/cloud/workspaces").isNotEmpty() }
+        scenario.onActivity { model.selectWorkspace(acme) }
+        compose.waitUntil(20_000) { model.account.workspace.id == acme.id }
+        // The other workspace's page loads without waiting for it, or stopping it.
+        scenario.onActivity { cloud.load() }
+        compose.waitUntil(20_000) { cloud.provider.isNotEmpty() && !cloud.busy }
+        assertNotNull(saved(launchKey))
+        // Back where it was sent from, the page waits to learn how it ended.
+        scenario.onActivity {
+            model.selectWorkspace(AccountWorkspace.Personal)
+            cloud.load()
+        }
+        Thread.sleep(500)
+        assertTrue(cloud.busy)
+        held.countDown()
+        compose.waitUntil(20_000) { cloud.provider.isNotEmpty() && !cloud.busy }
+        assertNull(saved(launchKey))
+        assertEquals(kotlinx.serialization.json.JsonNull, cloud.pendingLaunch)
+        assertEquals("", model.newChatPrompt)
+        assertEquals(0, opened)
+        assertEquals(listOf<String?>(null), sent("/v1/cloud/workspaces").map { it.second })
+        // Something written since stays.
+        scenario.onActivity {
+            model.newChatPrompt = "Another"
+            model.newChatSent("Fix it", emptyList())
+        }
+        assertEquals("Another", model.newChatPrompt)
+    }
+
+    @Test
+    fun filesUploadWhereTheMessageWasWritten() = launching { scenario, model, cloud ->
+        held = java.util.concurrent.CountDownLatch(1)
+        val files =
+            listOf("a", "b").map {
+                val file = java.io.File(app.cacheDir, "$it.txt").apply { writeText(it) }
+                CloudViewModel.LaunchFile(java.util.UUID.randomUUID().toString(), android.net.Uri.fromFile(file), file.name)
+            }
+        scenario.onActivity {
+            model.newChatPrompt = "Fix it"
+            cloud.launch(message(cloud, files), accepted = { fail("Nothing was created") }) { fail("Nothing was created") }
+            model.selectWorkspace(acme)
+        }
+        val uploads = { requests.filter { it.first.startsWith("POST ") && "launch" in it.first } }
+        compose.waitUntil(20_000) { uploads().isNotEmpty() }
+        held.countDown()
+        compose.waitUntil(20_000) { uploads().size == files.size * 2 && !cloud.busy }
+        assertTrue(uploads().all { it.second == null })
+        assertNull(cloud.failure)
+        // A part and a commit each.
+        assertEquals(files.size * 2, uploads().size)
+        assertEquals(0, sent("/v1/cloud/workspaces").size)
+        assertEquals("Fix it", model.newChatPrompt)
+    }
+
+    @Test
+    fun refreshingTheListAfterLosingAccessShowsTheOtherWorkspacesChats() = launching { scenario, model, _ ->
+        scenario.onActivity { model.selectWorkspace(acme) }
+        compose.waitUntil(20_000) { model.cloudChats.singleOrNull()?.title == "Team rollout" && !model.cloudLoading }
+        memberOfAcme = false
+        scenario.onActivity { model.refreshWorkspaces() }
+        compose.waitUntil(20_000) { model.account.workspace.isPersonal }
+        compose.waitUntil(20_000) { model.cloudChats.singleOrNull()?.title == "My own chat" }
+    }
+
+    @Test
+    fun aListThatLoadsLateReplacesTheChatsShownMeanwhile() {
+        listsWorkspaces = false
+        hasPersonal = false
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var model: WorkspaceViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[WorkspaceViewModel::class.java] }
+            waitForText("My own chat")
+            compose.waitUntil(20_000) { !model.cloudLoading }
+            listsWorkspaces = true
+            scenario.onActivity { model.refreshWorkspaces() }
+            compose.waitUntil(20_000) { model.account.workspace.id == acme.id }
+            compose.waitUntil(20_000) { model.cloudChats.singleOrNull()?.title == "Team rollout" }
         }
     }
 }

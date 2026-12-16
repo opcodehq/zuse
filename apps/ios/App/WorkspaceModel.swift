@@ -833,7 +833,8 @@ private struct CloudLaunch {
     if restoreSelectedWorkspace() {
       if workspacesStale { Task { await refreshWorkspaces() } }
     } else {
-      await refreshWorkspaces()
+      // Moving to another one loads it.
+      if await refreshWorkspaces() { return }
       guard account.signedIn, !Task.isCancelled else { return }
     }
     let request = UUID()
@@ -945,6 +946,9 @@ private struct CloudLaunch {
   private(set) var accountWorkspaces: [AccountWorkspace] = []
   /// Where cloud chats, repositories and agents come from. Computers are the account's.
   private(set) var selectedWorkspace = AccountWorkspace.personal
+  /// Changes with every switch, so what started before leaving a workspace and coming back to it
+  /// isn't taken for what is on screen now.
+  private(set) var workspaceVisit = UUID()
   /// The account `selectedWorkspace` was settled for.
   @ObservationIgnored private var workspacesAccount: String?
   @ObservationIgnored private var workspacesLoaded: Date?
@@ -991,7 +995,7 @@ private struct CloudLaunch {
   @discardableResult func refreshWorkspaces() async -> Bool {
     guard account.signedIn else { return false }
     let generation = account.generation
-    let settled = restoreSelectedWorkspace()
+    restoreSelectedWorkspace()
     let listed: [AccountWorkspace]
     do {
       listed = try await cloud.accountWorkspaces()
@@ -1009,11 +1013,11 @@ private struct CloudLaunch {
     // Compared after the request: another workspace may have been picked meanwhile.
     let previous = selectedWorkspace
     let next = AccountWorkspace.choose(from: listed, saved: previous.id)
-    if next.id == previous.id || !settled {
+    if next.id == previous.id {
       settle(on: next)
       return false
     }
-    await selectWorkspace(next)
+    guard await selectWorkspace(next) else { return false }
     // The personal space moving into a workspace of its own isn't a loss to report.
     if !previous.isPersonal {
       let name = account.displayName
@@ -1023,16 +1027,19 @@ private struct CloudLaunch {
     return true
   }
   /// Works in another workspace: its cloud chats replace this one's. Computers stay connected.
-  func selectWorkspace(_ next: AccountWorkspace) async {
-    guard account.signedIn, next.id != selectedWorkspace.id else { return }
+  /// False when it couldn't leave the one it is in.
+  @discardableResult func selectWorkspace(_ next: AccountWorkspace) async -> Bool {
+    guard account.signedIn else { return false }
+    guard next.id != selectedWorkspace.id else { return true }
     if case .cloud = source {
       // Leaving the chat keeps its draft; it belongs to the workspace being left.
       do { try Vault.write(nil, key: "last-workspace") } catch {
         self.error = error.localizedDescription
-        return
+        return false
       }
       leaveFocus()
     }
+    workspaceVisit = UUID()
     catalogRequest = UUID()
     hydratedCatalog = nil
     cloudChats = []
@@ -1043,6 +1050,7 @@ private struct CloudLaunch {
     for place in places.values { place.pullRequests.cloudChanged() }
     noPullRequests.cloudChanged()
     await refreshCloud(reportErrors: false)
+    return true
   }
 
   private func cloudActionIntentKey(_ id: String) -> String? {

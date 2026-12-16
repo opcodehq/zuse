@@ -12,6 +12,10 @@ struct CloudLaunchView: View {
   private let client: CloudClient
   private let accountGeneration: UUID
   private let accountIdentity: String?
+  private let visit: UUID
+  /// Chats being created, by the saved request each one settles when it ends. They outlive the
+  /// page that started them.
+  @MainActor private static var creating: [String: Task<CloudWorkspaceCreated, any Error>] = [:]
   init(
     workspace: WorkspaceModel, draft: NewChatDraft, destination: AnyView,
     busyChanged: @escaping (Bool) -> Void = { _ in }
@@ -23,10 +27,13 @@ struct CloudLaunchView: View {
     client = workspace.cloud
     accountGeneration = workspace.account.generation
     accountIdentity = workspace.cloudIdentity
+    visit = workspace.workspaceVisit
   }
-  /// The account and workspace this page was opened for are still the ones in use.
+  /// The account and workspace this page was opened for are still the ones in use, without
+  /// having been left in between.
   private var current: Bool {
     accountGeneration == workspace.account.generation && accountIdentity == workspace.cloudIdentity
+      && visit == workspace.workspaceVisit
   }
   @State private var options: CloudLaunchOptions?
   @State private var projects: [CloudProject] = []
@@ -229,6 +236,8 @@ struct CloudLaunchView: View {
     busy = true
     defer { busy = false }
     do {
+      // Sent on an earlier visit and still under way: how it ends decides what is left to retry.
+      if let key = intentKey, let creation = Self.creating[key] { _ = await creation.result }
       // Capabilities add allocation blockers; context alone is enough when they fail.
       async let contextRequest = client.context()
       async let capabilitiesRequest = try? client.capabilities()
@@ -383,6 +392,7 @@ struct CloudLaunchView: View {
     defer { busy = false }
     do {
       guard let key = intentKey else { throw ClientError("Sign in first.") }
+      let sent = (text: draft.text, files: draft.files.map(\.id))
       let intent: CloudIntent
       if let pendingIntent {
         intent = pendingIntent
@@ -398,21 +408,35 @@ struct CloudLaunchView: View {
         }
       }
       pendingIntent = intent
+      let creation = Task { @MainActor [client] in
+        defer { Self.creating[key] = nil }
+        do {
+          let created = try await client.createWorkspace(body: intent.requestBody())
+          // Nothing is left to retry; the chat waits in the workspace it was started in.
+          try Vault.write(nil, key: key)
+          return created
+        } catch let error as ClientError where Self.rejected(error) {
+          // The server refused this request outright; nothing was created, so the choices
+          // can change before trying again.
+          try Vault.write(nil, key: key)
+          throw error
+        }
+      }
+      Self.creating[key] = creation
       let result: CloudWorkspaceCreated
       do {
-        result = try await client.createWorkspace(body: intent.requestBody())
+        result = try await creation.value
       } catch let error as ClientError where Self.rejected(error) {
-        // The server refused this request outright; nothing was created, so the choices
-        // can change before trying again.
-        try Vault.write(nil, key: key)
         pendingIntent = nil
         uploads = nil
         throw error
       }
-      // Created, so nothing is left to retry; the chat waits in the workspace it was started in.
-      try Vault.write(nil, key: key)
       pendingIntent = nil
-      guard current else { return }
+      guard current else {
+        // The page is gone, but the message was sent: it isn't a draft any more.
+        draft.clear(sent: sent.text, files: sent.files)
+        return
+      }
       // Drop straight into the conversation while the computer boots in the background, the way
       // desktop does: the chat opens now on its first message (already carried in the create
       // request), and the reply streams in under it once the runtime connects.
