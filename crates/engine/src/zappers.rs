@@ -75,6 +75,9 @@ struct Inner {
     remote_threads: std::sync::OnceLock<Arc<dyn remote_threads::RemoteThreads>>,
     /// A cloud computer said where its worker threads run.
     threads_placed: std::sync::atomic::AtomicBool,
+    /// On a computer running one of a Zapper's threads, its Zapper link
+    /// (see `autonomy`).
+    thread_computer: std::sync::OnceLock<zuse_protocol::cloud_orchestration::ZapperThread>,
 }
 
 impl Zappers {
@@ -486,6 +489,7 @@ impl Zappers {
                 slack: Mutex::new(None),
                 remote_threads: std::sync::OnceLock::new(),
                 threads_placed: std::sync::atomic::AtomicBool::new(false),
+                thread_computer: std::sync::OnceLock::new(),
             }),
         })
     }

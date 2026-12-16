@@ -676,6 +676,12 @@ async fn run() -> Result<()> {
     core.terminals
         .persist_to(directory.join("cloud-terminals.json"));
     if track_preparation {
+        // The preparation check the note below asks for is this runtime's
+        // own step: no chat asks about it, whatever its access level.
+        core.sessions
+            .set_runtime_commands(vec![zuse_cloud_runtime::workspace_wait::command(
+                &directory, &bootstrap,
+            )?])?;
         let data = directory.clone();
         let boot = bootstrap.clone();
         core.sessions
@@ -718,6 +724,11 @@ async fn run() -> Result<()> {
     core.sessions.set_secret_filter(secret_filter.clone());
     core.doc_host.set_secret_filter(secret_filter.clone());
     core.doc_host.disable_native_provider_import();
+    // A computer running one of a Zapper's threads works on that Zapper's
+    // access policy from its first turn: the link is sealed into its launch.
+    if let Some(link) = zuse_cloud_runtime::zappers::thread_link(&bootstrap) {
+        core.zappers.work_for(link);
+    }
     // The checkout is this computer's project, before any request can reach
     // the engine: a Zapper made here works in it.
     if let Err(error) = zuse_cloud_runtime::zappers::register_checkout(&core, &bootstrap, &checkout)

@@ -1,19 +1,61 @@
-//! What a Zapper still asks its owner about. Zappers and their threads run on
-//! "Approve for me". An agent with its own automatic reviewer applies that;
-//! for any other agent every approval would reach the owner, so the engine
-//! approves routine work and leaves what is hard to take back.
+//! What a Zapper still asks its owner about: one policy for every Zapper chat,
+//! local or cloud, its conversation or one of its threads. Zappers and their
+//! threads run on "Approve for me". An agent with its own automatic reviewer
+//! applies that; for any other agent every approval would reach the owner, so
+//! the engine approves routine work and leaves what is hard to take back
+//! ([`engine_approves`]).
+//!
+//! A cloud Zapper's thread runs on its own computer, which holds no Zapper.
+//! The server stamps that computer with its Zapper link when it creates it
+//! and seals the link into the computer's launch; the runtime hands it to
+//! [`Zappers::work_for`], so every chat there runs on this same policy.
 //!
 //! Recognizing a command is a courtesy stop, not a sandbox: a script can hide
 //! what it runs. The engine's own limits on Zapper commands apply either way.
 use super::*;
 use serde_json::Value;
+use zuse_protocol::cloud_orchestration::ZapperThread;
 
 impl Zappers {
-    /// Whether this chat belongs to a Zapper: its conversation or a thread.
+    /// Whether this chat belongs to a Zapper: its conversation, a thread, or
+    /// any chat on a computer running one of a Zapper's threads.
     pub(crate) fn runs_chat(&self, chat: &str) -> bool {
-        self.coordinator(chat).ok().flatten().is_some()
+        self.thread_computer().is_some()
+            || self.coordinator(chat).ok().flatten().is_some()
             || self.worker_home(chat).ok().flatten().is_some()
     }
+
+    /// This computer runs `link`'s thread for its Zapper. Set once, before
+    /// the computer serves a request, from the link sealed into its launch.
+    pub fn work_for(&self, link: ZapperThread) {
+        let _ = self.inner.thread_computer.set(link);
+    }
+
+    /// The Zapper thread this computer runs, when it is a thread computer.
+    pub fn thread_computer(&self) -> Option<&ZapperThread> {
+        self.inner.thread_computer.get()
+    }
+}
+
+/// Whether the engine answers this approval itself in a Zapper chat: routine
+/// work on "Approve for me". `harness` runs the chat. An agent with its own
+/// automatic reviewer decides its work, except the Zapper's own Zuse tools:
+/// it treats those as outside services and would ask about every one. What
+/// [`asks_owner`] keeps, what the agent marks as forced or escalated, and
+/// anything in plan mode still reach the owner.
+pub(crate) fn engine_approves(
+    harness: &zuse_protocol::HarnessId,
+    posture: crate::permission_rules::RunPosture,
+    approval: &zuse_protocol::permission::ToolApproval,
+) -> bool {
+    let reviewer = zuse_protocol::SandboxLevel::automatic_review_support(harness).is_ok()
+        && !own_tool(&approval.tool);
+    posture.sandbox.automatic_review()
+        && !posture.plan
+        && !reviewer
+        && !approval.force_prompt
+        && !crate::permission_rules::declared_escalation(&approval.input)
+        && !asks_owner(&approval.tool, &approval.input)
 }
 
 /// The Zapper's own Zuse tool, as an approval names it: bare (the native
