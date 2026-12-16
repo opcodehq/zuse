@@ -29,16 +29,18 @@ const LIVE_DOWN_FIRST_READ: std::time::Duration = std::time::Duration::from_secs
 /// Longest wait between saved-history reads while the live connection is down.
 const LIVE_DOWN_POLL_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// The wait before saved-history read `reads` (counted from 0) while no
-/// live transcript flows: the first at 5 s, the second at 20 s (when the
-/// strip may show), then one a minute. The schedule used to step back from
-/// 15 s to 5 s and kept alternating, never slowing down.
+/// live transcript flows: the first at 5 s, the second at 20 s, then one a
+/// minute. The schedule used to step back from 15 s to 5 s and kept
+/// alternating, never slowing down.
 fn saved_read_delay(reads: u32) -> std::time::Duration {
     match reads {
         0 => LIVE_DOWN_FIRST_READ,
-        1 => reconnect::SHOW_AFTER.saturating_sub(LIVE_DOWN_FIRST_READ),
+        1 => LIVE_DOWN_SECOND_READ.saturating_sub(LIVE_DOWN_FIRST_READ),
         _ => LIVE_DOWN_POLL_MAX,
     }
 }
+/// Second saved-history read after the live connection goes down.
+const LIVE_DOWN_SECOND_READ: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub(super) enum CloudConversationEvent {
     DraftCleared {
@@ -159,9 +161,9 @@ pub(super) struct CloudConversation {
     account: Option<Task<()>>,
     events: Option<Task<()>>,
     execution: Option<Task<()>>,
-    /// The wait before the next attempt to connect the tools.
+    /// The wait before a watch that could not open is opened again.
     reconnect_wait: Option<Task<()>>,
-    /// Shows the strip once the failure has lasted.
+    /// Paints the reconnecting strip once a drop outlasts its grace.
     reconnect_notice: Option<Task<()>>,
     /// The attached computer connection has been down since then (it is
     /// reconnecting). Saved history keeps the chat current meanwhile.
@@ -807,8 +809,21 @@ impl CloudConversation {
     fn apply(&mut self, event: availability::Event, cx: &mut Context<Self>) {
         let facts = self.availability_facts(cx);
         let now = cx.background_executor().now();
+        let unsettled = self.availability.unsettled_since();
         for command in self.availability.handle(event, facts, now) {
             self.run(command, cx);
+        }
+        match self.availability.unsettled_since() {
+            // The strip appears once the drop outlasts its grace.
+            Some(since) if unsettled != Some(since) => {
+                let executor = cx.background_executor().clone();
+                self.reconnect_notice = Some(cx.spawn(async move |this, cx| {
+                    executor.timer(reconnect::GRACE).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }));
+            }
+            Some(_) => {}
+            None => self.reconnect_notice = None,
         }
         if !self.availability.watching() {
             self.environment = None;
@@ -818,9 +833,6 @@ impl CloudConversation {
         }
         if !self.availability.retry_pending() {
             self.reconnect_wait = None;
-        }
-        if !self.availability.notice_pending() {
-            self.reconnect_notice = None;
         }
         self.publish_availability(cx);
     }
@@ -849,16 +861,7 @@ impl CloudConversation {
                         this.update(cx, |this, cx| this.apply(availability::Event::RetryDue, cx));
                 }));
             }
-            Command::NoticeAfter(delay) => {
-                let executor = cx.background_executor().clone();
-                self.reconnect_notice = Some(cx.spawn(async move |this, cx| {
-                    executor.timer(delay).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.apply(availability::Event::NoticeDue, cx);
-                        cx.notify();
-                    });
-                }));
-            }
+            Command::Retry { interactive } => self.retry_environment(interactive, cx),
             Command::AskSleep => cx.emit(CloudConversationEvent::Sleep),
             Command::Pause => self.pause(cx),
         }
@@ -1676,7 +1679,35 @@ impl CloudConversation {
             });
         }));
     }
-    /// The strip's Reconnect: try now, and say so if it fails.
+    /// Ask the controller's connection to try again now: the same retry its
+    /// own timer runs. One that nobody watches anymore is watched afresh.
+    fn retry_environment(&mut self, interactive: bool, cx: &mut Context<Self>) {
+        let target = self.target.clone();
+        let mut params = self.params();
+        params["interactiveResume"] = json!(interactive);
+        cx.spawn(async move |this, cx| {
+            let result = target
+                .controller
+                .client()
+                .call_scoped(methods::CLOUD_ENVIRONMENT_RETRY, params)
+                .await;
+            let retrying = match result {
+                Ok(value) => value["retrying"] != false,
+                Err(error) => {
+                    tracing::info!(workspace = %target.workspace, %error,
+                        "Cloud computer retry not delivered; watching again");
+                    false
+                }
+            };
+            if !retrying {
+                let _ = this.update(cx, |this, cx| {
+                    this.watch_environment(interactive, cx);
+                });
+            }
+        })
+        .detach();
+    }
+    /// The strip's Reconnect: the controller's retry, at once.
     fn reconnect_now(&mut self, cx: &mut Context<Self>) {
         self.apply(availability::Event::Reconnect, cx);
         cx.notify();
@@ -1718,15 +1749,14 @@ impl CloudConversation {
     }
 }
 impl CloudConversation {
-    /// The computer's tools have stayed disconnected on an awake computer.
-    fn tools_offline(&self, cx: &App) -> bool {
-        self.availability.owner()
-            && (self.availability.notice_shown()
-                || self
-                    .live_down_since
-                    .is_some_and(|since| since.elapsed() >= reconnect::SHOW_AFTER))
-            && !crate::state::Lifecycle::of_row(&self.computer.metadata).sleeping()
-            && !self.live_connected(cx)
+    /// What the strip says about the computer's connection: a typed stop
+    /// at once, "Reconnecting" once a drop outlasts its grace. The
+    /// controller retries either way; nothing here does.
+    fn connection_notice(&self, cx: &App) -> Option<availability::Notice> {
+        let facts = self.availability_facts(cx);
+        self.availability
+            .notice(facts, cx.background_executor().now())
+            .filter(|_| !self.live_connected(cx))
     }
     /// The live transcript is flowing: a computer connection is attached and
     /// connected. An attached connection that is reconnecting delivers
@@ -1849,9 +1879,14 @@ impl CloudConversation {
     fn render_tools_offline(
         &self,
         theme: &Theme,
+        notice: availability::Notice,
         reconnecting: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let text: SharedString = match notice {
+            availability::Notice::Reconnecting => reconnect::RECONNECTING.into(),
+            availability::Notice::Stopped(reason) => reason,
+        };
         div()
             .id("native-cloud-tools-offline")
             .debug_selector(|| "native-cloud-tools-offline".into())
@@ -1867,7 +1902,7 @@ impl CloudConversation {
                     .min_w_0()
                     .text_size(px(12.))
                     .text_color(theme.text_muted)
-                    .child(reconnect::NOTICE),
+                    .child(text),
             )
             .child(
                 crate::popover::btn_primary(
@@ -1939,9 +1974,9 @@ impl Render for CloudConversation {
         let composer_width =
             settings::current(cx).transcript_width + 2. * crate::composer::COMPOSER_OUTER_PAD;
         let notice = self.error.clone();
-        let tools_offline = self.tools_offline(cx);
+        let tools_offline = self.connection_notice(cx);
         let reconnecting = self.availability.connecting();
-        let show_tray = notice.is_some() || tools_offline;
+        let show_tray = notice.is_some() || tools_offline.is_some();
         let setup_bar = composer_visible
             .then(|| self.machine_setup_bar(cx))
             .flatten();
@@ -1985,9 +2020,10 @@ impl Render for CloudConversation {
                                                     .child(text),
                                             )
                                         })
-                                        .when(tools_offline, |tray| {
+                                        .when_some(tools_offline, |tray, offline| {
                                             tray.child(self.render_tools_offline(
                                                 &theme,
+                                                offline,
                                                 reconnecting,
                                                 cx,
                                             ))

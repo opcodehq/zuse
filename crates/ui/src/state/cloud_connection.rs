@@ -113,7 +113,28 @@ struct Source {
     target: CloudTarget,
     closed: CancellationToken,
     status: watch::Receiver<Value>,
+    /// A ready epoch whose connection this side could not use: a connect
+    /// waits for the controller's next one rather than spin on it.
+    stale: std::sync::atomic::AtomicU64,
+    /// The message of the typed stop the last connect ended on.
+    stopped: std::sync::Mutex<Option<String>>,
     _watch: AbortOnDropHandle<()>,
+}
+/// The controller's connection stopped trying on its own: a typed reason,
+/// or (from an older controller) a state that only an explicit retry lifts.
+fn stop_message(value: &Value) -> Option<String> {
+    let stopped = value.get("reason").is_some_and(|reason| !reason.is_null())
+        || matches!(
+            value["state"].as_str(),
+            Some("blocked" | "failed" | "paused")
+        );
+    stopped.then(|| {
+        value["message"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .unwrap_or("Cloud startup failed")
+            .to_owned()
+    })
 }
 fn binding(value: &Value) -> Option<(String, Option<String>)> {
     Some((
@@ -165,20 +186,47 @@ impl Source {
             target,
             closed,
             status,
+            stale: std::sync::atomic::AtomicU64::new(0),
+            stopped: std::sync::Mutex::new(None),
             _watch: AbortOnDropHandle::new(task),
         }))
     }
 }
 #[async_trait]
 impl super::remote_connection::Source for Source {
-    /// A computer that is asleep, going to sleep, archived or deleted
-    /// cannot be reconnected by retrying: the loop stops and the chat's own
-    /// environment watch takes over. An archived thread used to retry every
-    /// few seconds for as long as its tab stayed open.
+    /// A typed stop (asleep, archived, signed out, another account, a failed
+    /// setup) cannot be lifted by connecting again: the link stops and the
+    /// chat follows the controller's status, which says when it can.
     fn blocked_error(&self, error: &RpcError) -> bool {
-        use zuse_engine::cloud::environment::{ARCHIVED_MESSAGE, PAUSED_MESSAGE, PAUSING_MESSAGE};
-        matches!(error, RpcError::Failed(message)
-            if [PAUSED_MESSAGE, PAUSING_MESSAGE, ARCHIVED_MESSAGE].contains(&message.as_str()))
+        let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(error, RpcError::Failed(message) if stopped.as_deref() == Some(message.as_str()))
+    }
+    /// The controller's connection retries on its own timer; this side only
+    /// waits for its next ready connection.
+    fn owns_retry(&self) -> bool {
+        true
+    }
+    /// Ask the controller to try again now: the same retry its timer runs.
+    /// A ready connection this side could not use is replaced.
+    fn retry(&self) {
+        let current = self.status.borrow().clone();
+        if current["state"] == "ready"
+            && let Some(epoch) = current["epoch"].as_u64()
+        {
+            self.stale
+                .store(epoch, std::sync::atomic::Ordering::Release);
+        }
+        let controller = self.target.controller.clone();
+        let params = json!({"workspaceId":self.target.workspace,"expectedAccountId":self.target.subject,"expectedOrganizationId":self.target.organization});
+        tokio::spawn(async move {
+            if let Err(error) = controller
+                .client()
+                .call_scoped(methods::CLOUD_ENVIRONMENT_RETRY, params)
+                .await
+            {
+                tracing::info!(%error, "cloud connection retry not delivered");
+            }
+        });
     }
     fn cancellation(&self) -> CancellationToken {
         self.closed.clone()
@@ -201,36 +249,23 @@ impl super::remote_connection::Source for Source {
     }
     async fn connect(self: Arc<Self>) -> Result<(zuse_rpc::reconnect::Channel, String), RpcError> {
         let mut status = self.status.clone();
-        let ready = async {
-            loop {
-                let value = status.borrow_and_update().clone();
-                match value["state"].as_str() {
-                    Some("ready") => {
-                        return value["epoch"].as_u64().ok_or_else(|| {
-                            RpcError::Failed("Invalid cloud connection epoch".into())
-                        });
-                    }
-                    Some("blocked" | "failed" | "paused") => {
-                        return Err(RpcError::Failed(
-                            value["message"]
-                                .as_str()
-                                .unwrap_or("Cloud startup failed")
-                                .into(),
-                        ));
-                    }
-                    _ => {}
+        // No timer of its own: the controller retries until it is ready or
+        // says why it stopped.
+        let epoch = loop {
+            let value = status.borrow_and_update().clone();
+            if value["state"] == "ready" {
+                let epoch = value["epoch"]
+                    .as_u64()
+                    .ok_or_else(|| RpcError::Failed("Invalid cloud connection epoch".into()))?;
+                if epoch != self.stale.load(std::sync::atomic::Ordering::Acquire) {
+                    break epoch;
                 }
-                tokio::select! {biased;_=self.closed.cancelled()=>return Err(RpcError::Closed),result=status.changed()=>result.map_err(|_|RpcError::Closed)?}
+            } else if let Some(message) = stop_message(&value) {
+                *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+                return Err(RpcError::Failed(message));
             }
+            tokio::select! {biased;_=self.closed.cancelled()=>return Err(RpcError::Closed),result=status.changed()=>result.map_err(|_|RpcError::Closed)?}
         };
-        let epoch = tokio::time::timeout(std::time::Duration::from_secs(120), ready)
-            .await
-            .map_err(|_| {
-                RpcError::Transport(
-                    "Cloud startup timed out. Reopen the accepted workspace to check its state."
-                        .into(),
-                )
-            })??;
         let (outgoing, mut requests) = mpsc::channel::<String>(16);
         let (replies, incoming) = mpsc::channel::<String>(16);
         let closed = self.closed.child_token();

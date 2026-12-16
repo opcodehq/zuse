@@ -2305,7 +2305,10 @@ impl RpcService for AuthRpc {
         if method == methods::CLOUD_EVENTS {
             return crate::cloud::events::handle(&self.cloud, params).await;
         }
-        if matches!(method, methods::CLOUD_ENVIRONMENT | methods::CLOUD_RPC) {
+        if matches!(
+            method,
+            methods::CLOUD_ENVIRONMENT | methods::CLOUD_ENVIRONMENT_RETRY | methods::CLOUD_RPC
+        ) {
             return crate::cloud::environment::handle(&self.cloud, method, params).await;
         }
         if method == methods::CLOUD_CREATE

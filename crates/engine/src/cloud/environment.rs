@@ -19,6 +19,36 @@ pub const PAUSING_MESSAGE: &str =
 /// is restored, so a reconnect loop must stop on it.
 pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
 
+/// Why a connection stopped trying on its own. Every other failure is
+/// transient: the connection retries it on its own timer, however long it
+/// lasts, and nobody has to reopen the chat or press Reconnect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopReason {
+    /// Archived or deleted: no connection opens until the thread is restored.
+    Archived,
+    /// Nobody is signed in on this controller. Signing in lifts it.
+    SignedOut,
+    /// The controller's account or organization is not the one this
+    /// connection belongs to. Switching back lifts it.
+    AccountChanged,
+    /// The computer sleeps (or is going to sleep). Only an explicit wake
+    /// resumes it; a passive retry never resumes compute.
+    Asleep,
+    /// Its setup failed for good (repository, environment, a failed start).
+    /// An explicit retry or the computer's own Retry restarts it.
+    SetupFailed,
+}
+impl StopReason {
+    /// The status state older readers match on.
+    fn state(self) -> &'static str {
+        match self {
+            Self::Asleep => "paused",
+            Self::SetupFailed => "failed",
+            Self::Archived | Self::SignedOut | Self::AccountChanged => "blocked",
+        }
+    }
+}
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -26,6 +56,9 @@ pub struct Status {
     state: &'static str,
     epoch: u64,
     message: String,
+    /// Set only when the connection stopped trying on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<StopReason>,
 }
 pub struct Environment {
     client: Arc<RpcClient>,
@@ -56,6 +89,15 @@ impl Environment {
     }
     pub(super) fn ready_client(&self) -> Option<Arc<RpcClient>> {
         (self.status.borrow().state == "ready").then(|| self.client.clone())
+    }
+    /// Try now: a waiting connection skips the rest of its backoff, and a
+    /// ready one is replaced (its user could not use it). The same retry the
+    /// connection's own timer runs; `interactive` may also resume compute.
+    fn retry_now(&self, interactive: bool) {
+        if interactive {
+            self.resume_requested.store(true, Ordering::Release);
+        }
+        self.retry.notify_one();
     }
 }
 impl Drop for Environment {
@@ -96,6 +138,7 @@ impl Manager {
                 state: "blocked",
                 epoch: environment.control.generation(),
                 message: PAUSING_MESSAGE.into(),
+                reason: Some(StopReason::Asleep),
             });
             environment.cancel.cancel();
             environment.control.close();
@@ -136,6 +179,7 @@ impl Manager {
                     state: "connecting",
                     epoch: old.control.generation(),
                     message: "Connecting to cloud workspace…".into(),
+                    reason: None,
                 });
                 old.retry.notify_one();
             }
@@ -150,6 +194,7 @@ impl Manager {
             state: "connecting",
             epoch: 0,
             message: "Connecting to cloud workspace…".into(),
+            reason: None,
         });
         let task = tokio::spawn(run(
             api,
@@ -183,13 +228,23 @@ fn scope_key(account: &str, organization: Option<&str>) -> String {
 struct Failure {
     state: &'static str,
     message: String,
-    retry: bool,
+    /// Set when the connection must stop trying on its own.
+    stop: Option<StopReason>,
 }
-fn failed(state: &'static str, message: impl Into<String>, retry: bool) -> Failure {
+/// A failure the connection retries on its own timer.
+fn transient(state: &'static str, message: impl Into<String>) -> Failure {
     Failure {
         state,
         message: message.into(),
-        retry,
+        stop: None,
+    }
+}
+/// A failure only an explicit retry or an account change can lift.
+fn stopped(reason: StopReason, message: impl Into<String>) -> Failure {
+    Failure {
+        state: reason.state(),
+        message: message.into(),
+        stop: Some(reason),
     }
 }
 /// Why no account token could be had for a connection. Only a signed-out
@@ -201,12 +256,14 @@ fn access_failure(workspace: &str, error: &anyhow::Error) -> Failure {
     let signed_out = signed_out(error);
     tracing::warn!(workspace, signed_out, %error, "cloud connection could not get account access");
     if signed_out {
-        failed("blocked", "Sign in to connect to cloud workspaces.", false)
+        stopped(
+            StopReason::SignedOut,
+            "Sign in to connect to cloud workspaces.",
+        )
     } else {
-        failed(
+        transient(
             "reconnecting",
             format!("Couldn't get cloud access: {error}"),
-            true,
         )
     }
 }
@@ -231,10 +288,9 @@ async fn grant(
     organization: Option<&str>,
 ) -> Result<zuse_rpc::cloud::Grant, Failure> {
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
-        return Err(failed(
-            "blocked",
+        return Err(stopped(
+            StopReason::AccountChanged,
             "The controller account changed. Select the workspace again.",
-            false,
         ));
     }
     let token = auth
@@ -242,10 +298,9 @@ async fn grant(
         .await
         .map_err(|error| access_failure(workspace, &error))?;
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
-        return Err(failed(
-            "blocked",
+        return Err(stopped(
+            StopReason::AccountChanged,
             "The controller account or organization changed. Select the workspace again.",
-            false,
         ));
     }
     let value = api
@@ -257,30 +312,29 @@ async fn grant(
             &[],
         )
         .await
-        .map_err(|e| failed("reconnecting", e.to_string(), true))?;
+        .map_err(|e| transient("reconnecting", e.to_string()))?;
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
-        return Err(failed(
-            "blocked",
+        return Err(stopped(
+            StopReason::AccountChanged,
             "The controller account or organization changed. Select the workspace again.",
-            false,
         ));
     }
     let metadata = value.get("workspace").unwrap_or(&value);
     let diagnostics_ready = metadata["runtimeIngressReady"] == true;
     let row: Workspace = serde_json::from_value(metadata.clone())
-        .map_err(|_| failed("blocked", "Invalid cloud workspace metadata.", false))?;
+        .map_err(|_| transient("reconnecting", "Invalid cloud workspace metadata."))?;
     if row.rpc_protocol.as_deref() != Some(zuse_protocol::cloud_gateway::RUST_RPC) {
-        return Err(failed(
-            "blocked",
+        // The runtime updates in place; its row then names the protocol.
+        return Err(transient(
+            "reconnecting",
             "This workspace requires a runtime update before connecting.",
-            false,
         ));
     }
     if row.archived()
         || matches!(row.state.as_str(), "deleted" | "deleting")
         || row.desired_state == "deleted"
     {
-        return Err(failed("blocked", ARCHIVED_MESSAGE, false));
+        return Err(stopped(StopReason::Archived, ARCHIVED_MESSAGE));
     }
     if let Some(message) = match row.status_code.as_str() {
         "repository_network_unavailable" => Some(
@@ -294,21 +348,20 @@ async fn grant(
         ),
         _ => None,
     } {
-        return Err(failed("failed", message, false));
+        return Err(stopped(StopReason::SetupFailed, message));
     }
     if row.state == "failed" {
-        return Err(failed(
-            "failed",
+        return Err(stopped(
+            StopReason::SetupFailed,
             format!(
                 "Cloud startup failed ({}). Retry after recovering the workspace.",
                 row.status_code
             ),
-            false,
         ));
     }
     if row.state == "paused" || row.desired_state == "paused" {
         if !interactive_resume {
-            return Err(failed("paused", PAUSED_MESSAGE, false));
+            return Err(stopped(StopReason::Asleep, PAUSED_MESSAGE));
         }
         api.request_scoped(
             &token,
@@ -318,8 +371,8 @@ async fn grant(
             &[],
         )
         .await
-        .map_err(|e| failed("reconnecting", e.to_string(), true))?;
-        return Err(failed("starting", "Resuming cloud workspace…", true));
+        .map_err(|e| transient("reconnecting", e.to_string()))?;
+        return Err(transient("starting", "Resuming cloud workspace…"));
     }
     if row.state != "ready" && !diagnostics_ready {
         let message = match row.status_code.as_str() {
@@ -329,11 +382,11 @@ async fn grant(
             "runtime-starting" | "bootstrapping" => "Connecting runtime…".to_owned(),
             _ => "Preparing cloud computer…".to_owned(),
         };
-        return Err(failed("starting", message, true));
+        return Err(transient("starting", message));
     }
-    let value=api.request_scoped(&token,&["v1","cloud","workspaces",workspace,"gateway","ticket"],Some(json!({"protocol":zuse_protocol::cloud_gateway::RUST_PROTOCOL,"rpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC})),organization,&[]).await.map_err(|e|failed("reconnecting",e.to_string(),true))?;
+    let value=api.request_scoped(&token,&["v1","cloud","workspaces",workspace,"gateway","ticket"],Some(json!({"protocol":zuse_protocol::cloud_gateway::RUST_PROTOCOL,"rpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC})),organization,&[]).await.map_err(|e|transient("reconnecting", e.to_string()))?;
     let grant: zuse_rpc::cloud::Grant = serde_json::from_value(value)
-        .map_err(|_| failed("blocked", "Invalid cloud connection authorization.", false))?;
+        .map_err(|_| transient("reconnecting", "Invalid cloud connection authorization."))?;
     let mut expected = api.origin.clone();
     let scheme = if expected.scheme() == "https" {
         "wss"
@@ -342,24 +395,22 @@ async fn grant(
     };
     expected
         .set_scheme(scheme)
-        .map_err(|_| failed("blocked", "Invalid cloud connection origin.", false))?;
+        .map_err(|_| transient("reconnecting", "Invalid cloud connection origin."))?;
     expected
         .path_segments_mut()
-        .map_err(|_| failed("blocked", "Invalid cloud connection origin.", false))?
+        .map_err(|_| transient("reconnecting", "Invalid cloud connection origin."))?
         .clear()
         .extend(["v1", "cloud", "workspaces", workspace, "gateway"]);
     if grant.workspace_id != workspace || grant.ws_url != expected.as_str() {
-        return Err(failed(
-            "blocked",
+        return Err(transient(
+            "reconnecting",
             "Cloud connection authorization has the wrong destination.",
-            false,
         ));
     }
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
-        return Err(failed(
-            "blocked",
+        return Err(stopped(
+            StopReason::AccountChanged,
             "The controller account or organization changed. Select the workspace again.",
-            false,
         ));
     }
     Ok(grant)
@@ -391,41 +442,68 @@ async fn run(
             Ok(grant) => {
                 interactive_resume = false;
                 resume_requested.store(false, Ordering::Release);
+                // This connection alone: replacing it never stops the
+                // environment, whose client outlives every socket.
+                let link = cancel.child_token();
                 let channel =
-                    zuse_rpc::cloud::connect_channel(grant, &workspace, cancel.child_token()).await;
+                    zuse_rpc::cloud::connect_channel(grant, &workspace, link.clone()).await;
                 match channel {
                     Ok(channel) => match control.attach(channel) {
                         Ok(closed) => {
                             if failures > 0 {
                                 tracing::info!(%workspace, failures, "cloud connection ready");
                             }
-                            failures = 0;
                             last_failure = None;
+                            let attached_at = tokio::time::Instant::now();
                             status.send_replace(Status {
                                 workspace_id: workspace.clone(),
                                 state: "ready",
                                 epoch: control.generation(),
                                 message: String::new(),
+                                reason: None,
                             });
                             resume_requested.store(false, Ordering::Release);
-                            loop {
-                                tokio::select! {biased;
-                                    _=cancel.cancelled()=>return,
-                                    _=closed.cancelled()=>{resume_requested.store(false, Ordering::Release);break;},
-                                    changed=changes.changed()=>{
-                                        if changed.is_err()||auth.user_id().as_deref()!=Some(&account)||auth.state().org_id()!=organization.as_deref(){control.close();status.send_replace(Status{workspace_id:workspace.clone(),state:"blocked",epoch:control.generation(),message:"The controller account changed. Select the workspace again.".into()});return;}
-                                    }
-                                }
+                            // A retry asked for before this connection opened
+                            // was answered by it.
+                            drain(&retry);
+                            let ended = held(&cancel, &closed, &retry, &mut changes, || {
+                                auth.user_id().as_deref() != Some(&account)
+                                    || auth.state().org_id() != organization.as_deref()
+                            })
+                            .await;
+                            link.cancel();
+                            closed.cancelled().await;
+                            // Only a connection that lasted forgets earlier
+                            // failures: one that keeps dropping backs off.
+                            if attached_at.elapsed() >= STABLE_AFTER {
+                                failures = 0;
                             }
-                            failed(
-                                "reconnecting",
-                                "Cloud connection interrupted. Accepted work continues in the runtime.",
-                                true,
-                            )
+                            match ended {
+                                Held::Cancelled => return,
+                                Held::Dropped => transient(
+                                    "reconnecting",
+                                    "Cloud connection interrupted. Accepted work continues in the runtime.",
+                                ),
+                                // Someone asked for it (Reconnect): open the
+                                // next connection now, never after a backoff.
+                                Held::Replaced => {
+                                    status.send_replace(Status {
+                                        workspace_id: workspace.clone(),
+                                        state: "reconnecting",
+                                        epoch: control.generation(),
+                                        message: "Reconnecting to the cloud workspace…".into(),
+                                        reason: None,
+                                    });
+                                    continue;
+                                }
+                                // The next grant says why, typed.
+                                Held::AccountChanged => continue,
+                            }
                         }
+                        // The environment closed (dropped or retired).
                         Err(_) => return,
                     },
-                    Err(e) => failed("reconnecting", e.to_string(), true),
+                    Err(e) => transient("reconnecting", e.to_string()),
                 }
             }
             Err(error) => error,
@@ -433,22 +511,23 @@ async fn run(
         if failure.state != "starting" {
             failures = failures.saturating_add(1);
         }
-        let (state, wait) = after_failure(failure.state, failure.retry, failures);
+        let wait = after_failure(&failure, failures);
         // A connection that never comes up must say why: log each new
         // reason, and a repeated one now and then.
-        let reason = (state, failure.message.clone());
+        let reason = (failure.state, failure.message.clone());
         if last_failure.as_ref() != Some(&reason)
             || (failures > 0 && failures.is_multiple_of(LOG_EVERY))
         {
-            tracing::info!(%workspace, state, failures, retry = wait.is_some(),
+            tracing::info!(%workspace, state = failure.state, failures, stop = ?failure.stop,
                 message = %failure.message, "cloud connection not ready");
             last_failure = Some(reason);
         }
         status.send_replace(Status {
             workspace_id: workspace.clone(),
-            state,
+            state: failure.state,
             epoch: control.generation(),
             message: failure.message,
+            reason: failure.stop,
         });
         let backoff = async {
             match wait {
@@ -461,16 +540,57 @@ async fn run(
         changes.mark_seen();
         tokio::select! {biased;
             _=cancel.cancelled()=>return,
-            _=retry.notified()=>{if matches!(state,"blocked"|"paused"){failures=0;}interactive_resume=resume_requested.swap(false, Ordering::AcqRel);if interactive_resume{resume=uuid::Uuid::new_v4().to_string();}},
+            _=retry.notified()=>{if failure.stop.is_some(){failures=0;}interactive_resume=resume_requested.swap(false, Ordering::AcqRel);if interactive_resume{resume=uuid::Uuid::new_v4().to_string();}},
             // A wake or a returning network is worth trying at once, from
-            // the start of the backoff. Nothing else asks this loop to try
-            // again while a chat's connection only reads its status.
+            // the start of the backoff.
             _=kicks.recv(), if wait.is_some()=>{failures=0;},
-            // Signing in again (or a refreshed account) may lift the refusal.
+            // Signing in again (or switching back) may lift the refusal.
             _=account_changed(&mut changes)=>{},
             _=backoff=>{}
         }
     }
+}
+/// How a ready connection ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    Cancelled,
+    /// Its socket closed.
+    Dropped,
+    /// An explicit retry replaced it.
+    Replaced,
+    /// The controller's account no longer matches: it is closed, and the next
+    /// grant refuses with a typed reason until the account matches again.
+    AccountChanged,
+}
+/// Hold a ready connection until it ends.
+async fn held(
+    cancel: &CancellationToken,
+    closed: &CancellationToken,
+    retry: &Notify,
+    changes: &mut super::identity::Changes,
+    account_mismatch: impl Fn() -> bool,
+) -> Held {
+    // A closed account watch never fires again.
+    let mut watching = true;
+    loop {
+        tokio::select! {biased;
+            _=cancel.cancelled()=>return Held::Cancelled,
+            _=closed.cancelled()=>return Held::Dropped,
+            _=retry.notified()=>return Held::Replaced,
+            changed=changes.changed(), if watching=>{
+                if changed.is_err() {
+                    watching = false;
+                } else if account_mismatch() {
+                    return Held::AccountChanged;
+                }
+            }
+        }
+    }
+}
+/// Forget a retry already answered.
+fn drain(retry: &Notify) {
+    use futures::FutureExt as _;
+    let _ = retry.notified().now_or_never();
 }
 /// A change of the controller's account. A closed watch never fires.
 async fn account_changed(changes: &mut super::identity::Changes) {
@@ -521,34 +641,27 @@ impl Kicks {
 
 /// A repeated failure reason is logged once per this many attempts.
 const LOG_EVERY: u32 = 20;
-/// Consecutive transport failures after which a connection reads as blocked,
-/// so a wait for the computer ends with a reason instead of spinning.
-const BLOCKED_AFTER: u32 = 8;
-/// How often a blocked but retryable connection still tries again on its
-/// own. A gateway outage (a runtime restarting, a network change) outlives the
-/// fast retries; the connection must come back without anyone reopening it.
-const SLOW_RETRY: Duration = Duration::from_secs(30);
-/// The state a failed attempt publishes and how long it waits before trying
-/// again; `None` waits for an explicit retry. Transport failures never stop
-/// retrying while someone watches the connection: they only slow down. A
-/// passive retry never resumes compute (only an interactive request can), so
-/// retrying costs a metadata read and a ticket, never a running machine.
-fn after_failure(
-    state: &'static str,
-    retry: bool,
-    failures: u32,
-) -> (&'static str, Option<Duration>) {
-    match (retry, state) {
-        (true, "starting") => (state, Some(Duration::from_millis(500))),
-        (true, _) if failures < BLOCKED_AFTER => (
-            state,
-            Some(Duration::from_millis(
-                (500u64 << failures.min(5)).min(10000),
-            )),
-        ),
-        (true, _) => ("blocked", Some(SLOW_RETRY)),
-        (false, "paused") => ("paused", None),
-        (false, _) => ("blocked", None),
+/// Consecutive failures after which retries slow to `SLOW_RETRY`.
+const SLOW_AFTER: u32 = 8;
+/// How often a long outage is still retried on its own. A gateway outage (a
+/// runtime restarting, a network change) outlives the fast retries; the
+/// connection must come back without anyone reopening it.
+const SLOW_RETRY: Duration = Duration::from_secs(15);
+/// A connection that stayed up this long forgets earlier failures.
+const STABLE_AFTER: Duration = Duration::from_secs(30);
+/// How long a failed attempt waits before the next; `None` only for a typed
+/// stop, which waits for an explicit retry or an account change. Everything
+/// else retries on this timer however long it lasts. A passive retry never
+/// resumes compute (only an interactive request can), so retrying costs a
+/// metadata read and a ticket, never a running machine.
+fn after_failure(failure: &Failure, failures: u32) -> Option<Duration> {
+    match failure.stop {
+        Some(_) => None,
+        None if failure.state == "starting" => Some(Duration::from_millis(500)),
+        None if failures < SLOW_AFTER => Some(Duration::from_millis(
+            (500u64 << failures.min(5)).min(10000),
+        )),
+        None => Some(SLOW_RETRY),
     }
 }
 
@@ -606,6 +719,18 @@ pub(crate) async fn handle_with_api(
         );
         let stream = environment.updates();
         return Ok(RpcReply::Stream(stream));
+    }
+    if method == zuse_protocol::methods::CLOUD_ENVIRONMENT_RETRY {
+        // The same retry the connection's own timer runs. Nothing to retry
+        // when no one watches this computer: opening a watch starts one.
+        let environment =
+            api.environments
+                .get_scoped(&account, organization.as_deref(), &workspace);
+        let retrying = environment.is_some_and(|environment| {
+            environment.retry_now(params["interactiveResume"] == true);
+            true
+        });
+        return RpcReply::value(&json!({"retrying": retrying}));
     }
     let name = params["method"]
         .as_str()
@@ -785,6 +910,7 @@ mod tests {
             state: "ready",
             epoch: 1,
             message: String::new(),
+            reason: None,
         });
         let environment = Arc::new(Environment {
             client: Arc::new(client),
@@ -827,43 +953,68 @@ mod tests {
         );
     }
     #[test]
-    fn transport_failures_slow_down_but_never_stop_retrying() {
-        // Fast retries first, with the transient state visible.
+    fn transient_failures_slow_down_but_never_stop_retrying() {
+        let interrupted = transient("reconnecting", "interrupted");
         assert_eq!(
-            after_failure("reconnecting", true, 1),
-            ("reconnecting", Some(Duration::from_millis(1000)))
+            after_failure(&interrupted, 1),
+            Some(Duration::from_millis(1000))
         );
         assert_eq!(
-            after_failure("reconnecting", true, 7),
-            ("reconnecting", Some(Duration::from_millis(10000)))
+            after_failure(&interrupted, 7),
+            Some(Duration::from_millis(10000))
         );
-        // A sustained outage reads as blocked (a wake stops waiting) but the
-        // connection keeps trying on its own, so it recovers when the
-        // gateway does without anyone reopening the chat.
-        for failures in [BLOCKED_AFTER, BLOCKED_AFTER + 1, 1000] {
-            assert_eq!(
-                after_failure("reconnecting", true, failures),
-                ("blocked", Some(SLOW_RETRY))
-            );
+        // A sustained outage keeps trying on its own, so it recovers when
+        // the gateway does without anyone reopening the chat.
+        for failures in [SLOW_AFTER, SLOW_AFTER + 1, 1000] {
+            assert_eq!(after_failure(&interrupted, failures), Some(SLOW_RETRY));
         }
         // A starting computer is polled quickly however long it takes.
         assert_eq!(
-            after_failure("starting", true, 50),
-            ("starting", Some(Duration::from_millis(500)))
+            after_failure(&transient("starting", "starting"), 50),
+            Some(Duration::from_millis(500))
         );
-        // Refusals wait for an explicit retry; a paused computer is never
-        // retried passively (that could resume it).
-        assert_eq!(after_failure("blocked", false, 1), ("blocked", None));
-        assert_eq!(after_failure("failed", false, 1), ("blocked", None));
-        assert_eq!(after_failure("paused", false, 1), ("paused", None));
+    }
+    /// Only a typed stop waits for an explicit retry or an account change;
+    /// it says which, and keeps the state older readers match on.
+    #[test]
+    fn only_typed_stops_wait_for_someone() {
+        for (reason, state) in [
+            (StopReason::Archived, "blocked"),
+            (StopReason::SignedOut, "blocked"),
+            (StopReason::AccountChanged, "blocked"),
+            (StopReason::Asleep, "paused"),
+            (StopReason::SetupFailed, "failed"),
+        ] {
+            let failure = stopped(reason, "why");
+            assert_eq!(failure.state, state, "{reason:?}");
+            assert_eq!(after_failure(&failure, 1), None, "{reason:?}");
+        }
+        let status = serde_json::to_value(Status {
+            workspace_id: "w".into(),
+            state: "blocked",
+            epoch: 1,
+            message: String::new(),
+            reason: Some(StopReason::SignedOut),
+        })
+        .unwrap();
+        assert_eq!(status["reason"], "signedOut");
+        let status = serde_json::to_value(Status {
+            workspace_id: "w".into(),
+            state: "reconnecting",
+            epoch: 1,
+            message: String::new(),
+            reason: None,
+        })
+        .unwrap();
+        assert!(status.get("reason").is_none());
     }
     #[test]
     fn only_a_signed_out_account_stops_a_connection() {
         use crate::account::AccountError;
         let signed_out = access_failure("w", &AccountError::SignedOut.into());
         assert_eq!(
-            (signed_out.state, signed_out.retry),
-            ("blocked", false),
+            (signed_out.state, signed_out.stop),
+            ("blocked", Some(StopReason::SignedOut)),
             "Nothing but signing in again can lift this one"
         );
         assert_eq!(
@@ -871,7 +1022,7 @@ mod tests {
             "Sign in to connect to cloud workspaces."
         );
         let workspace_signed_out = access_failure("w", &zuse_rpc::TokenError::SignedOut.into());
-        assert_eq!(workspace_signed_out.state, "blocked");
+        assert_eq!(workspace_signed_out.stop, Some(StopReason::SignedOut));
         for error in [
             anyhow::Error::from(AccountError::Unavailable),
             AccountError::Changed.into(),
@@ -881,12 +1032,153 @@ mod tests {
             let text = error.to_string();
             let failure = access_failure("w", &error);
             assert_eq!(
-                (failure.state, failure.retry),
-                ("reconnecting", true),
+                (failure.state, failure.stop),
+                ("reconnecting", None),
                 "{text}"
             );
             assert!(failure.message.contains(&text), "{}", failure.message);
             assert!(!failure.message.contains("Sign in"), "{}", failure.message);
+        }
+    }
+    fn row(state: &str, status_code: &str, rpc: &str) -> Value {
+        json!({"workspaceId":"computer","chatId":"thread","initialSessionId":"session","branch":"feature","state":state,"desiredState":if state == "paused" {"paused"} else {"ready"},"statusCode":status_code,"revision":3,"rpcProtocol":rpc})
+    }
+    /// A fixture API whose `n`th read of the computer answers `answer(n)`,
+    /// and whose ticket route refuses. Returns its origin and read counter.
+    async fn fixture(
+        answer: impl Fn(usize) -> (axum::http::StatusCode, Value) + Clone + Send + Sync + 'static,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::http::StatusCode;
+        use std::sync::atomic::AtomicUsize;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces/computer",
+                get(move || {
+                    let n = counter.fetch_add(1, Ordering::AcqRel);
+                    let (code, body) = answer(n);
+                    async move { (code, Json(body)) }
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/computer/gateway/ticket",
+                post(|| async { (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (origin, reads, server)
+    }
+    fn local_auth(origin: &str, data: &std::path::Path) -> Auth {
+        let mut config = crate::auth::AuthConfig::new(origin, data);
+        config.workos_client_id = None;
+        Auth::new(config)
+    }
+    /// Every transient class of failure (each used to park the connection as
+    /// blocked until someone pressed Reconnect) is retried on the
+    /// connection's own timer: the computer is asked for again with nobody
+    /// reopening the chat or pressing anything.
+    #[tokio::test]
+    async fn every_transient_failure_retries_on_its_own() {
+        use axum::http::StatusCode;
+        let classes: [(&str, fn(usize) -> (StatusCode, Value)); 4] = [
+            ("the API is unavailable", |_| {
+                (StatusCode::SERVICE_UNAVAILABLE, json!({}))
+            }),
+            ("the computer's record is unreadable", |_| {
+                (StatusCode::OK, json!({"workspace": {"state": 7}}))
+            }),
+            ("the runtime is mid-update", |_| {
+                (StatusCode::OK, row("ready", "ready", "zuse-rpc-legacy"))
+            }),
+            ("the ticket is refused", |_| {
+                (StatusCode::OK, row("ready", "ready", "zuse-rpc-v1"))
+            }),
+        ];
+        for (class, answer) in classes {
+            let (origin, reads, server) = fixture(answer).await;
+            let data = tempfile::tempdir().unwrap();
+            let auth = local_auth(&origin, data.path());
+            let account = auth.user_id().unwrap();
+            let api = Arc::new(CloudApi::new(&origin).unwrap());
+            let environment =
+                api.environments
+                    .open(api.clone(), auth, account, "computer".into(), false);
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while reads.load(Ordering::Acquire) < 3 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{class}: the connection retries on its own"));
+            let status = environment.status.borrow().clone();
+            assert_eq!(status.reason, None, "{class}: {}", status.message);
+            assert_ne!(status.state, "blocked", "{class}");
+            drop(environment);
+            server.abort();
+        }
+    }
+    /// Real stops are typed, and an explicit retry (the strip's Reconnect,
+    /// the same retry the timer runs) tries again at once.
+    #[tokio::test]
+    async fn a_typed_stop_waits_and_an_explicit_retry_tries_at_once() {
+        use axum::http::StatusCode;
+        let classes: [(StopReason, fn(usize) -> (StatusCode, Value)); 3] = [
+            (StopReason::Archived, |_| {
+                (StatusCode::OK, row("deleted", "deleted", "zuse-rpc-v1"))
+            }),
+            (StopReason::SetupFailed, |_| {
+                (
+                    StatusCode::OK,
+                    row("setup", "repository_preparation_failed", "zuse-rpc-v1"),
+                )
+            }),
+            (StopReason::Asleep, |_| {
+                (StatusCode::OK, row("paused", "paused", "zuse-rpc-v1"))
+            }),
+        ];
+        for (reason, answer) in classes {
+            let (origin, reads, server) = fixture(answer).await;
+            let data = tempfile::tempdir().unwrap();
+            let auth = local_auth(&origin, data.path());
+            let account = auth.user_id().unwrap();
+            let api = Arc::new(CloudApi::new(&origin).unwrap());
+            let environment =
+                api.environments
+                    .open(api.clone(), auth, account, "computer".into(), false);
+            let mut status = environment.status.clone();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while status.borrow_and_update().reason.is_none() {
+                    status.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{reason:?} is reported"));
+            assert_eq!(status.borrow().reason, Some(reason));
+            let before = reads.load(Ordering::Acquire);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(
+                reads.load(Ordering::Acquire),
+                before,
+                "{reason:?} waits for someone"
+            );
+            environment.retry_now(false);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while reads.load(Ordering::Acquire) == before {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{reason:?}: an explicit retry tries at once"));
+            drop(environment);
+            server.abort();
         }
     }
     /// After a sleep the access token has run out and the account service is
@@ -1056,7 +1348,7 @@ mod tests {
             result,
             Err(Failure {
                 state: "paused",
-                retry: false,
+                stop: Some(StopReason::Asleep),
                 ..
             })
         ));

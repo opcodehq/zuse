@@ -186,12 +186,82 @@ async fn an_archived_thread_stops_its_reconnect_loop() {
         Ok(_) => panic!("an archived thread cannot connect"),
     };
     assert!(source.blocked_error(&error), "{error} must stop the loop");
-    for message in [
-        zuse_engine::cloud::environment::PAUSED_MESSAGE,
-        zuse_engine::cloud::environment::PAUSING_MESSAGE,
-    ] {
-        assert!(source.blocked_error(&RpcError::Failed(message.into())));
-    }
+    // Only the controller's own stop ends it, not a message that looks like one.
+    assert!(!source.blocked_error(&RpcError::Failed(
+        zuse_engine::cloud::environment::PAUSED_MESSAGE.into()
+    )));
     assert!(!source.blocked_error(&RpcError::Transport("Cloud connection interrupted".into())));
     assert!(!source.blocked_error(&RpcError::Failed("Cloud connection interrupted".into())));
+}
+
+/// The controller owns every retry: while it reconnects, a connect waits
+/// for its next ready connection instead of failing, and a typed stop ends
+/// the loop with the controller's reason.
+#[tokio::test]
+async fn a_connect_follows_the_controllers_retries() {
+    struct Retrying(tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Value>>>);
+    #[async_trait]
+    impl RpcService for Retrying {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"user":{"id":"owner"}}) }).chain(stream::pending()),
+                ))),
+                methods::CLOUD_ENVIRONMENT => {
+                    let receiver = self.0.lock().await.take().unwrap();
+                    Ok(RpcReply::Stream(Box::pin(
+                        stream::unfold(receiver, |mut receiver| async move {
+                            receiver.recv().await.map(|value| (value, receiver))
+                        })
+                        .chain(stream::pending()),
+                    )))
+                }
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let (send, receiver) = tokio::sync::mpsc::channel(8);
+    send.send(json!({"state":"reconnecting","epoch":1,"message":"Cloud connection interrupted."}))
+        .await
+        .unwrap();
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Retrying(
+            tokio::sync::Mutex::new(Some(receiver)),
+        )))),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    };
+    let source = Source::open(target).await.unwrap();
+    let connect = tokio::spawn(source.clone().connect());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        !connect.is_finished(),
+        "a retrying controller is waited for"
+    );
+    send.send(json!({"state":"ready","epoch":2})).await.unwrap();
+    let connected = tokio::time::timeout(std::time::Duration::from_secs(5), connect)
+        .await
+        .expect("its ready connection is taken")
+        .unwrap();
+    assert!(connected.is_ok());
+    send.send(json!({"state":"blocked","epoch":2,"reason":"signedOut",
+        "message":"Sign in to connect to cloud workspaces."}))
+        .await
+        .unwrap();
+    let mut status = source.status.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while status.borrow_and_update()["state"] != "blocked" {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the stop reaches this side");
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), source.clone().connect())
+        .await
+        .expect("a typed stop ends the wait")
+        .err()
+        .expect("a typed stop cannot connect");
+    assert!(source.blocked_error(&error), "{error}");
 }

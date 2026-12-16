@@ -742,6 +742,7 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .beta()
         .by_params(passive_attachment),
+    m(CLOUD_ENVIRONMENT_RETRY).route(Cloud).hosted().beta(),
     m(CLOUD_RPC).route(Cloud).hosted().beta(),
     m(CLOUD_WORKSPACE_TEAM).route(Cloud).read().hosted(),
     m(CLOUD_WORKSPACE_INVITATIONS_RECEIVED)

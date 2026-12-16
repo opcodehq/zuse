@@ -320,6 +320,10 @@ pub const CLOUD_CONTEXT: &str = "CloudContext";
 pub const CLOUD_EVENTS: &str = "CloudEvents";
 pub const CLOUD_CREATE: &str = "CloudCreate";
 pub const CLOUD_ENVIRONMENT: &str = "CloudEnvironment";
+/// Ask a watched cloud computer connection to try again now: the same retry
+/// its own timer runs (a waiting one skips its backoff, a ready one is
+/// replaced). `interactiveResume` may also resume a sleeping computer.
+pub const CLOUD_ENVIRONMENT_RETRY: &str = "CloudEnvironmentRetry";
 pub const CLOUD_RPC: &str = "CloudRpc";
 pub const CLOUD_WORKSPACES: &str = "CloudWorkspaces";
 pub const CLOUD_LIST_PUBLICATIONS: &str = "CloudListPublications";
