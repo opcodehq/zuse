@@ -2,8 +2,10 @@
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
 import { zappersEnabled } from "@/core/experiments";
-import { Avatar, defaultAvatar } from "@/features/zappers/Avatar";
-import { zapperMessage } from "@/features/zappers/messages";
+import { Avatar, avatarOf, defaultAvatar } from "@/features/zappers/Avatar";
+import { attribution, isIntroduction, reactionReply } from "@/features/zappers/messages";
+import { ReactButton, ReactionBadge } from "@/features/zappers/Reactions";
+import { coordinatorOf } from "@/features/zappers/state";
 import { Summary } from "@/features/zappers/Summary";
 import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -35,12 +37,13 @@ export interface EntryContext {
   /** True for the newest entry of the transcript. */
   last: () => boolean;
   references?: () => ReferenceCatalog;
+  previous?: () => SessionMessageEntry | undefined;
 }
 
 export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   return (
     <Show when={props.entry.role === "user"} fallback={<AssistantEntry entry={props.entry} ctx={props.ctx} />}>
-      <Show when={!isImageNote(props.entry)}>
+      <Show when={!isImageNote(props.entry) && !isIntroduction(props.entry)}>
         <UserEntry entry={props.entry} ctx={props.ctx} />
       </Show>
     </Show>
@@ -51,8 +54,10 @@ export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) 
 // User
 // ---------------------------------------------------------------------------
 
+const pictureOf = (zapperId: string) => state.zappers.find(z => z.id === zapperId)?.config.avatar ?? defaultAvatar(zapperId);
+
 function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
-  const attributed = createMemo(() => zapperMessage(userRawText(props.entry)));
+  const attributed = createMemo(() => attribution(props.entry, userRawText(props.entry)));
   const parsed = createMemo(() => parseAttachments(attributed()?.text ?? userRawText(props.entry)));
   const switches = createMemo(() =>
     props.entry.parts.flatMap((part) =>
@@ -63,9 +68,11 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const collapsible = () => userNeedsCollapse(parsed().text);
   const expanded = () => isOpen(foldKey());
   const bodyId = () => `${props.entry.id}-body`;
+  const reactable = () => !!coordinatorOf(props.ctx.chatId) && !attributed()?.sender && !attributed()?.label;
   return (
-    <div class="t-entry" data-role="user" data-zapper-message={attributed() ? "true" : undefined}>
-      <Show when={zappersEnabled() && attributed()}>{message => <button class="zp-message-sender" onClick={() => openChat(message().sender.chatId)}><Avatar avatar={message().sender.avatar ?? defaultAvatar(message().sender.zapperId)} size={22} /><strong>{message().sender.name}</strong><Show when={message().sender.activity}><span>Activity</span></Show></button>}</Show>
+    <div class="t-entry" data-role="user" data-zapper-message={attributed()?.sender ? "true" : undefined}>
+      <Show when={zappersEnabled() && attributed()?.sender}>{sender => <button type="button" class="zp-message-sender" title={`Sent by ${sender().name}`} onClick={() => openChat(sender().chatId)}><Avatar avatar={sender().avatar ?? pictureOf(sender().zapperId)} size={22} /><strong>{sender().name}</strong><Show when={sender().activity}><span>Activity</span></Show></button>}</Show>
+      <Show when={attributed()?.label}>{label => <span class="zp-message-sender" data-plain="true">Sent by {label()}</span>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>
         <Attachments items={parsed().attachments} device={props.ctx.device()} />
@@ -84,7 +91,8 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
           </div>
         </div>
       </Show>
-      <MetaStrip entry={props.entry} copy={parsed().text} align="end" />
+      <Show when={reactable() && parsed().text}><ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={parsed().text} onReply={false} /></Show>
+      <MetaStrip entry={props.entry} copy={parsed().text} align="end" react={reactable() ? props.ctx.chatId : undefined} />
     </div>
   );
 }
@@ -101,13 +109,21 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const compact = () => zapper() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
   const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), zapper()));
   const settledCopy = () => (streaming() ? "" : assistantCopyText(props.entry));
+  // In a Zapper's own conversation its replies carry its name, and a lone emoji is its reaction.
+  const speaker = () => coordinatorOf(props.ctx.chatId);
+  const speaks = createMemo(() => props.entry.parts.some((p, i) => p.kind === "text" && filled()[i]));
+  const reacted = createMemo(() => (speaker() ? reactionReply(props.entry, props.ctx.previous?.()) : null));
   return (
-    <div class="t-entry" data-role="assistant">
-      <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
-      <Show when={!streaming()}>
-        <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} />
-      </Show>
-    </div>
+    <Show when={!reacted()} fallback={<div class="t-entry" data-role="user"><span class="zp-reacted">{speaker()?.config.name} reacted {reacted()}</span></div>}>
+      <div class="t-entry" data-role="assistant">
+        <Show when={speaks() && speaker()}>{z => <div class="zp-speaker"><Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={16} /><strong>{z().config.name}</strong></div>}</Show>
+        <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
+        <Show when={speaker() && settledCopy()}>{text => <ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={text()} onReply />}</Show>
+        <Show when={!streaming()}>
+          <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />
+        </Show>
+      </div>
+    </Show>
   );
 }
 
@@ -186,7 +202,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
 // Metadata strip: timestamp, worked time, copy and fork, revealed on hover or focus
 // ---------------------------------------------------------------------------
 
-function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string }) {
+function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The Zapper conversation a reaction belongs to. */ react?: string }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));
@@ -209,6 +225,7 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
           <Icon name={copied() ? "check" : "copy"} size={14} />
         </button>
       </Show>
+      <Show when={props.copy && props.react}>{chatId => <ReactButton chatId={chatId()} entryId={props.entry.id} text={props.copy} onReply={props.entry.role === "assistant"} />}</Show>
       <Show when={canFork()}>
         <ForkMenu chatId={props.chatId!} />
       </Show>

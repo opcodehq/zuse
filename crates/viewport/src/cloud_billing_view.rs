@@ -502,7 +502,7 @@ pub fn usage<T: 'static>(
             group(
                 "Usage and billing",
                 Some(if by_minutes.is_some() {
-                    "Plans include machine minutes. A 4 vCPU / 16 GB cloud computer uses 4 per awake minute; asleep computers and their storage use none."
+                    "One vCPU-hour is 60 machine minutes. Each awake hour uses 4 vCPU-hours on Standard or 8 on Large. Asleep computers and their storage use none."
                 } else {
                     "Your plan includes cloud compute and image storage. Additional usage has a 5% markup."
                 }),
@@ -621,12 +621,13 @@ fn usage_amount(item: &BillingUsageItem, by_minutes: bool) -> String {
 fn credit_minutes(cents: i64) -> i64 {
     zuse_protocol::cloud_billing::plans::credit_machine_minutes(cents.saturating_mul(10_000))
 }
-/// "21,000 minutes of credit", or why the balance is missing.
+/// Dollar credit carries forward even if the machine-minute rate changes.
 fn credit_balance_line(data: &Data<'_>) -> String {
     data.credits
         .map(|b| {
             format!(
-                "{} minutes of credit",
+                "{} credit · {} minutes at current rates",
+                cents(b.credit_cents),
                 crate::cloud_settings::kit::thousands(credit_minutes(b.credit_cents))
             )
         })

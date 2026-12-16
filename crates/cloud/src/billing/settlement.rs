@@ -507,7 +507,7 @@ pub(super) async fn settle_segment(
     let (before, charged, metered) = if plan.is_some() {
         let (used, charged) = super::plans::usage_totals(&mut **tx, period).await?;
         let metered = billed_ms.map_or(0, |ms| {
-            zuse_protocol::cloud_billing::plans::machine_time_micros(ms, rate)
+            super::plans::period_rate(p).machine_time_micros(ms, rate)
         });
         (used, charged, metered)
     } else {
@@ -559,7 +559,7 @@ pub(super) async fn settle_segment(
             }
             if let Some((e, ms)) = excluded {
                 let original = identity.awake_ms.unwrap_or(0);
-                let full = zuse_protocol::cloud_billing::plans::machine_time_micros(original, rate);
+                let full = super::plans::period_rate(p).machine_time_micros(original, rate);
                 metadata["correction"] = super::corrections::correction_metadata(
                     "settlement",
                     e.reason,
@@ -597,7 +597,16 @@ pub(super) async fn settle_segment(
     sqlx::query("INSERT INTO api_cloud_usage_outbox(event_id,payload,created_at,next_attempt_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING").bind(telemetry_id).bind(payload).bind(now).execute(&mut **tx).await?;
     if plan.is_some() {
         for (member, micros) in allocation {
-            super::member_limits::record(tx, period, owner, &member, micros, now).await?;
+            super::member_limits::record(
+                tx,
+                period,
+                super::plans::period_rate(p),
+                owner,
+                &member,
+                micros,
+                now,
+            )
+            .await?;
         }
         super::plans::refresh_hold(tx, period).await?;
     }

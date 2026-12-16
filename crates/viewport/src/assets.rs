@@ -25,6 +25,8 @@ assets!(
     "cloud-boxd",
     "site-github",
     "check-circle",
+    "check-circle-filled",
+    "status-permission",
     "close-circle",
     "plus",
     "pen-new-square",

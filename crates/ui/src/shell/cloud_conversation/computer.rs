@@ -453,6 +453,10 @@ pub(super) fn issue(row: &Value) -> Option<(&'static str, &'static str)> {
             }))
     }).or_else(|| (row["state"]=="failed").then_some(("Computer start needs attention","Review the computer status and compute access in Cloud settings. Your saved message will not be resent.")))
 }
+/// The computer stopped because this person's own GitHub isn't linked.
+pub(super) fn needs_github_link(row: &Value) -> bool {
+    issue(row).is_some_and(|(title, _)| title == zuse_viewport::CLOUD_GITHUB_LINK_TITLE)
+}
 fn issue_code(code: &str) -> Option<(&'static str, &'static str)> {
     match code {
         "cloud_retained_machine_missing" => Some((
@@ -462,6 +466,11 @@ fn issue_code(code: &str) -> Option<(&'static str, &'static str)> {
         "repository_network_unavailable" => Some((
             "Couldn't reach GitHub from the cloud computer",
             "Network problem on the cloud computer, not a GitHub access problem. Retry restarts setup on this computer; your message stays saved and is sent once setup finishes.",
+        )),
+        // Nobody's identity to push as yet: linking it is the fix.
+        "github_user_reconnect_required" | "github_user_connection_required" => Some((
+            zuse_viewport::CLOUD_GITHUB_LINK_TITLE,
+            zuse_viewport::CLOUD_GITHUB_LINK_DETAIL,
         )),
         "repository_preparation_failed"
         | "github_repository_access_denied"
@@ -1539,6 +1548,7 @@ impl CloudConversation {
             }
         }
 
+        let link_github = needs_github_link(&row);
         if let Some((title, detail)) = issue(&row) {
             menu = menu.child(popover::menu_separator()).child(
                 div()
@@ -1550,7 +1560,20 @@ impl CloudConversation {
                     .child(div().text_color(theme.danger).child(title))
                     .child(div().text_color(theme.text_muted).child(detail)),
             );
-            menu = menu.child(
+            menu = menu.child(if link_github {
+                popover::menu_row(&theme, false, "computer-link-github")
+                    .id("computer-link-github")
+                    .child(
+                        icon(icons::SITE_GITHUB)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
+                    .child("Link GitHub")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_computer(cx);
+                        window.dispatch_action(Box::new(LinkGithub), cx)
+                    }))
+            } else {
                 popover::menu_row(&theme, false, "computer-setup-settings")
                     .id("computer-setup-settings")
                     .child(
@@ -1561,8 +1584,8 @@ impl CloudConversation {
                     .child("Open Cloud settings")
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(OpenCloudSettings), cx)
-                    })),
-            );
+                    }))
+            });
         }
 
         // Every action lives on the "More" page.
@@ -1950,5 +1973,34 @@ mod tests {
         assert_eq!(retry["operationId"], "original");
         assert_eq!(retry["action"], "retry");
         assert!(retry.get("idempotencyKey").is_none());
+    }
+
+    #[test]
+    fn an_unlinked_github_asks_to_link_it() {
+        let failed = |code: &str| json!({"state":"failed","statusCode":code});
+        for code in [
+            "github_user_reconnect_required",
+            "github_user_connection_required",
+        ] {
+            assert_eq!(
+                issue(&failed(code)),
+                Some((
+                    zuse_viewport::CLOUD_GITHUB_LINK_TITLE,
+                    zuse_viewport::CLOUD_GITHUB_LINK_DETAIL
+                ))
+            );
+            assert!(needs_github_link(&failed(code)));
+        }
+        // Reported on the repository step instead of the computer.
+        let step = json!({"state":"failed","preparation":{"repository":{
+            "state":"failed","errorCode":"github_user_reconnect_required"}}});
+        assert!(needs_github_link(&step));
+        // Access an admin grants on GitHub keeps the general message.
+        let denied = failed("github_repository_access_denied");
+        assert!(!needs_github_link(&denied));
+        assert_eq!(
+            issue(&denied).map(|(title, _)| title),
+            Some("Repository setup needs attention")
+        );
     }
 }

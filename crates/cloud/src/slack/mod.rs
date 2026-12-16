@@ -1,5 +1,6 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
+mod channel;
 mod http;
 mod links;
 #[cfg(test)]
@@ -64,6 +65,10 @@ impl Config {
             redirect_uri,
         }))
     }
+    /// The origin people open to connect Slack, registered with the Slack app.
+    pub fn public_base(&self) -> &str {
+        self.redirect_uri.trim_end_matches("/slack/oauth/callback")
+    }
 }
 #[derive(Clone)]
 pub struct Slack {
@@ -111,6 +116,14 @@ impl Slack {
             zappers,
             "Apply 0105_slack_cloud_zappers.sql before enabling Slack"
         );
+        let posts: bool =
+            sqlx::query_scalar("SELECT to_regclass('zuse_rust_slack_zapper_posts') IS NOT NULL")
+                .fetch_one(&pool)
+                .await?;
+        anyhow::ensure!(
+            posts,
+            "Apply 0106_slack_zapper_posts.sql before enabling Slack"
+        );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,
@@ -151,6 +164,11 @@ impl Slack {
             .route("/v1/cloud/slack/links/update", post(links::update))
             .route("/v1/cloud/slack/links/remove", post(links::remove))
             .route("/v1/cloud/slack/links/post", post(links::post))
+            .route("/v1/cloud/slack/channel", post(channel::for_desktop))
+            .route(
+                "/v1/cloud/workspaces/{id}/runtime/slack",
+                post(channel::for_computer),
+            )
             .route("/v1/cloud/slack/inbox", get(links::inbox))
             .route("/v1/cloud/slack/inbox/ack", post(links::ack))
             .route("/slack/avatars/{mascot}/{file}", get(links::avatar))
@@ -278,8 +296,12 @@ impl Slack {
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(60)
                 .clamp(1, 3600);
-            self.retry_after
-                .fetch_max(now() + seconds * 1000, std::sync::atomic::Ordering::Relaxed);
+            // Slack limits reading history far below everything else; that
+            // must not hold back replies people wait for.
+            if !matches!(method, "conversations.history" | "conversations.replies") {
+                self.retry_after
+                    .fetch_max(now() + seconds * 1000, std::sync::atomic::Ordering::Relaxed);
+            }
             return Err(ApiError::unavailable("slack_rate_limited"));
         }
         if !response.status().is_success() {

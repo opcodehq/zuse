@@ -803,3 +803,55 @@
 .zp-ov-file > span:not([data-icon]) { flex: none; }
 .zp-ov-file [data-icon] { color: var(--text-muted); }
 .zp-ov .zp-issue-list { gap: 2px; }
+
+/* New cloud Zapper */
+.zp-new-name { display: flex; align-items: center; gap: 12px; }
+.zp-new-name > button { flex: none; padding: 4px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; line-height: 0; }
+.zp-new-name > button:hover { background: var(--hover); }
+.zp-new-name > input { flex: 1; min-width: 0; }
+.zp-more-options { display: flex; align-items: center; gap: 6px; align-self: flex-start; padding: 0; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.zp-more-options:hover { color: var(--text); }
+.zp-options { display: flex; flex-direction: column; }
+.zp-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; font-size: 13px; }
+.zp-option + .zp-option { border-top: 1px solid var(--hairline); }
+.zp-option > span { min-width: 0; }
+.zp-option strong { display: block; font-weight: 450; }
+.zp-option small { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); }
+.zp-form .zp-option .model-select-trigger { width: 200px; }
+.zp-form .zp-option .zp-count { width: 72px; }
+
+/* A cloud Zapper whose page can't open yet */
+.zp-waiting { margin: auto; max-width: 380px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px; text-align: center; }
+.zp-waiting h1 { margin: 6px 0 0; font-size: 18px; font-weight: 500; }
+.zp-waiting p { margin: 0; font-size: 13px; line-height: 19px; }
+.zp-waiting-status { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
+.zp-waiting .btn { margin-top: 8px; }
+[data-danger="true"]:is(.zp-waiting-status, .zp-overview-status, .zp-auto-note, .zp-auto-head small) { color: var(--danger, #e16d76); }
+
+/* Automations */
+.zp-auto { margin-top: 20px; display: flex; flex-direction: column; gap: 4px; }
+.zp-inspector .zp-auto h3 { margin: 0 0 4px; }
+.zp-auto-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.zp-auto-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text); }
+.zp-auto-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.zp-auto-head small { flex: none; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-faint); }
+.zp-auto-row[data-open] { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; }
+.zp-auto-prompt, .zp-auto-note { margin: 0; font-size: 12px; line-height: 17px; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.zp-auto-row .zp-auto-note:not([data-danger]) { color: var(--text-faint); }
+.zp-auto-actions { display: flex; gap: 6px; }
+
+/* Names and reactions in a Zapper's conversation */
+.zp-speaker { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--text-muted); }
+.zp-speaker strong { font-weight: 500; }
+.zp-message-sender[data-plain] { width: fit-content; cursor: default; color: var(--text-muted); font-size: 12px; }
+.zp-reacted { display: block; margin-left: auto; width: fit-content; font-size: 12px; color: var(--text-muted); }
+.zp-reaction-badge { width: fit-content; padding: 2px 7px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--card); font-size: 13px; line-height: 18px; cursor: pointer; }
+.t-entry[data-role="user"] > .zp-reaction-badge { display: block; margin: 4px 0 0 auto; }
+.menu.zp-reactions { display: flex; min-width: 0; gap: 2px; padding: 4px; }
+.zp-reaction { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; font-size: 16px; cursor: pointer; outline: none; }
+.zp-reaction[data-highlighted], .zp-reaction[data-on] { background: var(--hover); }
+.zp-directory-card { display: flex; flex-direction: column; align-items: flex-start; }
+.zp-more-options ~ fieldset { margin-inline: 0; padding-inline: 0; border: 0; }
+.zp-more-options ~ fieldset legend { padding-inline: 0; }
+.zp-more-options ~ .zp-options + .zp-options { margin-top: -16px; border-top: 1px solid var(--hairline); }
+.zp-config .zp-form :is(input:not([type="checkbox"], [type="file"]), textarea), .zp-config .zp-upload-button { border: 1px solid var(--hairline); }

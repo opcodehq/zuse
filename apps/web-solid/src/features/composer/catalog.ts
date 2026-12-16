@@ -5,6 +5,8 @@ import type { Chat, Harness, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { setView, view } from "@/core/view";
 import { area } from "@/features/connection/status";
+import { CLOUD_DEVICE, cloudListing, cloudPick, cloudTarget, openCloud, setCloudPick } from "./cloudCatalog";
+import { resolveModel } from "./cloudLaunch";
 import { chatProvider, CONNECTION, toWire, wireHarness, without } from "@/ui/harness";
 import { createEffect, createRoot, createStore, reconcile, untrack } from "solid-js";
 
@@ -12,6 +14,7 @@ export const ACCOUNT_OPTION = "zuseAgentAccount";
 export const pickerLabelKey = (harness: string, account?: string) => account ? `${harness}/${account}` : harness;
 const [labels, setLabels] = createStore<Record<string, Loadable<Record<string,string>>>>({});
 export function pickerLabels(device: string | null | undefined) {
+  if (device === CLOUD_DEVICE) return undefined;
   const key = isLocal(device) ? "local" : device!;
   const request = `labels:${key}`;
   if (state.connection.kind === "connected" && !requested.has(request)) {
@@ -58,6 +61,8 @@ export interface ComposerDefaults {
   options: Record<string, Record<string, string>>;
   favorites: string[];
   sandbox?: Sandbox;
+  /** The cloud computer size new chats start on. */
+  cloudSize?: string;
 }
 const emptyDefaults: ComposerDefaults = { models: {}, reasoning: {}, options: {}, favorites: [] };
 const CLAUDE = "claude-code";
@@ -181,6 +186,8 @@ function adoptClaudeProxy() {
 }
 
 export function harnessList(deviceId: string | null | undefined, force = false): Loadable<HarnessInfo[]> {
+  const cloud = cloudListing(deviceId, force);
+  if (cloud) return cloud.status === "ready" ? { status: "ready", value: cloud.value.harnesses } : cloud;
   if (isLocal(deviceId)) {
     if (force) void refreshHarnesses();
     return state.harnesses.length ? { status: "ready", value: state.harnesses as HarnessInfo[] } : { status: "loading" };
@@ -190,12 +197,17 @@ export function harnessList(deviceId: string | null | undefined, force = false):
 }
 
 export function accountList(deviceId: string | null | undefined, force = false): Loadable<ChatAccount[]> {
+  // The harness list's refresh already covers the cloud's accounts.
+  const cloud = cloudListing(deviceId);
+  if (cloud) return cloud.status === "ready" ? { status: "ready", value: cloud.value.accounts } : cloud;
   const key = isLocal(deviceId) ? "local" : deviceId!;
   load<ChatAccount>("accounts", key, M.LIST_AGENT_ACCOUNTS, { forceUsage: false, ...targetParams(deviceId) }, force);
   return catalog.accounts[key] ?? { status: "loading" };
 }
 
 export function modelList(deviceId: string | null | undefined, harness: string, force = false): Loadable<Model[]> {
+  const cloud = cloudListing(deviceId);
+  if (cloud) return cloud.status === "ready" ? { status: "ready", value: cloud.value.models[harness] ?? [] } : cloud;
   const key = `${isLocal(deviceId) ? "local" : deviceId}|${harness}`;
   load<Model>("models", key, M.LIST_MODELS, { harness, force, ...targetParams(deviceId) }, force);
   return catalog.models[key] ?? { status: "loading" };
@@ -210,7 +222,7 @@ export function offeredHarnesses(list: HarnessInfo[]): HarnessInfo[] {
 
 export const REASONING_LABELS: Record<string, string> = {
   minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "X-High",
-  max: "Max", ultra: "Ultra", ultracode: "Ultracode", ultrathink: "Ultrathink",
+  max: "Max", ultra: "Ultra", ultracode: "Ultracode", ultrathink: "Ultrathink", persistent: "Persistent (24h)",
 };
 export const reasoningLabel = (level: string) => REASONING_LABELS[level] ?? level;
 
@@ -254,6 +266,8 @@ export function effectiveSandbox(level: Sandbox, harness: string | undefined): S
   return level === "auto" && !automaticReviewSupported(harness) ? "workspace-write" : level;
 }
 export function planAvailable(harness: string | undefined) {
+  // Cloud chats don't take plan mode.
+  if (openCloud || cloudTarget()) return false;
   return !harness || !["pi", "muse"].includes(wireHarness(harness));
 }
 
@@ -274,6 +288,7 @@ export function draftSpace(): Space | undefined {
 export function targetDeviceId(): string | null {
   const chat = selectedChat();
   if (chat) return chat.deviceId;
+  if (cloudTarget()) return CLOUD_DEVICE;
   return draftSpace()?.deviceId ?? catalog.draft.deviceId ?? state.localDeviceId;
 }
 
@@ -306,7 +321,8 @@ export function resolve(): Resolved {
   const ready = list.status === "ready" ? list.value : undefined;
   const offered = ready ? offeredHarnesses(ready) : [];
   const memory = defaults();
-  const config = chat?.config ?? null;
+  const config = cloudPick(chat?.id) ?? chat?.config ?? null;
+  const launching = !chat && cloudTarget();
   let harness: string | undefined;
   let choice: ReturnType<typeof newChatChoices>[number] | undefined;
   let unrecordedClaude = false;
@@ -314,18 +330,20 @@ export function resolve(): Resolved {
   else {
     const choices = newChatChoices();
     choice = choices.find((c) => !ready || offered.some((o) => o.id === c.harness));
-    harness = choice?.harness ?? offered[0]?.id;
-    const marked = offered.some((h) => h.id === PROXY && h.claudeDefault === true);
-    unrecordedClaude = choice ? choice.harness === CLAUDE && !choices.some((c) => c.harness === CLAUDE && c.recorded) : harness === CLAUDE || (harness === PROXY && marked);
+    const listing = launching ? cloudListing(CLOUD_DEVICE) : null;
+    const defaultsTo = listing?.status === "ready" ? listing.value.defaults : undefined;
+    harness = choice?.harness ?? (offered.find(o => defaultsTo?.[o.id]) ?? offered[0])?.id;
+    const marked = !launching && offered.some((h) => h.id === PROXY && h.claudeDefault === true);
+    unrecordedClaude = launching ? false : choice ? choice.harness === CLAUDE && !choices.some((c) => c.harness === CLAUDE && c.recorded) : harness === CLAUDE || (harness === PROXY && marked);
     if (unrecordedClaude && marked) harness = PROXY;
   }
   const harnessInfo = ready?.find((h) => h.id === harness);
   const models = harness ? modelList(device, harness) : undefined;
   const catalogModels = models?.status === "ready" ? models.value : undefined;
   const explicit = chat ? config?.model ?? undefined : catalog.draft.model ?? (choice?.harness === harness ? choice?.model : undefined) ?? (view.preferences.defaultModel?.provider === harness ? view.preferences.defaultModel?.model : undefined) ?? (harness ? memory.models[harness]?.id : undefined);
-  const model = catalogModels ? (explicit ? catalogModels.find((m) => m.id === explicit) : catalogModels[0]) : undefined;
-  const modelId = model?.id ?? explicit;
-  const modelLabel = model?.label ?? (harness && explicit ? memory.models[harness]?.label ?? explicit : undefined);
+  const model = catalogModels ? (launching ? launchModel(harness, catalogModels, explicit) : explicit ? catalogModels.find((m) => m.id === explicit) : catalogModels[0]) : undefined;
+  const modelId = model?.id ?? (launching ? undefined : explicit);
+  const modelLabel = model?.label ?? (harness && explicit && !launching ? memory.models[harness]?.label ?? explicit : undefined);
   const ladder = model?.reasoningLevels?.length ? model.reasoningLevels : model ? harnessInfo?.reasoningLevels ?? [] : [];
   const pickedReasoning = chat
     ? config?.reasoning ?? undefined
@@ -345,13 +363,20 @@ export function resolve(): Resolved {
     ladder,
     options,
     sandbox,
-    plan: chat ? config?.plan === true : catalog.draft.plan,
+    plan: openCloud || launching ? false : chat ? chat.config?.plan === true : catalog.draft.plan,
     noAgents: !chat && !!ready && offered.length === 0,
     leftToComputer: unrecordedClaude,
     loading: !ready || (!!harness && models?.status === "loading"),
     // Desktop lets a live chat hand off to another agent; only archived chats are fixed.
     locked: !!chat?.archived,
   };
+}
+
+/** A new cloud chat's model: the chosen one while it's offered, else the agent's default, which never spends credits. */
+function launchModel(harness: string | undefined, models: Model[], wanted: string | undefined) {
+  const listing = cloudListing(CLOUD_DEVICE);
+  const fallback = harness && listing?.status === "ready" ? listing.value.defaults[harness] : undefined;
+  return (wanted && harness ? resolveModel(harness, models, wanted) : undefined) ?? models.find(model => model.id === fallback);
 }
 
 /** The ChatConfig recorded on createChat and setChatConfig. */
@@ -428,6 +453,11 @@ export async function changeConfig(change: { accountId?: string | null; harness?
     next.modelOptions = offeredOptions(target, next.modelOptions);
   }
   if (change.sandbox !== undefined) updateDefaults((d) => (d.sandbox = change.sandbox));
+  if (openCloud) {
+    // The server owns this chat's settings: the choice goes with the next message.
+    setCloudPick(chat.id, { harness: next.harness, model: next.model, reasoning: next.reasoning, modelOptions: next.modelOptions, sandbox: next.sandbox });
+    return;
+  }
   setCatalog(draft => { draft["saving"]![chat.id] = true; });
   try {
     await rpc.call(M.MUTATE, {

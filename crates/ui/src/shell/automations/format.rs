@@ -341,9 +341,67 @@ pub(super) fn describe_schedule(cron: &str, timezone: &str, once_at: Option<&str
         _ => match minute_interval(cron) {
             Some(1) => "Every minute".into(),
             Some(n) => format!("Every {n} minutes"),
-            None => format!("Cron {cron}{zone}"),
+            None => match days_and_hours(cron) {
+                Some(text) => format!("{text}{zone}"),
+                None => format!("Cron {cron}{zone}"),
+            },
         },
     }
+}
+
+/// The shortest useful answer to "when": "Daily 08:00", "Weekdays", "Mon 10:00".
+pub(super) fn short_triggers(triggers: &[a::AutomationTrigger]) -> String {
+    let [
+        a::AutomationTrigger::Schedule {
+            cron,
+            timezone,
+            once_at,
+        },
+    ] = triggers
+    else {
+        return describe_triggers(triggers);
+    };
+    let form = schedule_form(cron, once_at.as_deref());
+    let clock = format_clock(form.hour, form.minute);
+    match form.kind {
+        ScheduleKind::Hourly => "Hourly".into(),
+        ScheduleKind::Daily => format!("Daily {clock}"),
+        ScheduleKind::Weekly => {
+            format!("{} {clock}", &WEEKDAYS[form.weekday as usize % 7][..3])
+        }
+        _ => match days_and_hours(cron).filter(|_| once_at.is_none()) {
+            Some(text) if text.starts_with("Weekdays") => "Weekdays".into(),
+            Some(_) => "Daily".into(),
+            None => describe_schedule(cron, timezone, once_at.as_deref()),
+        },
+    }
+}
+
+/// "Weekdays at 9:00 AM and 3:00 PM" for a cron with up to four fixed times.
+fn days_and_hours(cron: &str) -> Option<String> {
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    let [minute, hours, "*", "*", days] = fields[..] else {
+        return None;
+    };
+    let days = match days {
+        "*" => "Every day",
+        "1-5" | "MON-FRI" => "Weekdays",
+        _ => return None,
+    };
+    let minute: u32 = minute.parse().ok().filter(|m| *m < 60)?;
+    let hours: Vec<String> = hours
+        .split(',')
+        .map(|h| {
+            let hour: u32 = h.parse().ok().filter(|h| *h < 24)?;
+            Some(format_clock(hour, minute))
+        })
+        .collect::<Option<_>>()?;
+    let times = match hours.split_last()? {
+        (last, []) => last.clone(),
+        (last, rest) if rest.len() < 4 => format!("{} and {last}", rest.join(", ")),
+        _ => return None,
+    };
+    Some(format!("{days} at {times}"))
 }
 
 /// A short plain-text glimpse of a run's output for the history list:
@@ -538,6 +596,33 @@ pub(super) fn run_duration(run: &a::AutomationRun, now: i64) -> Option<String> {
     Some(format_duration(run.finished_at.unwrap_or(now) - start))
 }
 
+// ── Row status ───────────────────────────────────────────────────────────
+
+pub(super) fn status(record: &a::Automation) -> String {
+    if record.needs_approval {
+        "Review".into()
+    } else if record.paused_reason.is_some() && !record.config.enabled {
+        "Paused".into()
+    } else if !record.config.enabled {
+        "Off".into()
+    } else if let Some(next) = record.next_run_at {
+        format!("Next {}", format_time(next))
+    } else {
+        "On".into()
+    }
+}
+
+/// What the owner should know before turning a row back on: why Zuse turned
+/// it off, or that its Zapper wrote it.
+pub(super) fn attention(record: &a::Automation) -> Option<String> {
+    if record.needs_approval {
+        return Some("Its Zapper wrote this. Read it before turning it on.".into());
+    }
+    (!record.config.enabled)
+        .then(|| record.paused_reason.clone())
+        .flatten()
+}
+
 // ── Library filter ───────────────────────────────────────────────────────
 
 pub(super) fn filter_automations<'a>(
@@ -566,4 +651,28 @@ pub(super) fn filter_automations<'a>(
             .then_with(|| x.id.cmp(&y.id))
     });
     matched
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn a_row_says_why_zuse_turned_it_off() {
+        let mut record: a::Automation = serde_json::from_value(serde_json::json!({
+            "id":"a","revision":1,"createdAt":0,"updatedAt":0,"nextRunAt":null,
+            "config":{"projectId":"p","name":"Nightly","enabled":false,"action":"new_session",
+                "prompt":"Look","triggers":[{"_tag":"manual"}],
+                "agent":{"harness":"codex","model":null,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"}}
+        }))
+        .unwrap();
+        assert_eq!((status(&record), attention(&record)), ("Off".into(), None));
+        record.paused_reason = Some("Turned off after 3 failed runs. No folder".into());
+        assert_eq!(status(&record), "Paused");
+        assert!(attention(&record).unwrap().contains("No folder"));
+        record.config.enabled = true;
+        assert_eq!((status(&record), attention(&record)), ("On".into(), None));
+        record.needs_approval = true;
+        assert_eq!(status(&record), "Review");
+    }
 }

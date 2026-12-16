@@ -1,5 +1,6 @@
 // Plugin management, ported from crates/protocol/src/plugin_state.rs: writes are reconciled by reads, never replayed.
 import { onConnected, rpc } from "@/core/connection";
+import type { PluginReturn } from "@/core/auth";
 import { M } from "@/core/methods";
 import { createEffect, createRoot, createStore, reconcile } from "solid-js";
 import { errorText, signIn, signedIn, user } from "../account";
@@ -219,6 +220,21 @@ function reset() {
   selectionUncertain = false;
   clearTimeout(poll);
   setPlugins(draft => { Object.assign(draft, { snapshot: null, attempt: null, attemptTenant: null, confirmation: null, notice: null, error: null, busy: false, setup: null, selected: null }); });
+}
+
+/** Finishes a sign-in that returned to this browser, in whichever tab it landed. The tab that started it sees the result by polling. */
+export async function finishReturn(back: PluginReturn) {
+  const name = back.plugin || "Plugin";
+  if (!back.done) return setPlugins(draft => { draft.notice = `${name} sign-in canceled.`; });
+  const mine = generation;
+  let error: string | null = null;
+  try {
+    const reply = await rpc.call<{ kind?: string; state?: string }>(M.PLUGINS, { action: "complete", ...back.done });
+    if (reply?.kind === "attempt" && reply.state !== "connected") error = `${name} didn't connect. Try connecting again.`;
+  } catch (cause) { error = errorText(cause); }
+  if (mine !== generation) return;
+  setPlugins(draft => { draft.error = error; if (!error) draft.notice = `${name} is connected.`; });
+  if (!error) refresh();
 }
 
 export function refresh() {

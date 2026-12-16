@@ -49,12 +49,20 @@ impl ZapperSupervisor {
             loop {
                 tokio::select! { _ = tick.tick() => {}, value = changed.changed() => { if value.is_err() { break; } }, value = statuses.changed() => { if value.is_err() { break; } } }
                 let bindings=match zappers.sync_worker_bindings().await {Ok(bindings)=>bindings,Err(error)=>{tracing::warn!(%error,"worker binding reconciliation failed");continue;}};
-                match zappers.attention_bindings() {
-                    Ok(links) => workspace.sync_zapper_bindings(&links),
-                    Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
-                }
-                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings) {
-                    tracing::warn!(%error, "Zapper supervision needs reconciliation");
+                // The pass takes the Zappers locks and may wait on the
+                // network, so it never runs on a runtime worker.
+                let (zappers, sessions, workspace, docs, chats) = (zappers.clone(), sessions.clone(), workspace.clone(), docs.clone(), chats.clone());
+                let pass = tokio::task::spawn_blocking(move || {
+                    match zappers.attention_bindings() {
+                        Ok(links) => workspace.sync_zapper_bindings(&links),
+                        Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
+                    }
+                    reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings)
+                });
+                match pass.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(%error, "Zapper supervision needs reconciliation"),
+                    Err(error) => tracing::warn!(%error, "Zapper supervision pass failed"),
                 }
             }
         }), recover, learn]))
@@ -308,12 +316,11 @@ fn reconcile_with_pending(
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
 ) -> Result<()> {
-    let _admission = zappers
-        .inner
-        .admission
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+    let admission = zappers.admission()?;
     let all = zappers.list()?;
+    // Deliveries to a worker on another computer go over the network; they
+    // are sent after the admission is released (see below).
+    let mut remote_sends = Vec::new();
     let mut pending_wakes = match read_pending(&all, docs) {
         Ok(pending) => Some(pending),
         Err(error) => {
@@ -587,6 +594,13 @@ fn reconcile_with_pending(
                     }
                 }
             }
+            // A check-in's reply stays out of a linked Slack thread and other
+            // updates' replies go there, so the two never share a turn. The
+            // check-in waits for the next one.
+            let check_in = |event: &ZapperEvent| event.id.starts_with(super::CHECK_IN_EVENT);
+            if pending.iter().any(|(_, event)| !check_in(event)) {
+                pending.retain(|(_, event)| !check_in(event));
+            }
             if !pending.is_empty() {
                 // Shown as "Sent by <thread>", the way chat-to-chat replies are.
                 let source_of = |event: &ZapperEvent| {
@@ -642,6 +656,7 @@ fn reconcile_with_pending(
                     pending.insert(id.clone());
                     zappers.prune_turn_summaries(pending.clone())?;
                 }
+                let turn = id.clone();
                 chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
                 let mut db = zappers
                     .inner
@@ -649,11 +664,17 @@ fn reconcile_with_pending(
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
                 let tx = db.transaction()?;
-                for (id, _) in &pending {
+                for (id, event) in &pending {
                     tx.execute(
                         "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
                         [id],
                     )?;
+                    if event.kind == "automation" {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO zapper_event_turns VALUES(?1,?2,?3)",
+                            params![event.id, zapper.coordinator_chat_id, turn],
+                        )?;
+                    }
                 }
                 tx.commit()?;
             }
@@ -754,11 +775,13 @@ fn reconcile_with_pending(
             tx.execute("DELETE FROM zapper_queue WHERE id=?1", [&id])?;
             tx.commit()?;
         }
+        // On a cloud computer each worker runs on its own computer: the row
+        // is committed as sending, and the network call happens below.
+        if zappers.remote_threads().is_some() {
+            remote_sends.push((zapper.clone(), id, chat, action, stopping));
+            continue;
+        }
         let sent: Result<()> = (|| {
-            // On a cloud computer each worker runs on its own computer.
-            if let Some(remote) = zappers.remote_threads() {
-                return zappers.deliver_remote(remote.as_ref(), zapper, &id, &chat, &action);
-            }
             if stopping && workspace.chat(&chat)?.is_none() {
                 // A cancelled queued delegate never created a conversation.
                 // Stop has nothing to interrupt; archive still needs a durable
@@ -823,31 +846,117 @@ fn reconcile_with_pending(
             }
             Ok(())
         })();
-        match sent {
-            Ok(()) => zappers.outbox_phase(&id, if stopping { "settled" } else { "sent" }, None)?,
-            Err(error) => {
-                zappers.outbox_phase(&id, "sending", Some(&error.to_string()))?;
-                zappers.record_event(&ZapperEvent {
-                    id: event_id(&[&id, "delivery"]),
-                    zapper_id: zapper.id.clone(),
-                    worker_chat_id: chat,
-                    kind: "deliveryPending".into(),
-                    summary: error.to_string(),
-                    acknowledged: false,
-                })?;
-            }
-        }
+        settle_delivery(zappers, zapper, &id, chat, stopping, sent)?;
     }
     if let Some(pending) = pending_wakes {
         zappers.prune_turn_summaries(pending)?;
     }
+    // No Zappers lock is held across a network call: a command that commits
+    // meanwhile cancels the row, and a cancelled row is not sent.
+    drop(admission);
+    let Some(remote) = zappers.remote_threads() else {
+        return Ok(());
+    };
+    for (zapper, id, chat, action, stopping) in remote_sends {
+        if !zappers.outbox_sending(&id)? {
+            continue;
+        }
+        let sent = zappers.deliver_remote(remote.as_ref(), &zapper, &id, &chat, &action);
+        let _admission = zappers.admission()?;
+        if zappers.outbox_sending(&id)? {
+            settle_delivery(zappers, &zapper, &id, chat, stopping, sent)?;
+        }
+    }
     Ok(())
+}
+
+/// Records how one outbox delivery went.
+fn settle_delivery(
+    zappers: &Zappers,
+    zapper: &Zapper,
+    id: &str,
+    chat: String,
+    stopping: bool,
+    sent: Result<()>,
+) -> Result<()> {
+    match sent {
+        Ok(()) => zappers.outbox_phase(id, if stopping { "settled" } else { "sent" }, None),
+        Err(error) => {
+            zappers.outbox_phase(id, "sending", Some(&error.to_string()))?;
+            zappers.record_event(&ZapperEvent {
+                id: event_id(&[id, "delivery"]),
+                zapper_id: zapper.id.clone(),
+                worker_chat_id: chat,
+                kind: "deliveryPending".into(),
+                summary: error.to_string(),
+                acknowledged: false,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
 mod hosted_tests {
     use super::*;
     use crate::zappers::tests::{command, config};
+
+    /// A check-in's reply stays out of Slack and an alert's goes there.
+    #[tokio::test]
+    async fn a_check_in_never_shares_a_turn_with_other_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&dir.path().join("engine")).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let mut zapper = config();
+        zapper.home_device_id = core.device_id.clone();
+        zapper.worker_device_id = core.device_id.clone();
+        zapper.repositories = vec![];
+        core.zappers
+            .command(command(
+                "release",
+                "create",
+                ZapperAction::Create { config: zapper },
+            ))
+            .unwrap();
+        for event in ["automation-checkin-one", "automation-two"] {
+            core.zappers
+                .deliver_automation("release", "zapper:release", event, "Look")
+                .unwrap();
+        }
+        let wake = || {
+            reconcile_with_pending(
+                &core.zappers,
+                &core.sessions,
+                &core.workspace,
+                &core.doc_host,
+                &core.chat_runtime,
+                &Default::default(),
+                |_, _| Ok(Default::default()),
+            )
+            .unwrap()
+        };
+        let turn = |event: &str| {
+            core.zappers
+                .event_progress("release", event)
+                .unwrap()
+                .unwrap()
+                .turn
+                .map(|(_, message)| message)
+        };
+        wake();
+        let alert = turn("automation-two").unwrap();
+        assert_eq!(turn("automation-checkin-one"), None);
+        assert!(!core.zappers.check_in_turn(&alert));
+        wake();
+        let check_in = turn("automation-checkin-one").unwrap();
+        assert_ne!(check_in, alert);
+        assert!(core.zappers.check_in_turn(&check_in));
+        core.shutdown().await;
+    }
 
     /// On a cloud computer, a Zapper's chats join the computer's thread, so
     /// the computer archives, reopens and publishes them with it.

@@ -1,5 +1,6 @@
 // The attached tray: notices, staged attachments, sign-in and error rows, and the message queue.
 import type { MessagePart } from "@/core/protocol";
+import { queueHold, threadGoal } from "@/core/chat";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
@@ -9,10 +10,15 @@ import { Spinner, toast } from "@/ui/primitives";
 import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
-import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
+import { chatConfig, deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
+import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, setDraft, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
+import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
+import { goalPill, queueHeader, runSelection } from "./cloudSend";
+import { delivery, dropLost, resumeQueue, retryLost } from "./cloudDelivery";
+import { openCloud } from "./cloudCatalog";
+import { lostWording, responseStarted, unknownRow } from "./deliveryState";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
@@ -91,7 +97,6 @@ function CopyDismiss(props: { copy: string; onDismiss: () => void }) {
   );
 }
 
-type ErrorKind = "usage" | "reconnecting" | "signIn" | "generic";
 const ERROR_COPY: Record<ErrorKind, string> = {
   usage: "Usage limit reached",
   reconnecting: "Reconnecting",
@@ -99,29 +104,13 @@ const ERROR_COPY: Record<ErrorKind, string> = {
   generic: "Run failed",
 };
 
-/** crates/ui/src/composer/tray.rs classify_provider_error. */
-export function classifyError(message: string): ErrorKind {
-  const text = message.toLowerCase();
-  const any = (needles: string[]) => needles.some((n) => text.includes(n));
-  if (any(["usage limit", "rate limit", "rate_limit", "ratelimit", "quota", "limit reached", "hit your limit", "too many requests", " 429", "429 "])) return "usage";
-  if (
-    any([
-      "not logged in", "not signed in", "please run /login", "please log in", "please sign in", "signed out", "log in again",
-      "sign in again", "unauthorized", "unauthenticated", "authentication", "invalid api key", "invalid_api_key", "oauth token",
-    ])
-  )
-    return "signIn";
-  if (any(["reconnecting", "connection lost", "connection reset", "temporarily unavailable"])) return "reconnecting";
-  return "generic";
-}
-
 /** The newest run's provider error, when the transcript ends on one. */
 function latestError(): { id: string; message: string } | null {
   const messages = state.transcript?.messages ?? [];
   const last = messages[messages.length - 1];
   if (!last || last.role !== "assistant") return null;
   const errors = (last.parts as MessagePart[]).flatMap((part) =>
-    part.kind === "error" && part.message.trim() ? [{ id: `${last.id}#${part.id}`, message: part.message.trim() }] : [],
+    part.kind === "error" && part.message.trim() ? [{ id: `${last.id}#${part.id}`, message: providerErrorMessage(part.message.trim()) }] : [],
   );
   // A failed turn often ends with a generic summary after the provider's specific error; prefer the specific one.
   return [...errors].reverse().find((e) => classifyError(e.message) !== "generic") ?? errors[errors.length - 1] ?? null;
@@ -162,7 +151,51 @@ function TranscriptNotice() {
   );
 }
 
-function SendFailure() {
+/** A cloud message that didn't arrive, or whose turn ended for a reason the transcript doesn't give. */
+function DeliveryRow() {
+  const chatId = () => view.selectedChatId;
+  const row = () => {
+    const id = chatId();
+    if (!openCloud || !id) return null;
+    const { unknown, superseded, failed, busy } = delivery(id);
+    const messages = state.transcript?.messages ?? [];
+    if (unknown) return busy ? null : { which: "unknown" as const, ...unknownRow(unknown, !!unknown.message && responseStarted(messages, unknown.message)) };
+    if (superseded) return busy ? null : { which: "superseded" as const, ...lostWording(superseded), retry: true, dismiss: "Dismiss" as const };
+    return failed && !busy && !latestError() && !runLive(id) ? { which: "failed" as const, ...lostWording(failed), retry: true, dismiss: "Dismiss" as const } : null;
+  };
+  const retryIt = (which: "unknown" | "superseded" | "failed") => {
+    const id = chatId()!;
+    const r = resolve();
+    clearFailure();
+    retryLost(id, which, runSelection(chatConfig(r), r.model)).catch((error: Error) => fail(id, error.message));
+  };
+  const drop = (which: "unknown" | "superseded" | "failed") => {
+    const id = chatId()!;
+    dropLost(id, which).then(text => {
+      if (!text) return;
+      const draft = draftFor(id).text;
+      setDraft(id, { text: draft.trim() ? `${text}\n\n${draft}` : text });
+      focusComposer();
+    }, (error: Error) => fail(id, error.message));
+  };
+  return (
+    <Show when={row()}>
+      {item => (
+        <TrayPill role="alert" tone="warning" icon="alert-circle" title={item().title} subtitle={item().subtitle}>
+          <Show when={item().retry}><button type="button" class="cmp-text-action" onClick={() => retryIt(item().which)}>Retry</button></Show>
+          <button type="button" class="cmp-text-action" onClick={() => drop(item().which)}>{item().dismiss}</button>
+        </TrayPill>
+      )}
+    </Show>
+  );
+}
+
+function GoalRow() {
+  const goal = () => goalPill(threadGoal(view.selectedChatId));
+  return <Show when={goal()}>{item => <TrayPill icon="flag" title={item().title} subtitle={item().objective} details={item().objective} />}</Show>;
+}
+
+export function SendFailure() {
   const failure = () => (composer.failure?.key === draftKey() ? composer.failure : null);
   return (
     <Show when={failure()}>
@@ -337,7 +370,7 @@ function Lightbox() {
   );
 }
 
-function AttachmentsRow() {
+export function AttachmentsRow() {
   const key = () => draftKey();
   return (
     <>
@@ -416,6 +449,13 @@ function QueuePanel() {
   const rows = () => queuedRows(chatId());
   const [drag, setDrag] = createSignal<{ from: number; over: number } | null>(null);
   const [removing, setRemoving] = createSignal<Record<string, boolean>>({});
+  const [resuming, setResuming] = createSignal(false);
+  const resume = async () => {
+    const chat = chatId();
+    if (!chat) return;
+    setResuming(true);
+    try { await resumeQueue(chat); } catch { fail(chat, "Couldn't resume the queue. Try again."); } finally { setResuming(false); }
+  };
   // Keyboard reorders re-render the rows; keep the caret on the moved row's handle.
   let refocus: string | null = null;
   let list: HTMLDivElement | undefined;
@@ -456,7 +496,12 @@ function QueuePanel() {
   return (
     <Show when={rows().length}>
       <div class="cmp-queue" role="region" aria-label="Queued messages">
-        <div class="cmp-queue-head">{state.connection.kind !== "connected" || deliveryDegraded() ? "Waiting for connection" : "Queued"}</div>
+        <div class="cmp-queue-head">
+          <span>{queueHeader({ degraded: state.connection.kind !== "connected" || deliveryDegraded(), ...queueHold(chatId()!) })}</span>
+          <Show when={openCloud && queueHold(chatId()!).paused}>
+            <button type="button" class="cmp-text-action" disabled={resuming()} onClick={() => void resume()}>Resume</button>
+          </Show>
+        </div>
         <div class="cmp-queue-list" ref={list}>
           <For each={rows()}>
             {(row, index) => {
@@ -560,7 +605,7 @@ function QueuePanel() {
 }
 
 /** Staged chat context shares the tray with attachments and queued messages. */
-function AnnotationRow() {
+export function AnnotationRow() {
   const key = () => draftKey();
   return <Show when={draftFor(key()).annotations?.length}>
     <div class="cmp-annotations" aria-label="Annotations to send">
@@ -584,7 +629,9 @@ export function TrayRows() {
       <AttachmentsRow />
       <AnnotationRow />
       <SendFailure />
+      <DeliveryRow />
       <ProviderRows />
+      <GoalRow />
       <QueuePanel />
     </>
   );

@@ -9,6 +9,9 @@ import { openPanel } from "@/features/workspace/store";
 import { filePreviewUrl } from "@/ui/imageUrl";
 import { createEffect, createRoot } from "solid-js";
 import { deleteAttachments, loadAttachments, pruneAttachments, type StoredAttachment } from "./attachmentStore";
+import { cloudTarget, openCloud } from "./cloudCatalog";
+import { sendCloudMessage } from "./cloudDelivery";
+import { rowRevision, runSelection, sendKind, steersInto } from "./cloudSend";
 import { catalog, chatConfig, draftSpace, resolve, selectedChat, setCatalog, targetDeviceId } from "./catalog";
 import { canonicalText, workspaceCommandFor, type WorkspaceCommand } from "./completion";
 import { addAttachment, attachmentsFor, removeAttachment, clearDraft, clearFailure, composer, draftFor, fail, restoreAttachments, setComposer, setDraft, snapshotDraft, takeAttachments, updateAttachment, type Attachment, type Draft, } from "./drafts";
@@ -44,7 +47,8 @@ function toBase64(bytes: Uint8Array) {
 
 /** Stream a file to an engine's uploads folder; returns its committed absolute path there. */
 async function upload(file: File, uploadId: string, targetDeviceId?: string | null) {
-  const target = targetDeviceId && !isLocal(targetDeviceId) ? { targetDeviceId } : {};
+  // A cloud computer takes the file itself; the server's own storage is for computers that aren't running yet.
+  const target = openCloud ? { computer: true } : targetDeviceId && !isLocal(targetDeviceId) ? { targetDeviceId } : {};
   const total = Math.max(1, Math.ceil(file.size / CHUNK));
   let next = 0;
   const worker = async () => {
@@ -77,9 +81,17 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
   if (onEngine) Object.assign(row, { uploadId: restored!.uploadId, path: restored!.path });
   addAttachment(key, row);
   if (row.error || onEngine) return;
+  // A new cloud chat has no computer yet: its files go up once the chat is accepted.
+  if (cloudTarget()) return updateAttachment(key, id, { path: AWAITING_CHAT });
+  startStageUpload(key, row);
+}
+
+/** Stands in for a path while a file waits for its cloud chat. */
+const AWAITING_CHAT = "cloud-pending:";
+function startStageUpload(key: string, { id, file, name }: Attachment) {
   const uploadId = uuid().replace(/-/g, "");
   updateAttachment(key, id, { uploadId });
-  upload(new File([file], row.name, { type: file.type }), uploadId).then(
+  upload(new File([file], name, { type: file.type }), uploadId).then(
     (path) => updateAttachment(key, id, { uploadId, path }),
     (error) => updateAttachment(key, id, { error: errorText(error) || "Couldn't upload the attachment." }),
   );
@@ -87,7 +99,7 @@ function stageFile(file: File, key: string, restored?: StoredAttachment, onEngin
 
 /** A committed upload stays on the engine, but the file can be gone: check before the page trusts it. */
 const onEngine = (record: StoredAttachment) =>
-  record.path && record.uploadId
+  record.path && record.uploadId && !cloudTarget()
     ? rpc.call(M.READ_ATTACHMENT_CHUNK, { path: record.path, metadataOnly: true }).then(() => true, () => false)
     : Promise.resolve(false);
 
@@ -135,6 +147,7 @@ export function sendBlocked(): string | null {
   if (view.selectedChatId && !chat) return "This chat was deleted or is still loading.";
   if (chat?.archived) return "Unarchive this thread before sending another message.";
   if (chat && catalog.saving[chat.id]) return "Saving chat settings…";
+  if (openCloud && !chat) return "This chat is still loading.";
   if (!chat && resolve().noAgents) return "No agents available";
   return null;
 }
@@ -167,8 +180,40 @@ export async function submit(options: { steer?: boolean; openModelPicker: () => 
     return;
   }
   if (attachmentsFor(key).some((a) => a.error)) return fail(key, "Remove the attachments that failed to upload before sending.");
+  if (openCloud) return sendToCloud(key, draft);
   if (runLive()) return queueMessage(key, draft, !!options.steer);
   return run(key, draft);
+}
+
+/** In a cloud chat: starts a turn, joins the running one, or waits for the next when it carries files or new settings. */
+async function sendToCloud(key: string, draft: Draft) {
+  const chat = selectedChat();
+  if (!chat) return;
+  const r = resolve();
+  const selection = runSelection(chatConfig(r), r.model);
+  if (!selection) return fail(key, "Choose a model for this chat first.");
+  const running = runSelection(chat.config);
+  const models = r.model ? [r.model] : [];
+  const steers = r.harnessInfo?.supportsSteering === true && r.harnessInfo.steeringMode === "step-boundary";
+  const changed = !steers || !running || !steersInto(selection, running, models);
+  const files = takeAttachments(key);
+  const paths = files.map(f => f.path!);
+  const kind = sendKind(runLive(chat.id), files.length, changed);
+  const body = canonicalText(draft);
+  clearDraft(key);
+  clearFailure();
+  setComposer(draft => { draft["sending"] = true; });
+  try {
+    await sendCloudMessage(chat.id, { text: body.trim() ? body : attachmentOnlyText(paths), prompt: withAttachments(body, paths), attachments: paths, selection, kind });
+  } catch (error) {
+    // Text typed meanwhile stays; the message comes back above it.
+    const typed = draftFor(key).text.trim() ? snapshotDraft(key) : null;
+    setDraft(key, typed ? { ...draft, text: `${draft.text}\n\n${typed.text}`, mentions: [...draft.mentions, ...typed.mentions], skills: [...draft.skills, ...typed.skills] } : draft);
+    restoreAttachments(key, files);
+    fail(key, errorText(error));
+  } finally {
+    setComposer(draft => { draft["sending"] = false; });
+  }
 }
 
 async function queueMessage(key: string, draft: Draft, steer: boolean) {
@@ -273,6 +318,10 @@ createRoot(() => {
     restoreStarted = true;
     void restoreStaged();
   });
+  // Files staged for a cloud chat go to this computer when the chat will run here after all.
+  createEffect(() => !cloudTarget() && state.connection.kind === "connected" && attachmentsFor("").some(row => row.path === AWAITING_CHAT), here => {
+    if (here) for (const row of attachmentsFor("").filter(row => row.path === AWAITING_CHAT)) { updateAttachment("", row.id, { path: undefined }); startStageUpload("", row); }
+  });
   // A chat deleted elsewhere takes its staged files with it. The open chat is handled below: it hands its files on.
   createEffect(() => (state.workspaceSynced ? Object.keys(composer.attachments).filter((key) => key && !state.chats[key] && key !== view.selectedChatId) : []), (gone) => {
     for (const key of gone) for (const row of attachmentsFor(key)) removeAttachment(key, row.id);
@@ -323,7 +372,8 @@ const QUEUE_FAILURES: Record<QueueAction, string> = {
 
 export async function queueAction(action: QueueAction, chatId: string, id: string, toIndex?: number) {
   try {
-    const reply = await rpc.call<Record<string, unknown>>(QUEUE_METHODS[action], chatRequest(chatId, { id, ...(toIndex === undefined ? {} : { toIndex }) }));
+    const row = (state.queue[chatId] as { id?: string; revision?: number }[] | undefined)?.find(row => row.id === id);
+    const reply = await rpc.call<Record<string, unknown>>(QUEUE_METHODS[action], chatRequest(chatId, { id, ...rowRevision(row), ...(toIndex === undefined ? {} : { toIndex }) }));
     const confirmed = reply?.[action === "move" ? "changed" : action === "remove" ? "removed" : "sent"];
     if (confirmed === false && action !== "move") fail(chatId, action === "remove" ? "That message had already left the queue" : QUEUE_FAILURES[action]);
   } catch (error) {

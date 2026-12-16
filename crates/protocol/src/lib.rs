@@ -66,6 +66,7 @@ pub mod workspace;
 pub mod workspace_account;
 pub use workspace_account::ChatOwnership;
 pub mod workspace_agreement;
+pub mod zapper_relay;
 pub mod zappers;
 
 pub use agent::*;

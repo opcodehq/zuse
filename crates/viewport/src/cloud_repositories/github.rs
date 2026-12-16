@@ -6,8 +6,9 @@ const CODE_ARRIVES_BY_LINK: bool = !cfg!(target_arch = "wasm32");
 impl RepositoryPanel {
     pub(super) fn github_started(&mut self, data: Value, cx: &mut Context<Self>) {
         if let Some(id) = data["operationId"].as_str() {
-            self.github_operation =
-                Some(json!({"operationId":id,"state":"authorizing","expiresAt":data["expiresAt"]}));
+            self.github_operation = Some(
+                json!({"operationId":id,"state":"authorizing","expiresAt":data["expiresAt"],"url":data["url"]}),
+            );
             self.schedule_github_poll(cx);
         }
         if let Some(url) = data["url"]
@@ -42,6 +43,13 @@ impl RepositoryPanel {
             self.github_poll = None;
             self.refresh(cx);
             return;
+        }
+        // Keep the sign-in link it opened, so it can be opened again.
+        let mut data = data;
+        if let Some(url) = self.github_operation.as_ref().map(|op| op["url"].clone())
+            && let Some(fields) = data.as_object_mut()
+        {
+            fields.entry("url").or_insert(url);
         }
         self.github_operation = Some(data);
         self.schedule_github_poll(cx);
@@ -442,7 +450,18 @@ impl RepositoryPanel {
                     this.github_action("github-cancel", "cancel", None, cx);
                 })),
             );
-        Some(body.child(cs::setting_row_content(false, "", "", None, controls)))
+        // The controls sit on their own row: a titleless setting row would
+        // leave an empty line above them.
+        Some(
+            body.child(
+                div()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(palette::rgb(BORDER))
+                    .child(controls),
+            ),
+        )
     }
 }
 #[cfg(test)]

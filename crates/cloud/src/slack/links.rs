@@ -62,7 +62,7 @@ pub(super) fn title(raw: &str) -> String {
 fn inbox_context(link: &str, ts: &str) -> String {
     format!("zuse-slack-inbox-v1\n{link}\n{ts}")
 }
-fn display_name(user: &Value) -> Option<String> {
+pub(super) fn display_name(user: &Value) -> Option<String> {
     user["profile"]["display_name"]
         .as_str()
         .filter(|v| !v.trim().is_empty())
@@ -269,7 +269,7 @@ impl Slack {
         }
     }
     /// Post, joining a public channel once if Slack says the bot is not in it.
-    async fn post_message(
+    pub(super) async fn post_message(
         &self,
         token: &str,
         body: Value,

@@ -1,10 +1,10 @@
 {
 	"metaTitle": "Tarifs : agents de code en local et dans le cloud",
-	"metaDescription": "Le local est gratuit pendant la bêta. Cloud coûte 1 $ la première semaine, puis 20 $/mois, ou 50 $/mois pour Cloud Max. Utilisez vos abonnements.",
+	"metaDescription": "Le local est gratuit pendant la bêta. Cloud coûte 1 $ la première semaine, puis 20 $/mois, ou 50, 100 ou 200 $/mois pour Cloud Max. Utilisez vos abonnements.",
 	"eyebrow": "Tarifs / Vos propres agents",
 	"titleLine": "Le local est gratuit pendant la bêta.",
-	"titleAccent": "Cloud coûte 1 $, puis 20 $/mois, ou 50 $ pour Cloud Max.",
-	"description": "Les minutes machine ne couvrent que les ordinateurs cloud. Utilisez vos propres abonnements d'agents : Zuse ne facture jamais les jetons de modèle.",
+	"titleAccent": "Cloud coûte 1 $, puis 20 $/mois, ou 50, 100 ou 200 $ pour Cloud Max.",
+	"description": "Les heures-vCPU ne couvrent que les ordinateurs cloud. Utilisez vos propres abonnements d'agents : Zuse ne facture jamais les jetons de modèle.",
 	"plans": [
 		{
 			"name": "Free",
@@ -28,9 +28,9 @@
 			"price": "1 $",
 			"period": "la première semaine, puis 20 $/mois",
 			"features": [
-				"8 400 minutes machine la première semaine",
-				"Puis 33 600 minutes machine par mois (environ 140 heures)",
-				"Ordinateurs Standard, 4 vCPU / 16 Go",
+				"8 heures-vCPU la première semaine (Standard 2 h ou Large 1 h)",
+				"160 heures-vCPU par mois (Standard 40 h ou Large 20 h)",
+				"Standard 4 vCPU / 16 Go ou Large 8 vCPU / 32 Go",
 				"Paiement à l'usage au-delà, au même tarif",
 				"Plafond mensuel de 25 $ par défaut, que vous contrôlez"
 			],
@@ -41,11 +41,11 @@
 		{
 			"name": "Cloud Max",
 			"audience": "Pour un usage intensif et parallèle",
-			"price": "50 $",
+			"price": "{price} $",
 			"period": "/ mois",
 			"features": [
-				"84 000 minutes machine par mois (environ 350 heures)",
-				"Ordinateurs Standard et Large, jusqu'à 8 vCPU / 32 Go",
+				"{hours} heures-vCPU par mois (Standard {standard} h ou Large {large} h)",
+				"Standard 4 vCPU / 16 Go ou Large 8 vCPU / 32 Go",
 				"Paiement à l'usage au-delà, au même tarif",
 				"Plafond mensuel de 25 $ par défaut, que vous contrôlez"
 			],
@@ -57,24 +57,24 @@
 	"badge": "1 $ la première semaine",
 	"enterpriseEyebrow": "Pour les équipes",
 	"enterpriseTitle": "Enterprise",
-	"enterpriseBody": "Plus de minutes machine, des ordinateurs plus puissants, la facturation sur facture et un support dédié à votre équipe.",
+	"enterpriseBody": "Plus d’heures-vCPU, des ordinateurs plus puissants, la facturation sur facture et un support dédié à votre équipe.",
 	"enterpriseCta": "Prendre rendez-vous",
 	"costsTitle": "Ce que vous payez",
 	"costs": [
 		{
 			"title": "0 $ de jetons d'IA",
-			"body": "Utilisez vos propres abonnements Claude, ChatGPT et autres, ou vos clés API. Les minutes machine ne couvrent jamais les jetons de modèle."
+			"body": "Utilisez vos propres abonnements Claude, ChatGPT et autres, ou vos clés API. Les heures-vCPU ne couvrent jamais les jetons de modèle."
 		},
 		{
 			"title": "0 % de marge",
-			"body": "Les minutes au-delà de votre forfait coûtent le même prix que les minutes incluses : 20 $ les 33 600."
+			"body": "0,50 $/h en Standard ou 1 $/h en Large."
 		},
 		{
 			"title": "Seul le temps d'activité compte",
-			"body": "Un ordinateur se met en veille après environ 10 minutes d'inactivité et se réveille quand vous envoyez un message. Un ordinateur en veille ne consomme aucune minute."
+			"body": "Un ordinateur se met en veille après environ 10 minutes d'inactivité et se réveille quand vous envoyez un message. Un ordinateur en veille ne consomme aucune heure-vCPU."
 		}
 	],
-	"minuteNote": "Une minute machine correspond à une minute d'un ordinateur 1 vCPU / 4 Go. Un ordinateur Standard 4 vCPU / 16 Go consomme 4 minutes par minute d'activité, et un Large 8 vCPU / 32 Go en consomme 8. Les prix Cloud sont en USD, hors taxes applicables.",
+	"minuteNote": "Même quota pour les deux tailles, y compris pendant l’essai. Une heure d’activité consomme 4 ou 8 heures-vCPU. Prix en USD hors taxes.",
 	"planLabel": "Forfait",
 	"columns": [
 		"Free",
@@ -84,10 +84,10 @@
 	],
 	"comparison": [
 		[
-			"Minutes machine par mois",
+			"heures-vCPU par mois",
 			"—",
-			"33 600",
-			"84 000",
+			"160",
+			"400",
 			"Plus"
 		],
 		[
@@ -100,7 +100,7 @@
 		[
 			"Plus gros ordinateur",
 			"Le vôtre",
-			"4 vCPU / 16 Go",
+			"8 vCPU / 32 Go",
 			"8 vCPU / 32 Go",
 			"Plus gros"
 		],
@@ -121,20 +121,20 @@
 	],
 	"breadcrumb": "Tarifs",
 	"plansLabel": "Forfaits",
-	"calculatorTitle": "De combien de minutes avez-vous besoin ?",
+	"calculatorTitle": "De combien d’heures-vCPU avez-vous besoin ?",
 	"calculatorBody": "Ajustez les curseurs selon votre façon de travailler. Seul le temps d'activité compte.",
 	"calculator": {
 		"agents": "Agents actifs en même temps",
 		"hours": "Heures d'activité par agent et par jour ouvré",
 		"hoursValue": "{v} h",
 		"size": "Taille de l'ordinateur",
-		"assumption": "Sur la base de 22 jours ouvrés par mois. Un ordinateur en veille ne consomme aucune minute.",
+		"assumption": "Sur la base de 22 jours ouvrés par mois. Un ordinateur en veille ne consomme aucune heure-vCPU.",
 		"estimate": "Vous utiliseriez environ",
-		"unit": "minutes machine par mois",
+		"unit": "heures-vCPU par mois",
 		"bestFit": "Le plus adapté",
 		"perMonth": " / mois",
-		"overage": "Inclut {included} minutes, plus {over} en paiement à l'usage au même tarif.",
-		"fits": "Tient dans les {included} minutes incluses.",
+		"overage": "Inclut {included} heures-vCPU, plus {over} en paiement à l'usage au même tarif.",
+		"fits": "Tient dans les {included} heures-vCPU incluses.",
 		"numberLocale": "fr-FR"
 	},
 	"compareTitle": "Comparer les forfaits"

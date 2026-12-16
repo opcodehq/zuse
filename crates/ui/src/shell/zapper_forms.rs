@@ -498,7 +498,9 @@ impl Shell {
     }
 
     pub(super) fn open_zapper_editor(&mut self, zapper: Zapper, cx: &mut Context<Self>) {
-        if !self.state.read(cx).zappers_enabled(cx) {
+        // A teammate messages a team Zapper; only its owner changes it.
+        if !self.state.read(cx).zappers_enabled(cx) || !self.state.read(cx).owns_zapper(&zapper.id)
+        {
             return;
         }
         self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
@@ -705,6 +707,11 @@ impl Shell {
             Some(page) if page.target().is_none() => page.focus_pending = true,
             _ => self.zapper_ui.page = Some(self.build_zapper_form(None, Kind::Config, false, cx)),
         }
+        // Back on a Cloud draft: agents may have been connected meanwhile.
+        if self.zapper_ui.page.as_ref().is_some_and(|page| page.cloud) {
+            let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+            pickers.update(cx, |pickers, cx| pickers.prepare_cloud_zapper(cx));
+        }
         self.zapper_ui.dialog = None;
         self.zapper_ui.form_menu = Default::default();
         self.set_voice_stage_open(false, cx);
@@ -739,33 +746,68 @@ impl Shell {
         cx.notify();
     }
 
-    fn zapper_default_model(&self, cx: &App) -> ZapperModel {
+    /// The model a new Zapper's coordinator would remember as its default:
+    /// the default model from Settings, else the selected chat's. `None`
+    /// when neither names one.
+    fn zapper_default_model(&self, cx: &App) -> Option<ZapperModel> {
         let chosen = crate::settings::default_model(cx).map(|preferred| ZapperModel {
             harness: String::from(preferred.provider.clone()),
             model: Some(preferred.model.clone()),
             model_options: Some(preferred.model_options.clone()),
         });
-        chosen
-            .or_else(|| {
-                let config = self
-                    .zapper_state(cx)
-                    .read(cx)
-                    .selected_chat_row()?
-                    .config
-                    .clone()?;
-                Some(ZapperModel {
-                    harness: String::from(config.harness),
-                    model: config.model,
-                    model_options: Some(zuse_providers::claude::connection_options(
-                        &config.model_options,
-                    )),
-                })
+        chosen.or_else(|| {
+            let config = self
+                .zapper_state(cx)
+                .read(cx)
+                .selected_chat_row()?
+                .config
+                .clone()?;
+            Some(ZapperModel {
+                harness: String::from(config.harness),
+                model: config.model,
+                model_options: Some(zuse_providers::claude::connection_options(
+                    &config.model_options,
+                )),
             })
-            .unwrap_or_else(|| ZapperModel {
-                harness: "claude-code".into(),
+        })
+    }
+
+    /// The coordinator a new Zapper is created with. On Cloud the Launch
+    /// choice decides (see `send_zapper_command`), so this is only the
+    /// remembered default; on a computer the default, else Claude Code.
+    fn new_zapper_coordinator(&self, cloud: bool, cx: &App) -> ZapperModel {
+        let default = self.zapper_default_model(cx);
+        if cloud {
+            return default.unwrap_or(ZapperModel {
+                harness: String::new(),
                 model: None,
-                model_options: Default::default(),
-            })
+                model_options: None,
+            });
+        }
+        default.unwrap_or_else(|| ZapperModel {
+            harness: "claude-code".into(),
+            model: None,
+            model_options: Default::default(),
+        })
+    }
+
+    /// The model a new cloud Zapper's coordinator would launch on, if this
+    /// workspace can launch one.
+    fn cloud_zapper_launch_model(&self, cx: &App) -> Option<ZapperModel> {
+        let default = self.zapper_default_model(cx);
+        let choice = self
+            .chat(cx)
+            .composer()
+            .read(cx)
+            .pickers()
+            .read(cx)
+            .cloud_zapper_choice(default.as_ref())
+            .ok()?;
+        Some(ZapperModel::for_launch(
+            choice.agent,
+            &choice.model,
+            &choice.model_options,
+        ))
     }
 
     pub(super) fn zapper_thread_model(&self, zapper: &Zapper, cx: &App) -> ZapperModel {
@@ -870,7 +912,7 @@ impl Shell {
                                 home_device_id,
                                 repositories,
                                 // The coordinator's composer changes this later.
-                                coordinator_model: self.zapper_default_model(cx),
+                                coordinator_model: self.new_zapper_coordinator(form.cloud, cx),
                                 worker_device_id,
                                 max_concurrent_workers,
                                 max_followups,
@@ -1066,16 +1108,17 @@ impl Shell {
                 return;
             };
             let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-            let coordinator = match &action {
-                ZapperAction::Create { config } => config.coordinator_model.clone(),
-                _ => zuse_protocol::zappers::ZapperModel {
-                    harness: String::new(),
-                    model: None,
-                    model_options: None,
-                },
+            // The form has no model picker: the coordinator's model is only
+            // a remembered default, so the Launch choice may run it on
+            // another connected agent (or tell the member what to connect).
+            let default = match &action {
+                ZapperAction::Create { config } => {
+                    Some(config.coordinator_model.clone()).filter(|model| !model.harness.is_empty())
+                }
+                _ => None,
             };
             match pickers.update(cx, |pickers, cx| {
-                pickers.cloud_zapper_request(&project, &coordinator, cx)
+                pickers.cloud_zapper_request(&project, default.as_ref(), cx)
             }) {
                 Ok(mut request) => {
                     let state = self.state.read(cx);
@@ -2371,8 +2414,18 @@ impl Shell {
     fn zapper_model_label(&self, zapper: Option<&Zapper>, cx: &App) -> String {
         let model = match zapper {
             Some(zapper) => self.zapper_thread_model(zapper, cx),
-            None => self.zapper_default_model(cx),
+            None => {
+                let cloud = self.zapper_ui.page.as_ref().is_some_and(|f| f.cloud);
+                // On Cloud, what the Launch choice would run it on.
+                cloud
+                    .then(|| self.cloud_zapper_launch_model(cx))
+                    .flatten()
+                    .unwrap_or_else(|| self.new_zapper_coordinator(cloud, cx))
+            }
         };
+        if model.harness.is_empty() {
+            return "Default model".into();
+        }
         let harness = zuse_protocol::HarnessId::try_from(model.harness.clone())
             .map(|h| {
                 let options = model.model_options.clone().unwrap_or_default();

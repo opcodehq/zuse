@@ -235,7 +235,7 @@ fn stat(label: &'static str, value: String, unit: &'static str, hint: String) ->
 }
 
 /// Dithered columns of machine minutes per day, with a scale and dates.
-fn chart(breakdown: &Breakdown, start: i64, by_minutes: bool, rate: u32) -> Div {
+fn chart(breakdown: &Breakdown, start: i64, by_minutes: bool) -> Div {
     let now = chrono::Utc::now().timestamp_millis();
     let shown = (((now - start) / DAY_MS) + 1).clamp(1, breakdown.days.len() as i64) as usize;
     // Show at least two weeks so a new cycle doesn't draw a few fat columns.
@@ -266,10 +266,9 @@ fn chart(breakdown: &Breakdown, start: i64, by_minutes: bool, rate: u32) -> Div 
                 format!("{when} · upcoming")
             } else if by_minutes {
                 format!(
-                    "{when} · {} ({} on {})",
+                    "{when} · {} ({})",
                     machine_minutes(total),
-                    about_hours(total, rate),
-                    machine_size(rate, rate * plan_math::UNIT_MEMORY_MIB)
+                    plans::vcpu_hours(total)
                 )
             } else {
                 format!("{when} · {}", usd(total))
@@ -526,7 +525,6 @@ pub fn compute<T: 'static>(
     let shown = summary.plan.as_ref().map(PlanUsage::with_estimate);
     let plan = shown.as_ref();
     let by_minutes = plan.is_some();
-    let rate = plan.map_or(DEFAULT_RATE, |p| p.default_machine_rate.max(1));
     let scope = if data.personal {
         Scope::Team
     } else {
@@ -569,11 +567,7 @@ pub fn compute<T: 'static>(
                         "Used",
                         plans::estimated(p, p.used_machine_minutes),
                         "machine minutes",
-                        format!(
-                            "{} on {}",
-                            about_hours(p.used_machine_minutes, rate),
-                            plans::default_machine(p)
-                        ),
+                        plans::vcpu_hours(p.used_machine_minutes),
                     )
                     .id("usage-minutes-used")
                     .when(p.estimated(), |v| v.tip(plans::ESTIMATE_TIP)),
@@ -596,6 +590,9 @@ pub fn compute<T: 'static>(
                 8.,
                 plans::meter_line(p),
             ));
+            if let Some(split) = plans::split_line(p) {
+                overview = overview.child(caption(split).id("usage-shared-split"));
+            }
             if let Some(extra) = plans::extra_line(p) {
                 overview = overview.child(caption(extra));
             }
@@ -713,12 +710,12 @@ pub fn compute<T: 'static>(
             "Spend by day"
         },
         if by_minutes {
-            "Hover a day for its hours. Asleep computers use none."
+            "Hover a day for its vCPU-hours. Asleep computers use none."
         } else {
             "Compute and storage for each day of this cycle."
         },
         None,
-        chart(&breakdown, summary.period_start, by_minutes, rate),
+        chart(&breakdown, summary.period_start, by_minutes),
     ));
     let total = if by_minutes {
         breakdown.total_minutes
@@ -765,13 +762,7 @@ pub fn compute<T: 'static>(
                 awake(busy)
             },
             spend: used,
-            hint: by_minutes.then(|| {
-                format!(
-                    "{} on {}",
-                    about_hours(minutes, rate),
-                    machine_size(rate, rate * plan_math::UNIT_MEMORY_MIB)
-                )
-            }),
+            hint: by_minutes.then(|| plans::vcpu_hours(minutes)),
             share: Some(part),
             heading: true,
         }));
@@ -1041,13 +1032,16 @@ pub fn billing<T: 'static>(
                     )),
                 ),
             );
+            if let Some(split) = plans::split_line(p) {
+                card = card.child(setting_row(false, "One shared balance", split, None));
+            }
             if let Some(extra) = plans::extra_line(p) {
                 card = card.child(setting_row(false, "Pay as you go", extra, None));
             } else if p.trial {
                 card = card.child(setting_row(
                     false,
                     "No pay as you go during the trial",
-                    "Cloud computers pause when the trial minutes are used up. Start Cloud now to keep going with 33,600 machine minutes a month.",
+                    "Cloud computers pause when the trial minutes are used up. Start Cloud now to keep going with a monthly allowance.",
                     None,
                 ));
             }

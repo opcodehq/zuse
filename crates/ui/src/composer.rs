@@ -78,7 +78,7 @@ pub(crate) use chip::{
     CHIP_PAD_FAMILY, ChipIcon, chip_icon, chip_label_style, chip_pad_ranges, chip_text, paint_chip,
     text_chip_label_offset,
 };
-use draft_store::{DraftStore, DraftTake};
+use draft_store::{CarriedDraft, DraftStore, DraftTake};
 use send_plan::{Outgoing, Refusal, SendKind, Target};
 
 // ---------------------------------------------------------------------------
@@ -7218,27 +7218,42 @@ impl Composer {
         self.on_submit(cx);
     }
 
-    pub(crate) fn take_prompt(&mut self, cx: &mut Context<Self>) -> String {
+    /// Take what the draft in front holds that another computer can use: its
+    /// typed text, files and captures. References to this computer's files,
+    /// skills and chats stay.
+    pub(crate) fn take_carried_draft(&mut self, cx: &mut Context<Self>) -> CarriedDraft {
         self.leave_history(cx);
         let input = self.input.read(cx);
         let text = input.text().to_owned();
-        let chips: Vec<Range<usize>> = input
+        // Chips of files that go along; the rest stay in this editor.
+        let (carried, chips): (Vec<_>, Vec<_>) = input
             .projection
             .atomic_mentions()
-            .map(|chip| chip.range.clone())
-            .collect();
+            .map(|chip| (chip.range.clone(), chip.attachment))
+            .partition(|(_, attachment)| {
+                attachment.is_some_and(|index| self.drafts.carries_file(&self.current_key, index))
+            });
+        let ranges = |chips: Vec<(Range<usize>, Option<u32>)>| -> Vec<Range<usize>> {
+            chips.into_iter().map(|(range, _)| range).collect()
+        };
+        let (carried, chips) = (ranges(carried), ranges(chips));
         let mut prose = String::new();
         let mut at = 0;
         for link in TextProjection::new(&text).atomic_mentions() {
             prose.push_str(&text[at..link.range.start]);
-            if !chips.contains(&link.range) {
+            if carried.contains(&link.range) {
+                prose.push_str(&text[link.range.clone()]);
+            } else if !chips.contains(&link.range) {
                 prose.push_str(&link.basename);
             }
             at = link.range.end;
         }
         prose.push_str(&text[at..]);
         if prose.trim().is_empty() {
-            return String::new();
+            let carried = self.drafts.carry_out(&self.current_key, String::new());
+            self.sync_attachment_chips(cx);
+            cx.notify();
+            return carried;
         }
         let keep = |paragraphs: bool| {
             let mut kept = String::new();
@@ -7266,27 +7281,34 @@ impl Composer {
                 .map(|chip| &kept[chip.range.clone()])
                 .eq(chips.iter().map(|chip| &text[chip.clone()]))
         }) else {
-            return String::new();
+            return CarriedDraft::default();
         };
+        let carried = self.drafts.carry_out(&self.current_key, prose);
         self.input.update(cx, |input, cx| {
             input.replace_completion_text(0..text.len(), &kept, 0, cx)
         });
-        prose
+        self.sync_attachment_chips(cx);
+        cx.notify();
+        carried
     }
 
-    pub(crate) fn receive_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Add a draft carried over from another computer's composer after what
+    /// this one holds.
+    pub(crate) fn receive_carried_draft(&mut self, carried: CarriedDraft, cx: &mut Context<Self>) {
         self.leave_history(cx);
-        self.input.update(cx, |input, cx| {
-            let end = input.content.len();
-            let text = if end == 0 {
-                text.to_owned()
-            } else {
-                format!("\n{text}")
-            };
-            input.replace_completion_text(end..end, &text, 0, cx);
-        });
+        let live = self.input.read(cx).text().to_owned();
+        let text = self.drafts.carry_in(&self.current_key, carried, &live);
+        self.sync_attachment_chips(cx);
         self.focus_pending = true;
         cx.notify();
+        if text.is_empty() {
+            return;
+        }
+        self.input.update(cx, |input, cx| {
+            let end = input.content.len();
+            let text = if end == 0 { text } else { format!("\n{text}") };
+            input.replace_completion_text(end..end, &text, 0, cx);
+        });
     }
 
     fn leave_history(&mut self, cx: &mut Context<Self>) {

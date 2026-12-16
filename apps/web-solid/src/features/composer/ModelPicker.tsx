@@ -12,6 +12,8 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 import { BrandMark } from "./assets";
 import { PreviewSlider } from "./PreviewSlider";
 import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
+import { CLOUD_DEVICE, openCloud } from "./cloudCatalog";
+import { isCreditModel } from "./cloudLaunch";
 import { focusComposer } from "./drafts";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -111,6 +113,7 @@ export function ModelPill() {
     <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
       <Popover.Trigger
         class="cmp-model"
+        data-tour="agent"
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
         title={`${summary() ? `${summary()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
       >
@@ -191,12 +194,12 @@ function PickerBody(props: { close: () => void }) {
   // A computer without a CLIProxyAPI yet offers its setup beside Claude Code (one that is set up but off stays hidden).
   const offersProxySetup = () => {
     const l = list();
-    return l.status === "ready" && !locked() && providers().some((h) => h.id === CLAUDE) && !l.value.some((h) => h.id === PROXY);
+    return l.status === "ready" && !openCloud && device() !== CLOUD_DEVICE && !locked() && providers().some((h) => h.id === CLAUDE) && !l.value.some((h) => h.id === PROXY);
   };
   const choices = createMemo<ProviderChoice[]>(() => {
     const accounts = accountList(device());
     return providers().flatMap(harness => {
-      const saved = accounts.status === "ready" && ["codex", "claude-code"].includes(harness.id)
+      const saved = accounts.status === "ready" && (device() === CLOUD_DEVICE || ["codex", "claude-code"].includes(harness.id))
         ? accounts.value.filter(a => a.harness === harness.id && a.switchable !== false) : [];
       return saved.length ? saved.map(account => ({ key: choiceKey(harness.id, account), harness, account, name: `${harnessName(harness)} · ${accountName(account)}` }))
         : [{ key: harness.id, harness, name: harnessName(harness) }];
@@ -325,7 +328,7 @@ function PickerBody(props: { close: () => void }) {
             </button>
             <For each={choices()}>
               {(choice, index) => (<>
-                <EditableRailLabel enabled={!!choice.account || choice.harness.id === PROXY} labelKey={pickerLabelKey(choice.harness.id,choice.account?.id)} badge={choice.account ? accountBadge(choice.account) : savedLabel(choice.harness.id) ?? ""}>
+                <EditableRailLabel enabled={device() !== CLOUD_DEVICE && !openCloud && (!!choice.account || choice.harness.id === PROXY)} labelKey={pickerLabelKey(choice.harness.id,choice.account?.id)} badge={choice.account ? accountBadge(choice.account) : savedLabel(choice.harness.id) ?? ""}>
                 <button
                   type="button"
                   role="tab"
@@ -435,6 +438,7 @@ function PickerBody(props: { close: () => void }) {
                             <Show when={row.account && (needle() || row.favoriteSection)}><span class="cmp-row-account" title={accountLabel(row.account!)}>{accountBadge(row.account!)}</span></Show>
 
                           </div>
+                          <Show when={row.harness.id === "zuse" && isCreditModel(row.model.id)}><span class="cmp-model-credits">Credits</span></Show>
                           <Show when={isDefault()}><span class="cmp-model-default">Default</span></Show>
                           <Show when={isSelected(row)}>
                             <Icon name="check" size={14} class="cmp-model-check" />

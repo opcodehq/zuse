@@ -19,7 +19,7 @@ interface Props {
 const { seo, lang = "en", structuredData = [] } = Astro.props;
 const robots = seo.noIndex ? "noindex, nofollow" : "index, follow";
 const posthogKey = import.meta.env.NEXT_PUBLIC_POSTHOG_KEY?.trim() ?? "";
-const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com";
+const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.sh";
 ---
 
 <!doctype html>
@@ -42,6 +42,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.po
 		{!seo.noIndex && <meta name="googlebot" content="index, follow, max-video-preview:-1, max-image-preview:large, max-snippet:-1" />}
 		<link rel="canonical" href={seo.canonical} />
 		{seo.alternates.map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+		<link rel="alternate" type="application/rss+xml" title="Zuse blog" href="/rss.xml" />
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<link rel="icon" href={siteConfig.icon} />
 		<link rel="shortcut icon" href={siteConfig.icon} />
@@ -107,7 +108,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.po
 			// The same PostHog setup as the previous site: production only, and
 			// off when the browser sends Do Not Track or Global Privacy Control.
 			const key = document.body.dataset.posthogKey;
-			const host = document.body.dataset.posthogHost ?? "https://us.i.posthog.com";
+			const host = document.body.dataset.posthogHost ?? "https://j.zuse.sh";
 			const privacySignal =
 				navigator.doNotTrack === "1" ||
 				(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;

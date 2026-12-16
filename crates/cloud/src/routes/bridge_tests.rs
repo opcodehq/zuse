@@ -1125,6 +1125,34 @@ async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
     );
 }
 
+/// A team Zapper always acts as its owner: a teammate's message makes the
+/// teammate its author, never the person whose computers, GitHub access and
+/// agent accounts the turn uses. An ordinary team chat still acts as its
+/// sender.
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn a_team_zapper_acts_as_its_owner_whoever_sent_the_message() {
+    let Some(pool) = database().await else { return };
+    let sender = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        crate::runtime::bridge_sender(&mut conn, "team-w", "chat")
+            .await
+            .unwrap()
+    };
+    // Bruno sent the message the agent is answering.
+    assert_eq!(sender().await.as_deref(), Some("bruno"));
+    sqlx::raw_sql(
+        "ALTER TABLE api_cloud_workspaces ADD COLUMN request_config jsonb NOT NULL DEFAULT '{}';
+         UPDATE api_cloud_workspaces SET request_config='{\"computerPurpose\":\"zapper\",\"rustActorId\":\"alice\",
+             \"sharingPolicy\":{\"audience\":\"private\",\"permission\":\"view\",\"creatorSubject\":\"alice\",
+             \"creatorMembershipId\":\"alice-member\",\"grants\":[],\"revision\":1}}' WHERE workspace_id='team-w'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+}
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
 async fn always_grants_hold_only_in_the_account_they_were_granted_in() {

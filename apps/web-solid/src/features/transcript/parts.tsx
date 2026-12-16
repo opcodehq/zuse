@@ -1,3 +1,5 @@
+import { MachineProposalRow } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
+import { specProposals } from "@/features/plugins-cloud/cloud/proposal-model";
 import { parseConnectCard } from "./connect-card";
 import { PluginConnectCard } from "./PluginConnectCard";
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
@@ -218,7 +220,8 @@ export function GeneratedImage(props: { part: Part<"image">; device: string | nu
 
 /** Connection cards work on the web; other blocks retain their readable source fallback. */
 export function UiBlockNotice(props: { part: Part<"uiBlock"> }) {
-  return <Show when={parseConnectCard(props.part.spec)} fallback={<UiBlockSource part={props.part} />}>{card => <PluginConnectCard card={card()} />}</Show>;
+  const draft = () => specProposals(props.part.spec)[0];
+  return <Show when={parseConnectCard(props.part.spec)} fallback={<Show when={draft()} fallback={<UiBlockSource part={props.part} />}>{id => <MachineProposalRow proposal={id()} />}</Show>}>{card => <PluginConnectCard card={card()} />}</Show>;
 }
 
 function UiBlockSource(props: { part: Part<"uiBlock"> }) {

@@ -21,7 +21,6 @@ use crate::error::ApiError;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use zuse_protocol::cloud_billing::plans as plan_math;
 
 /// Awake time to take off one settled usage entry.
 #[derive(Clone, Debug)]
@@ -107,9 +106,9 @@ impl BillingControl {
         let mut entries = Vec::new();
         let mut per_period: BTreeMap<String, i64> = BTreeMap::new();
         for credit in credits {
-            let row: Option<(String, String, String, Value, i64)> = sqlx::query_as("SELECT u.period_id,u.resource_id,u.status,l.metadata,l.amount_micros FROM api_cloud_billing_usage u JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id AND l.kind='machine-time' WHERE u.entry_id=$1 AND u.account_id=$2 FOR UPDATE OF u,l")
+            let row: Option<(String, String, String, Value, i64, String)> = sqlx::query_as("SELECT u.period_id,u.resource_id,u.status,l.metadata,l.amount_micros,p.price_catalog_version FROM api_cloud_billing_usage u JOIN api_cloud_billing_periods p ON p.period_id=u.period_id JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id AND l.kind='machine-time' WHERE u.entry_id=$1 AND u.account_id=$2 FOR UPDATE OF u,l")
                 .bind(&credit.entry_id).bind(owner).fetch_optional(&mut *tx).await?;
-            let (period, resource, status, metadata, amount) =
+            let (period, resource, status, metadata, amount, version) =
                 row.ok_or_else(|| bad("billing_credit_entry_not_found"))?;
             if status != "confirmed" || metadata.get("correction").is_some() {
                 return Err(ApiError::conflict("billing_credit_entry_already_corrected"));
@@ -124,7 +123,8 @@ impl BillingControl {
                 return Err(bad("invalid_billing_credit"));
             }
             let after = awake - credit.awake_ms;
-            let amount_after = plan_math::machine_time_micros(after, rate);
+            let pricing = super::plans::catalog_rate(&version);
+            let amount_after = pricing.machine_time_micros(after, rate);
             let credited = amount - amount_after;
             sqlx::query("UPDATE api_cloud_billing_ledger SET amount_micros=$2,metadata=metadata||jsonb_build_object('awakeMs',$3::bigint,'correction',$4::jsonb) WHERE entry_id=$1")
                 .bind(format!("ledger:machine-time:{}", credit.entry_id)).bind(amount_after).bind(after)
@@ -139,14 +139,18 @@ impl BillingControl {
                     .iter()
                     .filter_map(|(member, micros)| Some((member.clone(), micros.as_i64()?)));
                 for (member, micros) in super::turn_attribution::prorate(shares, amount, credited) {
-                    super::member_limits::record(&mut tx, &period, owner, &member, -micros, now)
-                        .await?;
+                    super::member_limits::record(
+                        &mut tx, &period, pricing, owner, &member, -micros, now,
+                    )
+                    .await?;
                 }
             } else if credited > 0
                 && let Some(member) = metadata["membershipId"].as_str()
             {
-                super::member_limits::record(&mut tx, &period, owner, member, -credited, now)
-                    .await?;
+                super::member_limits::record(
+                    &mut tx, &period, pricing, owner, member, -credited, now,
+                )
+                .await?;
             }
             *per_period.entry(period.clone()).or_default() += credited;
             entries.push(CreditedEntry {
@@ -156,7 +160,7 @@ impl BillingControl {
                 awake_ms_before: awake,
                 awake_ms_after: after,
                 credit_micros: credited,
-                credit_machine_minutes: plan_math::credit_machine_minutes(credited),
+                credit_machine_minutes: pricing.credit_machine_minutes(credited),
             });
         }
         for (period, credit) in &per_period {
@@ -208,9 +212,9 @@ impl BillingControl {
         Ok(CreditReport {
             reference: reference.to_owned(),
             applied: apply,
+            credit_machine_minutes: entries.iter().map(|e| e.credit_machine_minutes).sum(),
             entries,
             credit_micros: total,
-            credit_machine_minutes: plan_math::credit_machine_minutes(total),
         })
     }
 }

@@ -233,6 +233,19 @@ impl ManagedModels {
         // A gateway failure can follow an admitted billable request. Surface it
         // without the subscription broker's automatic generation retry.
         result.map_err(|error| match error {
+            // The credits provider refused the request before generating
+            // anything; the chat says so without the provider's details.
+            Error::Model { code, .. }
+                if code == zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED =>
+            {
+                Error::Tool(zuse_protocol::cloud_catalog::CREDITS_UNAVAILABLE_MESSAGE.into())
+            }
+            Error::Model { code, .. } if code == "cloud_usage_cap_reached" => {
+                Error::paused(USAGE_CAP_REACHED)
+            }
+            Error::Model { code, .. } if code == "cloud_member_limit_reached" => {
+                Error::paused(MEMBER_LIMIT_REACHED)
+            }
             Error::Model { code, .. } => Error::Model {
                 code: format!("managed_inference_{code}"),
                 status: None,
@@ -241,6 +254,10 @@ impl ManagedModels {
         })
     }
 }
+
+/// Credit models and Cloud computers share the plan's allowance and cap.
+pub(crate) const MEMBER_LIMIT_REACHED: &str = "You've used your monthly limit in this workspace, which covers Cloud computers and credit models. Ask a workspace admin to raise it.";
+pub(crate) const USAGE_CAP_REACHED: &str = "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models.";
 
 /// "$1.40", keeping sub-cent rates readable ("$0.075").
 fn dollars(micros: u64) -> String {

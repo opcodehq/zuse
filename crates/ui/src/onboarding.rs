@@ -297,6 +297,7 @@ impl FirstRun {
             Step::LocalAgents => OnboardingStep::Agents,
             Step::Repositories => OnboardingStep::Repositories,
             Step::CloudAgents => OnboardingStep::CloudAgents,
+            Step::LinkGithub => OnboardingStep::LinkGithub,
             Step::Anywhere => OnboardingStep::Anywhere,
             Step::Plan => OnboardingStep::Plan,
             Step::BaseComputer => OnboardingStep::BaseComputer,

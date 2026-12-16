@@ -157,7 +157,7 @@ network requests.
 
 ## GitHub environments (staging and production)
 
-Build workflows publish to **staging**. The separate main-only
+Build workflows publish to **staging**. Pushes build `main`; a manual dispatch can build any branch (`gh workflow run cloud-runtime-release.yml --ref <branch>`) so a runtime fix is tried on staging before it merges. Register branch builds on staging only: promotion and manual production uploads take only builds that ran on `main`. The separate main-only
 `cloud-update-promote.yml` workflow copies the verified bytes for canary and
 promotes the registered canary to stable in `environment: production`.
 Each environment holds the same secret names with its own values:

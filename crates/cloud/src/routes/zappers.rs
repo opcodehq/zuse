@@ -13,6 +13,11 @@ pub(super) fn routes() -> Router<AppState> {
             post(publish).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/v1/cloud/workspaces/{id}/zappers", get(read))
+        .route("/v1/cloud/workspaces/{id}/zapper-calls", post(call))
+        .route(
+            "/v1/cloud/workspaces/{id}/zapper-calls/{command}",
+            get(call_status),
+        )
         .route("/v1/cloud/zapper-computers", get(computers))
         .route(
             "/v1/cloud/zapper-computers/{zapper}",
@@ -56,6 +61,39 @@ async fn read(
         runtime(&state)?.workspace_zappers(&id, &access).await?,
     ))
 }
+/// A call on the Zapper living on computer `id`, relayed through its mailbox
+/// (see `runtime::zapper_calls`). Every client changes a cloud Zapper this way.
+async fn call(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<zuse_protocol::zapper_relay::Request>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body.map_err(|_| ApiError::bad_request("zapper_call_invalid"))?;
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let result = runtime(&state)?
+        .zapper_call_submit(&id, &access, body.0, chrono::Utc::now().timestamp_millis())
+        .await;
+    if result
+        .as_ref()
+        .is_err_and(|error| error.code == zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATING)
+    {
+        state.gateway.nudge_runtime_update(&id);
+    }
+    Ok(Json(result?))
+}
+async fn call_status(
+    State(state): State<AppState>,
+    Path((id, command)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .zapper_call_status(&id, &access, &command)
+            .await?,
+    ))
+}
 /// The caller's Zapper computers, each keyed by its Zapper. They are not
 /// chats: chat lists leave them out (`GET /v1/cloud/workspaces?chats=true`).
 async fn computers(
@@ -83,6 +121,10 @@ async fn remove_computer(
             Json(json!({"zapperId": zapper, "workspaceId": null, "deleted": true})).into_response(),
         );
     };
+    // Teammates may talk to a team Zapper; only its owner deletes it.
+    if entry["owned"] != true {
+        return Err(ApiError::forbidden("zapper_owner_required"));
+    }
     let id = entry["workspace"]["workspaceId"]
         .as_str()
         .unwrap_or_default()

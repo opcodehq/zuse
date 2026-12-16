@@ -18,9 +18,10 @@ mod cloud;
 mod keyboard_shortcuts;
 pub mod workspace_team;
 pub use cloud::preparation::{
+    GITHUB_LINK_DETAIL as CLOUD_GITHUB_LINK_DETAIL, GITHUB_LINK_TITLE as CLOUD_GITHUB_LINK_TITLE,
     Progress as CloudPreparationProgress, Step as CloudPreparationStep,
-    StepState as CloudPreparationStepState, progress as cloud_preparation_progress,
-    response_started as cloud_response_started,
+    StepState as CloudPreparationStepState, needs_github_link as cloud_needs_github_link,
+    progress as cloud_preparation_progress, response_started as cloud_response_started,
 };
 pub mod cloud_archive_cards;
 mod cloud_billing;
@@ -32,6 +33,7 @@ pub mod cloud_repositories;
 pub mod cloud_settings;
 mod composer_alerts;
 pub mod composer_style;
+pub mod connect_dialog;
 mod connection;
 pub mod context_status;
 mod creation_checkout;

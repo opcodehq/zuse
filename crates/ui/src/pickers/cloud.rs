@@ -851,16 +851,24 @@ impl Pickers {
         self.cloud_request_for_project(project, &choice, mode, cx)
     }
 
+    /// Reload the offers a new cloud Zapper launches from. The New Zapper
+    /// page keeps its draft while the member connects an agent elsewhere
+    /// (Settings), so offers loaded earlier may still list it unconnected.
     pub(crate) fn prepare_cloud_zapper(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.task.is_none() {
+            self.cloud.refresh();
+        }
         self.ensure_cloud(cx);
     }
 
-    /// The create request of a cloud Zapper on `project`, running its
-    /// coordinator on `coordinator` (the Zapper form's pick).
+    /// The create request of a cloud Zapper on `project`. Its coordinator
+    /// follows the Launch choice like a new cloud chat: `default` (the
+    /// remembered default model, if any) is used when this workspace can run
+    /// it, else the offers pick a connected agent.
     pub(crate) fn cloud_zapper_request(
         &mut self,
         project: &Value,
-        coordinator: &zuse_protocol::zappers::ZapperModel,
+        default: Option<&zuse_protocol::zappers::ZapperModel>,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         self.ensure_cloud(cx);
@@ -871,18 +879,27 @@ impl Pickers {
             .find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)
             .cloned()
             .ok_or_else(|| "Choose an available Cloud project".to_owned())?;
-        let preference = match HarnessId::try_from(coordinator.harness.clone()) {
-            Ok(harness) => self.cloud_preference(
-                harness,
-                coordinator.model.as_deref(),
-                None,
-                coordinator.model_options.clone(),
-            ),
-            Err(_) => Default::default(),
-        };
-        let choice =
-            self.cloud_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Zapper)?;
+        let choice = self.cloud_zapper_choice(default)?;
         self.cloud_request_for_project(project, &choice, None, cx)
+    }
+
+    /// The Launch choice a new cloud Zapper's coordinator runs on.
+    pub(crate) fn cloud_zapper_choice(
+        &self,
+        default: Option<&zuse_protocol::zappers::ZapperModel>,
+    ) -> Result<zuse_protocol::cloud_launch::LaunchChoice, String> {
+        let preference = default
+            .and_then(|model| {
+                let harness = HarnessId::try_from(model.harness.clone()).ok()?;
+                Some(self.cloud_preference(
+                    harness,
+                    model.model.as_deref(),
+                    None,
+                    model.model_options.clone(),
+                ))
+            })
+            .unwrap_or_default();
+        self.cloud_new_launch_choice(&preference, zuse_protocol::cloud_launch::Purpose::Zapper)
     }
 
     fn cloud_request_for_project(

@@ -14,8 +14,10 @@ import type { Zapper, ZapperConfig } from "@/core/zapper-types";
 import { Icon } from "@/ui/Icon";
 import { Button } from "@/ui/primitives";
 import { CommandAlert } from "./Alert";
-import { Avatar, defaultAvatar } from "./Avatar";
-import { mascots, colors } from "./mascots";
+import { defaultAvatar } from "./Avatar";
+import { CharacterPicker, MemoryOptions } from "./CharacterPicker";
+import { hostedZappers } from "./cloud";
+import { NewCloudZapper } from "./NewCloudZapper";
 import { command, commandState, openZapper } from "./state";
 
 export function ConfigPage() {
@@ -24,11 +26,16 @@ export function ConfigPage() {
   const existing = () => state.zappers.find((z) => z.id === id());
   return (
     <Show
-      when={(!id() && state.localDeviceId) || existing()}
+      when={!hostedZappers() && ((!id() && state.localDeviceId) || existing())}
       fallback={
-        <div class="zp-empty">
-          {id() ? "This Zapper no longer exists." : "Loading computers…"}
-        </div>
+        // The hosted app has no computer of its own: a new Zapper there always runs on Cloud.
+        <Show when={hostedZappers() && !id()} fallback={
+          <div class="zp-empty">
+            {id() ? "This Zapper no longer exists." : "Loading computers…"}
+          </div>
+        }>
+          <NewCloudZapper />
+        </Show>
       }
     >
       <For each={[id() ?? "new"]}>
@@ -67,21 +74,6 @@ function ConfigForm(props: { existing?: Zapper }) {
     key: K,
     value: ZapperConfig[K],
   ) => setDraft((d) => ({ ...d, [key]: value }));
-  const avatar = () => draft().avatar ?? defaultAvatar(id);
-  const uploadAvatar = async (file: File | undefined) => {
-    if(!file) return;
-    if(!["image/png","image/jpeg"].includes(file.type) || file.size>10*1024*1024) {setError("Choose a PNG or JPEG under 10 MB.");return;}
-    let bitmap: ImageBitmap | undefined;
-    try {
-      bitmap=await createImageBitmap(file);
-      const canvas=document.createElement("canvas");canvas.width=128;canvas.height=128;
-      const context=canvas.getContext("2d");if(!context)throw new Error("Image preview is unavailable.");
-      const edge=Math.min(bitmap.width,bitmap.height);
-      context.drawImage(bitmap,(bitmap.width-edge)/2,(bitmap.height-edge)/2,edge,edge,0,0,128,128);
-      const image=canvas.toDataURL("image/png");if(image.length>96*1024)throw new Error("This picture is too large. Try a smaller image.");
-      change("avatarImage",image);setError(null);
-    } catch {setError("Could not read this picture. Choose a different PNG or JPEG.");} finally {bitmap?.close();}
-  };
   const devices = createMemo(() => Object.values(state.devices));
   const save = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -143,46 +135,7 @@ function ConfigForm(props: { existing?: Zapper }) {
             placeholder="Goals, responsibilities, and how you want it to work"
           />
         </label>
-        <fieldset>
-          <legend>Picture</legend><div class="zp-avatar-upload"><Avatar avatar={avatar()} image={draft().avatarImage} size={48} /><label class="zp-upload-button">Upload picture<input type="file" aria-label="Upload Zapper picture" accept="image/png,image/jpeg" onChange={event=>{ void uploadAvatar(event.currentTarget.files?.[0]);event.currentTarget.value=""; }} /></label><Show when={draft().avatarImage}><Button size="sm" onClick={()=>change("avatarImage",undefined)}>Use character</Button></Show></div><p class="zp-muted">PNG or JPEG. Cropped to a 128px square.</p>
-          <h3>Character</h3>
-          <div class="zp-avatar-options">
-            <For each={mascots}>
-              {(mascot) => (
-                <button
-                  type="button"
-                  aria-label={mascot.name}
-                  aria-pressed={
-                    avatar().mascot === mascot.id ? "true" : "false"
-                  }
-                  onClick={() =>
-                    change("avatar", { ...avatar(), mascot: mascot.id })
-                  }
-                >
-                  <Avatar
-                    avatar={{ ...avatar(), mascot: mascot.id }}
-                    size={32}
-                  />
-                </button>
-              )}
-            </For>
-          </div>
-          <div class="zp-color-options">
-            <For each={colors}>
-              {(color) => (
-                <button
-                  type="button"
-                  aria-label={`${color.id} character`}
-                  aria-pressed={avatar().color === color.id ? "true" : "false"}
-                  style={{ "background-color": color.body }}
-                  onClick={() =>
-                    change("avatar", { ...avatar(), color: color.id })
-                  }
-                />
-              )}
-            </For>
-          </div>
-        </fieldset>
+        <CharacterPicker id={id} config={draft()} onChange={patch => setDraft(d => ({ ...d, ...patch }))} onError={setError} />
         <div class="zp-form-grid">
           <label>
             Coordinator computer
@@ -268,6 +221,7 @@ function ConfigForm(props: { existing?: Zapper }) {
             />
           </label>
         </div>
+        <MemoryOptions config={draft()} onChange={patch => setDraft(d => ({ ...d, ...patch }))} />
         <Show when={error()}>
           <p class="zp-error" role="alert">
             {error()}

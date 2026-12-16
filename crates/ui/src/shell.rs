@@ -191,6 +191,7 @@ actions!(
         ShowWhatsNew,
         OpenDevices,
         OpenCloudSettings,
+        LinkGithub,
         OpenBilling,
         NextSession,
         PrevSession,
@@ -2630,6 +2631,9 @@ pub struct Shell {
     tour_setup_chat: bool,
     /// A base computer for review fixtures without a Cloud panel.
     fixture_base_computer: Option<zuse_viewport::cloud_repositories::BaseComputer>,
+    /// Whether this person's GitHub is linked, for review fixtures without
+    /// a local engine to read it from.
+    fixture_github_linked: Option<bool>,
     /// The account was last seen signed in without a subscription, so the
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
@@ -3492,6 +3496,7 @@ impl Shell {
             tour: None,
             tour_setup_chat: false,
             fixture_base_computer: None,
+            fixture_github_linked: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
             setup_cloud: None,
@@ -17188,6 +17193,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenCloudSettings, _, cx| {
                 this.open_settings(SettingsSection::Cloud, cx)
             }))
+            .on_action(cx.listener(|this, _: &LinkGithub, window, cx| this.link_github(window, cx)))
             .on_action(cx.listener(|this, _: &OpenBilling, _, cx| {
                 this.open_settings(SettingsSection::Billing, cx)
             }))

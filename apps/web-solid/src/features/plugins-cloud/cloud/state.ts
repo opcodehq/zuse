@@ -2,12 +2,18 @@ import { toast } from "@/ui/primitives";
 import { rememberSidebarUndo } from "@/features/sidebar/undo";
 import { createEffect, createRoot, snapshot } from "solid-js";
 import { createStore, reconcile } from "solid-js";
+import { hostedBrowser } from "@/core/auth";
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { bound, boundReply, errorText, newId, openExternal, owner, ownerKey, type Owner } from "../account";
+import { verifying } from "./agent-model";
 import { capDollars, capMicros, cloudSubscribed } from "./money";
 import { phoneErrorText, phonesMissing, readPhoneSettings } from "./phones";
 import { cloudErrorText, defaultProvider, readCatalog } from "./plans";
+import { launchFields, serverAdmits, serverRefusal, type LaunchChoice, type LaunchContext } from "@/features/composer/cloudLaunch";
+import { describeFiles, pendingAttachments, type UploadFile } from "@/features/composer/cloudUpload";
+import type { Attachment } from "@/features/composer/drafts";
+import { startUpload } from "@/features/composer/launchUploads";
 import type {
   AccountImage,
   BillingSummary,
@@ -78,7 +84,7 @@ export interface GithubOperation {
 }
 interface GithubConnect {
   operation: GithubOperation | null;
-  busy: "start" | "status" | "select" | "confirm" | "cancel" | null;
+  busy: "start" | "status" | "select" | "confirm" | "cancel" | "disconnect" | null;
   error: string | null;
 }
 interface Image {
@@ -114,6 +120,8 @@ interface Context {
   projects: CloudContextProject[];
   agents: CloudAgent[];
   capabilities: CloudCapabilities | null;
+  /** What a launch is decided from: offers, computers and sizes, as the server sent them. */
+  launch: LaunchContext | null;
   error: string | null;
 }
 interface History {
@@ -150,7 +158,7 @@ const initial = () => ({
   image: { value: null, loading: false, building: false, deleting: false, error: null } as Image,
   githubConnect: { operation: null, busy: null, error: null } as GithubConnect,
   workspaces: { loaded: false, loading: false, rows: [], error: null, pending: {}, rowError: null } as Workspaces,
-  context: { loaded: false, loading: false, projects: [], agents: [], capabilities: null, error: null } as Context,
+  context: { loaded: false, loading: false, projects: [], agents: [], capabilities: null, launch: null, error: null } as Context,
   launches: [] as Launch[],
   history: { workspaceId: null, sessionId: null, head: null, loading: false, error: null } as History,
 });
@@ -225,7 +233,7 @@ export async function loadBilling(more = false) {
     void loadSubscription();
     void loadCredits(false);
     void loadPhones();
-    if (!who.organizationId) void loadWorkspaces();
+    void loadWorkspaces();
   }
   setCloud(draft => { Object.assign(draft["billing"], { loaded: true, loading: true, error: null }); });
   const [summary, page] = await Promise.all([
@@ -286,24 +294,80 @@ export async function openBilling() {
   else setCloud(draft => { draft["billing"]["error"] = "The billing portal returned an invalid link."; });
 }
 
+/** A purchase in progress. The provider confirms payment to the server, so this waits for the plan to arrive. */
+export type CheckoutPhase =
+  | { kind: "idle" } | { kind: "opening"; offerId: string } | { kind: "waiting"; offerId: string; url: string | null; polls: number }
+  | { kind: "active" } | { kind: "failed"; offerId: string; error: string };
+const [purchase, setPurchase] = createStore<{ phase: CheckoutPhase }>({ phase: { kind: "idle" } });
+export const checkoutPhase = () => purchase.phase;
+const setPhase = (phase: CheckoutPhase) => setPurchase(draft => { draft.phase = phase; });
+/** About five minutes of three-second checks: long enough that the tab was probably closed. */
+export const checkoutSlow = () => purchase.phase.kind === "waiting" && purchase.phase.polls >= 100;
+let checkoutKey: { offerId: string; key: string } | null = null;
+let checkoutTimer: ReturnType<typeof setTimeout> | undefined;
+export function cancelCheckout() {
+  clearTimeout(checkoutTimer);
+  checkoutKey = null;
+  setPhase({ kind: "idle" });
+}
+export function reopenCheckout() {
+  const phase = purchase.phase;
+  if (phase.kind === "waiting" && phase.url) openExternal(phase.url);
+}
+function watchCheckout(offerId: string, url: string | null, polls = 0) {
+  clearTimeout(checkoutTimer);
+  setPhase({ kind: "waiting", offerId, url, polls });
+  const mine = generation;
+  checkoutTimer = setTimeout(() => void (async () => {
+    await loadSubscription();
+    await Promise.resolve();
+    if (mine !== generation || purchase.phase.kind !== "waiting") return;
+    if (cloud.billing.subscribed === true) {
+      checkoutKey = null;
+      setPhase({ kind: "active" });
+      void loadBilling();
+    } else watchCheckout(offerId, url, polls + 1);
+  })(), 3000);
+}
+
 /**
- * Buys or switches to a plan. New subscriptions open checkout; a plan change opens the billing portal link the
- * server returns. Starting Cloud during a trial ends the trial at once and returns no link, so billing just refreshes.
+ * Buys or switches to a plan. New subscriptions open checkout and wait for the plan; a plan change opens the billing
+ * portal link the server returns. Starting Cloud during a trial ends the trial at once and returns no link.
  */
 export async function checkout(offerId: string) {
   const who = owner();
   if (!who || cloud.billing.checkoutBusy) return;
+  // The same key is sent until the provider answers, so a retry never opens a second order.
+  if (checkoutKey?.offerId !== offerId) checkoutKey = { offerId, key: newId() };
+  const changing = cloud.billing.subscribed === true;
+  // Opened during the click: a tab opened after the reply is blocked as a popup.
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
   setCloud(draft => { Object.assign(draft["billing"], { checkoutBusy: offerId, error: null, notice: null }); });
-  const result = await call<unknown>(M.CLOUD_BILLING_CHECKOUT, { offerId }, who);
-  if (!result) return;
+  setPhase({ kind: "opening", offerId });
+  const result = await call<unknown>(M.CLOUD_BILLING_CHECKOUT, { offerId, idempotencyKey: checkoutKey.key }, who);
+  if (!result) return void tab?.close();
   setCloud(draft => { draft["billing"]["checkoutBusy"] = null; });
-  if ("error" in result) return setCloud(draft => { draft["billing"]["error"] = result.error; });
-  const reply = data<{ checkoutUrl?: unknown; trialConverted?: unknown }>(result.value);
-  if (typeof reply?.checkoutUrl === "string" && reply.checkoutUrl.startsWith("https://")) openExternal(reply.checkoutUrl);
-  else if (reply?.trialConverted === true) {
+  const refuse = (error: string) => {
+    tab?.close();
+    setCloud(draft => { draft["billing"]["error"] = error; });
+    setPhase({ kind: "failed", offerId, error });
+  };
+  if ("error" in result) return refuse(cloudErrorText(result.error));
+  const reply = data<{ checkoutUrl?: unknown; portalUrl?: unknown; trialConverted?: unknown }>(result.value);
+  const url = [reply?.checkoutUrl, reply?.portalUrl].find((value): value is string => typeof value === "string" && value.startsWith("https://"));
+  if (url) {
+    if (tab && !tab.closed) tab.location.href = url;
+    else openExternal(url);
+    if (changing) { checkoutKey = null; setPhase({ kind: "idle" }); }
+    else watchCheckout(offerId, url);
+  } else if (reply?.trialConverted === true) {
+    tab?.close();
+    checkoutKey = null;
     setCloud(draft => { draft["billing"]["notice"] = "Cloud has started."; });
+    setPhase({ kind: "idle" });
     void loadBilling();
-  } else setCloud(draft => { draft["billing"]["error"] = "Checkout returned an invalid link. Try again."; });
+  } else refuse("Checkout returned an invalid link. Try again.");
 }
 
 export async function loadCredits(buy: boolean) {
@@ -517,7 +581,7 @@ async function workspaceAction(id: string, action: WorkspaceAction) {
 
 export function archiveWorkspace(id: string) {
   const who = owner();
-  if (!who || who.organizationId || cloud.workspaces.pending[id]) return;
+  if (!who || cloud.workspaces.pending[id]) return;
   const mine = generation;
   const valid = () => generation === mine && ownerKey(owner()) === ownerKey(who);
   const pending = workspaceAction(id, "archive");
@@ -673,6 +737,7 @@ export async function loadContext() {
     projects: Array.isArray(value.projects) ? value.projects : [],
     agents: Array.isArray(value.agentCatalog?.providers) ? value.agentCatalog!.providers! : [],
     capabilities: value.computerCapabilities && typeof value.computerCapabilities === "object" ? value.computerCapabilities : null,
+    launch: structuredClone(value) as LaunchContext,
   }); });
 }
 
@@ -685,30 +750,40 @@ export interface LaunchDraft {
   text: string;
   /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
   purpose?: "machine-setup" | "zapper";
+  /** What the model picker decided. Without it only the agent and model are named. */
+  choice?: LaunchChoice;
+  providerId?: string;
+  sizeId?: string;
+  baseRef?: string;
+  files?: Attachment[];
 }
+const launchFiles = new Map<string, { staged: Attachment[]; files?: UploadFile[] }>();
+/** The server answers a create within this; after it, Retry checks the same request. */
+const CREATE_DEADLINE = 90_000;
+const UNCONFIRMED = "Cloud didn't confirm this chat in time. Retry checks the same request.";
 const drafts = new Map<string, Record<string, unknown>>();
 
 /** Starts a cloud chat. A failed or uncertain launch keeps its idempotency key for a safe retry. */
 export async function launch(draft: LaunchDraft | null, retryKey?: string) {
   const who = owner();
   if (!who) return;
-  if (who.organizationId) {
-    setCloud(draft => { draft["context"]["error"] = "Cloud chats start from your personal account."; });
-    return;
-  }
   let key = retryKey;
   if (!key) {
     if (!draft) return;
     key = newId();
     const project = draft.project;
+    // New computers run where the server says; the project's bound provider is the fallback.
+    const providerId = draft.providerId ?? defaultProvider(cloud.context.capabilities) ?? project.providerId;
+    if (draft.files?.length) launchFiles.set(key, { staged: draft.files });
     drafts.set(key, {
       projectId: project.projectId,
-      // New computers run where the server says; the project's bound provider is the fallback.
-      providerId: defaultProvider(cloud.context.capabilities) ?? project.providerId,
-      baseRef: project.defaultBranch ?? "main",
+      providerId,
+      baseRef: draft.baseRef?.trim() || (project.defaultBranch ?? "main"),
+      ...(draft.sizeId ? { sizeId: draft.sizeId } : {}),
+      // Messages after the first only reach a chat that started this way.
+      ...(serverAdmits(cloud.context.launch, providerId) ? { initialMessageDelivery: "server-admitted-v2" } : {}),
       ...(draft.branch.trim() ? { branch: draft.branch.trim() } : {}),
-      agent: draft.agent,
-      model: draft.model,
+      ...(draft.choice ? launchFields(draft.choice) : { agent: draft.agent, model: draft.model }),
       runtimeMode: draft.runtimeMode,
       idempotencyKey: key,
       firstMessage: draft.text,
@@ -725,12 +800,20 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
   if (!body) return;
   const mine = generation;
   try {
-    const reply = await rpc.call<{ accountId?: string; workspace?: Workspace | { workspace?: Workspace } }>(M.CLOUD_CREATE, { ...body, expectedAccountId: who.accountId });
+    const held = launchFiles.get(key);
+    if (held && !held.files) {
+      held.files = await describeFiles(held.staged);
+      Object.assign(body, { attachmentTransfers: [], pendingAttachments: pendingAttachments(held.files) });
+    }
+    if (mine !== generation) return;
+    const reply = await rpc.call<{ accountId?: string; workspace?: Workspace | { workspace?: Workspace } }>(M.CLOUD_CREATE, bound(who, body), { timeoutMs: CREATE_DEADLINE });
     if (mine !== generation) return;
     if (reply?.accountId !== who.accountId) throw new Error("Your account changed. Reopen this view.");
     const raw = reply.workspace as (Workspace & { workspace?: Workspace }) | undefined;
     const workspace = raw?.workspace ?? raw;
     drafts.delete(key);
+    launchFiles.delete(key);
+    if (held?.files && workspace?.workspaceId) startUpload(workspace.workspaceId, { who, files: held.files, staged: held.staged, text: String(body.firstMessage ?? "") });
     setCloud(draft => { for (const row of draft["launches"]) if (((row) => row.key === key)(row)) Object.assign(row, { state: "accepted", message: "Preparing cloud workspace…", workspaceId: workspace?.workspaceId ?? null }); });
     if (workspace?.workspaceId) updateRow(workspace as Workspace);
     void loadWorkspaces();
@@ -739,7 +822,9 @@ export async function launch(draft: LaunchDraft | null, retryKey?: string) {
     const uncertain = (error as { outcomeUnknown?: boolean }).outcomeUnknown === true;
     setCloud(draft => { for (const row of draft["launches"]) if (((row) => row.key === key)(row)) Object.assign(row, {
       state: uncertain ? "uncertain" : "failed",
-      message: uncertain ? "The connection dropped before the cloud confirmed this chat. Retry sends the same request, so it cannot start twice." : cloudErrorText(errorText(error)),
+      message: uncertain
+        ? errorText(error).startsWith("Request timed out") ? UNCONFIRMED : "The connection dropped before the cloud confirmed this chat. Retry sends the same request, so it cannot start twice."
+        : serverRefusal(errorText(error)) ?? cloudErrorText(errorText(error)),
     }); });
   }
 }
@@ -848,7 +933,8 @@ export async function removeRepository(projectId: string) {
 let imageFailures = 0;
 export async function loadImage() {
   const who = owner();
-  if (!who || cloud.image.loading || cloud.image.building || cloud.image.deleting) return;
+  // The hosted controller has no saved images: the base computer replaced them.
+  if (!who || hostedBrowser() || cloud.image.loading || cloud.image.building || cloud.image.deleting) return;
   setCloud(draft => { draft["image"]["loading"] = true; });
   receiveImage(await call<unknown>(M.CLOUD_IMAGE, {}, who), "image");
 }
@@ -972,18 +1058,37 @@ export async function githubAction(action: "status" | "select" | "confirm" | "ca
   if (operationLive(next)) pollGithub();
 }
 
+/** Revokes the person's GitHub authorization; retried while GitHub hasn't confirmed it. */
+export async function disconnectGithub() {
+  const who = owner();
+  if (!who || cloud.githubConnect.busy) return false;
+  setCloud(draft => { Object.assign(draft["githubConnect"], { busy: "disconnect", error: null }); });
+  const result = await call<unknown>(M.CLOUD_GITHUB_INSTALL, { action: "disconnect" }, who);
+  if (!result) return false;
+  setCloud(draft => { draft["githubConnect"]["busy"] = null; });
+  void loadRepositories();
+  if ("error" in result) { setCloud(draft => { draft["githubConnect"]["error"] = result.error; }); return false; }
+  toast("GitHub disconnected.");
+  return true;
+}
+
 export const dismissGithubOperation = () => setCloud(draft => { Object.assign(draft["githubConnect"], { operation: null, error: null }); });
 
 // Agent connections -------------------------------------------------------------------------------
 
-export type AgentId = "claude" | "codex" | "grok";
-export interface AgentConnection { connectionId: string; agent: AgentId; method: string; state: string; accountLabel?: string | null; errorCode?: string | null }
-export interface AgentLogin { operationId: string; connectionId: string; agent: AgentId; state: string; verificationUrl?: string | null; verificationCode?: string | null; expiresAt: number; errorCode?: string | null }
+export type AgentId = "claude" | "codex" | "grok" | "antigravity";
+export interface AgentConnection { connectionId: string; agent: AgentId; method: string; state: string; accountLabel?: string | null; errorCode?: string | null; ownerScope?: "personal" | "workspace" | null; credentialUpdate?: AgentLogin | null }
+export type AgentScope = "personal" | "workspace";
+export interface AgentLogin { operationId: string; connectionId: string; agent: AgentId; state: string; verificationUrl?: string | null; verificationCode?: string | null; expiresAt: number; errorCode?: string | null; awaitingCode?: boolean }
 const [agentState, setAgentState] = createStore({
   loaded: false,
   loading: false,
   connections: [] as AgentConnection[],
+  /** Which existing accounts this server can renew in place. */
+  supports: { device: false, credential: false },
   login: null as AgentLogin | null,
+  /** Sign-ins finished since the page opened, so a dialog knows its own one ended. */
+  completed: 0,
   busy: null as AgentId | null,
   error: null as string | null,
 });
@@ -1003,9 +1108,12 @@ export async function loadAgents() {
   if (!result) return;
   setAgentState(draft => { draft.loading = false; });
   if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
-  const rows = data<{ connections?: AgentConnection[] }>(result.value)?.connections;
+  const reply = data<{ connections?: AgentConnection[]; supportsDeviceReconnect?: boolean; supportsCredentialReconfiguration?: boolean }>(result.value);
+  const rows = reply?.connections;
   if (!Array.isArray(rows)) return setAgentState(draft => { draft.error = "Agent connections could not be verified. Refresh to retry."; });
-  setAgentState(draft => { draft.connections = rows.filter(row => row.state !== "revoked"); draft.error = null; });
+  setAgentState(draft => { draft.connections = rows.filter(row => row.state !== "revoked"); draft.supports = { device: reply?.supportsDeviceReconnect === true, credential: reply?.supportsCredentialReconfiguration === true }; draft.error = null; });
+  // A key is checked after it is saved; follow it until the check ends.
+  if (rows.some(verifying)) { const mine = generation; later(2000, () => mine === generation && void loadAgents()); }
 }
 
 const loginLive = (login: AgentLogin | null) => !!login && ["queued", "authorizing"].includes(login.state);
@@ -1022,17 +1130,17 @@ function pollAgentLogin() {
     const next = data<AgentLogin>(result.value);
     if (!next || next.operationId !== login!.operationId) return;
     setAgentState(draft => { draft.login = next; });
-    if (next.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+    if (next.state === "connected") { setAgentState(draft => { draft.login = null; draft.completed++; }); void loadAgents(); }
     else if (loginLive(next)) pollAgentLogin();
   });
 }
 
 /** Device-code sign-in (Codex, Grok): the reply carries the code and the page where it is approved. */
-export async function startAgentLogin(agent: AgentId) {
+export async function startAgentLogin(agent: AgentId, connectionId: string | null = null) {
   const who = owner();
   if (!who || agentState.busy) return;
   setAgentState(draft => { Object.assign(draft, { busy: agent, error: null, login: null }); });
-  const result = await call<unknown>(M.CLOUD_AGENT_LOGIN, { agent, connectionId: null, idempotencyKey: newId() }, who);
+  const result = await call<unknown>(M.CLOUD_AGENT_LOGIN, { agent, connectionId, connectionScope: "personal", idempotencyKey: newId() }, who);
   if (!result) return;
   setAgentState(draft => { draft.busy = null; });
   if ("error" in result) return setAgentState(draft => { draft.error = result.error; });
@@ -1040,7 +1148,22 @@ export async function startAgentLogin(agent: AgentId) {
   if (!login?.operationId) return setAgentState(draft => { draft.error = "The sign-in could not be started. Try again."; });
   setAgentState(draft => { draft.login = login; });
   if (loginLive(login)) pollAgentLogin();
-  else if (login.state === "connected") { setAgentState(draft => { draft.login = null; }); void loadAgents(); }
+  else if (login.state === "connected") { setAgentState(draft => { draft.login = null; draft.completed++; }); void loadAgents(); }
+}
+
+/** The code Google's page showed, for agents that sign in with Google. */
+export async function submitAgentCode(code: string) {
+  const who = owner();
+  const login = agentState.login;
+  if (!who || !login || agentState.busy || !code.trim()) return;
+  setAgentState(draft => { Object.assign(draft, { busy: login.agent, error: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_LOGIN_CODE, { operationId: login.operationId, code: code.trim() }, who);
+  if (!result) return;
+  setAgentState(draft => {
+    draft.busy = null;
+    if ("error" in result) draft.error = result.error;
+    else if (draft.login) draft.login.awaitingCode = false;
+  });
 }
 
 export async function cancelAgentLogin() {
@@ -1051,16 +1174,27 @@ export async function cancelAgentLogin() {
 }
 
 /** Token sign-in (Claude setup token, or any agent's API key). */
-export async function configureAgent(agent: AgentId, method: "setup-token" | "api-key", secret: string) {
+export async function configureAgent(agent: AgentId, method: "setup-token" | "api-key", secret: string, connectionId: string | null = null, connectionScope: AgentScope = "personal") {
   const who = owner();
   const value = method === "setup-token" ? secret.replace(/\s+/g, "") : secret.trim();
   if (!who || agentState.busy || !value) return false;
   setAgentState(draft => { Object.assign(draft, { busy: agent, error: null }); });
-  const result = await call<unknown>(M.CLOUD_AGENT_CONFIGURE, { agent, method, secret: value, connectionId: null, idempotencyKey: newId() }, who);
+  const result = await call<unknown>(M.CLOUD_AGENT_CONFIGURE, { agent, method, secret: value, connectionId, connectionScope, idempotencyKey: newId() }, who);
   if (!result) return false;
   setAgentState(draft => { draft.busy = null; });
   if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return false; }
   void loadAgents();
+  return true;
+}
+export async function disconnectAgent(row: AgentConnection) {
+  const who = owner();
+  if (!who || agentState.busy) return false;
+  setAgentState(draft => { Object.assign(draft, { busy: row.agent, error: null }); });
+  const result = await call<unknown>(M.CLOUD_AGENT_DISCONNECT, { connectionId: row.connectionId }, who);
+  if (!result) return false;
+  setAgentState(draft => { draft.busy = null; });
+  if ("error" in result) { setAgentState(draft => { draft.error = result.error; }); return false; }
+  setAgentState(draft => { draft.connections = draft.connections.filter(other => other.connectionId !== row.connectionId); });
   return true;
 }
 export const clearAgentError = () => setAgentState(draft => { draft.error = null; });

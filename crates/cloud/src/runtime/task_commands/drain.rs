@@ -222,7 +222,10 @@ impl RuntimeControl {
         crate::billing::require_member_capacity(
             &mut tx,
             &access.owner_id,
-            access.membership.as_ref().map(|member| member.id.as_str()),
+            crate::billing::turn_member(
+                &workspace,
+                access.membership.as_ref().map(|member| member.id.as_str()),
+            ),
             now,
         )
         .await?;

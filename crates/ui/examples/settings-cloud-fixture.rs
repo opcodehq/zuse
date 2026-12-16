@@ -27,7 +27,10 @@
 //! out a code and keeps waiting; `FIXTURE_LOGIN=connect` finishes it after a
 //! few status checks. `FIXTURE_WORKSPACE=1` signs in to a team workspace
 //! you own, with its model policy; `FIXTURE_ALLOWED=a,b` presets the
-//! policy's allowed models.
+//! policy's allowed models. `FIXTURE_GITHUB_UNLINKED=1` answers as a
+//! member of a workspace whose repositories are on GitHub who hasn't linked
+//! their own GitHub yet. `FIXTURE_CLOUD_GITHUB_LINK=1` shows the composer's
+//! status line for a cloud computer that stopped until GitHub is linked.
 use chrono::{Duration, Utc};
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -161,6 +164,8 @@ enum PlanState {
     Overage,
     /// Cloud Max with a large computer.
     Max,
+    Max2x,
+    Max4x,
     /// Cloud with the pay-as-you-go cap reached: computers paused.
     Hold,
     /// The trial used up: computers paused.
@@ -174,6 +179,8 @@ impl PlanState {
             Ok("trial") => Self::Trial,
             Ok("overage") => Self::Overage,
             Ok("max") => Self::Max,
+            Ok("max-2x") => Self::Max2x,
+            Ok("max-4x") => Self::Max4x,
             Ok("hold") => Self::Hold,
             Ok("trial-hold") => Self::TrialHold,
             Ok("none") => Self::None,
@@ -190,10 +197,9 @@ fn usage_items(start: i64, plan: PlanState) -> Value {
     let mut n = 0;
     // Busier days push the overage states past the allowance.
     let scale = match plan {
-        PlanState::Overage | PlanState::Hold => 16,
-        PlanState::Max => 6,
-        PlanState::Trial | PlanState::TrialHold => 3,
-        _ => 4,
+        PlanState::Overage | PlanState::Hold => 5,
+        PlanState::Max | PlanState::Max2x | PlanState::Max4x => 3,
+        _ => 1,
     };
     let days = if plan.trial() { 4 } else { 6 };
     for day in 0..days {
@@ -201,8 +207,13 @@ fn usage_items(start: i64, plan: PlanState) -> Value {
             if (day + i as i64) % 3 == 2 {
                 continue;
             }
-            let awake = (12 + ((day * 7 + i as i64 * 11) % 40)) * scale;
-            let large = plan == PlanState::Max && i == 1;
+            let awake = if plan.trial() {
+                4
+            } else {
+                (12 + ((day * 7 + i as i64 * 11) % 40)) * scale
+            };
+            let large =
+                matches!(plan, PlanState::Max | PlanState::Max2x | PlanState::Max4x) && i == 1;
             let rate = if large { 8 } else { 4 };
             let begin = start + day * DAY + (i as i64 + 9) * 3_600_000;
             n += 1;
@@ -242,18 +253,22 @@ fn used_minutes(start: i64, plan: PlanState) -> i64 {
 fn summary(start: i64, plan: PlanState) -> Value {
     let end = start + if plan.trial() { 7 * DAY } else { 30 * DAY };
     let used = used_minutes(start, plan);
-    let (id, name, price, included, max) = match plan {
-        PlanState::Trial | PlanState::TrialHold => {
-            ("cloud-trial", "Cloud trial", 1_000_000, 8_400, false)
-        }
-        PlanState::Max => ("cloud-max", "Cloud Max", 50_000_000, 84_000, true),
-        _ => ("cloud", "Cloud", 20_000_000, 33_600, false),
-    };
+    use zuse_protocol::cloud_billing::plans::{PlanId, credit_machine_minutes};
+    let terms = match plan {
+        PlanState::Trial | PlanState::TrialHold => PlanId::CloudTrial,
+        PlanState::Max => PlanId::CloudMax,
+        PlanState::Max2x => PlanId::CloudMax2x,
+        PlanState::Max4x => PlanId::CloudMax4x,
+        _ => PlanId::Cloud,
+    }
+    .plan();
+    let (id, name, price) = (terms.id.as_str(), terms.name, terms.price_micros);
+    let included = terms.included_machine_minutes();
     let cap = 25_000_000i64;
     let used = match plan {
         PlanState::TrialHold => used.max(included),
         // The cap reached: $25 of extra minutes past the allowance.
-        PlanState::Hold => included + 42_000,
+        PlanState::Hold => included + credit_machine_minutes(cap),
         _ => used,
     };
     let extra = (used - included).max(0);
@@ -267,8 +282,8 @@ fn summary(start: i64, plan: PlanState) -> Value {
         "renewsAt": end, "includedMachineMinutes": included, "usedMachineMinutes": used.min(included) + extra,
         "remainingMachineMinutes": (included - used).max(0), "extraMachineMinutes": if plan.trial() { 0 } else { extra },
         "extraChargeMicros": if plan.trial() { 0 } else { charge }, "overageCapMicros": cap, "payAsYouGo": !plan.trial(),
-        "usageHold": hold, "defaultMachineRate": 4, "maxVcpus": if max { 8 } else { 4 },
-        "maxMemoryMib": if max { 32_768 } else { 16_384 }});
+        "usageHold": hold, "defaultMachineRate": 4, "maxVcpus": terms.max_vcpus,
+        "maxMemoryMib": terms.max_memory_mib});
     if let Some(reason) = reason {
         plan_usage["holdReason"] = json!(reason);
     }
@@ -289,9 +304,12 @@ fn entitlements(start: i64, plan: PlanState) -> Value {
         &|_| true,
         zuse_protocol::cloud_billing::plans::ENTERPRISE_CONTACT_FALLBACK,
     );
+    use zuse_protocol::cloud_billing::plans;
     let offer = match plan {
-        PlanState::Max => "cloud-pro-v1",
-        _ => "cloud-starter-v1",
+        PlanState::Max => plans::CLOUD_MAX_OFFER,
+        PlanState::Max2x => plans::CLOUD_MAX_2X_OFFER,
+        PlanState::Max4x => plans::CLOUD_MAX_4X_OFFER,
+        _ => plans::CLOUD_OFFER,
     };
     let entitlements = if plan == PlanState::None {
         json!([])
@@ -446,8 +464,10 @@ fn cloud_context() -> Value {
         "projects": projects, "commandAdmissionVersion": 2,
         "computerCapabilities": {"defaultProvider": "boxd", "providers": [{"id": "boxd", "configured": true, "managedBaseReady": true,
             "commandAdmissionVersion": 2, "preservesDisk": true, "preservesMemory": true, "supportsSnapshots": true, "supportsDocker": false,
-            "sizes": [{"id": "default", "label": "Standard", "vcpus": 4, "memoryMib": 16384, "diskGib": 40}], "unavailableReason": null}],
-            "computerSizes": [{"id": "default", "label": "Standard · 4 vCPU · 16 GB", "vcpus": 4, "memoryMib": 16384, "machineRate": 4, "available": true}]},
+            "sizes": [{"id": "default", "label": "Standard", "vcpus": 4, "memoryMib": 16384, "diskGib": 40},
+                {"id": "large", "label": "Large", "vcpus": 8, "memoryMib": 32768, "diskGib": 40}], "unavailableReason": null}],
+            "computerSizes": [{"id": "default", "label": "Standard · 4 vCPU · 16 GB", "vcpus": 4, "memoryMib": 16384, "machineRate": 4, "available": true},
+                {"id": "large", "label": "Large · 8 vCPU · 32 GB", "vcpus": 8, "memoryMib": 32768, "machineRate": 8, "available": true}]},
         "agentCatalog": {"providers": [{"id": "claude-code", "name": "Claude Code", "defaultModel": "claude-sonnet-5",
             "models": [{"id": "claude-opus-5", "label": "Opus 5"}, {"id": "claude-sonnet-5", "label": "Sonnet 5"},
                 {"id": "claude-haiku-5", "label": "Haiku 5"}]}]},
@@ -582,6 +602,12 @@ impl RpcService for Controller {
                 &json!({"deviceId":"fixture-local","workspaceScope":"local","capabilities":[]}),
             ),
             methods::CLOUD_PROJECTS => bound(projects()),
+            // Until this member links, the catalog names no user and lists
+            // no installations.
+            methods::CLOUD_GITHUB if std::env::var_os("FIXTURE_GITHUB_UNLINKED").is_some() => {
+                bound(json!({"configured": true, "canManageInstallations": false,
+                    "user": null, "installations": [], "repositories": []}))
+            }
             methods::CLOUD_GITHUB => {
                 // `FIXTURE_NEW_INSTALL=1`: the organization's installation
                 // lands on the second read, as after installing it.
@@ -783,6 +809,16 @@ fn main() {
         cx.spawn(async move |cx| {
             let delay = std::env::var("FIXTURE_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2500);
             cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
+            if std::env::var_os("FIXTURE_GITHUB_UNLINKED").is_some() {
+                window
+                    .update(cx, |shell, _, cx| shell.fixture_github_unlinked(cx))
+                    .unwrap();
+            }
+            if std::env::var_os("FIXTURE_CLOUD_GITHUB_LINK").is_some() {
+                window
+                    .update(cx, |shell, _, cx| shell.fixture_cloud_github_link(cx))
+                    .unwrap();
+            }
             if let Some(step) = onboarding {
                 window
                     .update(cx, |shell, window, cx| {

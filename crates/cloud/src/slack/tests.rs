@@ -125,6 +125,7 @@ async fn fixture() -> (
         LINKS_MIGRATION,
         include_str!("../../migrations/0092_zapper_snapshots.sql"),
         include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
+        include_str!("../../migrations/0106_slack_zapper_posts.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
@@ -183,6 +184,14 @@ async fn mock_get(axum::extract::Path(method): axum::extract::Path<String>) -> a
         "conversations.info" => {
             json!({"ok":true,"channel":{"name":"engineering","is_member":true,"is_private":false}})
         }
+        "conversations.history" => {
+            json!({"ok":true,"messages":[
+                {"ts":"1793296900.000001","user":"U_SAM","text":"<@U_ADA> deploys are failing"},
+                {"ts":"1793296801.000001","subtype":"bot_message","bot_id":"B_ZUSE","username":"Team Bot","text":"Posted earlier"},
+                {"ts":"1793296700.000001","user":"U_SAM","text":"old news","reply_count":2,"latest_reply":"1793296750.000001"},
+                {"ts":"1793296600.000001","subtype":"channel_join","user":"U_SAM","text":"joined"}]})
+        }
+        "conversations.members" => json!({"ok":true,"members":["U_SOMEONE"]}),
         "conversations.list" => {
             json!({"ok":true,"channels":[{"id":"C_RANDOM","name":"random","is_private":false},{"id":"C_SECRET","name":"secret","is_private":true,"is_member":false},{"id":"C_ENGINEERING","name":"engineering","is_private":false}],"response_metadata":{"next_cursor":""}})
         }
@@ -1013,24 +1022,7 @@ async fn shared_event_url_preserves_legacy_automation_admission() {
 async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox() {
     let (admin, pool, schema, slack, calls) = fixture().await;
     link(&slack).await;
-    let snapshot = json!({"zapper":{"id":"team-bot","revision":1,"config":{
-        "name":"Team Bot","purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
-        "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
-        "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
-        "status":"active","coordinatorChatId":"coordinator","previousCoordinatorChats":[],"workers":[],"decisions":[]},
-        "files":[],"events":[]});
-    let sealed = slack
-        .master
-        .seal_api(
-            "zapper-snapshot\nuser-bob\nws-bob\nteam-bot",
-            &snapshot.to_string(),
-        )
-        .unwrap();
-    sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob','team-bot',$1,1)")
-        .bind(sealed)
-        .execute(&pool)
-        .await
-        .unwrap();
+    publish_zapper(&slack).await;
     let body = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
     // The same API request is safe to retry.
     for _ in 0..2 {
@@ -1223,5 +1215,371 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
                 .unwrap_or("")
                 .contains("Connect your Slack account")
     }));
+    finish(admin, pool, schema).await;
+}
+
+async fn publish_zapper(slack: &Slack) {
+    publish_zapper_as(slack, "user-bob").await
+}
+async fn publish_zapper_as(slack: &Slack, owner: &str) {
+    let snapshot = json!({"zapper":{"id":"team-bot","revision":1,"config":{
+        "name":"Team Bot","purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
+        "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
+        "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
+        "status":"active","coordinatorChatId":"coordinator","previousCoordinatorChats":[],"workers":[],"decisions":[]},
+        "files":[],"events":[]});
+    let sealed = slack
+        .master
+        .seal_api(
+            &format!("zapper-snapshot\n{owner}\nws-bob\nteam-bot"),
+            &snapshot.to_string(),
+        )
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob','team-bot',$1,1)")
+        .bind(sealed)
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    publish_zapper(&slack).await;
+    // The computer's own credential, as its runtime presents it.
+    sqlx::query("UPDATE api_cloud_workspaces SET runtime_credential_hash=$1,request_config=request_config||$2 WHERE workspace_id='ws-bob'")
+        .bind(hash("bob"))
+        .bind(json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeBootstrapReceipt":{"workspaceId":"ws-bob","generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now()+600_000,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = slack.clone().router();
+    let ask = |request: Value, id: &str, unprompted: bool| {
+        let app = app.clone();
+        let body =
+            json!({"zapperId":"team-bot","request":request,"messageId":id,"unprompted":unprompted});
+        async move { request_json(&app, "/v1/cloud/workspaces/ws-bob/runtime/slack", body).await }
+    };
+    let post = |text: &str| json!({"action":"post","text":text});
+    // Not linked to a channel: nothing to read, and no error to work around.
+    assert_eq!(
+        ask(json!({"action":"read"}), "", false).await["linked"],
+        false
+    );
+    let bind = json!({"workspaceId":"ws-bob","zapperId":"team-bot","teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+    assert_eq!(
+        request(&app, "/v1/cloud/slack/zappers", Some(bind)).await.0,
+        StatusCode::OK
+    );
+
+    let all = ask(json!({"action":"read"}), "", false).await;
+    let texts: Vec<_> = all["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "old news",
+            "Posted earlier",
+            "@Ada Lovelace deploys are failing"
+        ]
+    );
+
+    // A post nobody asked for, retried: Slack sees it once.
+    assert_eq!(
+        ask(post("<!channel> hi"), "turn-1", true).await["posted"],
+        true
+    );
+    assert_eq!(ask(post("again"), "turn-1", true).await["posted"], false);
+    let posts = || {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .map(|(_, body)| body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(posts().len(), 1);
+    assert_eq!(posts()[0]["username"], "Team Bot");
+    assert_eq!(posts()[0]["channel"], "C_TASKS");
+    assert_eq!(posts()[0]["text"], "&lt;!channel&gt; hi");
+    // Its own post is not news to it; messages after `since` are.
+    let new = ask(
+        json!({"action":"read","since":1_793_296_760_000i64}),
+        "",
+        false,
+    )
+    .await;
+    assert_eq!(new["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(new["messages"][0]["author"], "Ada Lovelace");
+
+    // Replies in the conversation it started reach it without a mention.
+    let mut reply: Value = serde_json::from_str(MENTION).unwrap();
+    reply["event_id"] = json!("Ev_ANSWER");
+    reply["event"]["channel"] = json!("C_TASKS");
+    reply["event"]["channel_type"] = json!("channel");
+    reply["event"]["type"] = json!("message");
+    reply["event"]["thread_ts"] = json!("1793296801.000001");
+    reply["event"]["ts"] = json!("1793296905.000001");
+    assert!(
+        slack
+            .zapper_event(&reply, "U_ZUSE")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    for turn in ["turn-2", "turn-3"] {
+        assert_eq!(ask(post("hm"), turn, true).await["posted"], true);
+    }
+    let held = ask(post("hello?"), "turn-4", true).await;
+    assert_eq!(held["posted"], false);
+    assert!(
+        held["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Nobody has answered")
+    );
+    // What a person asks for still goes out.
+    assert_eq!(ask(post("as asked"), "asked", false).await["posted"], true);
+    // A bot answering doesn't count; a person does.
+    let mut bot = reply.clone();
+    bot["event_id"] = json!("Ev_BOT");
+    bot["event"]["bot_id"] = json!("B_OTHER");
+    ingress(&slack, &bot.to_string()).await;
+    assert_eq!(ask(post("hello?"), "turn-4", true).await["posted"], false);
+    ingress(&slack, &reply.to_string()).await;
+    assert_eq!(ask(post("thanks"), "turn-4", true).await["posted"], true);
+
+    // Joining someone's thread doesn't claim it.
+    let join = json!({"action":"post","text":"fixed","thread":"1793296900.000001"});
+    assert_eq!(ask(join, "asked-2", false).await["posted"], true);
+    assert_eq!(posts().last().unwrap()["thread_ts"], "1793296900.000001");
+    let claimed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM zuse_rust_slack_threads WHERE thread_ts='1793296900.000001'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed, 0);
+
+    // Another computer's credential can't use this one's channel.
+    let wrong = json!({"zapperId":"team-bot","request":{"action":"read"}});
+    let (status, _) = request(
+        &app,
+        "/v1/cloud/workspaces/ws-alice/runtime/slack",
+        Some(wrong),
+    )
+    .await;
+    assert!(status.is_client_error());
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_private_channel_is_read_only_for_its_members() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    link(&slack).await;
+    let private = Router::new().route(
+        "/{method}",
+        axum::routing::get(
+            |axum::extract::Path(method): axum::extract::Path<String>| async move {
+                if method == "conversations.info" {
+                    return axum::Json(
+                        json!({"ok":true,"channel":{"name":"secret","is_member":true,"is_private":true}}),
+                    );
+                }
+                mock_get(axum::extract::Path(method)).await
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut slack = slack;
+    slack.api_origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, private).await.unwrap() });
+    sqlx::query("INSERT INTO zuse_rust_slack_links(link_id,account_id,actor_id,chat_key,team_id,channel_id,channel_name,thread_ts,created_at) VALUES('l','user-bob','user-bob','chat:c','T_WORKSPACE','C_SECRET','secret','1.1',1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = slack.clone().router();
+    let body = json!({"chatKey":"chat:c","request":{"action":"read"}});
+    let read = || request(&app, "/v1/cloud/slack/channel", Some(body.clone()));
+    assert_eq!(read().await.0, StatusCode::FORBIDDEN);
+    // The fixture's channel has one member; make that the linked person.
+    sqlx::query("UPDATE zuse_rust_slack_members SET user_id='U_SOMEONE'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.0, StatusCode::OK);
+    finish(admin, pool, schema).await;
+}
+
+async fn request_json(app: &Router, path: &str, body: Value) -> Value {
+    let (status, value) = request(app, path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+/// Every member of the team; `user-eve` has left it.
+#[derive(Clone)]
+struct TeamIdentity;
+#[async_trait::async_trait]
+impl crate::auth::Identity for TeamIdentity {
+    async fn verify(&self, token: &str) -> Result<Principal, ApiError> {
+        Identity.verify(token).await
+    }
+    async fn membership(
+        &self,
+        account: &str,
+        org: &str,
+    ) -> Result<crate::auth::Membership, ApiError> {
+        Ok(crate::auth::Membership {
+            id: format!("m-{account}"),
+            user_id: account.into(),
+            organization_id: org.into(),
+            status: if account == "user-eve" {
+                "inactive"
+            } else {
+                "active"
+            }
+            .into(),
+            role: crate::auth::MembershipRole {
+                slug: "member".into(),
+            },
+        })
+    }
+}
+
+/// A teammate who did not create a team's Zapper may message it from Slack:
+/// the request is admitted as theirs (its author) and nobody mapped to the
+/// team is told to connect Slack. Someone no longer in the team is refused
+/// with a clear message.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    slack.app.identity = Arc::new(TeamIdentity);
+    link(&slack).await;
+    // Alice created the Zapper in the team; Bob (U_ADA) and Eve are mapped.
+    sqlx::raw_sql(
+        "UPDATE zuse_rust_slack_installs SET scope_owner='organization:org-team';
+         DELETE FROM zuse_rust_slack_members;
+         UPDATE api_cloud_workspaces SET account_id='organization:org-team',request_config=request_config||'{\"computerPurpose\":\"zapper\",\"rustActorId\":\"user-alice\",\"sharingPolicy\":{\"audience\":\"private\",\"permission\":\"view\",\"creatorSubject\":\"user-alice\",\"creatorMembershipId\":\"m-user-alice\",\"grants\":[],\"revision\":1}}'::jsonb WHERE workspace_id='ws-bob'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (user, actor) in [("U_ADA", "user-bob"), ("U_EVE", "user-eve")] {
+        sqlx::query("INSERT INTO zuse_rust_slack_members VALUES('T_WORKSPACE',$1,'organization:org-team',$2,'org-team',$3,'revision')")
+            .bind(user)
+            .bind(actor)
+            .bind(json!({"projectId":"create-project","agent":"claude-code","model":"claude-sonnet-5"}))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    publish_zapper_as(&slack, "organization:org-team").await;
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','organization:org-team','ws-bob','team-bot')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let posted = |needle: &str| {
+        calls.lock().unwrap().iter().any(|(m, b)| {
+            m == "chat.postMessage" && b["text"].as_str().unwrap_or("").contains(needle)
+        })
+    };
+
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event"]["channel"] = json!("C_TASKS");
+    ingress(&slack, &mention.to_string()).await;
+    slack.work_once().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "enqueue"
+    );
+    let (account, author, zapper): (String, String, String) = sqlx::query_as(
+        "SELECT account_id,actor_id,zapper_id FROM zuse_rust_slack_threads WHERE channel_id='C_TASKS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (account.as_str(), author.as_str(), zapper.as_str()),
+        ("organization:org-team", "user-bob", "team-bot")
+    );
+    assert!(!posted("Connect your Slack account"));
+    // Bob may message the Zapper but not link or unlink its channel.
+    let as_bob = |method: &str, path: &str, body: Option<Value>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer bob")
+            .header("x-zuse-workspace", "organization:org-team");
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        builder
+            .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+            .unwrap()
+    };
+    let router = slack.clone().router();
+    let response = router
+        .clone()
+        .oneshot(as_bob(
+            "POST",
+            "/v1/cloud/slack/zappers",
+            Some(json!({"workspaceId":"ws-bob","zapperId":"team-bot","remove":true})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = router
+        .oneshot(as_bob(
+            "GET",
+            "/v1/cloud/slack/zappers?workspaceId=ws-bob&zapperId=team-bot",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(view["canManage"], false);
+    assert_eq!(view["link"]["channelId"], "C_TASKS");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_zappers")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Eve left the team: refused, and not told to connect Slack.
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=$1")
+        .bind(now() + 60_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut outsider = mention.clone();
+    outsider["event_id"] = json!("Ev_OUTSIDER");
+    outsider["event"]["user"] = json!("U_EVE");
+    outsider["event"]["ts"] = json!("1793296900.000100");
+    outsider["event"]["event_ts"] = json!("1793296900.000100");
+    ingress(&slack, &outsider.to_string()).await;
+    slack.work_once().await.unwrap();
+    assert!(posted(
+        "Only members of the Zuse workspace that owns this Zapper can message it."
+    ));
+    assert!(!posted("Connect your Slack account"));
+    drop(slack);
     finish(admin, pool, schema).await;
 }

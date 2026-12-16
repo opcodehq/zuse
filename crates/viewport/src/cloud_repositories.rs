@@ -49,7 +49,9 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{CloudSetup, FirstChatRepository, GithubStep, StartChat};
+pub use onboarding::{
+    CloudSetup, FirstChatRepository, GithubIdentityLink, GithubLinkStep, GithubStep, StartChat,
+};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]
@@ -147,6 +149,8 @@ pub struct RepositoryPanel {
     keys: BTreeMap<String, String>,
     /// The one section the unified onboarding shows, while it embeds this panel.
     onboarding_section: Option<CloudPage>,
+    /// Onboarding's Link your GitHub step is showing this panel.
+    onboarding_link: bool,
     /// The debounced look at whether the image should build by itself.
     image_check: Option<Task<()>>,
     /// The account state of the last automatic build request, so one the
@@ -236,6 +240,7 @@ impl RepositoryPanel {
             toast_timer: None,
             keys: BTreeMap::new(),
             onboarding_section: None,
+            onboarding_link: false,
             image_check: None,
             image_auto: None,
             host_subscribed: None,

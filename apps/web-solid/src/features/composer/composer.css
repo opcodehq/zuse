@@ -142,6 +142,7 @@ button.cmp-pill-body { cursor: pointer; }
 /* Queue rows: crates/ui/src/queue.rs. */
 .cmp-queue { display: flex; flex-direction: column; }
 .cmp-queue-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
   font-size: var(--text-xs); line-height: 14px; font-weight: 500; color: var(--text-muted);
 }
@@ -498,6 +499,7 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-model-row[aria-selected="true"]::before { display: none; }
 .cmp-model-name { font-weight: 400; }
 .cmp-model-default { font-size: 11px; color: var(--text-muted); }
+.cmp-model-credits { flex-shrink: 0; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 10px; line-height: 15px; }
 .cmp-model-detail { width: 240px; flex: none; min-width: 0; border: 1px solid var(--hairline); border-radius: 14px; overflow: hidden; background: var(--float-chrome); box-shadow: var(--shadow); }
 .cmp-detail-header { height: 40px; padding: 0 12px; position: relative; display: flex; align-items: center; gap: 8px; overflow: hidden; }
 .cmp-detail-header::after { content: ""; position: absolute; top: 0; right: 0; width: 130px; height: 40px; pointer-events: none; opacity: .3; background: radial-gradient(var(--accent) .7px, transparent .8px) 0 0 / 3px 3px; mask-image: linear-gradient(35deg, transparent 30%, black); }

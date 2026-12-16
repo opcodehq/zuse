@@ -325,7 +325,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         plan.plan_id,
         zuse_protocol::cloud_billing::plans::PlanId::Cloud
     );
-    assert_eq!(plan.included_machine_minutes, 33_600);
+    assert_eq!(plan.included_machine_minutes, 9_600);
     assert_eq!(summary.overage_cap_micros, 0);
     assert_eq!(summary.base_price_micros, 20_000_000);
     let cap = zuse_protocol::cloud_billing::BillingCapRequest {
@@ -436,6 +436,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     chat_id: "expiry-chat".into(),
                     model: "fixture".into(),
                     estimate_micros: 500_000,
+                    member: None,
                 },
                 now,
             )
@@ -535,6 +536,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         chat_id: "chat-one".into(),
         model: "hosted-model".into(),
         estimate_micros: 2_000_000,
+        member: None,
     };
     let reservation = control
         .reserve_hosted_model("user-native", &request, now)
@@ -599,6 +601,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     chat_id: "chat".into(),
                     model: "model".into(),
                     estimate_micros: 2_500_000,
+                    member: None,
                 },
                 now,
             )
@@ -633,7 +636,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         .unwrap();
     assert_eq!(balance.credit_cents, 0);
     // Cloud computers use the period's machine minutes, never the model
-    // balance. 140 awake hours of a 1 vCPU / 4 GB machine are 8,400 machine
+    // balance. 40 awake hours of a 1 vCPU / 4 GB machine are 2,400 machine
     // minutes ($5 at the list rate); replaying the same segment is a no-op.
     let period: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM api_cloud_billing_periods p WHERE account_id='user-native' ORDER BY period_start DESC LIMIT 1").fetch_one(&pool).await.unwrap();
     assert_eq!(period["plan_id"], "cloud");
@@ -670,10 +673,10 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
             tx.commit().await.unwrap();
         }
     };
-    settle("compute-a", 140).await;
-    settle("compute-a", 140).await;
+    settle("compute-a", 40).await;
+    settle("compute-a", 40).await;
     let summary = store.billing_summary("user-native", now).await.unwrap();
-    assert_eq!(summary.plan.as_ref().unwrap().used_machine_minutes, 8_400);
+    assert_eq!(summary.plan.as_ref().unwrap().used_machine_minutes, 2_400);
     assert_eq!(
         control
             .native_balance("user-native")
@@ -689,7 +692,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         .unwrap();
     tx.rollback().await.unwrap();
     // Past the allowance the period holds: there is no pay as you go here.
-    settle("compute-b", 500).await;
+    settle("compute-b", 121).await;
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
         crate::billing::require_capacity(&mut tx, "user-native", now)
@@ -713,7 +716,8 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
                     request_id: "late-blocked".into(),
                     chat_id: "chat".into(),
                     model: "model".into(),
-                    estimate_micros: 1
+                    estimate_micros: 1,
+                    member: None
                 },
                 now
             )

@@ -97,6 +97,7 @@ const structuredData = [
 
 
 <Base seo={seo} lang={locale} structuredData={structuredData}>
+	{!translated && !data.canonicalUrl && <link slot="head" rel="alternate" type="text/markdown" href={`${originalPath}.md`} />}
 	<main>
 		<header class="container-page pt-14 md:pt-20">
 			<a

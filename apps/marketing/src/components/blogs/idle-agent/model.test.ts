@@ -35,6 +35,7 @@ describe("idle agent model", () => {
 		expect(always.cost).toBeCloseTo((172_800 * CLOUD_PRICE) / CLOUD_MINUTES, 5);
 		const working = monthOf({ workHours: 5, sessions: 2, days: 22 });
 		expect(working.machineMinutes).toBe((5 * 60 + 20) * 22 * 4);
-		expect(working.machineMinutes).toBeLessThan(CLOUD_MINUTES);
+		expect(working.machineMinutes).toBeGreaterThan(CLOUD_MINUTES);
+		expect(monthOf({ workHours: 1, sessions: 0, days: 1 }).cost).toBeCloseTo(0.5);
 	});
 });

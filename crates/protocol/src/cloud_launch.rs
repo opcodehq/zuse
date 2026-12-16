@@ -100,6 +100,17 @@ pub fn native_agent(model: &str) -> Option<HarnessId> {
     }
 }
 
+/// The agent a cloud offer lists for `harness`. Claude through a local
+/// proxy is still Claude: Cloud offers and connections name it Claude Code,
+/// so a local Claude default must not ask the member to connect another
+/// agent. Every other harness is its own agent.
+pub fn cloud_agent(harness: HarnessId) -> HarnessId {
+    match harness {
+        HarnessId::ClaudeProxy => HarnessId::ClaudeCode,
+        harness => harness,
+    }
+}
+
 /// Who pays for a chosen model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -235,6 +246,7 @@ impl Preference {
         model_options: Map<String, Value>,
         payer: Option<Payer>,
     ) -> Self {
+        let harness = cloud_agent(harness);
         let agent = match (harness, model) {
             (HarnessId::Zuse, Some(model)) => Billing::of(harness, model).and_then(Billing::agent),
             (HarnessId::Zuse, None) => None,
@@ -407,6 +419,24 @@ impl Offers {
         };
         check_options(model, &choice.model_options)?;
         Ok(choice)
+    }
+
+    /// Turn a remembered default (not something the member picked for this
+    /// launch) into a choice. The default is honoured when it fits; else its
+    /// agent alone (that agent's default model); else whatever [`Self::choose`]
+    /// picks with no preference. A default never turns into a hard
+    /// requirement, so an agent the member hasn't connected here, or a
+    /// local-only agent, can't refuse a launch another offer can serve.
+    pub fn choose_default(&self, default: &Preference) -> Result<LaunchChoice, Refusal> {
+        self.choose(default)
+            .or_else(|refusal| match default.agent {
+                Some(agent) => self.choose(&Preference {
+                    agent: Some(agent),
+                    ..Default::default()
+                }),
+                None => Err(refusal),
+            })
+            .or_else(|_| self.choose(&Preference::default()))
     }
 
     /// Re-check a choice made elsewhere (by a client, or sealed earlier)

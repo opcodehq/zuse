@@ -1,5 +1,7 @@
 //! Shared ephemeral plugin setup form for both GPUI frontends.
+use crate::connect_dialog::{self as dialog, Kind};
 use crate::localization::message as tr;
+use crate::onboarding::look;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use zuse_i18n::messages as msg;
@@ -7,6 +9,33 @@ use zuse_protocol::{
     plugin_setup::{LOCAL_CONFIG_TEMPLATE, LocalServerDraft, ServerAuth, ServerDraft, api_key},
     plugins::{PluginDefinition, PluginRequest, PluginReturnTo},
 };
+
+/// Single-line fields in the dialog.
+const FIELD_HEIGHT: f32 = 40.;
+/// The Remote/Local and authentication switches.
+const TABS_HEIGHT: f32 = 34.;
+
+/// A field's label.
+fn label(title: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(look::text())
+        .child(title.into())
+}
+
+/// The chosen option of a switch: raised above the track.
+fn tab_selected(tab: Stateful<Div>) -> Stateful<Div> {
+    let fill = crate::palette::tone(hsla(0., 0., 1., 0.09), look::surface());
+    tab.bg(fill).shadow(vec![BoxShadow {
+        color: hsla(0., 0., 0., 0.12),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+        inset: false,
+    }])
+}
 
 pub enum SetupTarget {
     Catalog(PluginDefinition),
@@ -207,6 +236,23 @@ impl PluginSetup {
     ) {
         self.name
             .update(cx, |input, cx| input.set_value(label, window, cx));
+    }
+    /// Puts the form in a review state: `bearer`, `header`, `local` or
+    /// `error`. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_state(&mut self, state: &str, cx: &mut Context<Self>) {
+        match state {
+            "bearer" => self.auth = ServerAuth::Bearer,
+            "header" => self.auth = ServerAuth::Header,
+            "local" => self.local = true,
+            "error" => {
+                self.auth = ServerAuth::Bearer;
+                self.error = Some("Enter a server URL that starts with https://.");
+            }
+            "busy" => self.busy = true,
+            _ => {}
+        }
+        cx.notify();
     }
     pub fn is_inline(&self) -> bool {
         matches!(self.target, SetupTarget::Catalog(_))
@@ -461,7 +507,7 @@ impl Render for PluginSetup {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(label(title))
                 .child(
                     div()
                         .id(title)
@@ -471,12 +517,14 @@ impl Render for PluginSetup {
                             window.focus(&focus, cx)
                         })
                         .border_1()
-                        .border_color(self.colors.border)
-                        .rounded(px(7.))
-                        .h(px(28.))
-                        .px(px(9.))
+                        .border_color(look::hairline())
+                        .bg(look::surface())
+                        .rounded(px(look::RADIUS))
+                        .h(px(FIELD_HEIGHT))
+                        .px(px(12.))
                         .flex()
                         .items_center()
+                        .text_size(px(13.))
                         .child(input),
                 )
         };
@@ -486,7 +534,7 @@ impl Render for PluginSetup {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(label(title))
                 .child(
                     div()
                         .id(title)
@@ -496,121 +544,100 @@ impl Render for PluginSetup {
                             window.focus(&focus, cx)
                         })
                         .border_1()
-                        .border_color(self.colors.border)
-                        .rounded(px(7.))
-                        .px(px(9.))
-                        .py(px(5.))
+                        .border_color(look::hairline())
+                        .bg(look::surface())
+                        .rounded(px(look::RADIUS))
+                        .px(px(12.))
+                        .py(px(8.))
                         .font_family("Geist Mono")
+                        .text_size(px(12.))
                         .child(input),
                 )
         };
-        let button = |id: &'static str, title: &'static str| {
-            div()
-                .id(id)
-                .tab_index(0)
-                .role(Role::Button)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(28.))
-                .px(px(15.))
-                .rounded(px(7.))
-                .text_size(px(12.))
-                .child(title)
-        };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .pt(px(4.))
-            .pb(px(16.));
+        let mut body = dialog::body().gap(px(16.));
         if self.offers_local() {
-            body = body.child(
-                div().flex().flex_col().child(
-                    div()
-                        .id("plugin-transport-tabs")
-                        .role(Role::TabList)
-                        .aria_label(tr(cx, msg::plugins::plugins_transport))
-                        .h(px(28.))
-                        .flex()
-                        .items_center()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(7.))
-                        .bg(crate::settings_style::frame_bg().opacity(0.55))
-                        .children(
-                            [
-                                (false, "Remote", "Remote"),
-                                (true, "Local", "Local command"),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (local, key, title))| {
-                                let handles = self.transport_focus.clone();
-                                let selected = self.local == local;
-                                div()
-                                    .id(("plugin-transport", i))
-                                    .debug_selector(move || format!("plugin-transport-{key}"))
-                                    .role(Role::Tab)
-                                    .aria_label(title)
-                                    .aria_selected(selected)
-                                    .track_focus(
-                                        &self.transport_focus[i].clone().tab_stop(selected),
-                                    )
-                                    .tab_index(if selected { 0 } else { -1 })
-                                    .cursor_pointer()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(24.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .px(px(10.))
-                                    .rounded(px(5.))
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if selected {
-                                        self.colors.text
-                                    } else {
-                                        self.colors.muted
-                                    })
-                                    .when(selected, |d| d.bg(crate::palette::rgb(crate::shell::BG)))
-                                    .child(title)
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
+            body =
+                body.child(
+                    div().flex().flex_col().child(
+                        div()
+                            .id("plugin-transport-tabs")
+                            .role(Role::TabList)
+                            .aria_label(tr(cx, msg::plugins::plugins_transport))
+                            .h(px(TABS_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(look::hairline())
+                            .bg(crate::settings_style::frame_bg())
+                            .children(
+                                [
+                                    (false, "Remote", "Remote"),
+                                    (true, "Local", "Local command"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (local, key, title))| {
+                                    let handles = self.transport_focus.clone();
+                                    let selected = self.local == local;
+                                    div()
+                                        .id(("plugin-transport", i))
+                                        .debug_selector(move || format!("plugin-transport-{key}"))
+                                        .role(Role::Tab)
+                                        .aria_label(title)
+                                        .aria_selected(selected)
+                                        .track_focus(
+                                            &self.transport_focus[i].clone().tab_stop(selected),
+                                        )
+                                        .tab_index(if selected { 0 } else { -1 })
+                                        .cursor_pointer()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .px(px(10.))
+                                        .rounded(px(6.))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if selected {
+                                            look::text()
+                                        } else {
+                                            look::muted()
+                                        })
+                                        .when(selected, tab_selected)
+                                        .child(title)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_local(local, cx)
-                                        }),
-                                    )
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, window, cx| {
-                                            let index = match event.keystroke.key.as_str() {
-                                                "right" | "left" => 1 - i,
-                                                "home" => 0,
-                                                "end" => 1,
-                                                _ => return,
-                                            };
-                                            if !this.busy {
-                                                this.set_local(index == 1, cx);
-                                                window.focus(&handles[index], cx);
-                                            }
-                                            cx.stop_propagation();
-                                        },
-                                    ))
-                            }),
-                        ),
-                ),
-            );
+                                        }))
+                                        .on_key_down(cx.listener(
+                                            move |this, event: &KeyDownEvent, window, cx| {
+                                                let index = match event.keystroke.key.as_str() {
+                                                    "right" | "left" => 1 - i,
+                                                    "home" => 0,
+                                                    "end" => 1,
+                                                    _ => return,
+                                                };
+                                                if !this.busy {
+                                                    this.set_local(index == 1, cx);
+                                                    window.focus(&handles[index], cx);
+                                                }
+                                                cx.stop_propagation();
+                                            },
+                                        ))
+                                }),
+                            ),
+                    ),
+                );
         }
         body = body.child(field("Name", self.name.clone()));
         if local {
             body = body.child(
-                area("MCP configuration (JSON)", self.config.clone()).child(
-                    div()
-                        .text_color(self.colors.muted)
-                        .child(tr(cx, msg::plugins::plugins_local_hint)),
-                ),
+                area("MCP configuration (JSON)", self.config.clone())
+                    .child(dialog::hint(tr(cx, msg::plugins::plugins_local_hint))),
             );
         } else if server {
             body = body.child(field("Server URL", self.url.clone())).child(
@@ -618,23 +645,21 @@ impl Render for PluginSetup {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(tr(cx, msg::plugins::plugins_add_server_auth)),
-                    )
+                    .child(label(tr(cx, msg::plugins::plugins_add_server_auth)))
                     .child(
                         div()
                             .id("plugin-auth-tabs")
                             .role(Role::TabList)
                             .aria_label(tr(cx, msg::plugins::plugins_add_server_auth))
-                            .h(px(28.))
+                            .h(px(TABS_HEIGHT))
                             .flex()
                             .items_center()
-                            .p(px(2.))
+                            .p(px(3.))
                             .gap(px(2.))
-                            .rounded(px(7.))
-                            .bg(crate::settings_style::frame_bg().opacity(0.55))
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(look::hairline())
+                            .bg(crate::settings_style::frame_bg())
                             .children(
                                 [
                                     (ServerAuth::Automatic, "Sign in or none"),
@@ -657,22 +682,20 @@ impl Render for PluginSetup {
                                         .cursor_pointer()
                                         .flex_1()
                                         .min_w_0()
-                                        .h(px(24.))
+                                        .h_full()
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .px(px(10.))
-                                        .rounded(px(5.))
-                                        .text_size(px(11.))
+                                        .rounded(px(6.))
+                                        .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if self.auth == auth {
-                                            self.colors.text
+                                            look::text()
                                         } else {
-                                            self.colors.muted
+                                            look::muted()
                                         })
-                                        .when(self.auth == auth, |d| {
-                                            d.bg(crate::palette::rgb(crate::shell::BG))
-                                        })
+                                        .when(self.auth == auth, tab_selected)
                                         .child(title)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !this.busy {
@@ -707,11 +730,10 @@ impl Render for PluginSetup {
                             ),
                     )
                     .when(self.auth == ServerAuth::Automatic, |d| {
-                        d.child(
-                            div()
-                                .text_color(self.colors.muted)
-                                .child(tr(cx, msg::plugins::plugins_add_server_auth_auto_hint)),
-                        )
+                        d.child(dialog::hint(tr(
+                            cx,
+                            msg::plugins::plugins_add_server_auth_auto_hint,
+                        )))
                     }),
             );
         }
@@ -741,37 +763,45 @@ impl Render for PluginSetup {
             ));
         }
         if server && needs_key {
-            body = body.child(
-                div()
-                    .text_color(self.colors.muted)
-                    .child(tr(cx, msg::plugins::plugins_add_server_key_hint)),
-            );
+            body = body.child(dialog::hint(tr(
+                cx,
+                msg::plugins::plugins_add_server_key_hint,
+            )));
         }
         body = body.when_some(self.error, |d, error| {
             d.child(
                 div()
                     .id("plugin-setup-error")
                     .role(Role::Alert)
-                    .line_height(px(18.))
-                    .text_size(px(12.))
-                    .text_color(self.colors.danger)
-                    .child(error),
+                    .child(dialog::notice(dialog::Tone::Error, error, None)),
             )
         });
-        let form = div()
-            .id("plugin-setup-form")
-            .role(Role::Dialog)
-            .aria_label(if local {
-                ("Add local MCP server").to_string()
-            } else if server {
-                crate::localization::text("plugins-plugins_add_server", cx)
-            } else {
-                ("Connect plugin").to_string()
-            })
+        let title = if local {
+            "Add local MCP server".to_string()
+        } else if server {
+            crate::localization::text("plugins-plugins_add_server", cx)
+        } else {
+            "Connect plugin".to_string()
+        };
+        let subtitle = if !server {
+            String::new()
+        } else if self.tenant.starts_with("organization:") {
+            "Adding to your organization workspace.".to_string()
+        } else {
+            crate::localization::text("plugins-plugins_add_server_workspace_personal", cx)
+        };
+        let submit = if self.busy {
+            "Working…"
+        } else if server {
+            "Add server"
+        } else {
+            "Connect"
+        };
+        let form = dialog::card("plugin-setup-form", title.clone())
             .track_focus(&self.dialog_focus)
             .tab_group()
             .tab_stop(false)
-            .w(px(448.).min(viewport.width - px(32.)))
+            .max_w(viewport.width - px(32.))
             .max_h(viewport.height - px(32.))
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -802,159 +832,67 @@ impl Render for PluginSetup {
                     _ => {}
                 }
             }))
-            .flex_none()
-            .relative()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(self.colors.border)
-            .bg(self.colors.background)
-            .text_color(self.colors.text)
-            .text_size(px(12.))
+            .text_size(px(13.))
             .line_height(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .p(px(16.))
-                    .pb(px(10.))
-                    .child(
-                        div()
-                            .pr(px(20.))
-                            .text_size(px(15.))
-                            .line_height(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if server {
-                                crate::localization::text("plugins-plugins_add_server", cx)
-                            } else {
-                                ("Connect plugin").to_string()
-                            }),
+            .child(dialog::header(
+                Some(
+                    dialog::mark_tile(
+                        crate::assets::icon(if local { "terminal" } else { "remote-server" })
+                            .size(px(18.))
+                            .text_color(look::text()),
                     )
-                    .when(server, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(self.colors.muted)
-                                .child(if self.tenant.starts_with("organization:") {
-                                    ("Adding to your organization workspace.").to_string()
-                                } else {
-                                    crate::localization::text(
-                                        "plugins-plugins_add_server_workspace_personal",
-                                        cx,
-                                    )
-                                }),
-                        )
-                    }),
-            )
+                    .into_any_element(),
+                ),
+                title,
+                subtitle,
+                Some(
+                    dialog::close("close-plugin-setup")
+                        .aria_label(tr(cx, msg::common::close))
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                ),
+            ))
             .child(body)
             .when_some(self.menu.as_ref(), |d, menu| {
                 d.child(crate::input::edit_menu::render(menu, cx))
             })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(6.))
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(self.colors.border.opacity(0.6))
-                    .bg(crate::settings_style::frame_bg().opacity(0.72))
-                    .rounded_b(px(11.))
-                    .child(
-                        button("cancel-plugin-setup", "Cancel")
-                            .track_focus(&self.cancel_focus)
-                            .hover(|d| d.bg(self.colors.border.opacity(0.4)))
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.cancel(window, cx);
-                                    cx.stop_propagation();
-                                }
-                            })),
-                    )
-                    .child(
-                        button(
-                            "submit-plugin-setup",
-                            if self.busy {
-                                "Working…"
-                            } else if server {
-                                "Add server"
-                            } else {
-                                "Connect"
-                            },
-                        )
-                        .track_focus(&self.submit_focus)
-                        .border_1()
-                        .border_color(crate::palette::rgb(0x89ca21))
-                        .bg(crate::palette::rgb(0x89ca21))
-                        .text_color(rgb(0x18210b))
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
-                        .on_key_down(cx.listener(
-                            |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.submit(cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .id("close-plugin-setup")
-                    .role(Role::Button)
-                    .aria_label(tr(cx, msg::common::close))
-                    .cursor_pointer()
-                    .absolute()
-                    .top(px(8.))
-                    .right(px(8.))
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .hover(|d| d.bg(self.colors.border.opacity(0.4)))
-                    .child(
-                        crate::assets::icon("close")
-                            .size(px(14.))
-                            .text_color(self.colors.muted),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
-            );
-        deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .position(point(px(0.), px(0.)))
-                .child(
-                    div()
-                        .id("plugin-dialog-backdrop")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .p(px(16.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .occlude()
-                        .bg(black().opacity(0.32))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                if !this.busy {
-                                    this.cancel(window, cx);
-                                }
+            .child(dialog::footer(
+                None,
+                vec![
+                    dialog::button("cancel-plugin-setup", "Cancel", Kind::Quiet, !self.busy)
+                        .track_focus(&self.cancel_focus)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.cancel(window, cx);
                                 cx.stop_propagation();
-                            }),
-                        )
-                        .child(div().flex_1())
-                        .child(form)
-                        .child(div().flex_1().flex_grow(3.)),
-                ),
+                            }
+                        }))
+                        .into_any_element(),
+                    dialog::button("submit-plugin-setup", submit, Kind::Primary, !self.busy)
+                        .track_focus(&self.submit_focus)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.submit(cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .into_any_element(),
+                ],
+            ));
+        dialog::modal_dismissable(
+            "plugin-dialog-backdrop",
+            viewport,
+            form,
+            cx.listener(|this, _, window, cx| {
+                if !this.busy {
+                    this.cancel(window, cx);
+                }
+                cx.stop_propagation();
+            }),
         )
-        .priority(3)
-        .into_any_element()
     }
 }
 

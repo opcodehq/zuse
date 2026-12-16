@@ -146,4 +146,4 @@ export interface ContextUsage {
   [key: string]: unknown;
 }
 
-export type TranscriptUpdate = TranscriptFrame & { contextUsage?: ContextUsage | null };
+export type TranscriptUpdate = TranscriptFrame & { contextUsage?: ContextUsage | null; threadGoal?: unknown };

@@ -65,15 +65,16 @@ Use Zuse when a developer needs to run multiple coding-agent tasks in parallel, 
 ### Pricing (updated 2 December 2026)
 
 - Local / Free: $0 during beta, on your own computer.
-- Cloud: $1 for the first week (8,400 machine minutes), then $20/month with 33,600 machine minutes (about 140 hours on a Standard 4 vCPU / 16 GB computer).
-- Cloud Max: $50/month with 84,000 machine minutes (about 350 hours) and Large computers (up to 8 vCPU / 32 GB).
-- Pay as you go after the allowance at the same rate, with a $25 default monthly cap you control. Only awake time counts; a computer sleeps after about 10 quiet minutes. Machine minutes never cover model tokens.
+- Cloud: $1 for the first week (8 vCPU-hours), then $20/month with 160 vCPU-hours (40 hours on Standard or 20 on Large).
+- Cloud Max: $50/month with 400 vCPU-hours (100 hours on Standard or 50 on Large).
+- Both sizes share one allowance, including during the trial. If you exhaust the trial allowance, computers pause until Cloud starts. Only monthly plans support pay as you go. Extra time costs $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap you control. Only awake time counts; a computer sleeps after about 10 quiet minutes. vCPU-hours never cover model tokens.
 - Details: [Pricing](${siteConfig.url}/pricing) and [Cloud plans and billing](https://docs.zuse.sh/how-to/cloud-plans-billing)
 
 ### How agents should interact
 
 - For a product overview, request the homepage with \`Accept: text/markdown\` or read [the Markdown homepage](${siteConfig.url}/home.md).
 - For a longer machine-readable guide, read [the full agent guide](${siteConfig.url}/llms-full.txt).
+- Blog articles have a Markdown version: add \`.md\` to the URL, as in [this example](${siteConfig.url}/blog/best-cloud-coding-agents.md). Remove \`.md\` from the URL for the web page to cite. Plans and prices are in [pricing.md](${siteConfig.url}/pricing.md).
 - Use [Developer resources](${siteConfig.url}/developers) to discover current developer resources and availability.
 - Read the [OpenAPI specification](${siteConfig.url}/openapi.json) before calling the public web API.
 - The public web API is currently limited to cloud-waitlist registration. It does not expose desktop sessions, repositories, or provider credentials.
@@ -132,6 +133,17 @@ ${pageLinks("use-cases")}
 
 - [Sitemap](${siteConfig.url}/sitemap.xml)
 `;
+
+/** /llms.txt: the guide above plus every Journal post, linked to its Markdown copy. */
+export function llmsText(
+	posts: readonly { id: string; data: { title: string; description: string; canonicalUrl?: string } }[],
+): string {
+	const articles = posts
+		.filter((post) => !post.data.canonicalUrl)
+		.map((post) => `- [${post.data.title}](${siteConfig.url}/blog/${post.id}.md): ${post.data.description}`)
+		.join("\n");
+	return LLMS_TEXT.replace("## Optional\n", () => `## All blog articles\n\n${articles}\n\n## Optional\n`);
+}
 
 export const NOT_FOUND_MARKDOWN = `# 404 — Page not found
 

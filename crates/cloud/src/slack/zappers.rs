@@ -20,8 +20,17 @@ pub(super) struct Binding {
     channel_id: Option<String>,
     remove: Option<bool>,
 }
+/// Who a Zapper's messages are posted as.
+pub(super) fn persona(zapper: &Zapper) -> Persona {
+    Persona {
+        name: zapper.config.name.chars().take(80).collect(),
+        avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
+            zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
+        })),
+    }
+}
 impl Slack {
-    async fn cloud_zapper(
+    pub(super) async fn cloud_zapper(
         &self,
         access: &Access,
         workspace: &str,
@@ -37,6 +46,25 @@ impl Slack {
             .find(|s| s.zapper.id == zapper)
             .map(|s| s.zapper)
             .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
+    }
+    /// Linking a Zapper's channel changes what runs under its owner's
+    /// accounts: only someone who may manage the Zapper does it.
+    async fn require_zapper_manager(
+        &self,
+        access: &Access,
+        workspace: &str,
+    ) -> Result<(), ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2",
+        )
+        .bind(workspace)
+        .bind(&access.owner_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        crate::access::WorkspaceChat::from_row(&row)?
+            .authorize(access, crate::access::ChatOperation::ManageZapper)
+            .map_err(|_| ApiError::forbidden("zapper_owner_required"))
     }
     async fn binding_view(&self, access: &Access, q: &Binding) -> Result<Value, ApiError> {
         self.cloud_zapper(access, &q.workspace_id, &q.zapper_id)
@@ -54,7 +82,11 @@ impl Slack {
         });
         let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_members WHERE account_id=$1 AND actor_id=$2)")
             .bind(&access.owner_id).bind(&access.actor.account_id).fetch_one(&self.pool).await?;
-        Ok(json!({"link":link,"connected":connected}))
+        let can_manage = self
+            .require_zapper_manager(access, &q.workspace_id)
+            .await
+            .is_ok();
+        Ok(json!({"link":link,"connected":connected,"canManage":can_manage}))
     }
     /// Only mentions and replies in threads already owned by this Zapper route here.
     pub(super) async fn zapper_event(
@@ -101,20 +133,17 @@ impl Slack {
         if !bound {
             return self.save(e, "done", 0).await;
         }
+        // The sender is a mapped member here: a refusal is never fixed by
+        // connecting Slack again, so it never asks for that.
         let zapper = match self.cloud_zapper(access, &workspace, &zapper_id).await {
             Ok(z) => z,
             Err(error) if error.status.is_client_error() => {
-                self.progress(e,token,"Connect your Slack account from Zuse → Settings → Cloud → Slack, then send this request again.").await?;
+                self.progress(e, token, refusal(&error)).await?;
                 return self.save(e, "done", 0).await;
             }
             Err(error) => return Err(error),
         };
-        e.persona = Some(Persona {
-            name: zapper.config.name.chars().take(80).collect(),
-            avatar: Some(zapper.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
-            })),
-        });
+        e.persona = Some(persona(&zapper));
         if phase == "finish" {
             let result = e
                 .result
@@ -243,6 +272,17 @@ impl Slack {
         .await
     }
 }
+/// Asked of a Slack user we cannot map to a Zuse account.
+pub(super) const CONNECT: &str = "Connect your Slack account from Zuse → Settings → Cloud → Slack so this Zapper knows you're on its team, then send this request again.";
+/// Told to a mapped member a Zapper refuses. Every member of a team may talk
+/// to its Zappers, so this is someone outside it or a Zapper that is gone.
+pub(super) fn refusal(error: &ApiError) -> &'static str {
+    if error.status == axum::http::StatusCode::NOT_FOUND {
+        "This Zapper is no longer available. Link this channel to a Zapper again from Zuse."
+    } else {
+        "Only members of the Zuse workspace that owns this Zapper can message it."
+    }
+}
 pub(super) async fn get(
     State(s): State<Slack>,
     headers: HeaderMap,
@@ -259,6 +299,7 @@ pub(super) async fn change(
     let access = s.access(&headers).await?;
     s.cloud_zapper(&access, &q.workspace_id, &q.zapper_id)
         .await?;
+    s.require_zapper_manager(&access, &q.workspace_id).await?;
     if q.remove == Some(true) {
         sqlx::query("DELETE FROM zuse_rust_slack_zappers WHERE workspace_id=$1 AND zapper_id=$2 AND account_id=$3")
             .bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).execute(&s.pool).await?;

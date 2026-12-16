@@ -86,7 +86,7 @@ export function sitemapEntries(
 	];
 }
 
-const escapeXml = (value: string) =>
+export const escapeXml = (value: string) =>
 	value
 		.replace(/&/g, "&amp;")
 		.replace(/'/g, "&apos;")

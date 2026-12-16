@@ -497,6 +497,23 @@ impl RepositoryPanel {
                 "",
                 Some(cs::error_badge("Unavailable").into_any_element()),
             ));
+        } else if !can_manage
+            && !self.projects.is_empty()
+            && self.github.as_ref().is_some_and(|g| g.user.is_none())
+        {
+            // The workspace has GitHub; this member hasn't linked their own.
+            body = body.child(kit::empty_state(
+                "site-github",
+                "Link your GitHub",
+                "Cloud chats push and open pull requests as you.",
+                Some(
+                    kit::primary_button("link-cloud-github", "Link GitHub", !loading)
+                        .when(!loading, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.link_github(cx)))
+                        })
+                        .into_any_element(),
+                ),
+            ));
         } else if self
             .github
             .as_ref()
@@ -674,6 +691,9 @@ impl RepositoryPanel {
             return self.render_storage(window, cx);
         }
         // Onboarding draws its sections in its own look.
+        if self.onboarding_link {
+            return self.onboarding_github_link(cx);
+        }
         match self.onboarding_section() {
             Some(CloudPage::Repositories) => return self.onboarding_repositories(cx),
             Some(CloudPage::Agents) => return self.onboarding_agents(cx),

@@ -17,7 +17,7 @@ export const NATIVE_AFTER_CLOSE = 4.74;
 export const QUIET_MINUTES = 10;
 export const STANDARD_RATE = 4;
 export const CLOUD_PRICE = 20;
-export const CLOUD_MINUTES = 33_600;
+export const CLOUD_MINUTES = 9_600;
 export const PRICE_PER_MACHINE_MINUTE = CLOUD_PRICE / CLOUD_MINUTES;
 export const DIAL_MAX = 50;
 

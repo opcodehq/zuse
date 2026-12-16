@@ -2,16 +2,54 @@
 
 ## Unreleased
 
+### Added
+
+- Use Zuse from a browser without installing the desktop app. Sign up, create or join a workspace, pick a plan, connect GitHub and an AI subscription, build a base computer and start your first cloud chat on the web.
+- Cloud projects in the web sidebar show the repository avatar, when each chat was last active, and buttons to start or archive a chat.
+- The web app has settings for workspace members, billing, Slack, the base computer, AI subscriptions and environments, plus a setup checklist, a workspace switcher and a tour.
+- Run Zappers on Cloud, share cloud chats and answer computer requests from the web app.
+
+## 0.28.0-preview.9 - 2026-12-16
+
+### Added
+
+- Each cloud Zapper runs on its own computer. Zapper computers stay out of your chat list, and deleting a Zapper releases its computer.
+- Team Zappers: in a team workspace, a Zapper is shared with the whole team. Teammates can message it in Slack or the app, and it works as its owner, with the owner's GitHub access and AI accounts. Only the owner manages it, from the app.
+- Credit models are billed from your plan's allowance, the same pool as machine time. Usage and Billing show "Machine time · Models" under one balance. Trials can use credit models within their allowance.
+- New Cloud plans in vCPU-hours: Cloud $20 includes 160, Max $50 includes 400, Max 2x $100 includes 800 and Max 4x $200 includes 1,600. Large computers are available on every plan, and the trial includes 8 vCPU-hours. Current subscribers keep their allowance until renewal.
+- Zappers set up their own automations and check in on their own.
+- Zappers remember context on their own, and chats show who is speaking.
+- Archive and restore team cloud chats.
+- A Get started checklist, clearer repository setup, and a folder picker for new projects.
+- Attach any file type in chats.
+- Zuse credit models work in team workspaces and appear beside subscription models on cloud computers.
+
 ### Changed
 
-- Zuse uses less battery while idle. Open chats no longer run Git every 15 seconds when nothing in the repository has changed.
+- Reaching your plan's usage cap or a member limit now says so, instead of showing a sign-in error.
+- Questions from an agent use the new design on desktop: a tray on the composer with numbered options, progress dots, and Back next to Continue.
+- Approve for me works on the built-in harness. When an agent fails to start, workspace setup shows the failure.
+- The model picker is a compact list with real brand marks.
+- The Zuse mark is bigger in the app icon.
+- Clicking any blank part of the composer focuses it.
+- Text file previews use the same rounded header pills as image previews.
+- Only the active pull request tab looks raised.
+- Desktop rendering is faster and uses less battery.
 
 ### Fixed
 
-- Clicking any blank part of the desktop composer focuses it, so you can start typing. Transcript text scrolled behind the composer no longer takes focus back.
-- Chats open and send again for people with many archived cloud workspaces. Startup cleanup no longer keeps a CPU core busy or blocks the rest of the app.
-- Attach any type of file, in Zuse agent and cloud chats and from the web composer's file picker. Files other than images no longer stop the turn with "Unsupported image attachment", and the Zuse agent can read PDF text and view individual pages.
-- Favorite models in older Claude chats show their reasoning options again and are no longer listed twice. The model picker has one Claude tab instead of two identical ones.
+- A new Zapper no longer freezes while it is being created.
+- A Zapper on a cloud computer replies to its messages.
+- Credit turns no longer fail on a computer that just started, and a provider refusal shows a clear message.
+- Attached images stay when you change a new chat's computer.
+- A sub-agent's opening message shows once.
+- A deleted team chat reads as deleted instead of showing a sharing error.
+- Image and file previews work on paired remote servers and cloud environments.
+- Running reviews are no longer marked as interrupted.
+- Open pull request tabs stay open when you switch to a remote computer's chat.
+- A new chat's sidebar row stays centered after the first message.
+- Cleaning up archived workspaces no longer stalls the app.
+- Duplicate favorite models are gone.
 
 ## 0.28.0-preview.8 - 2026-12-14
 

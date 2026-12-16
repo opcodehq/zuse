@@ -1,5 +1,6 @@
 import { panelFor, showPage } from "./panel";
 import { threadLabel, threadMark, type ThreadMark, type ThreadStatus } from "./thread-model";
+import { isEnvelopeTitle } from "./messages";
 import { createSignal, createStore, reconcile } from "solid-js";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
@@ -25,6 +26,9 @@ export const selectedZapper = () => {
     ? state.zappers.find((z) => z.id === route.zapperId)
     : zapperForChat(view.selectedChatId);
 };
+/** The Zapper whose own conversation this chat is. */
+export const coordinatorOf = (chatId: string | null | undefined) =>
+  chatId && zappersEnabled() ? state.zappers.find(z => z.coordinatorChatId === chatId) : undefined;
 export const [commandState, setCommandState] = createStore({
   busy: false,
   error: null as string | null,
@@ -214,7 +218,7 @@ export const statusLabel = (value: string | undefined) =>
   )[value ?? ""] ?? "Idle";
 export const threadTitle = (id: string, fallback = "Conversation") => {
   const title = state.chats[id]?.title?.trim();
-  return title && !/^\[Message from (?:Zapper|Zapper) /.test(title) ? title : fallback;
+  return title && !isEnvelopeTitle(title) ? title : fallback;
 };
 /** A thread's shared name (`CODE · issue title`, else its title, else its objective). */
 export const workerLabel = (zapper: Pick<Zapper, "workers" | "issues">, id: string) => threadLabel(zapper, id, threadTitle(id, ""));

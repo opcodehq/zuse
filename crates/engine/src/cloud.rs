@@ -22,6 +22,8 @@ mod runtime_update;
 mod sidebar_cache;
 #[cfg(unix)]
 pub mod sync;
+mod zapper_relay;
+pub(crate) use zapper_relay::call as zapper_call;
 pub mod task_commands;
 mod unknown_outcome;
 #[cfg(test)]
@@ -218,7 +220,9 @@ fn forbidden_message(code: &str) -> Option<&'static str> {
         "shared_credit_exhausted" => {
             "Your Cloud credit is used up. Add credit in Settings → Billing."
         }
-        "cloud_size_requires_cloud_max" => "This computer size needs Cloud Max.",
+        "cloud_size_not_available" | "cloud_size_requires_cloud_max" => {
+            "This computer size is unavailable. Choose another size."
+        }
         "agent_connection_owner_mismatch" => {
             "This chat's agent account isn't available to you. Pick another account in the model picker."
         }
@@ -524,6 +528,8 @@ pub struct CloudApi {
         std::sync::Mutex<HashMap<(String, Option<String>, &'static str), (u64, String, Value)>>,
     loopback: bool,
     hosted: bool,
+    /// Where this deployment serves Slack sign-in when that is not `origin`.
+    slack_origin: Option<url::Origin>,
     environments: environment::Manager,
     #[cfg(unix)]
     mirrors: mirror::Manager,
@@ -555,6 +561,7 @@ impl CloudApi {
             etag_cache: std::sync::Mutex::new(HashMap::new()),
             loopback,
             hosted: false,
+            slack_origin: None,
             environments: environment::Manager::default(),
             #[cfg(unix)]
             syncs: sync::Manager::default(),
@@ -1711,7 +1718,8 @@ impl CloudApi {
                         anyhow::anyhow!("Slack returned an invalid connection link.")
                     })?)?;
                     ensure!(
-                        url.origin() == self.origin.origin()
+                        (url.origin() == self.origin.origin()
+                            || self.slack_origin.as_ref() == Some(&url.origin()))
                             && url.path() == "/slack/oauth/start"
                             && url.username().is_empty()
                             && url.password().is_none()

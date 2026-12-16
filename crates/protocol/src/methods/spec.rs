@@ -750,18 +750,21 @@ pub const METHODS: &[Method] = &[
         .hosted(),
     m(CLOUD_WORKSPACE_INVITATION_ACCEPT).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_INVITATION_DECLINE).route(Cloud).hosted(),
-    m(CLOUD_MODEL_POLICY).route(Cloud).read(),
-    m(CLOUD_MODEL_POLICY_UPDATE).route(Cloud),
-    m(CLOUD_MODEL_PREFERENCES).route(Cloud).read(),
-    m(CLOUD_MODEL_PREFERENCES_UPDATE).route(Cloud),
-    m(CLOUD_WORKSPACE_NAME_UPDATE).route(Cloud),
-    m(CLOUD_WORKSPACE_DEFAULTS_UPDATE).route(Cloud),
-    m(CLOUD_WORKSPACE_DELETION).route(Cloud).read(),
-    m(CLOUD_WORKSPACE_DELETION_REQUEST).route(Cloud),
-    m(CLOUD_WORKSPACE_AUTOMATIONS).route(Cloud).read(),
-    m(CLOUD_WORKSPACE_AUTOMATION_SAVE).route(Cloud),
-    m(CLOUD_WORKSPACE_AUTOMATION_TRIGGER).route(Cloud),
-    m(CLOUD_WORKSPACE_AUTOMATION_RUNS).route(Cloud).read(),
+    m(CLOUD_MODEL_POLICY).route(Cloud).read().hosted(),
+    m(CLOUD_MODEL_POLICY_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_MODEL_PREFERENCES).route(Cloud).read().hosted(),
+    m(CLOUD_MODEL_PREFERENCES_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_NAME_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_DEFAULTS_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_DELETION).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_DELETION_REQUEST).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_AUTOMATIONS).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_AUTOMATION_SAVE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_AUTOMATION_TRIGGER).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_AUTOMATION_RUNS)
+        .route(Cloud)
+        .read()
+        .hosted(),
     m(CLOUD_WORKSPACE_MEMBER_UPDATE).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_INVITE).route(Cloud).hosted(),
     m(CLOUD_WORKSPACE_INVITE_RESEND).route(Cloud).hosted(),
@@ -853,7 +856,7 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
-    m(CLOUD_WORKSPACE_RENAME).route(Cloud).beta(),
+    m(CLOUD_WORKSPACE_RENAME).route(Cloud).hosted().beta(),
     m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
     m(CLOUD_ZAPPER_COMPUTERS)
         .route(Cloud)
@@ -861,7 +864,7 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .beta(),
     m(CLOUD_ZAPPER_COMPUTER_DELETE).route(Cloud).hosted().beta(),
-    m(CLOUD_COMPUTER_CONTROL).route(Cloud).beta(),
+    m(CLOUD_COMPUTER_CONTROL).route(Cloud).hosted().beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
         .route(Account)
@@ -996,9 +999,9 @@ pub const METHODS: &[Method] = &[
     m(CLOUD_PROJECT_SECRETS).route(Cloud).hosted().beta(),
     m(CLOUD_PROJECT_SECRET_SAVE).route(Cloud).hosted().beta(),
     m(CLOUD_PROJECT_SECRET_REVOKE).route(Cloud).hosted().beta(),
-    m(CLOUD_IMAGE).route(Cloud).beta(),
-    m(CLOUD_IMAGE_BUILD).route(Cloud).beta(),
-    m(CLOUD_IMAGE_DELETE).route(Cloud).beta(),
+    m(CLOUD_IMAGE).route(Cloud).hosted().beta(),
+    m(CLOUD_IMAGE_BUILD).route(Cloud).hosted().beta(),
+    m(CLOUD_IMAGE_DELETE).route(Cloud).hosted().beta(),
     // Pull requests. Ownership is kept by the engine hosting the chat.
     m(OBSERVE_PR_WATCH).device(),
     m(SET_PR_WATCH)
@@ -1018,14 +1021,16 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_TASK_ASSET).route(Cloud).hosted().beta(),
     // Slack. The connection is the account's; chat links are the host's.
-    m(SLACK_CONNECTIONS).route(Cloud).read(),
+    m(SLACK_CONNECTIONS).route(Cloud).read().hosted(),
     m(SLACK_CONNECT)
         .route(Cloud)
-        .feature("notification integration connected"),
+        .feature("notification integration connected")
+        .hosted(),
     m(SLACK_DISCONNECT)
         .route(Cloud)
-        .feature("notification integration disconnected"),
-    m(SLACK_CONFIRM).route(Cloud),
+        .feature("notification integration disconnected")
+        .hosted(),
+    m(SLACK_CONFIRM).route(Cloud).hosted(),
     m(SLACK_CHANNELS).read(),
     m(SLACK_CHAT_LINK).read(),
     m(SLACK_CHAT_LINK_CREATE),
@@ -1047,6 +1052,8 @@ pub const METHODS: &[Method] = &[
     m(control::ACK_ZAPPER_EVENTS)
         .device()
         .legacy("AckZotEvents"),
+    m(control::ZAPPER_AUTOMATIONS).device(),
+    m(control::ZAPPER_SLACK).device(),
     m(control::BIND_ZAPPER_WORKER)
         .device()
         .legacy(zappers::legacy::BIND_WORKER),
@@ -1154,10 +1161,12 @@ mod tests {
     #[test]
     fn every_method_constant_has_a_row() {
         // Values spelled like methods that are not.
-        const OTHER: [&str; 3] = [
+        const OTHER: [&str; 4] = [
             crate::cloud_assets::DISCARD,
             crate::workflow::WORKFLOW_TOOL,
             crate::cloud_handoff::CLOUD_NAME,
+            // Answered by the computer's relay itself, never an engine method.
+            crate::zapper_relay::PAGE_METHOD,
         ];
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -1336,6 +1345,43 @@ mod tests {
             assert!(request(MUTATE, &json!({"op":op})).guest_blocked, "{op}");
         }
         assert!(request(MUTATE, &Value::Null).guest_blocked);
+    }
+
+    /// A person who only has a browser names a workspace, invites people and
+    /// connects Slack through the hosted controller.
+    #[test]
+    fn the_browser_can_set_up_and_manage_a_workspace() {
+        for method in [
+            CLOUD_WORKSPACE_LIST,
+            CLOUD_WORKSPACE_CREATE,
+            CLOUD_WORKSPACE_INVITE,
+            CLOUD_WORKSPACE_NAME_UPDATE,
+            CLOUD_WORKSPACE_DEFAULTS_UPDATE,
+            CLOUD_WORKSPACE_DELETION_REQUEST,
+            CLOUD_WORKSPACE_RENAME,
+            CLOUD_MODEL_POLICY_UPDATE,
+            CLOUD_MODEL_PREFERENCES_UPDATE,
+            CLOUD_WORKSPACE_AUTOMATION_SAVE,
+            SLACK_CONNECTIONS,
+            SLACK_CONNECT,
+            SLACK_CONFIRM,
+            SLACK_DISCONNECT,
+            CLOUD_COMPUTER_CONTROL,
+            CLOUD_IMAGE,
+            CLOUD_IMAGE_BUILD,
+            CLOUD_IMAGE_DELETE,
+        ] {
+            assert!(spec(method).hosted, "{method}");
+        }
+        // These act on a folder or terminal of the computer running the engine.
+        for method in [
+            CLOUD_CLEANUP_MIRROR,
+            CLOUD_LOCAL_TERMINAL,
+            CLOUD_SYNC_CONFIGURE,
+            CLOUD_CHECKOUT_SYNC_CONFIGURE,
+        ] {
+            assert!(!spec(method).hosted, "{method}");
+        }
     }
 
     #[test]

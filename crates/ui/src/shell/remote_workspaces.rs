@@ -307,10 +307,13 @@ impl Shell {
         };
         if composer_on_screen {
             let to = self.chat(cx).composer().clone();
+            if from == to {
+                return;
+            }
             cx.defer(move |cx| {
-                let prompt = from.update(cx, |from, cx| from.take_prompt(cx));
-                if !prompt.is_empty() {
-                    to.update(cx, |to, cx| to.receive_prompt(&prompt, cx));
+                let draft = from.update(cx, |from, cx| from.take_carried_draft(cx));
+                if !draft.is_empty() {
+                    to.update(cx, |to, cx| to.receive_carried_draft(draft, cx));
                 }
             });
         }
@@ -3420,6 +3423,65 @@ mod tests {
         );
         assert_eq!(prompt(&root, cx), "Carry this prompt");
         assert!(requested_frames <= 4, "{requested_frames} frame requests");
+    }
+
+    #[gpui::test]
+    fn picking_another_computer_carries_the_drafts_images(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let composer = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| root.chat(cx).composer().clone())
+        };
+        let staged = |composer: &Entity<crate::composer::Composer>,
+                      cx: &mut gpui::VisualTestContext| {
+            composer.read_with(cx, |composer, _| {
+                let files = composer.staged().iter();
+                files.map(|file| file.id.clone()).collect::<Vec<_>>()
+            })
+        };
+        let pick = |key: &str, cx: &mut gpui::VisualTestContext| {
+            let from = composer(cx);
+            root.update(cx, |root, cx| {
+                root.open_computer_canvas(
+                    key.into(),
+                    crate::pickers::ComputerProject::None,
+                    from,
+                    cx,
+                )
+            });
+            settings_redraw(cx);
+        };
+        root.update(cx, |root, cx| {
+            root.open_new_session(Some("project".into()), cx)
+        });
+        settings_redraw(cx);
+        let own = composer(cx);
+        set_prompt(&own, "Carry this prompt", cx);
+        let image = crate::attachments::stage_png_bytes("shot.png".into(), Vec::new());
+        let id = image.id.clone();
+        own.update(cx, |own, cx| {
+            let key = own.current_key.clone();
+            own.drafts.stage(&key, vec![image], Some(""));
+            own.drafts
+                .insert_captures(&key, vec![crate::appshots::tests::shot()]);
+            cx.notify();
+        });
+
+        pick("server", cx);
+        let remote = composer(cx);
+        assert_eq!(remote.read_with(cx, |c, _| c.state_entity()), server);
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+        assert_eq!(staged(&remote, cx), [id.clone()]);
+        assert_eq!(remote.read_with(cx, |c, _| c.staged_appshots().len()), 1);
+        assert!(staged(&own, cx).is_empty());
+        assert!(!own.read_with(cx, |own, cx| own.has_draft(cx)));
+
+        // An image without any text goes along too, and back.
+        set_prompt(&remote, "", cx);
+        pick(crate::computers::LOCAL, cx);
+        assert_eq!(composer(cx), own);
+        assert_eq!(staged(&own, cx), [id]);
+        assert!(staged(&remote, cx).is_empty());
+        assert_eq!(prompt(&root, cx), "");
     }
 
     /// A new chat's target is always the computer it is created on: the

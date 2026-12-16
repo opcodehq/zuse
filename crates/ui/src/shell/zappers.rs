@@ -73,6 +73,7 @@ pub(super) struct ZapperUi {
     pub(super) submenu: super::slack_link::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
+    pub(super) automations: super::automations::zapper::ZapperAutomations,
     pub(super) loaded: Option<(String, u32, u32)>,
     events: Vec<ZapperEvent>,
     loading: bool,
@@ -1069,6 +1070,9 @@ impl Shell {
                     };
                     // Each action runs where the Zapper lives: this shell for
                     // this computer, that computer's chat surface for another.
+                    // Teammates may message a team Zapper and start threads;
+                    // only its owner changes, links or deletes it.
+                    let owner = self.state.read(cx).owns_zapper(&zapper.id);
                     let z = zapper.clone();
                     let on = computer.clone();
                     let new_thread = row("thread", icons::PLUS, "New thread", false).on_click(
@@ -1158,13 +1162,15 @@ impl Shell {
                             this.close_zapper_menu(cx)
                         }))
                         .child(new_thread)
-                        .child(settings)
-                        .when(zapper.status != ZapperStatus::Archived, |menu| {
-                            menu.child(archive)
+                        .when(owner, |menu| {
+                            menu.child(settings)
+                                .when(zapper.status != ZapperStatus::Archived, |menu| {
+                                    menu.child(archive)
+                                })
+                                .child(slack)
+                                .child(popover::menu_separator())
+                                .child(delete)
                         })
-                        .child(slack)
-                        .child(popover::menu_separator())
-                        .child(delete)
                         .into_any_element();
                     overlays.push(popover::menu_at(
                         "zapper-context-menu",
@@ -1510,6 +1516,7 @@ impl Shell {
         };
         let new_doc = zapper.clone();
         let edit = zapper.clone();
+        let owner = self.state.read(cx).owns_zapper(&zapper.id);
         div()
             .flex()
             .items_center()
@@ -1586,18 +1593,20 @@ impl Shell {
                 },
             )
             .child(overflow)
-            .child(
-                icon_button("zapper-edit", icons::PEN, "Edit Zapper")
-                    .when(editing, |d| d.bg(theme.element_active))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.zapper_editor_open(cx) {
-                            this.zapper_ui.page = None;
-                            cx.notify();
-                        } else {
-                            this.open_zapper_editor(edit.clone(), cx);
-                        }
-                    })),
-            )
+            .when(owner, |d| {
+                d.child(
+                    icon_button("zapper-edit", icons::PEN, "Edit Zapper")
+                        .when(editing, |d| d.bg(theme.element_active))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.zapper_editor_open(cx) {
+                                this.zapper_ui.page = None;
+                                cx.notify();
+                            } else {
+                                this.open_zapper_editor(edit.clone(), cx);
+                            }
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -1734,40 +1743,42 @@ impl Shell {
         let active = zapper.status == ZapperStatus::Active;
         let label = if active { "Pause" } else { "Resume" };
         let (id, revision) = (zapper.id.clone(), zapper.revision);
-        let pause =
-            matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused).then(|| {
-                popover::menu_row(&theme, false, "zapper-pause")
-                    .id("zapper-pause")
-                    .debug_selector(|| "zapper-pause".into())
-                    .role(gpui::Role::MenuItem)
-                    .aria_label(label)
-                    .gap(px(10.0))
-                    .text_size(crate::typography::text_sm())
-                    .py(px(5.0))
-                    .child(
-                        icon(if active { icons::STOP } else { icons::RESTART })
-                            .size(px(14.0))
-                            .flex_none()
-                            .text_color(theme.text),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_zapper_overflow(cx);
-                        this.send_zapper_command(
-                            id.clone(),
-                            Some(revision),
-                            ZapperAction::SetStatus {
-                                status: if active {
-                                    ZapperStatus::Paused
-                                } else {
-                                    ZapperStatus::Active
-                                },
+        // Pausing changes the Zapper: its owner's, never a teammate's.
+        let pause = (matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused)
+            && self.state.read(cx).owns_zapper(&zapper.id))
+        .then(|| {
+            popover::menu_row(&theme, false, "zapper-pause")
+                .id("zapper-pause")
+                .debug_selector(|| "zapper-pause".into())
+                .role(gpui::Role::MenuItem)
+                .aria_label(label)
+                .gap(px(10.0))
+                .text_size(crate::typography::text_sm())
+                .py(px(5.0))
+                .child(
+                    icon(if active { icons::STOP } else { icons::RESTART })
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(theme.text),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_zapper_overflow(cx);
+                    this.send_zapper_command(
+                        id.clone(),
+                        Some(revision),
+                        ZapperAction::SetStatus {
+                            status: if active {
+                                ZapperStatus::Paused
+                            } else {
+                                ZapperStatus::Active
                             },
-                            ZapperAfter::Stay,
-                            cx,
-                        )
-                    }))
-            });
+                        },
+                        ZapperAfter::Stay,
+                        cx,
+                    )
+                }))
+        });
         let history = popover::menu_row(&theme, false, "zapper-more-history")
             .id("zapper-more-history-row")
             .debug_selector(|| "zapper-more-history-row".into())
@@ -2051,7 +2062,18 @@ impl Shell {
             ZapperPage::Section(ZapperTab::Overview) => {
                 let header = self.zapper_overview(&zapper, &theme, cx);
                 let work = self.zapper_issue_surface(&zapper, true, cx);
-                let repositories = self.zapper_repositories(&zapper, &theme, cx);
+                // A task being written has the page to itself.
+                let creating = self
+                    .zapper_ui
+                    .issues
+                    .as_ref()
+                    .is_some_and(|panel| panel.read(cx).creating());
+                let repositories = (!creating)
+                    .then(|| self.zapper_repositories(&zapper, &theme, cx))
+                    .flatten();
+                let snapshot = self.zapper_ui.snapshot;
+                let automations = (!creating)
+                    .then(|| self.zapper_automations_section(&zapper, snapshot, &theme, cx));
                 div()
                     .flex()
                     .flex_col()
@@ -2059,6 +2081,7 @@ impl Shell {
                     .child(header)
                     .children(repositories)
                     .child(work)
+                    .children(automations)
                     .into_any_element()
             }
             ZapperPage::Section(ZapperTab::Issues) | ZapperPage::Issue(_) => {
@@ -2448,6 +2471,10 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Teammates may message a team Zapper; only its owner manages it.
+        if !self.state.read(cx).owns_zapper(&zapper.id) {
+            return div().into_any_element();
+        }
         let mut manage = div()
             .flex()
             .flex_col()

@@ -65,11 +65,15 @@ pub(super) fn consult(
 
 impl Zappers {
     pub(crate) fn shared_files(&self, id: &str, peer: &str, path: Option<&str>) -> Result<Value> {
-        let _guard = self.admission()?;
-        ensure!(
-            enabled(&self.get(id)?, &self.get(peer)?),
-            "Peer access unavailable"
-        );
+        {
+            // Checked in order with commands; the files are read after, with
+            // no lock held, since they may be on the Drive.
+            let _guard = self.admission()?;
+            ensure!(
+                enabled(&self.get(id)?, &self.get(peer)?),
+                "Peer access unavailable"
+            );
+        }
         if let Some(path) = path {
             files::check_stored(path)?;
             ensure!(

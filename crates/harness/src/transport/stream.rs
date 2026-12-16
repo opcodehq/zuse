@@ -622,7 +622,9 @@ fn provider_error(event: &Value) -> Error {
         | "context_length_exceeded"
         | "invalid_request_error"
         | "invalid_request"
-        | "permission_error" => (code, None),
+        | "permission_error"
+        // Zuse's credits gateway: the provider refused payment, nothing ran.
+        | "inference_upstream_payment_required" => (code, None),
         _ => ("provider_stream_error", None),
     };
     Error::Model {
@@ -702,4 +704,18 @@ fn append(value: &mut Value, key: &str, next: &str, code: &str) -> Result<(), Er
     }
     text.push_str(next);
     Ok(())
+}
+
+#[cfg(test)]
+mod provider_error_tests {
+    use super::*;
+
+    #[test]
+    fn a_credits_payment_refusal_keeps_its_code() {
+        let event = serde_json::json!({"type":"error","error":{"code":"inference_upstream_payment_required"}});
+        assert!(matches!(
+            provider_error(&event),
+            Error::Model { code, status: None } if code == "inference_upstream_payment_required"
+        ));
+    }
 }

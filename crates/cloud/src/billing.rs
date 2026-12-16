@@ -12,6 +12,7 @@ pub use exports::{ExportReport, MeterEvent, MeterExportConfig};
 pub use settlement::{BoxdSettlementConfig, SettlementReport};
 pub use storage::{SnapshotSettlementConfig, SnapshotSettlementReport};
 pub(crate) mod member_limits;
+pub mod model_usage;
 pub mod native;
 mod payments;
 pub(crate) mod phones;
@@ -94,6 +95,14 @@ pub(crate) async fn require_member_capacity(
         return Err(ApiError::forbidden("cloud_member_limit_reached"));
     }
     Ok(())
+}
+/// The member whose limit a turn on `workspace` spends: its sender's, except
+/// on a team Zapper, which always runs as (and spends for) its owner.
+pub(crate) fn turn_member<'a>(workspace: &'a Value, sender: Option<&'a str>) -> Option<&'a str> {
+    if crate::access::WorkspaceChat::from_row(workspace).is_ok_and(|chat| chat.team_zapper()) {
+        return workspace["request_config"]["sharingPolicy"]["creatorMembershipId"].as_str();
+    }
+    sender
 }
 /// `require_member_capacity` for the member who created a computer.
 pub(crate) async fn require_creator_capacity(

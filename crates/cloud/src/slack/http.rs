@@ -164,6 +164,7 @@ pub(super) async fn events(
     let Some((generation, bot)) = installation else {
         return Ok(Json(json!({})));
     };
+    s.note_answer(&value, &bot).await?;
     // Replies in a linked chat's thread go to that chat, not a new Slack task.
     let zapper_event = s.zapper_event(&value, &bot).await?;
     if zapper_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
@@ -207,10 +208,7 @@ fn cookie(value: &str) -> Result<HeaderValue, ApiError> {
     .map_err(|_| invalid())
 }
 pub(super) fn public_base(s: &Slack) -> String {
-    s.config
-        .redirect_uri
-        .trim_end_matches("/slack/oauth/callback")
-        .into()
+    s.config.public_base().into()
 }
 
 pub(super) async fn connections(

@@ -36,6 +36,7 @@ fn config(trigger: AutomationTrigger) -> AutomationConfig {
         rate_limit: Default::default(),
         notifications: vec![],
         cloud_machine: None,
+        only_when_new: false,
     }
 }
 #[test]

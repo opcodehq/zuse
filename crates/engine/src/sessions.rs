@@ -1588,9 +1588,17 @@ impl SessionsEngine {
         }
         if let Some(zappers) = self.inner.zappers.get() {
             let original = request.prompt.clone();
-            zappers
-                .prepare_request(chat_id, harness_id, &mut request)
-                .map_err(|e| EngineError::Other(e.to_string()))?;
+            // Preparing takes the Zappers locks and may read the Drive, so
+            // it never runs on a runtime worker.
+            let (store, chat) = (zappers.clone(), chat_id.to_owned());
+            request = tokio::task::spawn_blocking(move || {
+                store
+                    .prepare_request(&chat, harness_id, &mut request)
+                    .map(|()| request)
+            })
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))?
+            .map_err(|e| EngineError::Other(e.to_string()))?;
             // A coordinator turn shows its user text or update summary, not
             // the assembled brief. Never fail a send over the label.
             turn_source = zappers

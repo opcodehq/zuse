@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { rpc } from "@/core/connection";
 import { state } from "@/core/store";
+import { cloudParams } from "./cloudCatalog";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { Action as Btn, ErrorStrip } from "@/features/plugins-cloud/ui";
 
@@ -32,8 +33,7 @@ export function ComputerRequests(props: { chatId: string }) {
   async function call<T>(action: string, extra: Record<string, unknown> = {}) {
     if (!target) throw new Error("Open a cloud chat.");
     return rpc.call<T>("CloudComputerControl", {
-      expectedAccountId: target.accountId,
-      workspaceId: target.workspaceId,
+      ...cloudParams(target),
       chatId: props.chatId,
       action,
       ...extra,

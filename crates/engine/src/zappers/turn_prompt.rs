@@ -515,11 +515,7 @@ impl Zappers {
             !entry_id.is_empty() && entry_id.len() <= 512,
             "Invalid reaction target"
         );
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         let zapper = self
             .coordinator(&chat_id)?
             .context("Unknown coordinator chat")?;
@@ -555,11 +551,11 @@ impl Zappers {
         request: &mut zuse_protocol::RunRequest,
         owner: bool,
     ) -> Result<()> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        // The files come first, with no lock held: on a cloud computer they
+        // are on the Drive, and nothing may wait for this turn's admission
+        // while a network call is in flight.
+        let (files, others) = self.turn_files(&zapper.id)?;
+        let _admission = self.admission()?;
         // The caller may have loaded the Zapper before a concurrent command.
         let zapper = self.get(&zapper.id)?;
         ensure!(
@@ -570,7 +566,6 @@ impl Zappers {
             zapper.coordinator_chat_id == chat,
             "coordinator conversation changed; open the current conversation"
         );
-        let (files, others) = self.turn_files(&zapper.id)?;
         let (holds, previous, introduction, reactions) = {
             let db = self
                 .inner

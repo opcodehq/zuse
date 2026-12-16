@@ -349,22 +349,24 @@ impl RuntimeControl {
         Ok(())
     }
 
-    pub async fn runtime_zapper_files(
+    /// Who a computer's runtime credential acts for, if it is still current.
+    pub(crate) async fn runtime_access(
         &self,
         id: &str,
         credential: &str,
-        zapper: &str,
-        request: Request,
         now: i64,
-    ) -> Result<Value, ApiError> {
-        if zapper.is_empty()
-            || zapper.len() > 160
-            || !zapper
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        {
-            return Err(invalid());
-        }
+    ) -> Result<Access, ApiError> {
+        Ok(self.runtime_identity(id, credential, now).await?.1)
+    }
+
+    /// The computer's row, who it acts for, and the sharing that was read,
+    /// to check again under a lock.
+    async fn runtime_identity(
+        &self,
+        id: &str,
+        credential: &str,
+        now: i64,
+    ) -> Result<(Value, Access, Option<crate::access::ChatRevision>), ApiError> {
         let row: Value = sqlx::query_scalar(
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
         )
@@ -381,9 +383,30 @@ impl RuntimeControl {
                 crate::access::ChatOperation::Write,
             )
             .await?;
-        let access = fresh
-            .as_ref()
-            .map_or(creator.clone(), |(access, _)| access.clone());
+        let (access, revision) = match fresh {
+            Some((access, revision)) => (access, Some(revision)),
+            None => (creator, None),
+        };
+        Ok((row, access, revision))
+    }
+
+    pub async fn runtime_zapper_files(
+        &self,
+        id: &str,
+        credential: &str,
+        zapper: &str,
+        request: Request,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        if zapper.is_empty()
+            || zapper.len() > 160
+            || !zapper
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            return Err(invalid());
+        }
+        let (row, access, revision) = self.runtime_identity(id, credential, now).await?;
         let command = match &request {
             Request::Write { command_id, .. }
             | Request::Delete { command_id, .. }
@@ -405,9 +428,9 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
-        if fresh
+        if revision
             .as_ref()
-            .is_some_and(|(_, revision)| !revision.matches(&current))
+            .is_some_and(|revision| !revision.matches(&current))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }

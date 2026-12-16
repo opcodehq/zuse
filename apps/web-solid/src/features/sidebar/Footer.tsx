@@ -1,7 +1,9 @@
 // The footer (crates/viewport sidebar_controls.rs plus crates/ui's settings trigger): General-account
 // plan, provider usage limits, the running-agent count, Git and Settings.
+import { hostedBrowser } from "@/core/auth";
 import { formatKeys } from "@/core/keys";
 import { navigate, view } from "@/core/view";
+import { WorkspaceSwitcher } from "@/features/switcher/WorkspaceSwitcher";
 import { Icon } from "@/ui/Icon";
 import { Tooltip } from "@/ui/primitives";
 import { For, Match, Show, Switch } from "solid-js";
@@ -112,47 +114,53 @@ export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean;
   const gitOpen = () => props.gitOpen ?? ((view.route.kind === "chat" || view.route.kind === "zappers") && view.rightPanel === "git");
   return (
     <div class="sb-foot">
-      <Show when={!(signedIn() && account.subscribed === null && !account.planError)}>
-        <AccountButton />
+      <Show
+        when={hostedBrowser()}
+        fallback={<Show when={!(signedIn() && account.subscribed === null && !account.planError)}><AccountButton /></Show>}
+      >
+        <div class="sb-workspace" data-tour="workspace"><WorkspaceSwitcher /></div>
       </Show>
       <div class="sb-foot-spacer" />
-      <Show when={account.usageError}>
-        {(error) => (
-          <span class="sb-usage-meta" role="status" title={error()} style={{ "margin-left": 0 }}>
-            <Icon name="danger-triangle" size={12} />
-          </span>
-        )}
-      </Show>
-      <EntriesMenu
-        label="Usage limits"
-        placement="top-end"
-        class="sb-usage"
-        entries={usageEntries}
-        onOpenChange={(open) => open && loadUsage(false)}
-        trigger={(p) => (
-          <button type="button" {...p} class="sb-fbtn" title="Usage limits" disabled={!available()} onPointerEnter={() => loadUsage(false)}>
-            <Icon name="analytics" size={16} />
+      {/* Usage, running agents and Git describe this computer's chats. The hosted app has none; cloud chats have their own. */}
+      <Show when={!hostedBrowser()}>
+        <Show when={account.usageError}>
+          {(error) => (
+            <span class="sb-usage-meta" role="status" title={error()} style={{ "margin-left": 0 }}>
+              <Icon name="danger-triangle" size={12} />
+            </span>
+          )}
+        </Show>
+        <EntriesMenu
+          label="Usage limits"
+          placement="top-end"
+          class="sb-usage"
+          entries={usageEntries}
+          onOpenChange={(open) => open && loadUsage(false)}
+          trigger={(p) => (
+            <button type="button" {...p} class="sb-fbtn" title="Usage limits" disabled={!available()} onPointerEnter={() => loadUsage(false)}>
+              <Icon name="analytics" size={16} />
+            </button>
+          )}
+        />
+        <span class="sb-agents" role="status" aria-label={`${workingAvailable() ? working() : "Unknown"} agents working`} title="Agents working">
+          <Icon name="bot" size={14} />
+          {workingAvailable() ? working() : "—"}
+        </span>
+        <Tooltip content={gitEnabled() ? (gitOpen() ? "Close Git" : "Git") : "Open a chat to see its Git status"}>
+          <button
+            type="button"
+            class="sb-fbtn"
+            aria-label="Git"
+            aria-pressed={(gitOpen()) ? "true" : "false"}
+            disabled={!gitEnabled()}
+            onClick={() => props.onGit ? props.onGit() : toggleRightPanel("git")}
+          >
+            <Icon name="git-branch" size={14} />
           </button>
-        )}
-      />
-      <span class="sb-agents" role="status" aria-label={`${workingAvailable() ? working() : "Unknown"} agents working`} title="Agents working">
-        <Icon name="bot" size={14} />
-        {workingAvailable() ? working() : "—"}
-      </span>
-      <Tooltip content={gitEnabled() ? (gitOpen() ? "Close Git" : "Git") : "Open a chat to see its Git status"}>
-        <button
-          type="button"
-          class="sb-fbtn"
-          aria-label="Git"
-          aria-pressed={(gitOpen()) ? "true" : "false"}
-          disabled={!gitEnabled()}
-          onClick={() => props.onGit ? props.onGit() : toggleRightPanel("git")}
-        >
-          <Icon name="git-branch" size={14} />
-        </button>
-      </Tooltip>
+        </Tooltip>
+      </Show>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
-        <button type="button" class="sb-fbtn" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>
+        <button type="button" class="sb-fbtn" data-tour="settings" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>
           <Icon name="settings" size={14} />
         </button>
       </Tooltip>

@@ -108,6 +108,11 @@ impl FailureClass {
             "usage limit",
             "resource_exhausted",
             "server is busy",
+            // Zuse credits: the gateway or its provider could not serve the
+            // request right now ("Model request failed
+            // (managed_inference_http_503)", or the credits message).
+            "credits are temporarily unavailable",
+            "managed_inference_http_5",
         ]) {
             Self::ModelCapacity
         } else if any(&[
@@ -145,6 +150,7 @@ impl FailureClass {
             "tls",
             "broken pipe",
             "error sending request",
+            "could not be reached",
         ]) {
             Self::Network
         } else if any(&["stopped responding"]) {
@@ -315,6 +321,28 @@ mod tests {
                 Network,
             ),
             ("something odd", Unknown),
+        ] {
+            assert_eq!(FailureClass::classify(text), class, "{text}");
+        }
+    }
+
+    /// A failed credit turn reads as a busy provider (Retry), not an
+    /// unexplained failure; an unreachable credits gateway as a network one.
+    #[test]
+    fn credit_turn_failures_have_a_class() {
+        for (text, class) in [
+            (
+                "Model request failed (managed_inference_http_503).",
+                ModelCapacity,
+            ),
+            (
+                "Zuse credits are temporarily unavailable. Try again shortly.",
+                ModelCapacity,
+            ),
+            (
+                "Zuse credits could not be reached from this computer. Send the message again in a moment.",
+                Network,
+            ),
         ] {
             assert_eq!(FailureClass::classify(text), class, "{text}");
         }
