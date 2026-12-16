@@ -1205,7 +1205,10 @@ impl FilesSurface {
         } else if self.preview.documents.get(&path).is_some_and(|d| {
             d.image.is_none()
                 && (super::image_preview::supported(&path)
-                    || (d.file.is_none() && d.web_bytes.is_none() && d.read_task.is_none()))
+                    || (d.file.is_none()
+                        && d.web_bytes.is_none()
+                        && d.media.is_none()
+                        && d.read_task.is_none()))
         }) {
             self.read_file(path, cx);
         } else {
@@ -1276,14 +1279,23 @@ impl FilesSurface {
                     other => other.map(Some),
                 }
             };
+            let mut media = None;
             let mut web_bytes = None;
             if remote_web && let Ok(file) = &result && file.as_ref().is_none_or(super::web_preview::needs_bytes) {
                 let checkout = file.as_ref().map(|f| f.checkout_id.clone()).or_else(|| {
                     context.checkout_id.clone().filter(|id| !id.is_empty() && !super::path_is_outside(&task_path))
                 });
-                match super::web_preview::read_bytes(&client, &task_path, checkout).await {
-                    Ok(bytes) => web_bytes = Some(Arc::new(bytes)),
-                    Err(error) => result = Err(error),
+                if super::web_preview::is_media(&task_path) {
+                    match client.open_range(task_path.clone(), checkout.clone()).await {
+                        Ok(first) => media = first.map(Arc::new),
+                        Err(error) => result = Err(error),
+                    }
+                }
+                if media.is_none() && result.is_ok() {
+                    match super::web_preview::read_bytes(&client, &task_path, checkout).await {
+                        Ok(bytes) => web_bytes = Some(Arc::new(bytes)),
+                        Err(error) => result = Err(error),
+                    }
                 }
             }
             let _ = this.update(cx, |surface, cx| {
@@ -1305,6 +1317,7 @@ impl FilesSurface {
                         document.editor_observer = None;
                         document.lines = Arc::new(Vec::new());
                         document.web_bytes = web_bytes;
+                        document.media = media;
                         document.phase = DocumentPhase::ReadOnly(WorkspaceReadOnlyReason::Binary);
                         surface.sync_preview_list();
                     }
@@ -1881,6 +1894,50 @@ impl FilesSurface {
         let task_key = key.clone();
         let remote_web =
             super::web_preview::supported(&path) && self.system_open_path(&path, cx).is_none();
+        // Never reconcile a streaming player through a full text or snapshot read.
+        if remote_web && super::web_preview::is_media(&path) {
+            let checkout = context
+                .checkout_id
+                .clone()
+                .filter(|id| !id.is_empty() && !super::path_is_outside(&path));
+            let task = cx.spawn(async move |this, cx| {
+                let result = client.open_range(task_path.clone(), checkout).await;
+                let _ = this.update(cx, |surface, cx| {
+                    if surface.request_context.as_ref() != Some(&context) {
+                        return;
+                    }
+                    let Some(d) = surface.preview.documents.get_mut(&task_path) else {
+                        return;
+                    };
+                    if !d.accepts(&task_key, generation) || d.read_task.is_some() {
+                        return;
+                    }
+                    d.reconcile_task = None;
+                    match result {
+                        Ok(Some(first)) => {
+                            if d.media.as_ref().is_some_and(|old| {
+                                old.revision == first.revision && old.checkout == first.checkout
+                            }) {
+                                return;
+                            }
+                            d.web = None;
+                            d.web_bytes = None;
+                            d.media = Some(Arc::new(first));
+                            d.phase = DocumentPhase::ReadOnly(WorkspaceReadOnlyReason::Binary);
+                            cx.notify();
+                        }
+                        Ok(None) => surface.read_file(task_path, cx),
+                        Err(_) => (),
+                    }
+                });
+            });
+            self.preview
+                .documents
+                .get_mut(&path)
+                .unwrap()
+                .reconcile_task = Some(task);
+            return;
+        }
         let task = cx.spawn(async move |this, cx| {
             let started_at = Instant::now();
             let result = client.read_file(request).await;
@@ -3191,6 +3248,26 @@ impl FilesSurface {
                         }
                     }
                 }
+            } else if let Some(first) = self
+                .preview
+                .documents
+                .get(path)
+                .and_then(|d| d.media.clone())
+            {
+                if let Some(d) = self.preview.documents.get_mut(path)
+                    && d.web.is_none()
+                    && let Some(context) = self.request_context.clone()
+                    && let Some(engine) = self.state.read(cx).engine().cloned()
+                {
+                    let client = WorkspaceFilesClient::new(engine, context);
+                    match super::web_preview::WebPreview::stream(path, first, client, window, cx) {
+                        Ok(web) => d.web = Some(web),
+                        Err(error) => {
+                            d.media = None;
+                            d.phase = DocumentPhase::Error(error.into());
+                        }
+                    }
+                }
             } else {
                 // A newer version staged from the chat's machine is
                 // installed first, so the page shows it (as the source does).
@@ -3232,13 +3309,21 @@ impl FilesSurface {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child("Some page assets couldn’t load.")
+                            .child(if super::web_preview::is_media(path) {
+                                "Media stream interrupted."
+                            } else {
+                                "Some page assets couldn’t load."
+                            })
                             .child(
                                 toolbar_button("files-retry-assets", "Reload page assets")
                                     .w(px(52.0))
                                     .text_color(theme.text_muted)
                                     .child(tr(cx, msg::chat::attempts_retry))
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        if super::web_preview::is_media(&retry_path) {
+                                            this.retry_document(retry_path.clone(), cx);
+                                            return;
+                                        }
                                         // Rebuild the origin, not the editor or any unsaved buffer.
                                         if let Some(document) =
                                             this.preview.documents.get_mut(&retry_path)
@@ -3934,7 +4019,12 @@ fn read_error_message(error: &super::client::FilesClientError) -> SharedString {
         super::client::FilesClientError::Request(message)
             if message.contains("32 MiB preview limit") =>
         {
-            "This file exceeds the 32 MiB remote preview limit.".into()
+            "This computer still limits previews to 32 MiB. Update Zuse on the computer that owns the file.".into()
+        }
+        super::client::FilesClientError::Request(message)
+            if message.contains("MiB preview limit") =>
+        {
+            message.clone().into()
         }
         super::client::FilesClientError::Unsupported(_) => {
             "Update Zuse on the computer that owns this file to preview it.".into()
