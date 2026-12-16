@@ -617,6 +617,90 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The rail's sections follow the conversation in front, and each icon
+    /// goes back to the one its section last showed.
+    #[gpui::test]
+    fn the_rail_returns_to_each_sections_last_conversation(cx: &mut TestAppContext) {
+        use super::super::navigation_rail::ListSection;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let setup = setup(&runtime, cx);
+        let zapper = format!("{}z", zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX);
+        let mut settings = crate::settings::UiSettings::default();
+        settings.experimental_zappers.insert("user:owner".into());
+        cx.update(|cx| crate::settings::init(settings, setup._dir.path(), cx));
+        let id = zapper.clone();
+        step(&setup, cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                let mut record = zuse_protocol::zappers::launch_placeholder(&json!({
+                    "zapperId": "z", "commandId": "zapper-launch-z",
+                    "action": {"type": "create", "config": {"name": "Z", "purpose": "",
+                        "homeDeviceId": "local-device", "workerDeviceId": "local-device",
+                        "repositories": [],
+                        "coordinatorModel": {"harness": "mock", "model": "mock"},
+                        "maxConcurrentWorkers": 4, "maxFollowups": 3}}
+                }))
+                .unwrap();
+                record.coordinator_chat_id = id.clone();
+                state.zappers.push(record);
+                state.chats.push(local(&id, None));
+            })
+        });
+        // Each stop is rendered before the next, which is when it is noted.
+        let go = |cx: &mut TestAppContext, go: &dyn Fn(&mut Shell, &mut Context<Shell>)| {
+            step(&setup, cx, go);
+            setup
+                .window
+                .update(cx, |shell, _, cx| {
+                    shell.note_front_conversation(cx);
+                    (shell.route, shell.list_section(cx), shell.list_hidden())
+                })
+                .unwrap()
+        };
+        let threads = (Route::Chat, ListSection::Threads, false);
+        let zappers = (Route::Chat, ListSection::Zappers, false);
+
+        assert_eq!(
+            go(cx, &|shell, cx| shell.open_chat("a".into(), cx)),
+            threads
+        );
+        let open = |shell: &mut Shell, cx: &mut Context<Shell>| shell.open_chat(zapper.clone(), cx);
+        assert_eq!(go(cx, &open), zappers);
+        assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
+        assert_eq!(seen(&setup, cx).active, "a");
+
+        // A page without a list hides it and leaves the thread in front.
+        assert_eq!(
+            go(cx, &|shell, cx| shell.open_automations_page(None, cx)),
+            (Route::Automations, ListSection::Threads, true),
+        );
+        go(cx, &|shell, cx| shell.toggle_sidebar(cx));
+        assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
+        let back = seen(&setup, cx);
+        assert_eq!(back.active, "a");
+        assert_eq!(back.history, NavEntry::Chat("a".into()));
+
+        // A cloud thread comes back too, though history never records it.
+        go(cx, &|shell, cx| shell.open_cloud_workspace("w", cx));
+        assert_eq!(go(cx, &open), zappers);
+        assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
+        assert_eq!(seen(&setup, cx).cloud.as_deref(), Some("s"));
+
+        // An archived thread is not returned to: the new-thread canvas is.
+        go(cx, &|shell, cx| shell.open_chat("a".into(), cx));
+        go(cx, &open);
+        step(&setup, cx, |shell, cx| {
+            shell
+                .state
+                .update(cx, |state, _| state.chats[0].archived = true)
+        });
+        assert_eq!(go(cx, &|shell, cx| shell.open_threads(cx)), threads);
+        assert_eq!(seen(&setup, cx).active, "");
+    }
+
     /// One transition table: each way into the chat area leaves exactly one
     /// conversation in front, with its selection, subscriptions, active
     /// chat, panel key and history entry agreeing.

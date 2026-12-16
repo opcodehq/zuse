@@ -326,7 +326,6 @@ impl Shell {
         });
         let header = spaces::sidebar_disclosure_header(
             theme,
-            None,
             section.name.clone().into(),
             (!open).then_some(session_count),
             menu_button,

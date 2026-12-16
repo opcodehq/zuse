@@ -1,6 +1,6 @@
 //! Linux visual review fixture: the sidebar fixture's synthetic state, captured across
 //! the main view and every settings page. ZUSE_REVIEW_ROUTES overrides the route list.
-//! Sidebar options: ZUSE_SIDEBAR_COMPACT / ZUSE_SIDEBAR_HIDE_LABEL select layout;
+//! Sidebar options:
 //! ZUSE_SIDEBAR_BY_PROJECT groups by project, with a remote clone of the local repository;
 //! ZUSE_SIDEBAR_COLLAPSED=<space ids> collapses those project groups and
 //! ZUSE_SIDEBAR_FILTER=<space id> sets the project filter.
@@ -34,9 +34,6 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(icons::Assets).with_http_client(fixture_http_client(runtime.handle().clone())).run(move |cx| {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
-        settings.sidebar_show_branch = true;
-        settings.sidebar_compact = std::env::var_os("ZUSE_SIDEBAR_COMPACT").is_some();
-        settings.sidebar_show_project_label = std::env::var_os("ZUSE_SIDEBAR_HIDE_LABEL").is_none();
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;

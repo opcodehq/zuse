@@ -46,6 +46,9 @@ pub enum Placement {
     Right {
         width: f32,
     },
+    /// Beside the control, centred on it: a one-line note for an icon in a
+    /// narrow column at the window's left edge.
+    Beside,
 }
 
 /// The host can supply its own theme-aware tooltip view. Other hosts use the
@@ -110,6 +113,15 @@ impl Render for AnchoredTooltip {
                     .child(self.content.clone()),
             );
         }
+        if self.placement == Placement::Beside {
+            return div().size_0().child(
+                gpui::anchored()
+                    .position(Point::new(owner.right() + px(GAP), owner.center().y))
+                    .anchor(gpui::Anchor::LeftCenter)
+                    .snap_to_window_with_margin(px(WINDOW_MARGIN))
+                    .child(self.content.clone()),
+            );
+        }
         let gap = px(GAP);
         let room_below = viewport.height - (owner.bottom() + gap);
         let room_above = owner.top() - gap;
@@ -142,7 +154,7 @@ fn place_below(placement: Placement, room_above: Pixels, room_below: Pixels) -> 
     match placement {
         Placement::Below => room_below >= px(FLIP_ROOM) || room_below >= room_above,
         Placement::Above => room_above < px(FLIP_ROOM) && room_below > room_above,
-        Placement::Right { .. } => true,
+        Placement::Right { .. } | Placement::Beside => true,
     }
 }
 
@@ -181,6 +193,12 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
     fn tip_above(self, text: impl Into<SharedString>) -> Self {
         let text: SharedString = text.into();
         self.anchored_tooltip(Placement::Above, text_tooltip(text))
+    }
+
+    /// Like [`TooltipExt::tip`], beside the control, for an icon column.
+    fn tip_beside(self, text: impl Into<SharedString>) -> Self {
+        let text: SharedString = text.into();
+        self.anchored_tooltip(Placement::Beside, text_tooltip(text))
     }
 
     /// Anchor any tooltip view to this control rather than to the pointer.

@@ -11,7 +11,6 @@ fn main() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
         gpui_tokio::init(cx); gpui_base::init(cx);
         let mut settings = settings::UiSettings::default();
-        settings.sidebar_show_branch = true;
         settings.onboarding_completed = true;
         if let Ok(path) = std::env::var("ZUSE_FIXTURE_BACKGROUND") {
             settings.new_thread_composer_background = Some(settings::NewThreadComposerBackground {

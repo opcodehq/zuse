@@ -1,7 +1,5 @@
 //! Workspace surfaces and platform titlebar controls.
 use super::*;
-use crate::localization::message as tr;
-use zuse_i18n::messages as msg;
 use zuse_viewport::workspace_style as layout;
 
 impl Shell {
@@ -29,7 +27,7 @@ impl Shell {
                 Route::Chat | Route::PullRequests | Route::Plugins
             )
             || self.has_conversation(cx)
-            || self.settings.sidebar_collapsed
+            || self.list_hidden()
     }
 
     /// The sidebar's surface. It paints no fill of its own: the sidebar is
@@ -72,49 +70,52 @@ impl Shell {
             return Empty.into_any_element();
         }
         let leading = if cfg!(target_os = "macos") && !self.fullscreen.unwrap_or(false) {
-            80.
+            80. - navigation_rail::RAIL_WIDTH
         } else {
-            12. + caption_buttons_width(self.linux_left_caption_count())
+            12. + captions_past_rail(self.linux_left_caption_count())
         };
         let theme = Theme::of(cx).clone();
-        let navigation = matches!(self.route, Route::PullRequests)
-            .then(|| self.render_titlebar_navigation(&theme, cx));
+        let zappers = self.list_section(cx) == navigation_rail::ListSection::Zappers;
+        let title = if zappers { "Zappers" } else { "Threads" };
+        let actions = if zappers {
+            self.new_zapper_button(&theme, cx)
+        } else {
+            self.render_thread_list_actions(&theme, cx)
+        };
         self.titlebar_drag_region(
             "workspace-sidebar-titlebar",
             div()
+                .group(spaces::LIST_HEADER_GROUP)
                 .absolute()
                 .left(px(layout::GUTTER))
                 .top(px(layout::GUTTER))
                 .w(px((width - layout::GUTTER).max(0.)))
                 .h(px(36.))
                 .overflow_hidden()
-                .pl(px(leading))
+                .pl(px(leading.max(16.)))
                 .pr(px(4.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .child(
                     div()
-                        .debug_selector(|| "workspace-app-logo".into())
-                        .size(px(16.))
-                        .flex_none()
-                        .child(icon(icons::ZUSE_LOGO).size_full().text_color(theme.text)),
-                )
-                .child(
-                    div()
+                        .debug_selector(|| "list-title".into())
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(crate::typography::ui_rems(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(tr(cx, msg::chat::top_bar_zuse_beta)),
+                        .child(title),
                 )
-                .children(navigation)
                 .child(
-                    zuse_viewport::sidebar_controls::footer_button(
-                        "workspace-hide-sidebar",
-                        "Hide projects panel",
+                    spaces::revealed_with_header(
+                        zuse_viewport::sidebar_controls::footer_button(
+                            "workspace-hide-sidebar",
+                            "Hide the list",
+                        ),
+                        false,
+                        &theme,
                     )
                     .debug_selector(|| "workspace-hide-sidebar".into())
                     .track_focus(&self.workspace_sidebar_focus)
@@ -132,6 +133,12 @@ impl Shell {
                         }
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(actions),
                 ),
             cx,
         )

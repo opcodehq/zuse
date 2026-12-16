@@ -788,48 +788,8 @@ impl ChatSurface {
     }
 }
 
-impl ChatSurface {
-    /// Whether an open conversation (in front or in a tab) for `workspace`
-    /// has its agent mid-turn.
-    pub(super) fn cloud_workspace_working(&self, workspace: &str, cx: &App) -> bool {
-        self.cloud_open_activity(workspace, cx)
-            .is_some_and(|(working, _)| working)
-    }
-
-    /// Whether a cloud chat's computer is up, for its sidebar row's cloud:
-    /// an open conversation's live state, else the listed row's. A message
-    /// waiting for a computer that is still starting is not "up".
-    pub(super) fn cloud_row_online(&self, workspace: &str, cx: &App) -> bool {
-        match self.cloud_open_activity(workspace, cx) {
-            Some((_, online)) => online,
-            None => self
-                .local_state
-                .read(cx)
-                .cloud_sidebar_workspace(workspace, cx)
-                .is_some_and(|row| crate::state::Lifecycle::of_row(row).online()),
-        }
-    }
-
-    /// `(agent working, computer online)` as the open conversations of
-    /// `workspace` (in front, in a tab, or running in the background) report
-    /// it; `None` when none is open.
-    pub(super) fn cloud_open_activity(&self, workspace: &str, cx: &App) -> Option<(bool, bool)> {
-        // A computer can show several conversations: the app state combines
-        // their reports, working when any is and online when any sees it up.
-        self.local_state
-            .read(cx)
-            .cloud_chat_activity(workspace, cx)
-            .live
-            .map(|live| (live.working, live.online))
-    }
-}
-
 /// The window's calls into its chat area (see `Shell::with_chat`).
 impl Shell {
-    pub(super) fn cloud_row_online(&self, workspace: &str, cx: &App) -> bool {
-        self.chat_surface.read(cx).cloud_row_online(workspace, cx)
-    }
-
     pub(super) fn cloud_tab_navigation_ready(&mut self, cx: &mut Context<Self>) -> bool {
         self.with_chat(cx, |chat, cx| chat.cloud_tab_navigation_ready(cx))
     }
