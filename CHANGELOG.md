@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The app no longer quits when a cloud chat reconnects or you click Try again on a cloud computer.
+
 ## 0.28.0-preview.10 - 2026-12-16
 
 ### Added

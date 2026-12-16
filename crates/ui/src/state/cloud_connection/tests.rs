@@ -416,3 +416,65 @@ async fn two_links_share_one_connection_across_a_restart() {
             .all(|retry| retry.get("failedEpoch").is_none()),
     );
 }
+
+/// A retry clicked in the UI runs on a thread with no Tokio runtime; it must
+/// still reach the controller instead of aborting the app (0.28.0 crash).
+#[test]
+fn a_retry_from_a_thread_without_a_runtime_reaches_the_controller() {
+    struct Counting(tokio::sync::mpsc::UnboundedSender<Value>);
+    #[async_trait]
+    impl RpcService for Counting {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"user":{"id":"owner"}}) }).chain(stream::pending()),
+                ))),
+                methods::CLOUD_ENVIRONMENT => Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"state":"ready","epoch":1}) })
+                        .chain(stream::pending()),
+                ))),
+                methods::CLOUD_ENVIRONMENT_RETRY => {
+                    let _ = self.0.send(params);
+                    RpcReply::value(&json!({}))
+                }
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (send, mut retries) = tokio::sync::mpsc::unbounded_channel();
+    // Built and opened on the runtime, like the app's connection.
+    let source = runtime
+        .block_on(async move {
+            Source::open(CloudTarget {
+                controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(
+                    Counting(send),
+                ))),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "workspace-one".into(),
+                initial_session: "session-one".into(),
+            })
+            .await
+        })
+        .unwrap();
+    // A plain thread, as the UI's: no runtime entered.
+    let caller = source.clone();
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        caller.retry(true);
+    })
+    .join()
+    .expect("a retry from a thread without a runtime does not panic");
+    let retry = runtime
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), retries.recv()).await
+        })
+        .expect("the retry reaches the controller")
+        .unwrap();
+    assert_eq!(retry["workspaceId"], "workspace-one");
+}
