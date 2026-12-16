@@ -1418,6 +1418,12 @@ impl CloudConversation {
                     Err(error) if history::access_revoked(&error) => {
                         this.revoke_for_history_error(&error, cx)
                     }
+                    // Nothing saved yet: the conversation is starting. Its
+                    // computer's first write (live events) reads it again.
+                    Err(error) if crate::cloud_history::not_saved_yet(&error) => {
+                        tracing::info!(workspace = %target.workspace,
+                            "Cloud chat open: nothing saved yet");
+                    }
                     Err(error) => {
                         this.error = Some(error.to_string());
                         cx.notify();
