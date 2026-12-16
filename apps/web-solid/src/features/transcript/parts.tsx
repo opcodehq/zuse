@@ -108,17 +108,24 @@ export function ForkMarker(props: { part: Part<"fork"> }) {
   );
 }
 
-/** Each word is its own flex item so the gap separates them, as desktop's children do. */
+/** A centered divider naming the old and new model, as desktop's `agent_switch_notice`. */
 export function AgentSwitch(props: { from: AgentIdentity; to: AgentIdentity }) {
   return (
-    <div class="t-agent-switch">
-      <span>Model switched from</span>
-      <Icon name={harnessIcon(agentBrand(props.from))} size={14} />
-      <span>{agentLabel(props.from)}</span>
-      <span>to</span>
-      <Icon name={harnessIcon(agentBrand(props.to))} size={14} />
-      <span>{agentLabel(props.to)}</span>
-      <span>· Context handed off.</span>
+    <div class="t-agent-switch" role="separator" aria-label={`Model switched from ${agentLabel(props.from)} to ${agentLabel(props.to)}`}>
+      <div class="t-agent-switch-rule">
+        <span class="t-agent-switch-line" />
+        <span class="t-agent-switch-agent">
+          <Icon name={harnessIcon(agentBrand(props.from))} size={14} />
+          {agentLabel(props.from)}
+        </span>
+        <span class="t-agent-switch-arrow">→</span>
+        <span class="t-agent-switch-agent">
+          <Icon name={harnessIcon(agentBrand(props.to))} size={14} />
+          {agentLabel(props.to)}
+        </span>
+        <span class="t-agent-switch-line" />
+      </div>
+      <div class="t-agent-switch-caption">Model switched · context handed off</div>
     </div>
   );
 }

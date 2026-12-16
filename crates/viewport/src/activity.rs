@@ -294,33 +294,57 @@ impl WorkspaceView {
     }
 }
 
-/// Dispatch metadata rendered consistently in native and browser transcripts.
+/// Dispatch metadata rendered consistently in native and browser transcripts:
+/// a centered divider naming the old and new model, with a quiet caption.
 pub fn agent_switch_notice(
     from: &zuse_model::AgentIdentity,
     to: &zuse_model::AgentIdentity,
     color: Hsla,
 ) -> Div {
-    row()
-        .flex_wrap()
+    let rule = || div().flex_1().min_w(px(16.)).h(px(1.)).bg(color.opacity(0.18));
+    let agent = |identity: &zuse_model::AgentIdentity| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                icon(crate::shell::provider_icon(&String::from(identity.brand())))
+                    .size(px(14.))
+                    .text_color(color),
+            )
+            .child(identity.label())
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .py(px(14.))
+        .flex()
+        .flex_col()
         .items_center()
-        .gap(px(5.))
-        .py_2()
-        .text_size(px(12.))
-        .line_height(px(20.))
-        .text_color(color)
-        .child("Model switched from")
+        .gap(px(4.))
         .child(
-            icon(crate::shell::provider_icon(&String::from(from.brand())))
-                .size(px(14.))
-                .text_color(color),
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(color)
+                .child(rule())
+                .child(agent(from))
+                .child(div().flex_none().text_color(color.opacity(0.6)).child("→"))
+                .child(agent(to))
+                .child(rule()),
         )
-        .child(from.label())
-        .child("to")
         .child(
-            icon(crate::shell::provider_icon(&String::from(to.brand())))
-                .size(px(14.))
-                .text_color(color),
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(color.opacity(0.6))
+                .child("Model switched · context handed off"),
         )
-        .child(to.label())
-        .child("· Context handed off.")
 }
