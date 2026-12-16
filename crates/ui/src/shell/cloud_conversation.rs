@@ -1748,6 +1748,69 @@ impl CloudConversation {
         }));
     }
 }
+/// What the desktop release gate (`super::release_gate`) reads of a cloud
+/// chat: what the user sees, not the engine's own answers.
+#[cfg(all(test, feature = "release-gate"))]
+impl CloudConversation {
+    /// The connection strip as shown: `(stopped, text)`. Stopped is the
+    /// "Couldn't reach the computer" kind that waits for Reconnect.
+    pub(super) fn gate_strip(&self, cx: &App) -> Option<(bool, String)> {
+        self.connection_notice(cx).map(|notice| match notice {
+            availability::Notice::Reconnecting => (false, reconnect::RECONNECTING.to_owned()),
+            availability::Notice::Stopped(reason) => (true, reason.to_string()),
+        })
+    }
+    /// The agent's text reply to the latest message, once there is one.
+    pub(super) fn gate_reply(&self, cx: &App) -> Option<String> {
+        let transcript = &self.state.read(cx).transcript;
+        if !latest_message_answered(transcript) {
+            return None;
+        }
+        let last_user = transcript
+            .iter()
+            .rposition(|entry| entry.role == zuse_model::MessageRole::User)?;
+        Some(
+            transcript[last_user + 1..]
+                .iter()
+                .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+                .flat_map(|entry| entry.parts.iter())
+                .filter_map(|part| match part {
+                    zuse_model::MessagePart::Text { text, .. } => Some(text.trim()),
+                    _ => None,
+                })
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+    /// Messages in the transcript, by role, for failure output.
+    pub(super) fn gate_transcript_summary(&self, cx: &App) -> String {
+        let transcript = &self.state.read(cx).transcript;
+        let users = transcript
+            .iter()
+            .filter(|entry| entry.role == zuse_model::MessageRole::User)
+            .count();
+        format!(
+            "{} entries ({users} from the user, {} from the agent)",
+            transcript.len(),
+            transcript.len() - users
+        )
+    }
+    pub(super) fn gate_error(&self) -> Option<String> {
+        self.error.clone()
+    }
+    pub(super) fn gate_live(&self, cx: &App) -> bool {
+        self.live_connected(cx)
+    }
+    pub(super) fn gate_availability(&self, cx: &App) -> String {
+        let availability = self.availability(cx);
+        format!(
+            "lifecycle={:?} tools={:?} failure={:?}",
+            availability.lifecycle, availability.tools, availability.failure
+        )
+    }
+}
+
 impl CloudConversation {
     /// What the strip says about the computer's connection: a typed stop
     /// at once, "Reconnecting" once a drop outlasts its grace. The

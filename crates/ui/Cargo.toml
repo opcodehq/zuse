@@ -20,6 +20,9 @@ appshots-fixture = ["gpui_platform/test-support"]
 cloud-computer-fixture = ["appshots-fixture", "gpui/bench"]
 pull-request-fixture = ["gpui_platform/test-support"]
 resource-profile = ["gpui/bench", "gpui_platform/test-support"]
+# The desktop release gate (`scripts/desktop-release-gate.sh`): the real
+# Shell and embedded engine signed in to staging. Unit-test builds only.
+release-gate = []
 
 [[example]]
 name = "macos-resource-profile"

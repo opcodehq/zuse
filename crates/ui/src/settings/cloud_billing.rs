@@ -1227,6 +1227,10 @@ impl Render for CloudBillingPage {
     }
 }
 impl CloudBillingPage {
+    /// The Slack panel on the Overview.
+    pub fn slack_panel(&self) -> &Entity<zuse_viewport::slack_settings::SlackPanel> {
+        &self.slack_panel
+    }
     /// The shared Cloud panel: repositories, the machine and its image.
     pub fn repository_panel(&self) -> &Entity<zuse_viewport::cloud_repositories::RepositoryPanel> {
         &self.repository_panel
