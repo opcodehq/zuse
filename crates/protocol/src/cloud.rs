@@ -19,6 +19,13 @@ pub const SESSION_SIGNED_OUT: &str = "Your Zuse sign-in ended. Sign in again in 
 pub const CATALOG_SCOPE_REFUSED: &str = "cloud_catalog_scope_refused";
 pub const CATALOG_SESSION_REFUSED: &str = "cloud_catalog_session_refused";
 
+/// RPC capability error from `CloudHistory`: the conversation has nothing
+/// saved yet (it was just created and its computer has not written to it).
+/// A live conversation reads that as starting, not as a failure; a saved
+/// history viewer shows [`HISTORY_NOT_SAVED_MESSAGE`].
+pub const HISTORY_NOT_SAVED: &str = "cloud_history_not_saved";
+pub const HISTORY_NOT_SAVED_MESSAGE: &str = "Nothing is saved in this conversation yet.";
+
 /// How long an archived chat keeps its sleeping computer before the computer
 /// is backed up and deleted. The chat, transcript and project stay; opening
 /// the chat again restores a fresh computer from the backup.

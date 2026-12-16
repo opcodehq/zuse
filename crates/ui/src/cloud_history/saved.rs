@@ -129,7 +129,7 @@ impl Saved {
                         }
                     }
                     Ok(_)=>this.revoked(cx),
-                    Err(error)=>this.failed(error.to_string(),cx),
+                    Err(error)=>this.failed(super::history_error_text(&error),cx),
                 }
                 cx.notify();
             });

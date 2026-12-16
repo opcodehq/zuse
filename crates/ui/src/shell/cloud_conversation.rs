@@ -130,6 +130,37 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
     })
 }
 
+/// What a Zapper's coordinator shows before it has said anything: it
+/// introduces itself as soon as it starts, so until its first reply (while
+/// its computer boots and the agent starts) the conversation reads as
+/// working, with the same line a running turn shows, never as an empty chat.
+fn zapper_starting(
+    mut activity: crate::turn_activity::TurnActivity,
+    state: &AppState,
+) -> crate::turn_activity::TurnActivity {
+    use crate::turn_activity::Line;
+    let quiet = match &activity.line {
+        Line::None => true,
+        // Startup stages; a message held for review keeps its own line.
+        Line::Stage(label) => label.as_ref() != crate::turn_activity::cloud::REVIEW_FIRST,
+        _ => false,
+    };
+    let replied = state
+        .transcript
+        .iter()
+        .any(|entry| entry.role == zuse_model::MessageRole::Assistant);
+    if quiet && !replied && state.selected_chat_is_zapper_coordinator() {
+        activity.line = Line::Working {
+            since: None,
+            notice: Some(ZAPPER_STARTING.into()),
+        };
+    }
+    activity
+}
+
+/// The working line of a Zapper whose coordinator is starting.
+const ZAPPER_STARTING: &str = "Starting your Zapper…";
+
 pub(super) struct CloudConversation {
     pub(super) target: CloudTarget,
     pub(super) state: Entity<AppState>,
@@ -260,6 +291,26 @@ impl TranscriptCache {
         }
     }
 }
+/// Mirror into a cloud conversation's state the Zapper this computer lists
+/// for it (see `AppState::cloud_zapper_for_session`).
+fn carry_cloud_zapper(
+    state: &Entity<AppState>,
+    local: &Entity<AppState>,
+    target: &CloudTarget,
+    cx: &mut App,
+) {
+    let local = local.read(cx);
+    let zapper = local
+        .zappers_enabled(cx)
+        .then(|| local.cloud_zapper_for_session(&target.workspace, &target.initial_session))
+        .flatten();
+    state.update(cx, |state, cx| {
+        if state.carry_zapper(zapper) {
+            cx.notify();
+        }
+    });
+}
+
 impl CloudConversation {
     pub(super) fn new(
         mut target: CloudTarget,
@@ -315,7 +366,7 @@ impl CloudConversation {
             composer.set_cloud_task(target.clone(), config.clone(), cx);
             composer.focus_pending = true;
         });
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.on_release({
                 let state = state.clone();
                 move |_: &mut Self, cx: &mut App| {
@@ -446,6 +497,16 @@ impl CloudConversation {
                 },
             ),
         ];
+        // A Zapper's conversation is the Zapper's wherever it runs: this
+        // computer lists cloud Zappers, and the conversation's own state
+        // carries the one it belongs to, so the one Zapper surface (header,
+        // panel, composer) reads it like a Zapper chat on this computer.
+        if let Some(local) = crate::computers::this_computer_state(cx) {
+            carry_cloud_zapper(&state, &local, &target, cx);
+            subscriptions.push(cx.observe(&local, |this: &mut Self, local, cx| {
+                carry_cloud_zapper(&this.state, &local, &this.target, cx)
+            }));
+        }
         let first_message = launch["firstMessage"].as_str().map(str::to_owned);
         // A conversation added beside the computer's first one starts
         // untitled, like a new chat tab in a local thread.
@@ -615,9 +676,11 @@ impl CloudConversation {
     /// The chat's turn activity: the one answer its transcript's working
     /// line, its composer's Stop and its sidebar row all read.
     pub(super) fn turn_activity(&self, cx: &App) -> crate::turn_activity::TurnActivity {
-        self.composer
+        let activity = self
+            .composer
             .read(cx)
-            .turn_activity(self.computer_starting(cx), cx)
+            .turn_activity(self.computer_starting(cx), cx);
+        zapper_starting(activity, self.state.read(cx))
     }
     /// The computer is starting and has not answered the latest message:
     /// the working line waits for it. A sleeping computer is not starting.
@@ -1387,6 +1450,12 @@ impl CloudConversation {
                     Ok(_) => this.revoke(cx),
                     Err(error) if history::access_revoked(&error) => {
                         this.revoke_for_history_error(&error, cx)
+                    }
+                    // Nothing saved yet: the conversation is starting. Its
+                    // computer's first write (live events) reads it again.
+                    Err(error) if crate::cloud_history::not_saved_yet(&error) => {
+                        tracing::info!(workspace = %target.workspace,
+                            "Cloud chat open: nothing saved yet");
                     }
                     Err(error) => {
                         this.error = Some(error.to_string());
@@ -3590,5 +3659,49 @@ mod tests {
         status.send(owner_status()).unwrap();
         fixture.pump(cx);
         fixture.assert_intact(cx, "scope back");
+    }
+}
+
+#[cfg(test)]
+mod zapper_starting_tests {
+    use super::*;
+    use crate::turn_activity::{Line, TurnActivity};
+
+    /// A cloud Zapper's coordinator reads as working until its first reply,
+    /// over the quiet startup stages; other conversations are left alone.
+    #[test]
+    fn a_starting_zapper_reads_as_working_until_it_replies() {
+        let launch = json!({"zapperId": "seo", "commandId": "zapper-launch-seo",
+            "action": {"type": "create", "config": {"name": "seo", "purpose": "",
+                "homeDeviceId": "", "workerDeviceId": "", "repositories": [],
+                "coordinatorModel": {"harness": "claude-code", "model": "claude-sonnet-5"},
+                "maxConcurrentWorkers": 4, "maxFollowups": 3}}});
+        let zapper = zuse_protocol::zappers::launch_placeholder(&launch).unwrap();
+        let mut state = AppState::new();
+        state.selected_chat = Some(zapper.coordinator_chat_id.clone());
+        let quiet = TurnActivity::default();
+        // Not a Zapper's conversation: unchanged.
+        assert_eq!(zapper_starting(quiet.clone(), &state), quiet);
+        state.carry_zapper(Some(zapper));
+        let starting = zapper_starting(quiet.clone(), &state);
+        assert!(matches!(&starting.line,
+            Line::Working { notice: Some(notice), .. } if notice == ZAPPER_STARTING));
+        let waiting = TurnActivity {
+            line: Line::Stage("Waiting for computer…".into()),
+            ..TurnActivity::default()
+        };
+        assert_eq!(zapper_starting(waiting, &state).line, starting.line);
+        // Its first reply ends it.
+        state.apply_transcript(vec![zuse_model::SessionMessageEntry {
+            id: "a1".into(),
+            role: zuse_model::MessageRole::Assistant,
+            parts: vec![],
+            created_at: 0,
+            device_id: String::new(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        }]);
+        assert_eq!(zapper_starting(quiet.clone(), &state), quiet);
     }
 }

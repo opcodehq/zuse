@@ -167,7 +167,9 @@ impl Composer {
         !self.answered_requests.contains(&wizard.request_id)
             && state.selected_chat.as_ref() == Some(&self.current_key)
             && state.zappers_enabled(cx)
-            && state.engine().is_some()
+            // An answer has a way to the computer that asked (see
+            // `queue_input_answers`).
+            && (self.cloud_command_target().is_some() || state.engine().is_some())
             && pending_input_request(&state.transcript)
                 .is_some_and(|(id, _)| id == wizard.request_id)
     }

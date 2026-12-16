@@ -308,6 +308,15 @@ impl Pickers {
     }
 }
 
+/// Why a cloud Zapper's create request can't be built yet.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CloudZapperRequestError {
+    /// The Cloud offers it launches on are still being read.
+    Loading,
+    /// Something the member must change, said as such.
+    Refused(String),
+}
+
 impl Pickers {
     #[cfg(test)]
     pub(crate) fn seed_cloud_creation_for_test(
@@ -1042,22 +1051,46 @@ impl Pickers {
     /// follows the Launch choice like a new cloud chat: `default` (the
     /// remembered default model, if any) is used when this workspace can run
     /// it, else the offers pick a connected agent.
+    ///
+    /// `project` is the one the New Zapper form chose, from the account's
+    /// project catalog; this picker only adds what it launches on (agent,
+    /// provider, size). While those offers are still being read the answer
+    /// is [`CloudZapperRequestError::Loading`]: Create waits for them rather
+    /// than refusing a project the form lists.
     pub(crate) fn cloud_zapper_request(
         &mut self,
         project: &Value,
         default: Option<&zuse_protocol::zappers::ZapperModel>,
         cx: &mut Context<Self>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CloudZapperRequestError> {
         self.ensure_cloud(cx);
+        if project["projectId"].as_str().is_none_or(str::is_empty) || project["canCreate"] == false
+        {
+            return Err(CloudZapperRequestError::Refused(
+                "Choose an available Cloud project".into(),
+            ));
+        }
+        // The offers' own copy of the project (its provider spelled as
+        // they launch it) when they list it; else the form's.
         let project = self
             .cloud
             .rows
             .iter()
-            .find(|row| row["projectId"] == project["projectId"] && row["canCreate"] != false)
+            .find(|row| row["projectId"] == project["projectId"])
             .cloned()
-            .ok_or_else(|| "Choose an available Cloud project".to_owned())?;
-        let choice = self.cloud_zapper_choice(default)?;
-        self.cloud_request_for_project(project, &choice, None, cx)
+            .unwrap_or_else(|| project.clone());
+        let request = self
+            .cloud_zapper_choice(default)
+            .and_then(|choice| self.cloud_request_for_project(project, &choice, None, cx));
+        match request {
+            Err(_) if self.cloud.task.is_some() => Err(CloudZapperRequestError::Loading),
+            request => request.map_err(CloudZapperRequestError::Refused),
+        }
+    }
+
+    /// Whether the Cloud offers are being read (see `ensure_cloud`).
+    pub(crate) fn cloud_offers_loading(&self) -> bool {
+        self.cloud.task.is_some()
     }
 
     /// The Launch choice a new cloud Zapper's coordinator runs on.

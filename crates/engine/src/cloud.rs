@@ -3151,7 +3151,13 @@ impl CloudApi {
                     .head(&token, id, session)
                     .await
                     .map_err(|_| anyhow::anyhow!("Saved cloud history is unavailable. Try again."))?
-                    .ok_or_else(|| anyhow::anyhow!("Saved cloud history is not available yet."))?;
+                    .ok_or_else(|| {
+                        // A conversation nothing has been written to yet is
+                        // starting, not failing: say so in a way callers can tell.
+                        zuse_rpc::RpcError::Capability(
+                            zuse_protocol::cloud::HISTORY_NOT_SAVED.into(),
+                        )
+                    })?;
                 if let Some(before) = before {
                     ensure!(
                         params["cursor"] == json!(head.cursor),

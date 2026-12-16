@@ -11,6 +11,23 @@ use crate::{
 };
 use gpui::{Context, Entity, EventEmitter, Render, Task, div, prelude::*, px};
 pub(crate) use shared::{open_project, open_setup};
+
+/// Whether a `CloudHistory` read found only that nothing is saved yet: a new
+/// conversation (a cloud Zapper's coordinator while its computer starts).
+/// A live conversation shows that as starting, never as an error.
+pub(crate) fn not_saved_yet(error: &zuse_rpc::RpcError) -> bool {
+    matches!(error, zuse_rpc::RpcError::Capability(code)
+        if code == zuse_protocol::cloud::HISTORY_NOT_SAVED)
+}
+
+/// A history read's failure as the saved history views say it.
+pub(crate) fn history_error_text(error: &zuse_rpc::RpcError) -> String {
+    if not_saved_yet(error) {
+        zuse_protocol::cloud::HISTORY_NOT_SAVED_MESSAGE.to_owned()
+    } else {
+        error.to_string()
+    }
+}
 use zuse_model::cloud::{Head, Workspace};
 
 pub enum Event {
@@ -332,7 +349,7 @@ impl CloudHistory {
                         }
                     },
                     Ok(_) => this.error = Some("Your account changed. Reopen this history.".into()),
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(history_error_text(&error)),
                 }
                 cx.notify();
             });
@@ -398,7 +415,7 @@ impl CloudHistory {
                 match result {
                     Ok(value) if value["accountId"].as_str()==Some(owner.as_str()) && value["workspace"]["workspaceId"]==id => cx.emit(Event::Restored(id)),
                     Ok(_) => this.error=Some("This restore could not be verified. Refresh to check its state.".into()),
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(history_error_text(&error)),
                 };
                 cx.notify();
             });

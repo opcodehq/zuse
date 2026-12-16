@@ -739,9 +739,7 @@ impl ChatSurface {
     /// conversation is created, reconciled and opened on that computer even
     /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.chat.thread_conversation_creating
-            || self.source().read(cx).selected_chat_is_zapper_coordinator()
-        {
+        if self.chat.thread_conversation_creating || self.front_is_zapper_coordinator(cx) {
             return;
         }
         let Some(origin) = self.front_chat_ref(cx) else {
@@ -1256,7 +1254,8 @@ impl Shell {
         // Open in, the environment summary, then the bottom terminal; the
         // right pane's toggle anchors the far edge.
         // A Zapper's coordinator has no repository, branch or environment to show.
-        let source = self.front_source(cx).read(cx);
+        let conversation = self.conversation_state(cx);
+        let source = conversation.read(cx);
         let zapper_coordinator = source.selected_chat_is_zapper_coordinator();
         let sidebar = self.sidebar_now(cx);
         let right = self

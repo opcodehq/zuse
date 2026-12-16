@@ -585,14 +585,9 @@ impl Shell {
         if !self.state.read(cx).zappers_enabled(cx) {
             return None;
         }
-        if let Some(view) = self.chat(cx).front.cloud() {
-            return self
-                .state
-                .read(cx)
-                .coordinator_for_chat(&view.read(cx).target.initial_session)
-                .cloned();
-        }
-        selected_zapper(self.zapper_state(cx).read(cx))
+        // The conversation in front, local, another computer's or cloud:
+        // a cloud conversation's state carries its Zapper.
+        selected_zapper(self.conversation_state(cx).read(cx))
     }
 }
 
@@ -3831,13 +3826,17 @@ impl Shell {
         };
         // The Zapper's own computer is no chat in the sidebar; a worker's
         // task computer may be.
-        let row = state
+        let mut row = state
             .cloud_zapper_computers
             .values()
             .find(|row| row["workspaceId"] == workspace.as_str())
             .or_else(|| state.cloud_sidebar_workspace(&workspace, cx))
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"workspaceId":workspace}));
+        // A coordinator is the Zapper's conversation, named like it.
+        if !worker && row["title"].as_str().is_none_or(|t| t.trim().is_empty()) {
+            row["title"] = serde_json::json!(zapper.config.name);
+        }
         let target = crate::state::CloudTarget {
             controller,
             subject,
