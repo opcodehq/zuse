@@ -20,6 +20,116 @@ pub(super) struct Binding {
     channel_id: Option<String>,
     remove: Option<bool>,
 }
+// Capture the eligible bindings at ingress, but resolve names only after the
+// worker authenticates the sender. Never fall back to a newly linked Zapper.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub(super) struct Route {
+    workspace: String,
+    id: String,
+    number: i32,
+}
+
+fn task_after<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = text;
+    for word in name.split_whitespace() {
+        let end = rest
+            .char_indices()
+            .nth(word.chars().count())
+            .map_or(rest.len(), |(i, _)| i);
+        let (prefix, tail) = rest.split_at(end);
+        if prefix.to_lowercase() != word.to_lowercase()
+            || !tail.is_empty()
+                && !tail.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | ','))
+        {
+            return None;
+        }
+        rest = tail.trim_start();
+    }
+    (!name.trim().is_empty()).then(|| rest.trim_start_matches([':', ',']).trim_start())
+}
+
+// A longer full name wins (e.g. Team Bot over Team). Equal names require
+// the channel-local number. Never use a substring of the user's task.
+fn select<'a>(text: &'a str, names: &[(Route, String)]) -> Result<Option<(usize, &'a str)>, ()> {
+    let mut best: Option<(usize, &str)> = None;
+    let mut tied = false;
+    for (index, (route, name)) in names.iter().enumerate() {
+        if let Some(task) = task_after(text, &route.number.to_string()) {
+            return Ok(Some((index, task)));
+        }
+        if let Some(task) = task_after(text, name) {
+            match best {
+                Some((_, prior)) if task.len() > prior.len() => (),
+                Some((_, prior)) if task.len() == prior.len() => tied = true,
+                _ => {
+                    best = Some((index, task));
+                    tied = false;
+                }
+            }
+        }
+    }
+    if tied {
+        return Err(());
+    }
+    Ok(best)
+}
+
+fn menu(names: &[(Route, String)]) -> String {
+    let mut message = String::from(
+        "Which Zapper should handle this? Mention @Zuse followed by a name or number and your task:",
+    );
+    for (route, name) in names {
+        let label = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        message.push_str(&format!(
+            "\n• {}. {}",
+            route.number,
+            label.chars().take(80).collect::<String>()
+        ));
+        if message.len() > 3200 {
+            message.push_str("\n…");
+            break;
+        }
+    }
+    if let Some((first, _)) = names.first() {
+        message.push_str(&format!(
+            "\nExample: @Zuse {} check the failing tests",
+            first.number
+        ));
+    }
+    message
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    fn full_names_numbers_and_ambiguity() {
+        let mut choices: Vec<_> = ["Team", "Team Bot", "Écho"]
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                (
+                    Route {
+                        workspace: "ws".into(),
+                        id: n.to_string(),
+                        number: n as i32 + 1,
+                    },
+                    name.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(select("team   BOT: test", &choices), Ok(Some((1, "test"))));
+        assert_eq!(select("écho, hello", &choices), Ok(Some((2, "hello"))));
+        assert_eq!(select("Teams test", &choices), Ok(None));
+        assert_eq!(select("21 test", &choices), Ok(None));
+        assert_eq!(select("fix Team Bot", &choices), Ok(None));
+        choices[2].1 = "TEAM BOT".into();
+        assert_eq!(select("Team Bot test", &choices), Err(()));
+        assert_eq!(select("3 test", &choices), Ok(Some((2, "test"))));
+        assert!(menu(&choices).contains("@Zuse 1"));
+    }
+}
+
 /// Who a Zapper's messages are posted as.
 pub(super) fn persona(zapper: &Zapper) -> Persona {
     Persona {
@@ -117,13 +227,102 @@ impl Slack {
         let Some(mut event) = candidate else {
             return Ok(None);
         };
-        let row = sqlx::query("SELECT z.workspace_id,z.zapper_id FROM zuse_rust_slack_zappers z WHERE z.team_id=$1 AND z.channel_id=$2 AND ($3 OR EXISTS(SELECT 1 FROM zuse_rust_slack_threads t WHERE t.team_id=z.team_id AND t.channel_id=z.channel_id AND t.thread_ts=$4 AND t.workspace_id=z.workspace_id AND t.zapper_id=z.zapper_id))")
-            .bind(&event.team).bind(&event.channel).bind(body["event"]["type"] == "app_mention").bind(&event.thread).fetch_optional(&self.pool).await?;
+        if body["event"]["type"] == "app_mention" {
+            let routes = self.channel_routes(&event).await?;
+            if !routes.is_empty() {
+                event.zapper_routes = routes;
+                return Ok(Some(event));
+            }
+        }
+        let row = sqlx::query("SELECT t.workspace_id,t.zapper_id FROM zuse_rust_slack_threads t JOIN zuse_rust_slack_zappers z USING(team_id,channel_id,workspace_id,zapper_id) WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3")
+            .bind(&event.team).bind(&event.channel).bind(&event.thread).fetch_optional(&self.pool).await?;
         if let Some(row) = row {
             event.workspace = Some(row.get("workspace_id"));
             event.zapper = Some(row.get("zapper_id"));
             return Ok(Some(event));
         }
+        Ok(None)
+    }
+    async fn channel_routes(&self, e: &Event) -> Result<Vec<Route>, ApiError> {
+        let rows = sqlx::query("SELECT z.workspace_id,z.zapper_id,z.route_number FROM zuse_rust_slack_zappers z JOIN zuse_rust_slack_installs i USING(team_id) WHERE z.team_id=$1 AND z.channel_id=$2 AND z.account_id=i.scope_owner ORDER BY z.route_number")
+            .bind(&e.team).bind(&e.channel).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Route {
+                workspace: r.get("workspace_id"),
+                id: r.get("zapper_id"),
+                number: r.get("route_number"),
+            })
+            .collect())
+    }
+    async fn route_mention(
+        &self,
+        e: &mut Event,
+        access: &Access,
+        routes: &[Route],
+    ) -> Result<Option<String>, ApiError> {
+        let current = self.channel_routes(e).await?;
+        let mut names = Vec::new();
+        let mut denied = None;
+        // One permission check and snapshot read per computer, not per binding.
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+        let mut by_workspace = std::collections::HashMap::new();
+        for route in routes {
+            if !current.contains(route) {
+                continue;
+            }
+            if !by_workspace.contains_key(&route.workspace) {
+                let snapshots = match runtime.workspace_zappers(&route.workspace, access).await {
+                    Ok(snapshots) => snapshots,
+                    Err(error) if error.status.is_client_error() => {
+                        denied = Some(refusal(&error));
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                };
+                let labels = snapshots
+                    .into_iter()
+                    .map(|s| (s.zapper.id, s.zapper.config.name))
+                    .collect::<std::collections::HashMap<_, _>>();
+                by_workspace.insert(route.workspace.clone(), labels);
+            }
+            if let Some(label) = by_workspace[&route.workspace].get(&route.id) {
+                names.push((route.clone(), label.clone()));
+            }
+        }
+        if names.is_empty() {
+            return Ok(Some(
+                denied
+                    .unwrap_or("This Zapper is no longer linked to the channel.")
+                    .into(),
+            ));
+        }
+        // Resolve thread ownership here, after any earlier queued job in this thread.
+        let thread: Option<(Option<String>,Option<String>)> = sqlx::query_as("SELECT workspace_id,zapper_id FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).fetch_optional(&self.pool).await?;
+        let selected = select(&e.text, &names);
+        let (index, task) = if let Some((workspace, id)) = thread {
+            let owner = names.iter().position(|(route, _)| {
+                Some(&route.workspace) == workspace.as_ref() && Some(&route.id) == id.as_ref()
+            });
+            match (owner, selected) {
+                (Some(i), Ok(None)) => (i, e.text.as_str()),
+                (Some(i), Ok(Some((j, task)))) if i == j => (i, task),
+                _ => {
+                    return Ok(Some("This thread belongs to another conversation. Mention @Zuse in a new thread to switch Zappers.".into()));
+                }
+            }
+        } else {
+            match selected {
+                Ok(Some(selection)) => selection,
+                Ok(None) if routes.len() == 1 && current.len() == 1 => (0, e.text.as_str()),
+                _ => return Ok(Some(menu(&names))),
+            }
+        };
+        let (route, _) = &names[index];
+        e.workspace = Some(route.workspace.clone());
+        e.zapper = Some(route.id.clone());
+        e.text = task.to_owned();
         Ok(None)
     }
     pub(super) async fn process_zapper(
@@ -134,6 +333,13 @@ impl Slack {
         phase: &str,
     ) -> Result<(), ApiError> {
         use zuse_protocol::cloud_task_commands as wire;
+        let routes = std::mem::take(&mut e.zapper_routes);
+        if !routes.is_empty()
+            && let Some(message) = self.route_mention(e, access, &routes).await?
+        {
+            self.progress(e, token, &message).await?;
+            return self.save(e, "done", 0).await;
+        }
         let workspace = e.workspace.clone().ok_or_else(unavailable)?;
         let zapper_id = e.zapper.clone().ok_or_else(unavailable)?;
         // Recheck the binding and current computer access before every delivery.
@@ -153,6 +359,10 @@ impl Slack {
             Err(error) => return Err(error),
         };
         e.persona = Some(persona(&zapper));
+        if phase == "queued" {
+            self.note_zapper_mention(e).await?;
+            self.acknowledge(e, token).await;
+        }
         if phase == "finish" {
             let result = e
                 .result
@@ -234,8 +444,8 @@ impl Slack {
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| e.user.clone());
-            let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2")
-                .bind(&e.team).bind(&e.channel).fetch_optional(&self.pool).await?;
+            let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4")
+                .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).fetch_optional(&self.pool).await?;
             e.text = zuse_protocol::slack::ZapperRequest {
                 author: &author,
                 team: &e.team,
@@ -382,8 +592,13 @@ pub(super) async fn change(
             )
             .await?;
         }
-        let inserted = sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
-            .bind(team).bind(channel).bind(c["name"].as_str().unwrap_or(channel)).bind(&access.owner_id).bind(&q.workspace_id).bind(&q.zapper_id).execute(&s.pool).await?.rows_affected();
+        // Serialize slot assignment, including two simultaneous links into an empty channel.
+        let mut tx = s.pool.begin().await?;
+        sqlx::query("SELECT team_id FROM zuse_rust_slack_installs WHERE team_id=$1 AND scope_owner=$2 FOR UPDATE")
+            .bind(team).bind(&access.owner_id).fetch_one(&mut *tx).await?;
+        let inserted = sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id,route_number) SELECT $1,$2,$3,$4,$5,$6,coalesce(max(route_number),0)+1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 ON CONFLICT DO NOTHING")
+            .bind(team).bind(channel).bind(c["name"].as_str().unwrap_or(channel)).bind(&access.owner_id).bind(&q.workspace_id).bind(&q.zapper_id).execute(&mut *tx).await?.rows_affected();
+        tx.commit().await?;
         if inserted == 0 {
             let same: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND account_id=$5)")
                 .bind(team).bind(channel).bind(&q.workspace_id).bind(&q.zapper_id).bind(&access.owner_id).fetch_one(&s.pool).await?;

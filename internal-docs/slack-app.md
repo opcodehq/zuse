@@ -281,7 +281,14 @@ not whichever Slack conversation happened most recently. No tool streams are
 posted. Unlinking stops outstanding deliveries. One Zapper currently binds one
 channel. Delivery jobs expire after 48 hours (status polling times out at 24).
 
-Release order: apply **0105_slack_cloud_zappers.sql** and deploy the cloud
+Multiple cloud Zappers can share a channel. Apply **0109_slack_channel_zappers.sql**
+after 0106 and before deploying the new Slack worker. Drain old workers before
+adding a second binding: they assume one Zapper per channel. `@Zuse Name task`
+or `@Zuse 2 task` chooses a binding; ambiguous mentions return a numbered list.
+No new Slack scopes or slash commands are needed. Replies use native Slack
+Markdown blocks with top-level text for notifications and accessibility.
+
+Original release order: apply **0105_slack_cloud_zappers.sql** and deploy the cloud
 server; release a runtime/base with the engine's `cloud-slack-` completion
 receipts (update existing coordinator computers); release desktop with the
 cloud channel menu forwarding. The server handles channel bindings, ingress,

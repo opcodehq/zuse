@@ -127,6 +127,7 @@ async fn fixture() -> (
         include_str!("../../migrations/0105_slack_cloud_zappers.sql"),
         include_str!("../../migrations/0106_slack_zapper_posts.sql"),
         include_str!("../../migrations/0108_slack_granted_scopes.sql"),
+        include_str!("../../migrations/0109_slack_channel_zappers.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
@@ -1724,25 +1725,122 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     finish(admin, pool, schema).await;
 }
 
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn shared_channel_menu_names_numbers_and_thread_affinity() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    publish_zapper(&slack).await;
+    publish_named_zapper(&slack, "user-bob", "pixel", "Pixel", "pixel-session").await;
+    for id in ["team-bot", "pixel", "team-bot"] {
+        let body = json!({"workspaceId":"ws-bob","zapperId":id,"teamId":"T_WORKSPACE","channelId":"C_TASKS"});
+        assert_eq!(
+            request(
+                &slack.clone().router(),
+                "/v1/cloud/slack/zappers",
+                Some(body)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event"]["channel"] = json!("C_TASKS");
+    ingress(&slack, &mention.to_string()).await;
+    slack.work_once().await.unwrap();
+    assert!(calls.lock().unwrap().iter().any(|(method, body)| {
+        let text = body["text"].as_str().unwrap_or_default();
+        method == "chat.postMessage"
+            && text.contains("Team Bot")
+            && text.contains("Pixel")
+            && text.contains("@Zuse 1")
+    }));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_slack_threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let root = mention["event"]["ts"].clone();
+    for (n, text, thread, expected, task) in [
+        (1, "<@U_ZUSE> pIXel: fix UI", true, Some("pixel"), "fix UI"),
+        (2, "<@U_ZUSE> continue", true, Some("pixel"), "continue"),
+        (3, "<@U_ZUSE> Team Bot change", true, None, ""),
+        (4, "<@U_ZUSE> 1 fix CI", false, Some("team-bot"), "fix CI"),
+        (
+            5,
+            "<@U_ZUSE> Team Bot, fix CI",
+            false,
+            Some("team-bot"),
+            "fix CI",
+        ),
+    ] {
+        let id = format!("multi-{n}");
+        let mut event = mention.clone();
+        event["event_id"] = json!(id);
+        event["event"]["text"] = json!(text);
+        event["event"]["ts"] = json!(format!("179329680{n}.000100"));
+        if thread {
+            event["event"]["thread_ts"] = root.clone();
+        }
+        ingress(&slack, &event.to_string()).await;
+        slack.work_once().await.unwrap();
+        let (phase, payload): (String, String) =
+            sqlx::query_as("SELECT phase,payload FROM zuse_rust_slack_jobs WHERE event_id=$1")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let saved: Event = slack
+            .open(&job_context("T_WORKSPACE", &id), &payload)
+            .unwrap();
+        assert_eq!(saved.zapper.as_deref(), expected);
+        if expected.is_some() {
+            assert_eq!(phase, "enqueue");
+            assert_eq!(
+                zuse_protocol::slack::ZapperRequest::parse(&saved.text)
+                    .unwrap()
+                    .text,
+                task
+            );
+        } else {
+            assert_eq!(phase, "done");
+        }
+        // Isolate routing from actual coordinator execution.
+        sqlx::query("UPDATE zuse_rust_slack_jobs SET phase='done' WHERE event_id=$1")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    finish(admin, pool, schema).await;
+}
+
 async fn publish_zapper(slack: &Slack) {
     publish_zapper_as(slack, "user-bob").await
 }
 async fn publish_zapper_as(slack: &Slack, owner: &str) {
-    let snapshot = json!({"zapper":{"id":"team-bot","revision":1,"config":{
-        "name":"Team Bot","purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
+    publish_named_zapper(slack, owner, "team-bot", "Team Bot", "coordinator").await;
+}
+async fn publish_named_zapper(slack: &Slack, owner: &str, id: &str, name: &str, coordinator: &str) {
+    let snapshot = json!({"zapper":{"id":id,"revision":1,"config":{
+        "name":name,"purpose":"Help the team","homeDeviceId":"cloud","repositories":[],
         "coordinatorModel":{"harness":"claude-code","model":null},"workerDeviceId":"cloud",
         "maxConcurrentWorkers":4,"maxFollowups":2,"avatar":{"mascot":"smile","color":"pink"}},
-        "status":"active","coordinatorChatId":"coordinator","previousCoordinatorChats":[],"workers":[],"decisions":[]},
+        "status":"active","coordinatorChatId":coordinator,"previousCoordinatorChats":[],"workers":[],"decisions":[]},
         "files":[],"events":[]});
     let sealed = slack
         .master
         .seal_api(
-            &format!("zapper-snapshot\n{owner}\nws-bob\nteam-bot"),
+            &format!("zapper-snapshot\n{owner}\nws-bob\n{id}"),
             &snapshot.to_string(),
         )
         .unwrap();
-    sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob','team-bot',$1,1)")
+    sqlx::query("INSERT INTO zuse_rust_zapper_snapshots VALUES('ws-bob',$2,$1,1)")
         .bind(sealed)
+        .bind(id)
         .execute(&slack.pool)
         .await
         .unwrap();
