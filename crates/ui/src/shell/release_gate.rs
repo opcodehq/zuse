@@ -1,0 +1,517 @@
+//! The desktop release gate: the real Shell, its AppState and the embedded
+//! engine, signed in to the staging account, doing what a person does in
+//! the core flows, and asserting on what the person would see (notices,
+//! toasts, chip labels, the connection strip), not only on API answers.
+//!
+//! Run it with `scripts/desktop-release-gate.sh`; release.yml waits for it
+//! before publishing. Each flow is one test, so a failure names its flow:
+//!
+//! 1. New Zapper → Runs on Cloud → project → Create; its computer comes
+//!    up and its coordinator replies; then it is deleted.
+//! 2. New chat → Run on Cloud: a connected Cloud model is picked by
+//!    itself, credit models are listed, the message gets a reply, and the
+//!    started chat shows no "Choose a Cloud model" notice.
+//! 3. A cloud chat whose connection drops (the staging API restarts)
+//!    reconnects by itself and never shows the stopped "Couldn't reach the
+//!    computer" strip.
+//! 4. Settings → Slack lists repositories and agents with Connect enabled
+//!    (stops before Slack's sign-in).
+//! 5. Settings → Agent accounts lists exactly the connected accounts, and
+//!    the launch offers can run each of them.
+//!
+//! Staging access comes from two commands (never printed):
+//! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
+//! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API.
+
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+mod cloud_chat;
+mod settings_flows;
+mod zapper;
+
+const STAGING_API: &str = "https://api-rust-stag.zuse.sh";
+/// The staging account the gate signs in as, and its Cloud project.
+pub(super) const OWNER: &str = "user_01M0HA239JJ7P73AA1X5M8KDHF";
+pub(super) const PROJECT: &str = "project_a21b91bf578a4cc79a3ae607bfb706ef";
+/// One UI tick: real time passes, and the UI clock moves with it.
+const TICK: Duration = Duration::from_millis(100);
+/// How often the signed-in token is replaced; tokens handed out have at
+/// least three minutes left.
+const TOKEN_EVERY: Duration = Duration::from_secs(60);
+
+/// The commands that reach staging.
+#[derive(Clone)]
+struct Access {
+    token: String,
+    restart_api: Option<String>,
+}
+
+impl Access {
+    fn from_env() -> Result<Self, String> {
+        let token = std::env::var("ZUSE_GATE_TOKEN_COMMAND")
+            .ok()
+            .filter(|command| !command.trim().is_empty())
+            .ok_or("ZUSE_GATE_TOKEN_COMMAND is not set; run scripts/desktop-release-gate.sh")?;
+        let restart_api = std::env::var("ZUSE_GATE_RESTART_API_COMMAND")
+            .ok()
+            .filter(|command| !command.trim().is_empty());
+        Ok(Self { token, restart_api })
+    }
+
+    fn run(command: &str) -> Result<String, String> {
+        let output = std::process::Command::new("sh")
+            .args(["-c", command])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| format!("could not run a staging access command: {error}"))?;
+        if !output.status.success() {
+            // stderr may name the host, never a token: tokens only go to stdout.
+            return Err(format!(
+                "a staging access command failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn token(&self) -> Result<String, String> {
+        let token = Self::run(&self.token)?;
+        if token.split('.').count() != 3 {
+            return Err("the token command did not print an access token".into());
+        }
+        Ok(token)
+    }
+}
+
+/// One flow's run of the desktop: the window, its state and the engine.
+pub(super) struct Gate<'a> {
+    pub(super) flow: &'static str,
+    pub(super) cx: &'a mut VisualTestContext,
+    pub(super) shell: Entity<Shell>,
+    pub(super) state: Entity<AppState>,
+    runtime: tokio::runtime::Handle,
+    access: Access,
+    started: Instant,
+    /// Every toast that appeared, in order: they fade, failures still name them.
+    toasts: Vec<String>,
+    timeline: Vec<String>,
+}
+
+/// Run `body` as flow `flow` against staging, and fail the test with the
+/// flow's name and the UI state seen when it does not hold.
+pub(super) fn run(
+    flow: &'static str,
+    cx: &mut TestAppContext,
+    body: impl FnOnce(&mut Gate) -> Result<(), String>,
+) {
+    let access = Access::from_env().unwrap_or_else(|error| panic!("{}", infra(flow, &error)));
+    // `ZUSE_GATE_LOG=zuse_ui=info,zuse_engine=info` shows the app's own log.
+    if let Ok(filter) = std::env::var("ZUSE_GATE_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+    // The engine reads its origins from the environment, like the app.
+    // SAFETY: the gate runs one test at a time (`--test-threads=1`), before
+    // any engine thread starts.
+    unsafe {
+        std::env::set_var("ZUSE_API_URL", STAGING_API);
+        std::env::set_var("ZUSE_CLOUD_API_URL", STAGING_API);
+        std::env::set_var("ZUSE_CLOUD", "1");
+        std::env::remove_var("ZUSE_CLOUD_BETA");
+    }
+    let runtime = zuse_engine::runtime().expect("engine runtime");
+    let _entered = runtime.enter();
+    let directory = tempfile::tempdir().expect("data directory");
+    let token = access
+        .token()
+        .unwrap_or_else(|error| panic!("{}", infra(flow, &format!("minting a token: {error}"))));
+    let account = zuse_engine::account::Account::release_gate_sign_in(directory.path(), token)
+        .unwrap_or_else(|error| {
+            panic!("{}", infra(flow, &format!("installing the token: {error}")))
+        });
+    let refresher = {
+        let account = account.clone();
+        let access = access.clone();
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(TOKEN_EVERY).await;
+                let access = access.clone();
+                match tokio::task::spawn_blocking(move || access.token()).await {
+                    Ok(Ok(token)) => {
+                        if let Err(error) = account.release_gate_install(token) {
+                            eprintln!("release gate: token refresh refused: {error}");
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("release gate: token refresh failed: {error}"),
+                    Err(_) => {}
+                }
+            }
+        })
+    };
+
+    cx.executor().allow_parking();
+    let data_dir = directory.path().to_path_buf();
+    cx.update(|cx| {
+        gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+        let mut ui = settings::UiSettings::default();
+        ui.onboarding_completed = true;
+        settings::init(ui, data_dir.clone(), cx);
+        crate::history::init(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            cx,
+        );
+        gpui_base::init(cx);
+        cx.set_global(Theme::default());
+        crate::app_menus::init(cx);
+        apply_keymap(
+            cx,
+            &settings::KeymapConfig::default(),
+            settings::ComposerSendBehavior::default(),
+        );
+    });
+    let boot = EngineBootConfig {
+        target: None,
+        data_dir,
+        ipc_port: free_port(),
+        // Workspace sync stays off, as in a build without a relay.
+        edge_url: "http://127.0.0.1:1".into(),
+        edge_token: None,
+        org_id: None,
+        workos_client_id: None,
+        default_harness: zuse_protocol::HarnessId::ClaudeCode,
+    };
+    let state = cx.new(|cx| {
+        let mut state = AppState::new();
+        state.watch_clock_transitions(cx);
+        state
+    });
+    cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
+    let (shell, vcx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+    let mut gate = Gate {
+        flow,
+        cx: vcx,
+        shell,
+        state: state.clone(),
+        runtime: runtime.handle().clone(),
+        access,
+        started: Instant::now(),
+        toasts: vec![],
+        timeline: vec![],
+    };
+    let outcome = gate.signed_in().and_then(|()| body(&mut gate));
+    let summary = gate.timeline.join("\n  ");
+    let engine = gate.cx.update(|_, cx| state.read(cx).engine().cloned());
+    drop(gate);
+    refresher.abort();
+    if let Some(engine) = engine {
+        let _ = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), engine.shutdown()).await
+        });
+    }
+    drop(account);
+    match outcome {
+        Ok(()) => println!("{PASSED}: {flow}\n  {summary}"),
+        // A flow staging can't run (a feature it has off) passes with a warning.
+        Err(skipped) if skipped.starts_with(SKIPPED) => println!("{skipped}\n  {summary}"),
+        Err(failure) => panic!("{failure}"),
+    }
+}
+
+/// Markers scripts/desktop-release-gate.sh reads. A FAILED flow blocks the
+/// release; an INFRA failure (staging or its access down) is reported but
+/// does not; a SKIPPED flow could not run on staging.
+const PASSED: &str = "DESKTOP RELEASE GATE PASSED";
+const FAILED: &str = "DESKTOP RELEASE GATE FAILED";
+const INFRA: &str = "DESKTOP RELEASE GATE INFRA FAILURE";
+const SKIPPED: &str = "DESKTOP RELEASE GATE SKIPPED";
+
+/// The gate could not reach staging: nothing about the app was tested.
+fn infra(flow: &str, cause: &str) -> String {
+    format!(
+        "{INFRA}\nflow: {flow}\nexpected: staging and the gate's access to it work\nUI state seen: {cause}"
+    )
+}
+
+/// Whether the staging API answers its health check right now.
+fn staging_up() -> bool {
+    Access::run(&format!(
+        "curl -sf -m 10 -o /dev/null {STAGING_API}/healthz"
+    ))
+    .is_ok()
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("a free local port")
+}
+
+impl Gate<'_> {
+    /// Let the UI and the engine run for one tick, then paint, as a frame would.
+    pub(super) fn tick(&mut self) {
+        self.cx.run_until_parked();
+        std::thread::sleep(TICK);
+        self.cx.executor().advance_clock(TICK);
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let toasts = self
+            .cx
+            .update(|_, cx| crate::toast::messages(cx))
+            .into_iter()
+            .map(|toast| toast.to_string());
+        for toast in toasts {
+            if self.toasts.last() != Some(&toast) && !self.toasts.contains(&toast) {
+                self.note(format!("toast: {toast}"));
+                self.toasts.push(toast);
+            }
+        }
+    }
+
+    pub(super) fn note(&mut self, line: impl Into<String>) {
+        let line = format!(
+            "+{:>6.1}s {}",
+            self.started.elapsed().as_secs_f64(),
+            line.into()
+        );
+        println!("[{}] {line}", self.flow);
+        self.timeline.push(line);
+    }
+
+    /// Tick until `probe` holds. Its `Err` says what the UI showed instead,
+    /// and becomes the failure's "UI state seen".
+    pub(super) fn wait<T>(
+        &mut self,
+        expected: &str,
+        limit: Duration,
+        mut probe: impl FnMut(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            match probe(self) {
+                Ok(value) => {
+                    self.note(format!("ok: {expected}"));
+                    return Ok(value);
+                }
+                Err(seen) if Instant::now() >= deadline => {
+                    return Err(self.failure(&format!("{expected} (waited {limit:?})"), &seen));
+                }
+                Err(_) => self.tick(),
+            }
+        }
+    }
+
+    /// Fail unless `holds`, with `seen` as the UI state.
+    pub(super) fn expect(
+        &mut self,
+        expected: &str,
+        holds: bool,
+        seen: String,
+    ) -> Result<(), String> {
+        if holds {
+            self.note(format!("ok: {expected}"));
+            Ok(())
+        } else {
+            Err(self.failure(expected, &seen))
+        }
+    }
+
+    /// The failure report. While staging itself is down it is labelled an
+    /// infra failure: the app was not what failed.
+    pub(super) fn failure(&mut self, expected: &str, seen: &str) -> String {
+        let ui = self.ui_state();
+        let kind = if staging_up() { FAILED } else { INFRA };
+        format!(
+            "{kind}\nflow: {}\nexpected: {expected}\nUI state seen: {seen}\napp: {ui}\ntoasts shown: {:?}\ntimeline:\n  {}",
+            self.flow,
+            self.toasts,
+            self.timeline.join("\n  ")
+        )
+    }
+
+    /// The flow can't run on staging: it passes with this warning.
+    pub(super) fn skipped(&mut self, reason: &str) -> String {
+        format!("{SKIPPED}: {}: {reason}", self.flow)
+    }
+
+    /// What the window shows, in one line.
+    pub(super) fn ui_state(&mut self) -> String {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            let shell = shell.read(cx);
+            let state = shell.state.read(cx);
+            format!(
+                "route={:?} connection={:?} account={:?} cloud={:?} sidebar notice={:?} toasts now={:?}",
+                shell.route,
+                state.connection,
+                state.cloud_user_id(),
+                state.cloud_access(),
+                shell.sidebar_notice,
+                crate::toast::messages(cx)
+            )
+        })
+    }
+
+    /// The app is up and signed in to the staging account with Cloud.
+    fn signed_in(&mut self) -> Result<(), String> {
+        let state = self.state.clone();
+        self.wait(
+            "the embedded engine starts",
+            Duration::from_secs(120),
+            |gate| {
+                gate.cx.update(|_, cx| {
+                    let state = state.read(cx);
+                    match (&state.connection, state.engine()) {
+                        (zuse_protocol::view::ConnectionStatus::Ready, Some(_)) => Ok(()),
+                        (connection, _) => Err(format!("connection {connection:?}")),
+                    }
+                })
+            },
+        )?;
+        self.wait(
+            "the app shows the staging account signed in with Cloud",
+            Duration::from_secs(90),
+            |gate| {
+                gate.cx.update(|_, cx| {
+                    let state = state.read(cx);
+                    match (state.cloud_user_id(), state.cloud_access()) {
+                        (Some(OWNER), access) if access.subscribed() => Ok(()),
+                        (user, access) => Err(format!("account {user:?}, Cloud {access:?}")),
+                    }
+                })
+            },
+        )?;
+        // Zappers are an experiment the account turns on in Settings.
+        let scope = self
+            .cx
+            .update(|_, cx| state.read(cx).experiment_scope())
+            .ok_or_else(|| self.failure("an account scope for Zappers", "none"))?;
+        self.cx.update(|_, cx| {
+            settings::update(settings::SavePolicy::Immediate, cx, |settings| {
+                settings.experimental_zappers.insert(scope);
+            });
+        });
+        self.tick();
+        Ok(())
+    }
+
+    /// Call this computer's engine, as the app's own requests do.
+    pub(super) fn engine_call(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, String> {
+        let engine = self
+            .cx
+            .update(|_, cx| crate::computers::local_engine(cx))
+            .ok_or("no engine for this computer")?;
+        let task = self
+            .runtime
+            .spawn(async move { engine.client().call(method, params).await });
+        while !task.is_finished() {
+            self.tick();
+        }
+        self.runtime
+            .block_on(task)
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+
+    /// The cloud scope every account-bound engine call carries.
+    pub(super) fn scope(&mut self) -> Value {
+        let state = self.state.clone();
+        self.cx.update(|_, cx| {
+            let state = state.read(cx);
+            json!({
+                "expectedAccountId": state.cloud_user_id(),
+                "expectedOrganizationId": state.cloud_organization_id(),
+            })
+        })
+    }
+
+    /// Restart the staging API (and the gateway in it).
+    pub(super) fn restart_staging_api(&mut self) -> Result<(), String> {
+        let command = self
+            .access
+            .restart_api
+            .clone()
+            .ok_or("ZUSE_GATE_RESTART_API_COMMAND is not set")?;
+        let task = self.runtime.spawn_blocking(move || Access::run(&command));
+        while !task.is_finished() {
+            self.tick();
+        }
+        if let Err(error) = self
+            .runtime
+            .block_on(task)
+            .map_err(|error| error.to_string())
+            .and_then(|restarted| restarted)
+        {
+            return Err(infra(
+                self.flow,
+                &format!("restarting the staging API: {error}"),
+            ));
+        }
+        self.note("staging API restarted");
+        Ok(())
+    }
+
+    /// The composer's pickers in front.
+    pub(super) fn pickers(&mut self) -> Entity<crate::pickers::Pickers> {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .chat(cx)
+                .composer()
+                .read(cx)
+                .pickers()
+                .clone()
+        })
+    }
+
+    pub(super) fn cloud_picker(&mut self) -> crate::pickers::GateCloud {
+        let pickers = self.pickers();
+        self.cx.update(|_, cx| pickers.read(cx).gate_cloud(cx))
+    }
+}
+
+#[gpui::test]
+fn flow_1_new_zapper_on_cloud(cx: &mut TestAppContext) {
+    run("1 New Zapper on Cloud", cx, zapper::new_zapper_on_cloud);
+}
+
+#[gpui::test]
+fn flow_2_new_cloud_chat(cx: &mut TestAppContext) {
+    run("2 New chat on Cloud", cx, cloud_chat::new_cloud_chat);
+}
+
+#[gpui::test]
+fn flow_3_cloud_chat_reconnects(cx: &mut TestAppContext) {
+    run(
+        "3 Cloud chat reconnects",
+        cx,
+        cloud_chat::reconnects_after_api_restart,
+    );
+}
+
+#[gpui::test]
+fn flow_4_slack_settings(cx: &mut TestAppContext) {
+    run("4 Settings Slack", cx, settings_flows::slack_panel);
+}
+
+#[gpui::test]
+fn flow_5_agent_accounts(cx: &mut TestAppContext) {
+    run("5 Agent accounts", cx, settings_flows::agent_accounts);
+}

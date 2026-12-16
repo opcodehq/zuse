@@ -2284,3 +2284,55 @@ fn connection_states(connections: &[AgentConnection]) -> Vec<(&str, ConnectionSt
     states.sort_by(|a, b| a.0.cmp(b.0));
     states
 }
+
+/// The accounts Settings → Agent accounts lists under one agent.
+#[derive(Clone, Debug)]
+pub struct ListedAgent {
+    pub agent: &'static str,
+    /// Account names as the rows show them; empty shows "Connect".
+    pub accounts: Vec<String>,
+}
+
+/// See [`RepositoryPanel::listed_agent_accounts`].
+#[derive(Clone, Debug)]
+pub struct ListedAgentAccounts {
+    /// The agents list arrived and nothing is in flight.
+    pub loaded: bool,
+    pub agents: Vec<ListedAgent>,
+    pub error: Option<String>,
+}
+
+impl RepositoryPanel {
+    /// What Settings → Agent accounts shows for the member's own accounts,
+    /// with the same rules as [`Self::agent_block`]: the desktop release
+    /// gate compares it with what is connected.
+    pub fn listed_agent_accounts(&self) -> ListedAgentAccounts {
+        let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
+        ListedAgentAccounts {
+            loaded: self.loaded
+                && !self
+                    .pending
+                    .values()
+                    .any(|pending| pending.kind == "agents"),
+            agents: AGENTS
+                .iter()
+                .map(|agent| ListedAgent {
+                    agent: agent.as_str(),
+                    accounts: self
+                        .agents
+                        .connections
+                        .iter()
+                        .filter(|c| {
+                            c.agent == *agent
+                                && c.state != ConnectionState::Revoked
+                                && !self.agents.disconnecting.contains(&c.connection_id)
+                                && c.owner != Some(ConnectionOwner::Shared)
+                        })
+                        .map(|c| owned_account_name(c, workspace))
+                        .collect(),
+                })
+                .collect(),
+            error: self.agents.error.clone().or_else(|| self.error.clone()),
+        }
+    }
+}

@@ -17,6 +17,7 @@ use zuse_protocol::{
 mod agent_login_binding;
 mod agent_recovery;
 mod agents;
+pub use agents::{ListedAgent, ListedAgentAccounts};
 mod base_computer;
 mod checkout;
 mod connections;

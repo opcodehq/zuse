@@ -9,6 +9,10 @@ name: Release
 # first one publishes the draft prepared here, the rest join it, and a failed
 # platform holds back none of the others. The `status` job names any platform
 # that is missing; "Re-run failed jobs" adds it to the same release.
+#
+# No platform publishes until the desktop release gate passes: the real
+# desktop doing the core user flows against staging
+# (desktop-release-gate.yml). It runs while the platforms build.
 on:
   push:
     tags: ["v*"]
@@ -106,6 +110,15 @@ jobs:
               --title "Zuse $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           fi
 
+  desktop-gate:
+    needs: verify
+    uses: ./.github/workflows/desktop-release-gate.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+    secrets:
+      DESKTOP_GATE_SSH_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+      HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
+
   web:
     needs: verify
     if: needs.verify.outputs.prebuilt_run_id == ''
@@ -137,9 +150,9 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   linux-x64:
-    needs: [verify, web, build-linux-x64]
+    needs: [verify, desktop-gate, web, build-linux-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -167,9 +180,9 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   linux-arm64:
-    needs: [verify, web, build-linux-arm64]
+    needs: [verify, desktop-gate, web, build-linux-arm64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-linux-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -197,9 +210,9 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   macos-arm64:
-    needs: [verify, web, build-macos-arm64]
+    needs: [verify, desktop-gate, web, build-macos-arm64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-arm64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -233,9 +246,9 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   macos-x64:
-    needs: [verify, web, build-macos-x64]
+    needs: [verify, desktop-gate, web, build-macos-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-macos-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -269,9 +282,9 @@ jobs:
       ZUSE_REVIEW_TOKEN: ${{ secrets.ZUSE_REVIEW_TOKEN }}
 
   windows-x64:
-    needs: [verify, web, build-windows-x64]
+    needs: [verify, desktop-gate, web, build-windows-x64]
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.desktop-gate.result == 'success' &&
         (needs.verify.outputs.prebuilt_run_id != '' ||
         (needs.web.result == 'success' && needs.build-windows-x64.result == 'success')) }}
     uses: ./.github/workflows/release-platform.yml
@@ -296,7 +309,7 @@ jobs:
   # Names every platform that did not make it into the release, and fails the
   # run so it stands out. Rerunning the failed jobs adds those platforms.
   status:
-    needs: [verify, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
+    needs: [verify, desktop-gate, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
     if: ${{ !cancelled() && inputs.formats_only != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -322,6 +335,10 @@ jobs:
               summary.write('\n'.join(lines) + '\n')
           if needs['verify']['result'] != 'success':
               print(f'::error::{tag} was not released: verification {needs["verify"]["result"]}')
+              raise SystemExit(1)
+          if needs['desktop-gate']['result'] != 'success':
+              print(f'::error::{tag} was not released: the desktop release gate {needs["desktop-gate"]["result"]}. '
+                    'Its run names the flow and the UI state seen; "Re-run failed jobs" publishes once it passes.')
               raise SystemExit(1)
           for label in missing:
               print(f'::error::{label} is missing from {tag}. Re-run failed jobs to add it to the release.')

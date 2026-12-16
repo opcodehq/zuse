@@ -3228,3 +3228,105 @@ impl Shell {
         Some(popover::modal("zapper-dialog", viewport, card))
     }
 }
+
+/// The New Zapper page driven the way a person fills it in, for the
+/// desktop release gate (`super::release_gate`).
+#[cfg(all(test, feature = "release-gate"))]
+impl Shell {
+    /// Type the name and what it should do.
+    pub(super) fn gate_fill_zapper(&mut self, name: &str, purpose: &str, cx: &mut Context<Self>) {
+        let Some(form) = self.zapper_ui.page.as_ref() else {
+            return;
+        };
+        for (input, text) in form.inputs.iter().zip([name, purpose]) {
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+    }
+    /// Runs on → Cloud.
+    pub(super) fn gate_zapper_runs_on_cloud(&mut self, cx: &mut Context<Self>) {
+        self.pick_for_zapper(Pick::Cloud, cx);
+    }
+    /// The project row `project_id` in the Cloud project menu.
+    pub(super) fn gate_zapper_project(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.open_zapper_dropdown(FormMenu::Projects, cx);
+        let rows = self.zapper_cloud_project_rows(cx);
+        let listed: Vec<String> = rows.iter().map(|row| row.label.clone()).collect();
+        let row = rows
+            .into_iter()
+            .find(|row| row.id == format!("zapper-cloud-project-{project_id}"))
+            .ok_or_else(|| format!("the Cloud project menu lists {listed:?}, not {project_id}"))?;
+        if !row.enabled {
+            return Err(format!("the Cloud project row {} is disabled", row.label));
+        }
+        self.pick_for_zapper(row.pick, cx);
+        Ok(())
+    }
+    /// Press Create Zapper.
+    pub(super) fn gate_create_zapper(&mut self, cx: &mut Context<Self>) {
+        self.submit_zapper_form(false, cx);
+    }
+    /// The draft's id: the Zapper Create makes has it.
+    pub(super) fn gate_zapper_draft_id(&self) -> Option<String> {
+        self.zapper_ui.page.as_ref().map(|form| form.id.clone())
+    }
+    /// What the page shows: where it runs, the project, the coordinator's
+    /// model in Advanced, and whether Create is in flight.
+    pub(super) fn gate_zapper_page(&self, cx: &App) -> String {
+        let Some(form) = self.zapper_ui.page.as_ref() else {
+            return format!("no New Zapper page (route {:?})", self.route);
+        };
+        format!(
+            "runs on {}, project {:?}, model \"{}\", {}",
+            if form.cloud { "Cloud" } else { "a computer" },
+            self.zapper_cloud_project(cx)
+                .map(|project| cloud_project_name(&project)),
+            self.zapper_model_label(None, cx),
+            if self.zapper_ui.pending {
+                "creating…"
+            } else {
+                "idle"
+            },
+        )
+    }
+    /// Whether a Zapper command is in flight.
+    pub(super) fn gate_zapper_pending(&self) -> bool {
+        self.zapper_ui.pending
+    }
+    /// What a cloud Zapper's coordinator would launch on, or why it can't:
+    /// the same answer Create gets.
+    pub(super) fn gate_zapper_launch(&self, cx: &App) -> Result<String, String> {
+        let default = self.zapper_default_model(cx);
+        self.chat(cx)
+            .composer()
+            .read(cx)
+            .pickers()
+            .read(cx)
+            .cloud_zapper_choice(default.as_ref())
+            .map(|choice| format!("{} · {}", String::from(choice.agent), choice.model))
+    }
+    /// Delete Zapper `id` from its panel's Delete confirmation.
+    pub(super) fn gate_delete_zapper(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(zapper) = self
+            .state
+            .read(cx)
+            .zappers
+            .iter()
+            .find(|z| z.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.send_zapper_command(
+            zapper.id,
+            Some(zapper.revision),
+            ZapperAction::Delete,
+            ZapperAfter::LeavePage,
+            cx,
+        );
+        true
+    }
+}

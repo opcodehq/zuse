@@ -33,6 +33,24 @@ enum Menu {
     Agent,
 }
 
+/// See [`SlackPanel::summary`].
+#[derive(Clone, Debug)]
+pub struct SlackPanelSummary {
+    /// The connections list arrived and nothing is in flight.
+    pub loaded: bool,
+    pub repositories: Vec<String>,
+    pub agents: Vec<String>,
+    pub choice: Option<AgentChoice>,
+    pub connections: usize,
+    /// "Connect Slack" is on the panel (no Slack workspace linked yet).
+    pub connect_shown: bool,
+    pub connect_enabled: bool,
+    /// Why Connect is disabled, as the row's note says.
+    pub blocker: Option<&'static str>,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+}
+
 pub struct SlackPanel {
     owner: Option<Owner>,
     workspace_name: Option<String>,
@@ -111,6 +129,44 @@ impl SlackPanel {
     pub fn set_agent_picker(&mut self, picker: Option<AnyView>, cx: &mut Context<Self>) {
         self.agent_picker = picker;
         cx.notify();
+    }
+    /// What the panel shows right now: the desktop release gate asserts on
+    /// it instead of the server's answer.
+    pub fn summary(&self) -> SlackPanelSummary {
+        let has_agents = self
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.providers.iter().any(|p| !p.models.is_empty()));
+        let blocker = connect_blocker(
+            self.execution_available,
+            !self.projects.is_empty(),
+            has_agents,
+            self.choice.is_some(),
+        );
+        let busy = !self.pending.is_empty();
+        SlackPanelSummary {
+            loaded: self.loaded && !busy,
+            repositories: self
+                .projects
+                .iter()
+                .filter_map(|p| p["displayName"].as_str().or(p["projectId"].as_str()))
+                .map(str::to_owned)
+                .collect(),
+            agents: self
+                .catalog
+                .iter()
+                .flat_map(|catalog| catalog.providers.iter())
+                .filter(|provider| !provider.models.is_empty())
+                .map(|provider| provider.name.clone())
+                .collect(),
+            choice: self.choice.clone(),
+            connections: self.connections.len(),
+            connect_shown: self.connections.is_empty(),
+            connect_enabled: self.connections.is_empty() && !busy && blocker.is_none(),
+            blocker,
+            error: self.error.clone(),
+            notice: self.notice.clone(),
+        }
     }
     /// The agent and model new Slack threads use, once known.
     pub fn choice(&self) -> Option<&AgentChoice> {

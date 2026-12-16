@@ -144,6 +144,8 @@ mod cloud_tabs;
 mod conversation_strip;
 mod desktop_panel;
 mod front_conversation;
+#[cfg(all(test, feature = "release-gate"))]
+mod release_gate;
 #[cfg(feature = "cloud-computer-fixture")]
 pub use desktop_panel::fixture_state as desktop_fixture_state;
 #[cfg(feature = "image-links-fixture")]

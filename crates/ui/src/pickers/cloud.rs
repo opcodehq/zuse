@@ -137,6 +137,177 @@ impl Cloud {
         self.loaded = false;
     }
 }
+/// The Cloud part of the composer's pickers as the user sees it, for the
+/// desktop release gate (`crate::shell::release_gate`).
+#[cfg(all(test, feature = "release-gate"))]
+#[derive(Debug)]
+pub(crate) struct GateCloud {
+    /// The Cloud context finished loading (or failed).
+    pub(crate) loaded: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) model_error: Option<String>,
+    /// The repositories Run on → Cloud can start on.
+    pub(crate) projects: Vec<Value>,
+    /// Every model the model menu lists, `harness/model`.
+    pub(crate) models: Vec<String>,
+    /// The model chip's label and the selection behind it.
+    pub(crate) chip: Option<String>,
+    pub(crate) harness: Option<HarnessId>,
+    pub(crate) model: Option<String>,
+    /// Agents the launch offers can run, with how they are paid for, and
+    /// those the offers say still need connecting.
+    pub(crate) usable: Vec<(String, String)>,
+    pub(crate) connect_required: Vec<String>,
+    /// Who pays for the selected model: the usable offers that list it.
+    pub(crate) selected_payers: Vec<(String, String)>,
+    pub(crate) ready: bool,
+    pub(crate) notice: Option<String>,
+}
+
+#[cfg(all(test, feature = "release-gate"))]
+impl GateCloud {
+    /// One line for failure output: counts instead of the whole catalogue.
+    pub(crate) fn brief(&self) -> String {
+        let credits = self
+            .models
+            .iter()
+            .filter(|id| {
+                id.split_once('/')
+                    .is_some_and(|(_, model)| zuse_protocol::cloud_launch::is_credit_model(model))
+            })
+            .count();
+        format!(
+            "Cloud loaded {}, error {:?}, model error {:?}, {} projects, {} models ({credits} credit), chip {:?} ({:?} {:?}) paid by {:?}, usable {:?}, connect required {:?}, ready {}, notice {:?}",
+            self.loaded,
+            self.error,
+            self.model_error,
+            self.projects.len(),
+            self.models.len(),
+            self.chip,
+            self.harness,
+            self.model,
+            self.selected_payers,
+            self.usable,
+            self.connect_required,
+            self.ready,
+            self.notice
+        )
+    }
+}
+
+#[cfg(all(test, feature = "release-gate"))]
+impl Pickers {
+    pub(crate) fn gate_cloud(&self, cx: &App) -> GateCloud {
+        use zuse_protocol::cloud_launch::OfferPayer;
+        let selection = self.selection(cx);
+        let offers = self.cloud_offers();
+        let payer = |offer: &zuse_protocol::cloud_launch::Offer| {
+            let payer = match &offer.payer {
+                OfferPayer::Connection { owner, .. } => format!("connection ({owner:?})"),
+                OfferPayer::Credits => "credits".to_owned(),
+                OfferPayer::ConnectRequired => "connect required".to_owned(),
+            };
+            (String::from(offer.agent), payer)
+        };
+        GateCloud {
+            loaded: self.cloud.loaded && self.cloud.task.is_none() && !self.cloud.context.is_null(),
+            error: self.cloud.error.clone(),
+            model_error: self.cloud.model_error.clone(),
+            projects: self
+                .cloud
+                .rows
+                .iter()
+                .filter(|row| availability::launchable(row))
+                .cloned()
+                .collect(),
+            models: self
+                .cloud
+                .catalog
+                .iter()
+                .flat_map(|catalog| catalog.providers.iter())
+                .flat_map(|provider| {
+                    provider
+                        .models
+                        .iter()
+                        .map(move |model| format!("{}/{}", String::from(provider.id), model.id))
+                })
+                .collect(),
+            chip: selection.label(),
+            harness: selection.harness,
+            model: selection.model_id.map(str::to_owned),
+            usable: offers.usable().map(payer).collect(),
+            selected_payers: selection
+                .model_id
+                .map(|model| {
+                    offers
+                        .usable()
+                        .filter(|offer| offer.resolve(model).is_some())
+                        .map(payer)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            connect_required: offers
+                .offers
+                .iter()
+                .filter(|offer| matches!(offer.payer, OfferPayer::ConnectRequired))
+                .map(|offer| String::from(offer.agent))
+                .collect(),
+            ready: self.cloud_model_ready(cx),
+            notice: self.cloud_model_notice(cx).map(|(text, _)| text),
+        }
+    }
+
+    /// Load the Cloud destinations, as opening the Run on picker does.
+    pub(crate) fn gate_load_cloud(&mut self, cx: &mut Context<Self>) {
+        self.ensure_cloud(cx);
+    }
+
+    /// Run on → Cloud, then the repository `project_id` when Cloud asks
+    /// which one: the clicks a person makes in the Run on picker.
+    pub(crate) fn gate_run_on_cloud(
+        &mut self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match self.cloud_offer(cx) {
+            CloudOffer::Repository(row) if row["projectId"] == project_id => {
+                self.select_cloud(row, cx);
+            }
+            CloudOffer::Repository(_) | CloudOffer::ChooseRepository => {
+                let row = self
+                    .cloud
+                    .rows
+                    .iter()
+                    .find(|row| availability::launchable(row) && row["projectId"] == project_id)
+                    .cloned()
+                    .ok_or_else(|| format!("Run on → Cloud does not list {project_id}"))?;
+                self.cloud.choose_repository = false;
+                self.select_cloud(row, cx);
+            }
+            CloudOffer::Connect(repository) => {
+                return Err(format!("Run on → Cloud asks to connect {repository} first"));
+            }
+            CloudOffer::Unavailable(why) => {
+                return Err(format!("Run on → Cloud is unavailable: {why}"));
+            }
+            CloudOffer::Hidden => return Err("Run on does not offer Cloud".into()),
+        }
+        let picked = self
+            .state
+            .read(cx)
+            .cloud_project
+            .as_ref()
+            .map(|p| p["projectId"].clone());
+        if picked.as_ref().and_then(Value::as_str) != Some(project_id) {
+            return Err(format!(
+                "Run on → Cloud did not take (cloud error: {:?})",
+                self.cloud.error
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Pickers {
     #[cfg(test)]
     pub(crate) fn seed_cloud_creation_for_test(

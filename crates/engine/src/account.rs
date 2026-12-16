@@ -507,6 +507,46 @@ impl Account {
         .unwrap();
     }
 
+    /// The desktop release gate signs the account the embedded engine shares
+    /// at `root` in with an access token minted outside this process: the
+    /// staging owner's session stays on the staging host and never reaches
+    /// CI. The gate installs a fresh token again before this one runs out;
+    /// nothing here can refresh it.
+    #[cfg(feature = "test-support")]
+    pub fn release_gate_sign_in(root: &Path, access_token: String) -> Result<Self, AccountError> {
+        let account = Self::shared(root)?;
+        account.release_gate_install(access_token)?;
+        Ok(account)
+    }
+
+    /// Replace the release gate's access token, keeping the same subject.
+    #[cfg(feature = "test-support")]
+    pub fn release_gate_install(&self, access_token: String) -> Result<(), AccountError> {
+        let subject = claims(&access_token)?["sub"]
+            .as_str()
+            .ok_or(AccountError::InvalidResponse)?
+            .to_owned();
+        let (generation, signed_in) = {
+            let state = lock(&self.0.state);
+            let signed_in = state.saved.as_ref().map(|saved| saved.user.id.clone());
+            (state.generation, signed_in)
+        };
+        self.install(
+            TokenResponse {
+                access_token,
+                refresh_token: "release-gate".into(),
+                user: IdentityUser {
+                    id: subject,
+                    email: String::new(),
+                    first_name: Some("Release".into()),
+                    last_name: Some("gate".into()),
+                },
+            },
+            generation,
+            signed_in.as_deref(),
+        )
+    }
+
     /// The workspace the signed-in account works in. Never empty while signed
     /// in: with nothing saved it is the account's legacy personal workspace
     /// (docs/adr/0001). `None` only when signed out.
