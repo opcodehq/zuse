@@ -250,6 +250,14 @@ async fn a_connect_follows_the_controllers_retries() {
         "message":"Sign in to connect to cloud workspaces."}))
         .await
         .unwrap();
+    let mut status = source.status.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while status.borrow_and_update()["state"] != "blocked" {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the stop reaches this side");
     let error = tokio::time::timeout(std::time::Duration::from_secs(5), source.clone().connect())
         .await
         .expect("a typed stop ends the wait")
