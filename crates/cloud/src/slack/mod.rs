@@ -31,6 +31,35 @@ use zuse_protocol::slack::ConnectRequest;
 pub const MIGRATION: &str = include_str!("../../migrations/0104_slack_workspaces.sql");
 /// Historical manual entry point, also included in [`MIGRATION`].
 pub const LINKS_MIGRATION: &str = include_str!("../../migrations/0010_slack_links.sql");
+/// The bot scopes Zuse asks Slack for. Installs granted fewer (or recorded
+/// none) need a reconnect before every feature works.
+pub(super) const BOT_SCOPES: &[&str] = &[
+    "app_mentions:read",
+    "chat:write",
+    "im:history",
+    "im:read",
+    "users:read",
+    "channels:read",
+    "channels:history",
+    "groups:read",
+    "groups:history",
+    "channels:join",
+    "chat:write.public",
+    "chat:write.customize",
+    "reactions:write",
+];
+/// The [`BOT_SCOPES`] an install lacks. `None` is an install from before
+/// scopes were recorded: nothing is known to be granted.
+pub(super) fn missing_scopes(granted: Option<&str>) -> Vec<&'static str> {
+    let granted: Vec<&str> = granted
+        .map(|g| g.split(',').map(str::trim).collect())
+        .unwrap_or_default();
+    BOT_SCOPES
+        .iter()
+        .copied()
+        .filter(|scope| !granted.contains(scope))
+        .collect()
+}
 pub struct Config {
     signing_secret: String,
     client_id: String,
@@ -124,6 +153,11 @@ impl Slack {
         anyhow::ensure!(
             posts,
             "Apply 0106_slack_zapper_posts.sql before enabling Slack"
+        );
+        let scopes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_slack_installs' AND column_name='granted_scopes')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            scopes,
+            "Apply 0108_slack_granted_scopes.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")

@@ -124,7 +124,22 @@ Linked chats add the bot scopes `channels:join`, `chat:write.public` and
 Reactions need `reactions:write`; until an install is re-authorized with it,
 progress stays as thread messages.
 Update the app from the manifest; existing installations must be re-authorized
-(connect Slack again from Settings) before linking or personas work.
+before linking or personas work.
+
+The bot scopes Zuse asks for live in one list (`BOT_SCOPES` in
+`crates/cloud/src/slack/mod.rs`). Each install or reconnect records the scopes
+Slack granted (`granted_scopes`, migration 0108); `GET /v1/cloud/slack` reports
+`needsReconnect` and `missingScopes` per connection, and an install from before
+scopes were recorded counts as needing a reconnect. Settings → Cloud → Slack
+then shows **Reconnect** on that row (and in every connection's "…" menu). It is
+the ordinary Connect flow without disconnecting: when the Slack user who signs
+in is already linked to the Zuse account that started it, the callback applies
+the fresh install directly, with no Confirm step, and the link keeps its
+repository, agent, model and revision. A different Slack user still waits for
+Confirm. Reinstalling from Slack's own app page reaches the callback without
+Zuse's sign-in state; it shows a page pointing to Reconnect in Zuse.
+Apply **0108_slack_granted_scopes.sql** before deploying the server, which
+refuses to enable Slack without it.
 
 ## Deployment
 
