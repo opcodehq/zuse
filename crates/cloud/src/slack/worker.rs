@@ -117,7 +117,10 @@ impl Slack {
         result.map(|_| true)
     }
     async fn post_reply(&self, e: &Event, token: &str, text: &str) -> Result<Value, ApiError> {
-        let mut body = json!({"channel":e.channel,"thread_ts":e.thread,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false,"client_msg_id":message_uuid(&e.team,&format!("{}:{}",e.id,e.replacement_for.as_deref().unwrap_or("")))});
+        let mut body = super::formatting::reply(
+            json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:{}",e.id,e.replacement_for.as_deref().unwrap_or("")))}),
+            text,
+        );
         self.persona_fields(e.persona.as_ref(), &mut body);
         self.api(token, "chat.postMessage", body).await
     }
@@ -128,15 +131,23 @@ impl Slack {
         text: &str,
     ) -> Result<(), ApiError> {
         let reply = if let Some(ts) = e.progress_ts.clone() {
-            match self.api(token,"chat.update",json!({"channel":e.channel,"ts":ts,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})).await {
-                Ok(reply)=>reply,
-                Err(error) if error.code=="slack_progress_reply_unavailable"=>{
-                    e.progress_ts=None;e.replacement_for=Some(ts);
-                    let phase:String=sqlx::query_scalar("SELECT phase FROM zuse_rust_slack_jobs WHERE team_id=$1 AND event_id=$2").bind(&e.team).bind(&e.id).fetch_one(&self.pool).await?;
-                    self.save(e,&phase,0).await?;
-                    self.post_reply(e,token,text).await?
-                },
-                Err(error)=>return Err(error),
+            let body = super::formatting::reply(json!({"channel":e.channel,"ts":ts}), text);
+            match self.api(token, "chat.update", body).await {
+                Ok(reply) => reply,
+                Err(error) if error.code == "slack_progress_reply_unavailable" => {
+                    e.progress_ts = None;
+                    e.replacement_for = Some(ts);
+                    let phase: String = sqlx::query_scalar(
+                        "SELECT phase FROM zuse_rust_slack_jobs WHERE team_id=$1 AND event_id=$2",
+                    )
+                    .bind(&e.team)
+                    .bind(&e.id)
+                    .fetch_one(&self.pool)
+                    .await?;
+                    self.save(e, &phase, 0).await?;
+                    self.post_reply(e, token, text).await?
+                }
+                Err(error) => return Err(error),
             }
         } else {
             self.post_reply(e, token, text).await?
@@ -231,10 +242,11 @@ impl Slack {
         if e.user == bot {
             return self.save(e, "done", 0).await;
         }
+        let is_zapper = e.zapper.is_some() || !e.zapper_routes.is_empty();
         let member = self.member(&e.team, &e.user).await?;
         let Some(member) = member else {
             // Only a Slack user we cannot map to a member is asked to connect.
-            let prompt = if e.zapper.is_some() {
+            let prompt = if is_zapper {
                 super::zappers::CONNECT
             } else {
                 "Connect your Slack account from Zuse → Settings → Cloud → Slack, choose a repository, then send this request again."
@@ -255,7 +267,7 @@ impl Slack {
         let access = match self.member_access(&member).await {
             Ok(access) => access,
             Err(error) if error.status.is_client_error() => {
-                let text = if e.zapper.is_some() {
+                let text = if is_zapper {
                     super::zappers::refusal(&error)
                 } else {
                     "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
@@ -265,14 +277,14 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
-        if phase == "queued" {
-            self.acknowledge(e, token).await;
-        }
-        if e.zapper.is_some() {
+        if is_zapper {
             if phase == "queued" {
                 e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
             }
             return self.process_zapper(e, &access, token, phase).await;
+        }
+        if phase == "queued" {
+            self.acknowledge(e, token).await;
         }
         if phase == "finish" {
             let result = e.result.clone().unwrap_or_else(|| {
@@ -805,8 +817,11 @@ impl Slack {
         if e.asked.as_deref() == Some(pending.request_id.as_str()) {
             return Ok(());
         }
-        let text = super::links::escape(&super::questions::prompt(&pending.questions));
-        let mut body = json!({"channel":e.channel,"thread_ts":e.thread,"text":text,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))});
+        let text = super::questions::prompt(&pending.questions);
+        let mut body = super::formatting::reply(
+            json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))}),
+            &text,
+        );
         self.persona_fields(e.persona.as_ref(), &mut body);
         self.api(token, "chat.postMessage", body).await?;
         e.asked = Some(pending.request_id);

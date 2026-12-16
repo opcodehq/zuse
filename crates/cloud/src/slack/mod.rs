@@ -1,6 +1,7 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
 mod channel;
+mod formatting;
 mod http;
 mod links;
 mod questions;
@@ -124,6 +125,11 @@ impl Slack {
         anyhow::ensure!(
             posts,
             "Apply 0106_slack_zapper_posts.sql before enabling Slack"
+        );
+        let routes: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='zuse_rust_slack_zappers'::regclass AND conname='slack_zapper_routes_pkey')").fetch_one(&pool).await?;
+        anyhow::ensure!(
+            routes,
+            "Apply 0108_slack_channel_zappers.sql before enabling Slack"
         );
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
@@ -445,6 +451,8 @@ struct Event {
     result_message: Option<String>,
     #[serde(default)]
     zapper: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    zapper_routes: Vec<zappers::Route>,
     #[serde(default)]
     persona: Option<zuse_protocol::slack::Persona>,
     team: String,

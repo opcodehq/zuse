@@ -355,7 +355,7 @@ impl Slack {
                 "This was already posted."
             });
         }
-        let mut body = json!({"channel":place.channel,"text":links::escape(&text),"mrkdwn":true,"unfurl_links":false,"unfurl_media":false});
+        let mut body = super::formatting::reply(json!({"channel":place.channel}), &text);
         if let Some(thread) = &thread {
             body["thread_ts"] = json!(thread);
         }
@@ -393,8 +393,21 @@ impl Slack {
         Ok(json!({"linked":true,"posted":true,"channel":place.channel_name,"ts":ts}))
     }
 
-    /// Someone mentioned Zuse in a channel, or wrote in a thread a Zapper
-    /// posted in: its earlier posts there no longer wait for an answer.
+    /// A top-level mention answers only the selected cloud Zapper, not every
+    /// Zapper in the channel. A thread reply is handled by note_answer below.
+    pub(super) async fn note_zapper_mention(&self, e: &Event) -> Result<(), ApiError> {
+        if let Some(id) = &e.zapper
+            && e.ts == e.thread
+        {
+            sqlx::query("UPDATE zuse_rust_slack_zapper_posts SET answered=true WHERE team_id=$1 AND channel_id=$2 AND NOT answered AND workspace_id=$3 AND zapper_id=$4")
+                .bind(&e.team).bind(&e.channel).bind(&e.workspace).bind(id)
+                .execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// Desktop links still use the shared app mention. Thread replies answer
+    /// posts in that thread regardless of where their Zapper runs.
     pub(super) async fn note_answer(&self, body: &Value, bot: &str) -> Result<(), ApiError> {
         let event = &body["event"];
         let person = event["bot_id"].as_str().is_none_or(str::is_empty)
@@ -406,7 +419,7 @@ impl Slack {
         if !person || !(mention || (event["type"] == "message" && thread.is_some())) {
             return Ok(());
         }
-        sqlx::query("UPDATE zuse_rust_slack_zapper_posts SET answered=true WHERE team_id=$1 AND channel_id=$2 AND NOT answered AND ($3 OR COALESCE(thread_ts,ts)=$4)")
+        sqlx::query("UPDATE zuse_rust_slack_zapper_posts SET answered=true WHERE team_id=$1 AND channel_id=$2 AND NOT answered AND (($3 AND link_id IS NOT NULL) OR COALESCE(thread_ts,ts)=$4)")
             .bind(body["team_id"].as_str().unwrap_or("")).bind(event["channel"].as_str().unwrap_or(""))
             .bind(mention).bind(thread).execute(&self.pool).await?;
         Ok(())

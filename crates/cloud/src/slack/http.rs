@@ -76,6 +76,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
     Some(Event {
         result_message: None,
         zapper: None,
+        zapper_routes: Vec::new(),
         persona: None,
         team,
         id,

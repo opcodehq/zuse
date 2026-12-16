@@ -297,7 +297,7 @@ fn slack_error(error: &str) -> ApiError {
 }
 pub(super) fn avatar_url(base: &str, avatar: &ZapperAvatar) -> String {
     format!(
-        "{base}/slack/avatars/{}/{}.png",
+        "{base}/slack/avatars/{}/{}.png?v=2",
         avatar.mascot, avatar.color
     )
 }
@@ -626,7 +626,10 @@ pub(super) async fn post(
     }
     let result = async {
         let install = s.install(&row.team_id).await?;
-        let mut body = json!({"channel":row.channel_id,"thread_ts":row.thread_ts,"text":escape(&text),"mrkdwn":true,"unfurl_links":false,"unfurl_media":false});
+        let mut body = super::formatting::reply(
+            json!({"channel":row.channel_id,"thread_ts":row.thread_ts}),
+            &text,
+        );
         s.persona_fields(q.persona.as_ref(), &mut body);
         let posted = s.post_message(&install.token, body, false).await?;
         posted["ts"]
@@ -731,13 +734,12 @@ pub(super) async fn ack(
 
 /// Side of the rendered avatar; Slack scales icons down from here.
 pub(super) const AVATAR_SIZE: u32 = 512;
-const AVATAR_BACKGROUND: [u8; 3] = [0xF4, 0xF1, 0xEA];
-/// Render the current round-face mascot definitions without a window or GPU.
+/// Render edge to edge: Slack applies its own rounded-square mask.
 pub(super) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> {
     use zuse_protocol::presentation::zapper_mascots::{self, Face};
     let (mascot, color) = zapper_mascots::resolve(avatar);
     let size = AVATAR_SIZE as usize;
-    let mut pixels = AVATAR_BACKGROUND.repeat(size * size);
+    let mut pixels = vec![0; size * size * 3];
     for py in 0..size {
         for px in 0..size {
             let x = (px as f32 + 0.5) / size as f32;
@@ -754,9 +756,6 @@ pub(super) fn render_avatar(avatar: &ZapperAvatar) -> Result<Vec<u8>, ApiError> 
                 let angle = dy.atan2(dx).to_degrees().rem_euclid(360.);
                 (dx.hypot(dy) - r).abs() <= width / 2. && angle >= from && angle <= to
             };
-            if !disc(0.5, 0.5, 0.5) {
-                continue;
-            }
             let ink = match mascot.face {
                 Face::Smile => {
                     disc(0.37, 0.44, 0.072)
