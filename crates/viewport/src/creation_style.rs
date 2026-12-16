@@ -229,7 +229,7 @@ pub fn workspace_popup() -> Div {
 pub const MENU_ROW_HEIGHT: f32 = 30.;
 /// Six rows show before a menu list scrolls.
 pub const MENU_LIST_HEIGHT: f32 = MENU_ROW_HEIGHT * 6.;
-const MENU_WIDTH: f32 = 320.;
+const MENU_WIDTH: f32 = 280.;
 
 /// Soft fill for the active row and the selected tab.
 pub fn menu_highlight() -> Hsla {
@@ -292,14 +292,12 @@ pub fn menu_divider() -> Div {
     div().h(px(1.)).bg(s::card_border())
 }
 
-/// The scrolling list of rows. Its height is fixed so the card keeps one
-/// size while loading, searching or switching tabs.
+/// The scrolling list of rows; it grows with its rows up to six.
 pub fn menu_list(id: impl Into<ElementId>, scroll: &ScrollHandle) -> Stateful<Div> {
     div()
         .id(id)
         .p(px(4.))
-        .flex_none()
-        .h(px(MENU_LIST_HEIGHT + 8.))
+        .max_h(px(MENU_LIST_HEIGHT + 8.))
         .overflow_x_hidden()
         .overflow_y_scroll()
         .track_scroll(scroll)
@@ -361,18 +359,19 @@ pub fn menu_skeleton(id: &'static str, index: usize) -> AnyElement {
     )
 }
 
-/// A centered muted line for an empty or failed list.
-pub fn menu_note(text: impl Into<SharedString>) -> Div {
+/// A small muted icon over one muted line, for an empty or failed list.
+pub fn menu_note(glyph: &str, text: impl Into<SharedString>) -> Div {
     div()
         .px(px(12.))
-        .py(px(14.))
+        .py(px(18.))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(palette::rgb(MUTED))
+        .child(icon(glyph).size(px(18.)).opacity(0.7))
         .child(text.into())
 }
 

@@ -295,19 +295,22 @@ impl Render for ImportMenu {
                 .children((0..4).map(|i| creation_style::menu_skeleton("import-chat-skeleton", i)));
         } else if self.rows.is_empty() && self.error.is_some() {
             list = list.child(
-                creation_style::menu_note("Couldn't load chats").child(
+                creation_style::menu_note("danger-triangle", "Couldn't load chats").child(
                     creation_style::menu_retry("import-chat-retry", "Try again")
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 ),
             );
         } else if self.rows.is_empty() {
-            list = list.child(creation_style::menu_note("No recent chats"));
+            list = list.child(creation_style::menu_note(
+                "chat-round-line",
+                "No recent chats",
+            ));
         } else if rows.is_empty() {
             let query = self.search.as_ref().unwrap().read(cx).value(cx);
-            list = list.child(creation_style::menu_note(format!(
-                "No chats match “{}”",
-                query.trim()
-            )));
+            list = list.child(creation_style::menu_note(
+                "magnifer",
+                format!("No chats match “{}”", query.trim()),
+            ));
         } else {
             list = list.children(rows.into_iter().enumerate().map(|(index, row)| {
                 let provider = match row.provider {

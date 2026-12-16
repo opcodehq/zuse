@@ -542,7 +542,7 @@ impl Render for SourcePicker {
                 );
             } else if let Some(error) = self.error.clone() {
                 list = list.child(
-                    creation_style::menu_note(error).child(
+                    creation_style::menu_note("danger-triangle", error).child(
                         creation_style::menu_retry(
                             "source-list-retry",
                             tr(cx, msg::chat::attempts_retry),
@@ -552,11 +552,14 @@ impl Render for SourcePicker {
                     ),
                 );
             } else if rows.is_empty() {
-                list = list.child(creation_style::menu_note(match self.tab {
-                    Tab::Branches => "No other branches",
-                    Tab::PullRequests => "No open PRs found",
-                    Tab::Issues => "No open issues found",
-                }));
+                list = list.child({
+                    let (glyph, text) = match self.tab {
+                        Tab::Branches => ("git-branch", "No other branches"),
+                        Tab::PullRequests => ("pull-request", "No open PRs"),
+                        Tab::Issues => ("info-circle", "No open issues"),
+                    };
+                    creation_style::menu_note(glyph, text)
+                });
             } else {
                 list = list.children(rows.into_iter().enumerate().map(|(i, row)| {
                     let glyph = match row.source {
