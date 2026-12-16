@@ -125,6 +125,93 @@ fn an_unconnected_agent_is_named_not_swapped() {
 }
 
 #[test]
+fn a_default_on_an_unconnected_agent_runs_on_a_connected_one() {
+    // A cloud Zapper seeded with Claude while only Codex is connected.
+    let claude = Preference {
+        agent: Some(HarnessId::ClaudeCode),
+        model: Some("opus".into()),
+        ..Default::default()
+    };
+    let choice = team().choose_default(&claude).unwrap();
+    assert_eq!(choice.agent, HarnessId::Codex);
+    assert_eq!(choice.model, "gpt-5.5");
+    assert_eq!(choice.connection_id(), Some("conn_codex"));
+    // A local-only agent the offers don't list at all falls back the same way.
+    let local = Preference {
+        agent: Some(HarnessId::Kiro),
+        model: Some("local-model".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        team().choose_default(&local).unwrap().agent,
+        HarnessId::Codex
+    );
+}
+
+#[test]
+fn claude_through_a_local_proxy_runs_on_the_connected_claude() {
+    let mut offers = team();
+    offers.offers[0] = connected(
+        HarnessId::ClaudeCode,
+        "conn_claude",
+        &["claude-sonnet-5", "claude-opus-5-5"],
+    );
+    let picked = Preference::from_pick(
+        HarnessId::ClaudeProxy,
+        Some("claude-opus-5-5"),
+        None,
+        Map::new(),
+        None,
+    );
+    assert_eq!(picked.agent, Some(HarnessId::ClaudeCode));
+    let choice = offers.choose(&picked).unwrap();
+    assert_eq!(choice.agent, HarnessId::ClaudeCode);
+    assert_eq!(choice.model, "claude-opus-5-5");
+    assert_eq!(choice.connection_id(), Some("conn_claude"));
+}
+
+#[test]
+fn a_default_that_fits_is_honoured() {
+    let credit = Preference {
+        model: Some("managed/z-ai/glm-5.3".into()),
+        payer: Some(Payer::Credits),
+        ..Default::default()
+    };
+    let choice = team().choose_default(&credit).unwrap();
+    assert_eq!(choice.payer, Payer::Credits);
+    assert_eq!(choice.model, "managed/z-ai/glm-5.3");
+    // A connected agent whose remembered model is gone keeps the agent.
+    let codex = Preference {
+        agent: Some(HarnessId::Codex),
+        model: Some("retired".into()),
+        ..Default::default()
+    };
+    let choice = team().choose_default(&codex).unwrap();
+    assert_eq!(
+        (choice.agent, choice.model.as_str()),
+        (HarnessId::Codex, "gpt-5.5")
+    );
+}
+
+#[test]
+fn a_default_never_spends_credits_on_its_own() {
+    let offers = Offers {
+        offers: vec![
+            unconnected(HarnessId::ClaudeCode),
+            credits(&["managed/z-ai/glm-5.3"]),
+        ],
+    };
+    let claude = Preference {
+        agent: Some(HarnessId::ClaudeCode),
+        ..Default::default()
+    };
+    assert_eq!(
+        offers.choose_default(&claude),
+        Err(Refusal::CreditsNeedPick)
+    );
+}
+
+#[test]
 fn zapper_wording_never_mentions_handoff() {
     let empty = Offers::default();
     let message = empty
