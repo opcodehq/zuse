@@ -452,6 +452,7 @@ async fn background_work_holds_idle_sleep_within_its_bounds() {
         jobs::MIGRATION,
         MIGRATION,
         include_str!("../../../../migrations/0012_provider_receipts.sql"),
+        crate::runtime::mailbox::MIGRATION,
     ] {
         sqlx::raw_sql(ddl).execute(&pool).await.unwrap();
     }

@@ -376,6 +376,7 @@ async fn regression_guard_no_computer_stays_awake_past_max_quiet() {
         jobs::MIGRATION,
         MIGRATION,
         include_str!("../../../../migrations/0012_provider_receipts.sql"),
+        crate::runtime::mailbox::MIGRATION,
     ] {
         sqlx::raw_sql(ddl).execute(&pool).await.unwrap();
     }
