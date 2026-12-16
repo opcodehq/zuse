@@ -101,7 +101,37 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         submitted_at: None,
         context: vec![],
         context_cursor: None,
+        acknowledged: false,
+        status_at: None,
+        succeeded: false,
+        asked: None,
     })
+}
+/// A plain reply in a Slack thread, without a mention. In channels a mention
+/// arrives as its own `app_mention` event and in direct messages [`event`]
+/// already takes it, so only unmentioned replies come through here.
+pub(super) fn followup(body: &Value, bot: &str) -> Option<Event> {
+    let ev = &body["event"];
+    if ev["type"] != "message"
+        || !matches!(
+            ev["channel_type"].as_str(),
+            Some("channel" | "group" | "im")
+        )
+        || ev["subtype"]
+            .as_str()
+            .is_some_and(|v| v != "file_share" && v != "thread_broadcast")
+        || ev["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(&format!("<@{bot}>")))
+    {
+        return None;
+    }
+    let mut mention = body.clone();
+    mention["event"]["type"] = json!("app_mention");
+    if let Some(event) = mention["event"].as_object_mut() {
+        event.remove("subtype");
+    }
+    event(&mention, bot).filter(|event| event.thread != event.ts)
 }
 pub(super) async fn events(
     State(s): State<Slack>,
@@ -170,7 +200,11 @@ pub(super) async fn events(
     if zapper_event.is_none() && s.intercept_linked_reply(&value, &bot).await? {
         return Ok(Json(json!({})));
     }
-    if let Some(mut event) = zapper_event.or_else(|| event(&value, &bot)) {
+    let event = match zapper_event.or_else(|| event(&value, &bot)) {
+        Some(event) => Some(event),
+        None => s.task_followup(&value, &bot).await?,
+    };
+    if let Some(mut event) = event {
         event.generation = generation;
         event.revision = sqlx::query_scalar(
             "SELECT revision FROM zuse_rust_slack_members WHERE team_id=$1 AND user_id=$2",
@@ -184,6 +218,21 @@ pub(super) async fn events(
         sqlx::query("INSERT INTO zuse_rust_slack_jobs(team_id,event_id,payload,next_at,created_at,channel_id,message_ts,thread_ts) VALUES($1,$2,$3,$4,$4,$5,$6,$7) ON CONFLICT DO NOTHING").bind(&event.team).bind(&event.id).bind(payload).bind(now()).bind(&event.channel).bind(&event.ts).bind(&event.thread).execute(&s.pool).await?;
     }
     Ok(Json(json!({})))
+}
+
+impl Slack {
+    /// Replies in a Slack task's thread from the member who started it
+    /// continue that task without mentioning Zuse again. Anyone else still
+    /// mentions Zuse, so side conversations in the thread stay private.
+    async fn task_followup(&self, body: &Value, bot: &str) -> Result<Option<Event>, ApiError> {
+        let Some(event) = followup(body, bot) else {
+            return Ok(None);
+        };
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads t JOIN zuse_rust_slack_members m ON m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL AND m.user_id=$4)")
+            .bind(&event.team).bind(&event.channel).bind(&event.thread).bind(&event.user)
+            .fetch_one(&self.pool).await?;
+        Ok(owned.then_some(event))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -410,7 +459,7 @@ pub(super) async fn authorize(
     }
     let mut url =
         reqwest::Url::parse("https://slack.com/oauth/v2/authorize").map_err(|_| invalid())?;
-    url.query_pairs_mut().append_pair("client_id",&s.config.client_id).append_pair("redirect_uri",&s.config.redirect_uri).append_pair("state",&q.state).append_pair("scope","app_mentions:read,chat:write,im:history,im:read,users:read,channels:read,channels:history,groups:read,groups:history,channels:join,chat:write.public,chat:write.customize");
+    url.query_pairs_mut().append_pair("client_id",&s.config.client_id).append_pair("redirect_uri",&s.config.redirect_uri).append_pair("state",&q.state).append_pair("scope","app_mentions:read,chat:write,im:history,im:read,users:read,channels:read,channels:history,groups:read,groups:history,channels:join,chat:write.public,chat:write.customize,reactions:write");
     Ok(Redirect::to(url.as_str()).into_response())
 }
 pub(super) async fn callback(

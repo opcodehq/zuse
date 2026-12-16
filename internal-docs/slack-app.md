@@ -25,9 +25,11 @@ Verified against the original `apps/slack/src`, its `infra/api/src/slack` adapte
 [#895](https://github.com/swarajbachu/zuse/pull/895), and
 [#662](https://github.com/swarajbachu/zuse/pull/662).
 
-Mention the app in a channel, or send a new DM, to start a task. An explicit
-mention in an existing task thread continues its workspace. Untagged thread
-replies, bot messages and message edits do not start runs. A first invitation
+Mention the app in a channel, or send a new DM, to start a task. In a task's
+thread, the member who started it continues it with a plain reply; anyone else
+mentions the app. A mention in a thread also arrives as a channel `message`
+event, which is ignored so the request is admitted once. Untagged replies in
+other threads, bot messages and message edits do not start runs. A first invitation
 into an existing thread imports bounded, paginated text history as quoted,
 untrusted context; normal follow-ups do not reimport it. The trigger appears
 once in the provider prompt. Names use `users.info` and `conversations.info`;
@@ -53,7 +55,26 @@ support. Slack attribution adds a `messageSource` message part; Slack transcript
 projection reads require updated native/browser clients. Agent/model choices use
 the existing cloud catalog. Selecting a model
 does not connect its provider credentials. Tasks use the runtime's automatic
-review posture; questions and approvals that need a person still require Zuse.
+review posture.
+
+Receipt and progress are a reaction and the thread's loading status rather than
+interim messages: 👀 on the request and `assistant.threads.setStatus` (accepts
+`chat:write`; refreshed about every 90 seconds while the task runs), then the
+result in the thread and ✅, or ⚠️ when it did not finish cleanly. Installs
+without `reactions:write` keep the earlier “Preparing…”/“Task accepted”
+progress message, edited into the result. Questions and approvals the agent
+asks mid-turn are posted once in the thread, read from the saved projection
+while polling. The next reply in that thread is delivered as the answer
+(`zuse.session.respond-input`, or a task-command `RespondInput` for Zappers)
+instead of a new request: an option number or label picks it, yes/no answers an
+approval, anything else is the answer's own text, and several questions take
+one line each. Computers without session commands receive the reply as a
+message.
+
+Chats that take commands through the server (credit tasks) are created
+without a first message. Every request, the first included, is queued as a
+`cloud-slack-` task command after creation, so its completion receipt is
+recorded and it carries the thread's attribution (in the text) and context.
 
 ## Linked chats
 
@@ -100,6 +121,8 @@ Authenticated routes (scoped to the caller's account and actor): `GET
 
 Linked chats add the bot scopes `channels:join`, `chat:write.public` and
 `chat:write.customize` and the events `message.channels` and `message.groups`.
+Reactions need `reactions:write`; until an install is re-authorized with it,
+progress stays as thread messages.
 Update the app from the manifest; existing installations must be re-authorized
 (connect Slack again from Settings) before linking or personas work.
 

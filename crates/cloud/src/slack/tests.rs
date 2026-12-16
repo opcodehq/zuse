@@ -352,22 +352,37 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
     slack.work_once().await.unwrap();
     due(&slack).await;
     slack.work_once().await.unwrap();
-    assert_eq!(
-        calls
-            .lock()
-            .unwrap()
+    // Received is a reaction and a loading status, not interim messages:
+    // the only post in the thread is the result.
+    {
+        let calls = calls.lock().unwrap();
+        let posts = calls
             .iter()
             .filter(|(method, _)| method == "chat.postMessage")
-            .count(),
-        1
-    );
-    assert!(
-        calls
-            .lock()
-            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].1["text"], "Fixed the test.");
+        let reactions = calls
             .iter()
-            .any(|(method, body)| method == "chat.update" && body["text"] == "Fixed the test.")
-    );
+            .filter(|(method, _)| method.starts_with("reactions."))
+            .map(|(method, body)| (method.as_str(), body["name"].as_str().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reactions,
+            [
+                ("reactions.add", "eyes"),
+                ("reactions.add", "white_check_mark"),
+                ("reactions.remove", "eyes"),
+            ]
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|(method, body)| method == "assistant.threads.setStatus"
+                    && body["thread_ts"] == "1793296800.000100"
+                    && !body["status"].as_str().unwrap().is_empty())
+        );
+    }
     drop(slack);
     finish(admin, pool, schema).await;
 }
@@ -779,17 +794,28 @@ async fn publish_result(
     message: &str,
     version: i64,
 ) {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    let cursor = zuse_cloud_projection::Cursor {
-        epoch: "slack-epoch".into(),
-        version,
-    };
     let mut results = serde_json::Map::new();
     results.insert(
         message.into(),
         json!({"completedAt":now(),"text":"Fixed the test.","status":"completed"}),
     );
-    let head:zuse_cloud_projection::Head=serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":workspace,"sessionId":session,"runtimeGeneration":1,"cursor":cursor,"chat":{"id":session,"deviceId":"runtime","archived":false,"createdAt":"2026-10-29T00:00:00Z"},"conversations":[],"transcript":{"reset":[]},"queue":[],"queuePaused":false,"olderMessageSequence":null,"slackResults":results})).unwrap();
+    publish_head(slack, workspace, session, key, version, json!([]), results).await;
+}
+async fn publish_head(
+    slack: &mut Slack,
+    workspace: &str,
+    session: &str,
+    key: &str,
+    version: i64,
+    transcript: Value,
+    results: serde_json::Map<String, Value>,
+) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let cursor = zuse_cloud_projection::Cursor {
+        epoch: "slack-epoch".into(),
+        version,
+    };
+    let head:zuse_cloud_projection::Head=serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":workspace,"sessionId":session,"runtimeGeneration":1,"cursor":cursor,"chat":{"id":session,"deviceId":"runtime","archived":false,"createdAt":"2026-10-29T00:00:00Z"},"conversations":[],"transcript":{"reset":transcript},"queue":[],"queuePaused":false,"olderMessageSequence":null,"slackResults":results})).unwrap();
     let key = zuse_cloud_projection::TranscriptKey::parse(key).unwrap();
     let upload = key.seal(workspace, session, &cursor, None, &head).unwrap();
     let object = crate::transcript::formatted_key(workspace, session, 1, &cursor, None, true);
@@ -801,6 +827,277 @@ async fn publish_result(
         }),
         MasterKey::parse(&B64.encode([27; 32])).unwrap(),
     );
+}
+
+/// A thread reply in #engineering under the [`MENTION`] that started a task.
+fn task_reply(user: &str, text: &str, ts: &str, event_id: &str) -> String {
+    json!({"team_id":"T_WORKSPACE","api_app_id":"A_ZUSE","type":"event_callback","event_id":event_id,"event_time":1793296900,"event":{"type":"message","channel_type":"channel","user":user,"text":text,"ts":ts,"thread_ts":"1793296800.000100","channel":"C_ENGINEERING","event_ts":ts}}).to_string()
+}
+async fn jobs(slack: &Slack) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_slack_jobs")
+        .fetch_one(&slack.pool)
+        .await
+        .unwrap()
+}
+/// Run only `event`'s job, leaving others (a polling task) waiting.
+async fn step(slack: &Slack, event: &str) {
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=CASE WHEN event_id=$1 THEN 0 ELSE $2 END WHERE phase<>'done'")
+        .bind(event)
+        .bind(now() + 3_600_000)
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    slack.work_once().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn unmentioned_replies_continue_a_task_thread_only_for_its_member() {
+    let (admin, pool, schema, slack, _) = fixture().await;
+    link(&slack).await;
+    // Before a task owns the thread, an unmentioned reply is just chat.
+    ingress(
+        &slack,
+        &task_reply("U_ADA", "any luck?", "1793296850.000001", "Ev_EARLY"),
+    )
+    .await;
+    assert_eq!(jobs(&slack).await, 0);
+    ingress(&slack, MENTION).await;
+    for _ in 0..3 {
+        step(&slack, "Ev_MENTION").await;
+    }
+    assert_eq!(jobs(&slack).await, 1);
+
+    ingress(
+        &slack,
+        &task_reply(
+            "U_ADA",
+            "Also update the docs",
+            "1793296901.000001",
+            "Ev_PLAIN",
+        ),
+    )
+    .await;
+    assert_eq!(
+        jobs(&slack).await,
+        2,
+        "the member who started it continues without a mention"
+    );
+    // A mention arrives again as `app_mention`; the message copy is not a second request.
+    ingress(
+        &slack,
+        &task_reply(
+            "U_ADA",
+            "<@U_ZUSE> and the changelog",
+            "1793296902.000001",
+            "Ev_COPY",
+        ),
+    )
+    .await;
+    // Someone else's side conversation in the thread stays theirs.
+    ingress(
+        &slack,
+        &task_reply("U_SAM", "nice", "1793296903.000001", "Ev_SAM"),
+    )
+    .await;
+    // Edits and other message subtypes are not requests.
+    let mut edited: Value =
+        serde_json::from_str(&task_reply("U_ADA", "typo", "1793296904.000001", "Ev_EDIT")).unwrap();
+    edited["event"]["subtype"] = json!("message_changed");
+    ingress(&slack, &edited.to_string()).await;
+    assert_eq!(jobs(&slack).await, 2);
+
+    for _ in 0..3 {
+        step(&slack, "Ev_PLAIN").await;
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        2
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn chats_that_take_server_commands_get_slack_requests_as_task_commands() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    ingress(&slack, MENTION).await;
+    for _ in 0..3 {
+        step(&slack, "Ev_MENTION").await;
+    }
+    let workspace: String = sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_slack_threads")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // A credit task's chat takes commands through the server, not its mailbox.
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||jsonb_build_object('commandDeliveryMode',$2::text,'rustCommandAdmissionVersion',$3::int,'rustCommandMailboxEnabled',true,'runtimeRpcProtocol',$4::text) WHERE workspace_id=$1")
+        .bind(&workspace)
+        .bind(zuse_protocol::cloud_task_commands::MODE)
+        .bind(zuse_protocol::cloud_task_commands::VERSION as i32)
+        .bind(zuse_protocol::cloud_gateway::RUST_RPC)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(slack.server_commands(&workspace).await.unwrap());
+    let before = calls.lock().unwrap().len();
+    ingress(
+        &slack,
+        &task_reply(
+            "U_ADA",
+            "Also update the docs",
+            "1793296901.000001",
+            "Ev_PLAIN",
+        ),
+    )
+    .await;
+    step(&slack, "Ev_PLAIN").await;
+    step(&slack, "Ev_PLAIN").await;
+    sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=0 WHERE event_id='Ev_PLAIN'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // This fixture has no task-command tables: reaching admission (rather
+    // than the mailbox's `server_command_admission_required`) is the route.
+    assert_eq!(
+        slack.work_once().await.unwrap_err().code,
+        "cloud_task_command_schema_not_ready"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM zuse_rust_mailbox_commands")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1,
+        "only the first request went through the mailbox"
+    );
+    assert!(
+        !calls.lock().unwrap()[before..]
+            .iter()
+            .any(|(method, body)| method == "chat.postMessage"
+                && body["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("could not continue")),
+        "an unavailable admission retries quietly instead of failing the task"
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_agent_question_is_asked_in_the_thread_and_the_reply_answers_it() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    link(&slack).await;
+    ingress(&slack, MENTION).await;
+    for _ in 0..3 {
+        step(&slack, "Ev_MENTION").await;
+    }
+    let (workspace, session): (String, String) =
+        sqlx::query_as("SELECT workspace_id,session_id FROM zuse_rust_slack_threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config||'{\"rustSessionCommandVersion\":1}'::jsonb WHERE workspace_id=$1")
+        .bind(&workspace)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let access = Access {
+        actor: Principal {
+            account_id: "user-bob".into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: "user-bob".into(),
+        membership: None,
+    };
+    let runtime = slack.app.runtime.clone().unwrap();
+    let data = runtime.command_data_key(&workspace, &access).await.unwrap();
+    let encoded = data["encodedKey"].as_str().unwrap().to_owned();
+    sqlx::raw_sql(include_str!("../../tests/fixtures/transcript.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let message = format!("slack-{}-message", hash("T_WORKSPACE:Ev_MENTION"));
+    let question = json!({"kind":"input","id":"in-req-1","requestId":"req-1","resolved":false,"questions":[{"id":"q1","header":"Database","question":"Which database should the test use?","options":["Postgres","SQLite"]}]});
+    publish_head(
+        &mut slack,
+        &workspace,
+        &session,
+        &encoded,
+        1,
+        json!([
+            {"id":message,"role":"user","parts":[],"createdAt":1,"deviceId":"runtime"},
+            {"id":"reply","role":"assistant","parts":[question],"createdAt":2,"deviceId":"runtime"}
+        ]),
+        Default::default(),
+    )
+    .await;
+    let posts = |calls: &Arc<std::sync::Mutex<Vec<(String, Value)>>>| {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .map(|(_, body)| body["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    step(&slack, "Ev_MENTION").await;
+    step(&slack, "Ev_MENTION").await;
+    let asked = posts(&calls);
+    assert_eq!(asked.len(), 1, "asked once, however often it polls");
+    assert!(
+        asked[0].starts_with(
+            "Question: Which database should the test use?\n  1. Postgres\n  2. SQLite"
+        )
+    );
+
+    // The reply answers the waiting agent instead of queueing a new request.
+    ingress(
+        &slack,
+        &task_reply("U_ADA", "2", "1793296901.000001", "Ev_ANSWER"),
+    )
+    .await;
+    for _ in 0..3 {
+        step(&slack, "Ev_ANSWER").await;
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT phase FROM zuse_rust_slack_jobs WHERE event_id='Ev_ANSWER'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "done"
+    );
+    let envelope: Value = sqlx::query_scalar("SELECT envelope FROM zuse_rust_mailbox_commands WHERE envelope->>'kind'='zuse.session.respond-input'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let envelope: zuse_protocol::cloud_commands::CommandEnvelope =
+        serde_json::from_value(envelope).unwrap();
+    assert!(
+        envelope
+            .actor
+            .as_ref()
+            .is_none_or(|actor| actor["kind"] != "slack")
+    );
+    let key = zuse_cloud_runtime::mailbox::CommandKey::parse(&encoded).unwrap();
+    let command: Value = serde_json::from_slice(&key.decrypt(&envelope).unwrap()).unwrap();
+    assert_eq!(command["payload"]["kind"], "respondInput");
+    assert_eq!(command["payload"]["requestId"], "req-1");
+    assert_eq!(
+        command["payload"]["answers"],
+        json!([{"questionId":"q1","labels":["SQLite"]}])
+    );
+    assert_eq!(posts(&calls).len(), 1, "an answer posts nothing of its own");
+    drop(slack);
+    finish(admin, pool, schema).await;
 }
 
 fn channel_reply(user: &str, text: &str, ts: &str, kind: &str, event_id: &str) -> Value {
@@ -1352,6 +1649,7 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
     reply["event"]["type"] = json!("message");
     reply["event"]["thread_ts"] = json!("1793296801.000001");
     reply["event"]["ts"] = json!("1793296905.000001");
+    reply["event"]["text"] = json!("Sounds good, go ahead");
     assert!(
         slack
             .zapper_event(&reply, "U_ZUSE")
@@ -1359,6 +1657,11 @@ async fn a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers
             .unwrap()
             .is_some()
     );
+    // A reply that mentions Zuse also arrives as `app_mention`; its message
+    // copy must not become a second request.
+    let mut copy = reply.clone();
+    copy["event"]["text"] = json!("<@U_ZUSE> Sounds good, go ahead");
+    assert!(slack.zapper_event(&copy, "U_ZUSE").await.unwrap().is_none());
 
     for turn in ["turn-2", "turn-3"] {
         assert_eq!(ask(post("hm"), turn, true).await["posted"], true);
