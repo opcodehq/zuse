@@ -8,7 +8,7 @@
 //! the gpui element only feeds them measurements.
 
 use crate::localization::message as tr;
-use crate::settings::keybindings::Command;
+use crate::settings::keybindings::{Command, key_binding, parse_keystroke};
 use crate::tooltip::TooltipExt as _;
 use zuse_i18n::messages as msg;
 mod add_menu;
@@ -1774,7 +1774,7 @@ fn opens_shortcuts_panel(new_text: &str, content: &str, context: &str, composing
     new_text == "?" && content.is_empty() && !composing && context == MESSAGE_COMPOSER_CONTEXT
 }
 
-fn input_bindings(context: &'static str) -> Vec<KeyBinding> {
+fn input_bindings(cx: &App, context: &'static str) -> Vec<KeyBinding> {
     let ctx = Some(context);
     let mut bindings = vec![
         KeyBinding::new("tab", MentionTab, ctx),
@@ -1810,8 +1810,8 @@ fn input_bindings(context: &'static str) -> Vec<KeyBinding> {
         KeyBinding::new("cmd-delete", DeleteToLineEnd, ctx),
     ];
     for prefix in ["cmd", "ctrl"] {
-        bindings.push(KeyBinding::new(&format!("{prefix}-z"), Undo, ctx));
-        bindings.push(KeyBinding::new(&format!("shift-{prefix}-z"), Redo, ctx));
+        bindings.push(key_binding(cx, &format!("{prefix}-z"), Undo, ctx));
+        bindings.push(key_binding(cx, &format!("shift-{prefix}-z"), Redo, ctx));
     }
     // Word-level editing: Option on macOS, Ctrl on Windows/Linux.
     let word_edit_prefix = if cfg!(target_os = "macos") {
@@ -1819,41 +1819,47 @@ fn input_bindings(context: &'static str) -> Vec<KeyBinding> {
     } else {
         "ctrl"
     };
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-backspace"),
         DeleteWordLeft,
         ctx,
     ));
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-delete"),
         DeleteWordRight,
         ctx,
     ));
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-left"),
         WordLeft,
         ctx,
     ));
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-right"),
         WordRight,
         ctx,
     ));
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("shift-{word_edit_prefix}-left"),
         SelectWordLeft,
         ctx,
     ));
-    bindings.push(KeyBinding::new(
+    bindings.push(key_binding(
+        cx,
         &format!("shift-{word_edit_prefix}-right"),
         SelectWordRight,
         ctx,
     ));
     for prefix in ["cmd", "ctrl"] {
-        bindings.push(KeyBinding::new(&format!("{prefix}-a"), SelectAll, ctx));
-        bindings.push(KeyBinding::new(&format!("{prefix}-c"), Copy, ctx));
-        bindings.push(KeyBinding::new(&format!("{prefix}-x"), Cut, ctx));
-        bindings.push(KeyBinding::new(&format!("{prefix}-v"), Paste, ctx));
+        bindings.push(key_binding(cx, &format!("{prefix}-a"), SelectAll, ctx));
+        bindings.push(key_binding(cx, &format!("{prefix}-c"), Copy, ctx));
+        bindings.push(key_binding(cx, &format!("{prefix}-x"), Cut, ctx));
+        bindings.push(key_binding(cx, &format!("{prefix}-v"), Paste, ctx));
     }
     bindings
 }
@@ -1867,14 +1873,14 @@ pub fn init_with_keymap(
     send_behavior: ComposerSendBehavior,
     keymap: &crate::settings::KeymapConfig,
 ) {
-    let mut generic_bindings = input_bindings(GENERIC_COMPOSER_CONTEXT);
+    let mut generic_bindings = input_bindings(cx, GENERIC_COMPOSER_CONTEXT);
     generic_bindings.push(KeyBinding::new(
         "enter",
         Submit,
         Some(GENERIC_COMPOSER_CONTEXT),
     ));
 
-    let mut message_bindings = input_bindings(MESSAGE_COMPOSER_CONTEXT);
+    let mut message_bindings = input_bindings(cx, MESSAGE_COMPOSER_CONTEXT);
     use crate::settings::keybindings::Command as Desktop;
     let overridden = |command| {
         keymap.desktop.contains_key(&command)
@@ -1887,7 +1893,12 @@ pub fn init_with_keymap(
         let key = binding
             .keystrokes()
             .first()
-            .map(|key| key.unparse())
+            .map(|key| {
+                key.unparse(
+                    #[cfg(feature = "gpui-fast")]
+                    cx.platform_info().os,
+                )
+            })
             .unwrap_or_default();
         !((key == "shift-enter" && overridden(Desktop::ComposerNewline)) || key == "shift-tab")
     });
@@ -1904,17 +1915,20 @@ pub fn init_with_keymap(
         }
 
         match binding.action {
-            MessageEnterBindingAction::Submit => message_bindings.push(KeyBinding::new(
+            MessageEnterBindingAction::Submit => message_bindings.push(key_binding(
+                cx,
                 &binding.keystroke,
                 Submit,
                 Some(MESSAGE_COMPOSER_CONTEXT),
             )),
-            MessageEnterBindingAction::ModifiedSubmit => message_bindings.push(KeyBinding::new(
+            MessageEnterBindingAction::ModifiedSubmit => message_bindings.push(key_binding(
+                cx,
                 &binding.keystroke,
                 ModifiedSubmit,
                 Some(MESSAGE_COMPOSER_CONTEXT),
             )),
-            MessageEnterBindingAction::NewlineOrAccept => message_bindings.push(KeyBinding::new(
+            MessageEnterBindingAction::NewlineOrAccept => message_bindings.push(key_binding(
+                cx,
                 &binding.keystroke,
                 MessageNewlineOrAccept,
                 Some(MESSAGE_COMPOSER_CONTEXT),
@@ -1949,50 +1963,61 @@ pub fn init_with_keymap(
         KeyBinding::new("shift-cmd-right", SelectEnd, palette),
         KeyBinding::new("cmd-backspace", DeleteToLineStart, palette),
     ];
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-backspace"),
         DeleteWordLeft,
         palette,
     ));
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-delete"),
         DeleteWordRight,
         palette,
     ));
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-left"),
         WordLeft,
         palette,
     ));
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("{word_edit_prefix}-right"),
         WordRight,
         palette,
     ));
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("shift-{word_edit_prefix}-left"),
         SelectWordLeft,
         palette,
     ));
-    palette_bindings.push(KeyBinding::new(
+    palette_bindings.push(key_binding(
+        cx,
         &format!("shift-{word_edit_prefix}-right"),
         SelectWordRight,
         palette,
     ));
     for prefix in ["cmd", "ctrl"] {
-        palette_bindings.push(KeyBinding::new(&format!("{prefix}-a"), SelectAll, palette));
-        palette_bindings.push(KeyBinding::new(&format!("{prefix}-c"), Copy, palette));
-        palette_bindings.push(KeyBinding::new(&format!("{prefix}-x"), Cut, palette));
-        palette_bindings.push(KeyBinding::new(&format!("{prefix}-v"), Paste, palette));
-        palette_bindings.push(KeyBinding::new(&format!("{prefix}-z"), Undo, palette));
-        palette_bindings.push(KeyBinding::new(&format!("shift-{prefix}-z"), Redo, palette));
+        palette_bindings.push(key_binding(cx, &format!("{prefix}-a"), SelectAll, palette));
+        palette_bindings.push(key_binding(cx, &format!("{prefix}-c"), Copy, palette));
+        palette_bindings.push(key_binding(cx, &format!("{prefix}-x"), Cut, palette));
+        palette_bindings.push(key_binding(cx, &format!("{prefix}-v"), Paste, palette));
+        palette_bindings.push(key_binding(cx, &format!("{prefix}-z"), Undo, palette));
+        palette_bindings.push(key_binding(cx, &format!("shift-{prefix}-z"), Redo, palette));
     }
-    let mut project_bindings = input_bindings("ProjectForm");
+    let mut project_bindings = input_bindings(cx, "ProjectForm");
     project_bindings.retain(|binding| {
         let key = binding
             .keystrokes()
             .first()
-            .map(|key| key.unparse())
+            .map(|key| {
+                key.unparse(
+                    #[cfg(feature = "gpui-fast")]
+                    cx.platform_info().os,
+                )
+            })
             .unwrap_or_default();
         !matches!(
             key.as_str(),
@@ -3206,7 +3231,7 @@ impl ComposerInput {
             return;
         }
         // Mirror `apply_keymap`, which binds the default for an unparseable combo.
-        let parse = |combo: &str| Keystroke::parse(&crate::settings::platform_combo(combo)).ok();
+        let parse = |combo: &str| parse_keystroke(&crate::settings::platform_combo(combo)).ok();
         let keystroke = parse(&crate::settings::current(cx).keymap.toggle_dictation)
             .or_else(|| parse(crate::settings::ShortcutId::ToggleDictation.default_combo()));
         let blur = cx.on_blur(&self.focus_handle, window, |input, _, cx| {
@@ -5421,6 +5446,7 @@ struct ComposerTextPrepaint {
     ghost: Option<(Point<Pixels>, SharedString)>,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for ComposerTextElement {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -5978,11 +6004,14 @@ impl Render for ComposerInput {
             .on_action(cx.listener(Self::redo))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, _| {
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, _cx| {
                 // Capture runs before the clicked control handles the press, so
                 // another input can take focus normally during bubbling.
                 if event.button == MouseButton::Left && this.focus_handle.is_focused(window) {
-                    window.blur();
+                    window.blur(
+                        #[cfg(feature = "gpui-fast")]
+                        _cx,
+                    );
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -15314,7 +15343,7 @@ mod tests {
             let state = cx.new(|_| AppState::new());
             Composer::new(state, cx)
         });
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(window.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         (dir, window)
     }
@@ -15515,7 +15544,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         handle
             .update(cx, |composer, window, cx| {
@@ -15527,7 +15556,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         handle
             .update(cx, |composer, window, cx| {
@@ -15549,7 +15578,7 @@ mod tests {
                     cx.notify();
                 })
                 .unwrap();
-            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
                 .unwrap();
             handle
                 .update(cx, |composer, window, cx| {
@@ -15673,7 +15702,7 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+        cx.update_window(handle.into(), |_, window, cx| crate::draw_test(window, cx))
             .unwrap();
         (dir, handle)
     }

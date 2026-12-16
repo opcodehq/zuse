@@ -9,6 +9,11 @@ publish.workspace = true
 name = "zuse"
 path = "src/main.rs"
 
+[features]
+default = ["gpui-fast"]
+gpui-fast = ["zuse-ui/gpui-fast"]
+zkit-renderer = ["zuse-ui/zkit-renderer"]
+
 [dependencies]
 zuse-commands.workspace = true
 zuse-remote.workspace = true

@@ -4716,7 +4716,10 @@ impl Pickers {
                             }
                         });
                     } else if this.focus.contains_focused(window, cx) {
-                        window.blur();
+                        window.blur(
+                            #[cfg(feature = "gpui-fast")]
+                            cx,
+                        );
                     }
                 }),
             )
@@ -8113,8 +8116,10 @@ mod tests {
             loop {
                 cx.run_until_parked();
                 self.runtime.block_on(tokio::task::yield_now());
-                cx.update_window(self.handle.into(), |_, window, cx| window.draw(cx).clear())
-                    .unwrap();
+                cx.update_window(self.handle.into(), |_, window, cx| {
+                    crate::draw_test(window, cx)
+                })
+                .unwrap();
                 if self.handle.read_with(cx, |p, cx| done(p, cx)).unwrap() {
                     return;
                 }

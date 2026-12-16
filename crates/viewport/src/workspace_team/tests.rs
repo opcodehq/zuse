@@ -50,7 +50,7 @@ fn empty_workspace_list_waits_for_the_person_to_create_or_join(cx: &mut TestAppC
 fn one_list_holds_every_workspace_and_personal_is_selected_by_id(cx: &mut TestAppContext) {
     cx.update(crate::initialize);
     let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
-    let key = |name: &str| KeyDownEvent {
+    let key = |name: &'static str| KeyDownEvent {
         keystroke: gpui::Keystroke::parse(name).unwrap(),
         is_held: false,
         prefer_character_input: false,

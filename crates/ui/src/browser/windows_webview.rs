@@ -1,6 +1,6 @@
 //! Windows boundary for the browser: WebView2 in visual-hosting mode. Each
-//! page is a DirectComposition visual mounted in the Zkit overlay plane's
-//! native layer, so DWM composites it between GPUI's base and overlay planes
+//! page is a DirectComposition visual between zkit's base and overlay planes
+//! or above Fast's base plane. DWM composites it
 //! without copies or child windows. GPUI keeps every pointer event and
 //! forwards only those that reach the page; the page owns the keyboard while
 //! focused. Callbacks enqueue events and never re-enter GPUI.
@@ -31,6 +31,9 @@ use windows::{
     core::{HSTRING, Interface, PWSTR},
 };
 
+#[cfg(feature = "gpui-fast")]
+#[path = "windows_composition.rs"]
+mod composition;
 #[path = "windows_controls.rs"]
 mod controls;
 
@@ -317,6 +320,8 @@ struct Geometry {
 
 pub(super) struct Host {
     hwnd: HWND,
+    #[cfg(feature = "gpui-fast")]
+    layer: Rc<composition::BrowserLayer>,
     control_generation: Cell<u64>,
     dark: Cell<Option<bool>>,
     tx: Sender,
@@ -349,11 +354,15 @@ impl NativePage {
             RawWindowHandle::Win32(handle) => HWND(handle.hwnd.get() as *mut _),
             _ => return Err("Browser requires a Win32 window".into()),
         };
+        #[cfg(not(feature = "gpui-fast"))]
         window
             .enable_scene_overlay()
             .map_err(|error| error.to_string())?;
         let host = Rc::new(Host {
             hwnd,
+            #[cfg(feature = "gpui-fast")]
+            layer: composition::BrowserLayer::for_window(hwnd)
+                .map_err(|error| error.to_string())?,
             control_generation: Cell::new(0),
             dark: Cell::new(None),
             tx,
@@ -387,7 +396,7 @@ impl NativePage {
     pub fn set_shortcuts(&self, shortcuts: Vec<String>) {
         *self.0.shortcuts.borrow_mut() = shortcuts
             .iter()
-            .filter_map(|s| Keystroke::parse(s).ok())
+            .filter_map(|s| crate::settings::keybindings::parse_keystroke(s).ok())
             .collect();
     }
 
@@ -603,6 +612,10 @@ impl Host {
         composition: ICoreWebView2CompositionController,
         environment: &ICoreWebView2Environment,
     ) -> windows::core::Result<()> {
+        #[cfg(feature = "gpui-fast")]
+        let visual = Some(host.layer.attach(&composition)?);
+        #[cfg(not(feature = "gpui-fast"))]
+        let visual = None;
         let controller: ICoreWebView2Controller = composition.cast()?;
         let webview = unsafe { controller.CoreWebView2()? };
         unsafe {
@@ -888,7 +901,7 @@ impl Host {
             composition,
             controller,
             webview,
-            visual: None,
+            visual,
             mounted: false,
             applied: None,
             shown: None,
@@ -949,6 +962,8 @@ impl Host {
                 && page.mounted
             {
                 let _ = layer.RemoveVisual(visual);
+                #[cfg(feature = "gpui-fast")]
+                self.layer.commit();
             }
             let _ = page.controller.Close();
         }
@@ -961,18 +976,19 @@ impl Host {
             "ctrl-l", "ctrl-t", "ctrl-w", "ctrl-[", "ctrl-]", "ctrl-k", "ctrl-,",
         ]
         .iter()
-        .any(|combo| Keystroke::parse(combo).is_ok_and(|k| &k == keystroke));
+        .any(|combo| {
+            crate::settings::keybindings::parse_keystroke(combo).is_ok_and(|k| &k == keystroke)
+        });
         browser || self.shortcuts.borrow().iter().any(|k| k == keystroke)
     }
 
-    /// Mount, position and clip the page for a painted frame. Runs from the
-    /// frame's presentation callback; the renderer commits it with the frame.
+    /// Mount, position and clip the page for a painted frame.
     pub fn sync(
         &self,
         bounds: Bounds<Pixels>,
         mask: Bounds<Pixels>,
         scale: f32,
-        composition: Option<gpui::NativeComposition>,
+        #[cfg(not(feature = "gpui-fast"))] composition: Option<gpui::NativeComposition>,
     ) {
         let visible = bounds.intersect(&mask);
         {
@@ -994,6 +1010,7 @@ impl Host {
         }
         self.has_area
             .set(f32::from(visible.size.width) > 0. && f32::from(visible.size.height) > 0.);
+        #[cfg(not(feature = "gpui-fast"))]
         if let Some(composition) = composition {
             self.remount(composition);
         }
@@ -1003,6 +1020,7 @@ impl Host {
 
     /// (Re)create the page visual when the renderer's device generation
     /// changes (first frame, or GPU recovery).
+    #[cfg(not(feature = "gpui-fast"))]
     fn remount(&self, composition: gpui::NativeComposition) {
         let mut page = self.page.borrow_mut();
         let Some(page) = page.as_mut() else { return };
@@ -1082,6 +1100,8 @@ impl Host {
                 let _ = controller.SetRasterizationScale(f64::from(next.scale));
             }
         }
+        #[cfg(feature = "gpui-fast")]
+        self.layer.commit();
     }
 
     /// Visible pages render and mount; hidden ones unmount and let
@@ -1105,6 +1125,8 @@ impl Host {
                     layer.RemoveVisual(visual)
                 };
                 page.mounted = visible;
+                #[cfg(feature = "gpui-fast")]
+                self.layer.commit();
             }
         }
         if !visible {
@@ -1336,5 +1358,5 @@ fn accelerator(key: u32) -> Option<Keystroke> {
         }
     }
     combo.push_str(&name);
-    Keystroke::parse(&combo).ok()
+    crate::settings::keybindings::parse_keystroke(&combo).ok()
 }

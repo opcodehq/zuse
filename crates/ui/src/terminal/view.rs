@@ -437,6 +437,7 @@ pub struct TerminalPrepaint {
     cursor: Option<PaintQuad>,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl gpui::IntoElement for TerminalElement {
     type Element = Self;
     fn into_element(self) -> Self {

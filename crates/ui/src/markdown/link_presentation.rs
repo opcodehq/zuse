@@ -400,6 +400,7 @@ fn paragraph_is_sole_file_link(flat: &FlatText, workspace_root: Option<&str>) ->
         && flat.text[range.end..].trim().is_empty()
         && crate::workspace_links::resolve_workspace_file_link(target, root).is_some()
 }
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for ResponsiveText {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -507,6 +508,7 @@ pub(crate) struct FileLinkGlyphs {
     pub favicons: Vec<(Range<usize>, String)>,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for FileLinkGlyphs {
     type Element = Self;
     fn into_element(self) -> Self {

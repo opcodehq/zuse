@@ -2945,7 +2945,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(700.0), px(1200.0)));
         for _ in 0..2 {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
+            cx.update(|window, cx| crate::draw_test(window, cx));
         }
         // Narrow: the card follows the header.
         assert!(cx.debug_bounds("pr-side-column").is_none());
@@ -2982,7 +2982,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1300.0), px(1200.0)));
         for _ in 0..2 {
             cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
+            cx.update(|window, cx| crate::draw_test(window, cx));
         }
         let side = cx.debug_bounds("pr-side-column").expect("side column");
         let card = cx.debug_bounds("pr-properties").unwrap();

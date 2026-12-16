@@ -1,26 +1,32 @@
 //! [`edge_faded`] — wraps a child so its whole subtree paints inside a
-//! [`gpui::EdgeFade`] scope: primitives fade by vertical distance to the
+//! `gpui::EdgeFade` scope: primitives fade by vertical distance to the
 //! wrapper's own top/bottom edges (per-pixel text opacity — a true static
 //! gradient, unlike whole-row opacity). Built for the GLASS sidebar's scroll
 //! fade: over a see-through blurred backdrop no painted overlay can fade
 //! content out, because "what is behind the window" is not a paintable color.
 
+#[cfg(not(feature = "gpui-fast"))]
+use gpui::{EdgeFade, Global, WindowId};
+#[cfg(not(feature = "gpui-fast"))]
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, EdgeFade, Element, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ScrollHandle, Window, WindowId, px,
+    AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    Pixels, ScrollHandle, Window, px,
 };
 
 // GPUI replaces rather than composes nested EdgeFade scopes. Keep the active
 // wrapper scopes during painting so a label can retain its scroll container's
 // vertical fade. Window IDs prevent a nested draw of another window inheriting it.
+#[cfg(not(feature = "gpui-fast"))]
 #[derive(Default)]
 struct PaintFades(RefCell<Vec<(WindowId, EdgeFade)>>);
 
+#[cfg(not(feature = "gpui-fast"))]
 impl Global for PaintFades {}
 
+#[cfg(not(feature = "gpui-fast"))]
 fn active_fade(window: &Window, cx: &App) -> Option<EdgeFade> {
     cx.try_global::<PaintFades>()?
         .0
@@ -31,6 +37,7 @@ fn active_fade(window: &Window, cx: &App) -> Option<EdgeFade> {
         .map(|(_, fade)| *fade)
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 fn inherit_vertical_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
     if !label.top && !label.bottom && (parent.top || parent.bottom) {
         label.bounds.origin.y = parent.bounds.origin.y;
@@ -48,6 +55,7 @@ fn inherit_vertical_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
 /// A label's fade also honours its scroll container's horizontal edges (a
 /// tab strip scrolled past its ends): GPUI keeps one fade scope, so the
 /// label's bounds stretch to the container edge whose band it overlaps.
+#[cfg(not(feature = "gpui-fast"))]
 fn inherit_horizontal_fade(mut label: EdgeFade, parent: EdgeFade) -> EdgeFade {
     let mut left = label.bounds.left();
     let mut right = label.bounds.right();
@@ -263,6 +271,7 @@ impl Element for EdgeFaded {
         }
         let (mut left, mut right) = (self.left, self.right);
         let mut outset_right = 0.0;
+        #[cfg(not(feature = "gpui-fast"))]
         let (mut band_left, mut band_right) = (None, None);
         if let Some(scroll) = &self.scroll_x
             && self.grow_x
@@ -271,30 +280,62 @@ impl Element for EdgeFaded {
             let hidden_right = (f32::from(scroll.max_offset().x) - hidden_left).max(0.0);
             left &= hidden_left > 0.5;
             right &= hidden_right > 0.5;
-            band_left = Some(px(hidden_left.min(self.band)));
-            band_right = Some(px(hidden_right.min(self.band)));
+            #[cfg(not(feature = "gpui-fast"))]
+            {
+                band_left = Some(px(hidden_left.min(self.band)));
+                band_right = Some(px(hidden_right.min(self.band)));
+            }
         } else if let Some(scroll) = &self.scroll_x {
             let scrolled = -f32::from(scroll.offset().x);
             let max_scroll = f32::from(scroll.max_offset().x);
             left &= scrolled > 1.0;
             if self.smooth_overflow_x {
                 let overflow = (max_scroll - scrolled).max(0.0);
-                band_left = Some(px(scrolled.clamp(0.0, self.band)));
+                #[cfg(not(feature = "gpui-fast"))]
+                {
+                    band_left = Some(px(scrolled.clamp(0.0, self.band)));
+                }
                 right &= overflow > 0.0;
                 outset_right = label_fade_outset(overflow, self.band);
             } else {
                 right &= scrolled < max_scroll - 1.0;
             }
         }
-        let fade = (top || bottom || left || right).then(|| {
-            let mut bounds = bounds;
-            bounds.size.width += px(outset_right);
-            let inset = px(self.inset_top).min(bounds.size.height);
-            bounds.origin.y += inset;
-            bounds.size.height -= inset;
-            bounds.size.height += px(self.outset_bottom);
-            bounds.size.height = bounds.size.height.max(px(0.0));
-            EdgeFade {
+        if !(top || bottom || left || right) {
+            self.child.paint(window, cx);
+            return;
+        }
+        let mut bounds = bounds;
+        bounds.size.width += px(outset_right);
+        let inset = px(self.inset_top).min(bounds.size.height);
+        bounds.origin.y += inset;
+        bounds.size.height -= inset;
+        bounds.size.height += px(self.outset_bottom);
+        bounds.size.height = bounds.size.height.max(px(0.0));
+        // Fast has no subtree opacity ramp. Clip only active edges so content
+        // under chrome stays hidden without trimming shadows on other sides.
+        #[cfg(feature = "gpui-fast")]
+        {
+            let outer = window.content_mask().bounds;
+            let x = if left { bounds.left() } else { outer.left() };
+            let y = if top { bounds.top() } else { outer.top() };
+            let end_x = if right { bounds.right() } else { outer.right() };
+            let end_y = if bottom {
+                bounds.bottom()
+            } else {
+                outer.bottom()
+            };
+            let bounds = Bounds::new(
+                gpui::point(x, y),
+                gpui::size((end_x - x).max(px(0.0)), (end_y - y).max(px(0.0))),
+            );
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                self.child.paint(window, cx)
+            });
+        }
+        #[cfg(not(feature = "gpui-fast"))]
+        {
+            let mut fade = EdgeFade {
                 bounds,
                 band: px(self.band),
                 band_top: self.band_top.map(px),
@@ -305,26 +346,22 @@ impl Element for EdgeFaded {
                 bottom,
                 left,
                 right,
+            };
+            if self.smooth_overflow_x
+                && let Some(parent) = active_fade(window, cx)
+            {
+                fade = inherit_horizontal_fade(inherit_vertical_fade(fade, parent), parent);
             }
-        });
-        let Some(mut fade) = fade else {
-            self.child.paint(window, cx);
-            return;
-        };
-        if self.smooth_overflow_x
-            && let Some(parent) = active_fade(window, cx)
-        {
-            fade = inherit_horizontal_fade(inherit_vertical_fade(fade, parent), parent);
+            if !cx.has_global::<PaintFades>() {
+                cx.set_global(PaintFades::default());
+            }
+            cx.global::<PaintFades>()
+                .0
+                .borrow_mut()
+                .push((window.window_handle().window_id(), fade));
+            window.with_edge_fade(Some(fade), |window| self.child.paint(window, cx));
+            cx.global::<PaintFades>().0.borrow_mut().pop();
         }
-        if !cx.has_global::<PaintFades>() {
-            cx.set_global(PaintFades::default());
-        }
-        cx.global::<PaintFades>()
-            .0
-            .borrow_mut()
-            .push((window.window_handle().window_id(), fade));
-        window.with_edge_fade(Some(fade), |window| self.child.paint(window, cx));
-        cx.global::<PaintFades>().0.borrow_mut().pop();
     }
 }
 
@@ -336,6 +373,7 @@ pub(crate) struct SlidingLabel {
     hovered: bool,
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for SlidingLabel {
     type Element = Self;
 
@@ -478,6 +516,7 @@ fn label_fade_outset(overflow: f32, band: f32) -> f32 {
     band * (1.0 - eased)
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for EdgeFaded {
     type Element = Self;
 

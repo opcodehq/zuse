@@ -12,6 +12,19 @@
 //! - [`shell`] — sidebar + main panel + right-pane scaffold + gate;
 //! - [`loaders`] — zuse pulse loader, gradient spinner, boot splash.
 
+#[cfg(feature = "zkit-renderer")]
+extern crate zkit_core as gpui;
+#[cfg(feature = "zkit-renderer")]
+extern crate zkit_platform as gpui_platform;
+
+#[cfg(test)]
+fn draw_test(window: &mut gpui::Window, cx: &mut gpui::App) {
+    #[cfg(feature = "gpui-fast")]
+    window.draw(cx).clear(cx);
+    #[cfg(not(feature = "gpui-fast"))]
+    window.draw(cx).clear();
+}
+
 mod account_usage;
 pub mod app_menus;
 pub mod app_update;
@@ -30,6 +43,8 @@ mod chat_configuration;
 pub(crate) mod chat_find;
 pub(crate) mod cloud_destination;
 pub(crate) mod computers;
+#[cfg(feature = "gpui-fast")]
+mod gpui_compat;
 pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;

@@ -10,6 +10,7 @@ pub fn menu_with_radius(child: impl IntoElement, radius: f32) -> GlassMenu {
     GlassMenu {
         child: child.into_any_element(),
         radius,
+        #[cfg(not(feature = "gpui-fast"))]
         blur: 20.,
         always: false,
     }
@@ -18,6 +19,7 @@ pub fn backdrop(child: impl IntoElement) -> GlassMenu {
     GlassMenu {
         child: child.into_any_element(),
         radius: 0.,
+        #[cfg(not(feature = "gpui-fast"))]
         blur: 8.,
         always: true,
     }
@@ -25,6 +27,7 @@ pub fn backdrop(child: impl IntoElement) -> GlassMenu {
 pub struct GlassMenu {
     child: AnyElement,
     radius: f32,
+    #[cfg(not(feature = "gpui-fast"))]
     blur: f32,
     always: bool,
 }
@@ -76,6 +79,15 @@ impl Element for GlassMenu {
         let blur = self.always || !crate::palette::is_light();
         if blur {
             window.paint_layer(bounds, |window| {
+                #[cfg(feature = "gpui-fast")]
+                {
+                    let mut background = crate::settings_style::card_bg();
+                    background.a = 1.;
+                    window.paint_quad(
+                        gpui::fill(bounds, background).corner_radii(Corners::all(px(self.radius))),
+                    );
+                }
+                #[cfg(not(feature = "gpui-fast"))]
                 window.paint_backdrop_blur(bounds, Corners::all(px(self.radius)), px(self.blur));
                 self.child.paint(window, cx);
             });
@@ -85,6 +97,7 @@ impl Element for GlassMenu {
     }
 }
 
+#[cfg(not(feature = "gpui-fast"))]
 impl IntoElement for GlassMenu {
     type Element = Self;
 

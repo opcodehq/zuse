@@ -477,6 +477,7 @@ impl NativePage {
             .build_as_child(window)
             .map_err(|e| e.to_string())?;
         let view = Retained::into_super(web.webview());
+        #[cfg(not(feature = "gpui-fast"))]
         window
             .enable_scene_overlay()
             .map_err(|error| error.to_string())?;
@@ -584,17 +585,16 @@ impl NativePage {
                 combo.push_str("shift-");
             }
             combo.push_str(super::model::native_shortcut_key(&key));
-            let Ok(keystroke) = gpui::Keystroke::parse(&combo) else {
+            let Ok(keystroke) = crate::settings::keybindings::parse_keystroke(&combo) else {
                 return event.as_ptr();
             };
             let browser_key = matches!(
                 combo.as_str(),
                 "cmd-l" | "cmd-t" | "cmd-w" | "cmd-[" | "cmd-]" | "cmd-shift-r" | "cmd-k" | "cmd-,"
             );
-            let app_key = monitor_shortcuts
-                .borrow()
-                .iter()
-                .any(|s| gpui::Keystroke::parse(s).is_ok_and(|s| s == keystroke));
+            let app_key = monitor_shortcuts.borrow().iter().any(|s| {
+                crate::settings::keybindings::parse_keystroke(s).is_ok_and(|s| s == keystroke)
+            });
             if browser_key || app_key {
                 if monitor_tx.try_send(NativeEvent::Key(keystroke)).is_ok() {
                     std::ptr::null_mut()

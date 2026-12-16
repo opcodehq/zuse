@@ -31,7 +31,7 @@ fn configured<'a>(rules: &'a [Rule], command: Command) -> &'a str {
         .map(|rule| rule.key.as_str())
         .unwrap_or_else(|| command.default_combo())
 }
-fn validate(rules: &[Rule]) -> Result<(), String> {
+fn validate(rules: &[Rule], _cx: &gpui::App) -> Result<(), String> {
     let mut taken = std::collections::HashSet::new();
     for command in COMMANDS {
         let combo = configured(rules, command);
@@ -46,8 +46,11 @@ fn validate(rules: &[Rule]) -> Result<(), String> {
             return Err("Use Command, Control, or Alt with an application shortcut.".into());
         }
         for key in keys(combo) {
-            gpui::Keystroke::parse(&key)
-                .map_err(|_| "This key combination is not supported.".to_owned())?;
+            #[cfg(feature = "gpui-fast")]
+            let parsed = gpui::Keystroke::parse_with_os(&key, _cx.platform_info().os);
+            #[cfg(not(feature = "gpui-fast"))]
+            let parsed = gpui::Keystroke::parse(&key);
+            parsed.map_err(|_| "This key combination is not supported.".to_owned())?;
             if !taken.insert(key) {
                 return Err("That combination is already assigned to another action.".into());
             }
@@ -57,7 +60,7 @@ fn validate(rules: &[Rule]) -> Result<(), String> {
 }
 impl WorkspaceView {
     pub(super) fn load_shortcut_preferences(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = validate(&self.preferences.keyboard_shortcuts) {
+        if let Err(error) = validate(&self.preferences.keyboard_shortcuts, cx) {
             self.shortcut_error = Some(error);
             return;
         }
@@ -80,7 +83,7 @@ impl WorkspaceView {
             key: key.trim().to_lowercase(),
             when: None,
         });
-        if let Err(error) = validate(&rules) {
+        if let Err(error) = validate(&rules, cx) {
             self.shortcut_error = Some(error);
             cx.notify();
             return;

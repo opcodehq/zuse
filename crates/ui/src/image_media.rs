@@ -1,4 +1,6 @@
 //! Bounded media decoding. SVG resources are resolved in memory, never on the UI host.
+#[cfg(feature = "gpui-fast")]
+use crate::gpui_compat::ImageSourceExt;
 use crate::localization::message as tr;
 use gpui::{Image, ImageFormat};
 use std::{
