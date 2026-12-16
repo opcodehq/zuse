@@ -2,13 +2,61 @@
 
 ## Unreleased
 
+## 0.28.0-preview.11 - 2026-12-16
+
 ### Added
 
+- Several Zappers can share one Slack channel. Mention one by name (`@Zuse Atlas check CI`) or by number (`@Zuse 2 check CI`). When it isn't clear which one you mean, Zuse lists the Zappers you can pick.
+- Keep a Slack task going by replying in its thread, without mentioning Zuse. Zuse reacts with eyes while it works and a check mark when it's done, and you answer an agent's questions right in the thread.
+- Slack settings show a Reconnect button when Slack needs updated permissions. Your channel settings stay as they are.
+- A strip above a Zapper's composer shows its running threads. Click one to open it.
 - Switch workspaces on iPhone, iPad and Android from the top left of Chats, or More → Workspace. Cloud chats, repositories and agents follow the workspace you pick, and your computers stay connected. Chats a teammate shared for viewing open read-only.
+
+### Changed
+
+- Zuse replies in Slack use Slack's own Markdown formatting.
+- Cloud Zappers open in the same Zapper view as local ones: Overview, Work, Threads and Drive, with the "Message your Zapper…" composer.
+- A cloud Zapper's threads show under the Zapper, never in Projects, and deleting the Zapper removes them.
+- Zappers read the repository they work on. A cloud Zapper works in its computer's checkout, instead of saying it has no code.
+- Zappers run on Approve for me. Routine work goes ahead, and they ask you only for serious actions, like sending an email or pushing to main.
+- Zappers no longer ask you before using their own Zuse tools.
+- Settings → Agent accounts shows one row per agent. A sign-in that never finished no longer shows up as an account.
+- The setup chat opens with one clear next step.
+- The Import chat and GitHub menus show loading placeholders and share one compact card.
+- The Dither wallpaper keeps the picture's own colors.
+- Switching models mid-chat shows a centered divider.
+- The context usage card takes less room.
+- The update download ring is readable.
+- Large videos, audio and downloads from a remote computer stream, instead of stopping at 32 MiB.
 
 ### Fixed
 
 - The app no longer quits when a cloud chat reconnects or you click Try again on a cloud computer.
+- A cloud computer recovers on its own when agent work kills its runtime.
+- Connect Slack works again, instead of failing with slack_oauth_origin_mismatch.
+- After you finish connecting Slack in the browser, the confirmation shows without a refresh.
+- Cloud chats that start on a subscription model keep the full model list, including Zuse credit models.
+- Answering an agent's question in a cloud Zapper or cloud chat works.
+- Cloud Zappers start their threads.
+- A new cloud Zapper opens on its conversation, instead of an empty chat saying you no longer have access.
+- A new cloud computer no longer asks for an update in its first seconds.
+- A cloud chat no longer flickers between "Reconnecting" and "restored" after a server restart.
+- The Get started checklist no longer blinks while the sidebar refreshes.
+- A failed run says "Run failed" once.
+
+<!-- pending: #1031 #1032 #1033 -->
+<!-- Not merged when this was written. Drop the line for any PR that doesn't merge before the tag. -->
+
+### Fixed
+
+<!-- #1031 -->
+- Zapper threads follow their Zapper's access policy, so a thread on its own cloud computer goes ahead with routine work instead of waiting for an approval.
+<!-- #1032 -->
+- Deploys and short drops no longer show a Reconnecting banner. When the connection really is down, the banner says whether Zuse cloud or the computer can't be reached.
+<!-- #1033 -->
+- Older and newer versions of the app and a cloud computer keep working together.
+
+<!-- /pending -->
 
 ## 0.28.0-preview.10 - 2026-12-16
 
