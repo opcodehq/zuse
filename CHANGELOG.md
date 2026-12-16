@@ -2,12 +2,35 @@
 
 ## Unreleased
 
+## 0.28.0-preview.10 - 2026-12-16
+
 ### Added
 
 - Use Zuse from a browser without installing the desktop app. Sign up, create or join a workspace, pick a plan, connect GitHub and an AI subscription, build a base computer and start your first cloud chat on the web.
 - Cloud projects in the web sidebar show the repository avatar, when each chat was last active, and buttons to start or archive a chat.
 - The web app has settings for workspace members, billing, Slack, the base computer, AI subscriptions and environments, plus a setup checklist, a workspace switcher and a tour.
 - Run Zappers on Cloud, share cloud chats and answer computer requests from the web app.
+- Teammates link their GitHub account during onboarding.
+
+### Changed
+
+- Cloud Zappers start on an agent you've connected, instead of asking you to connect Claude. The New Zapper form picks up agents you connect while it's open.
+- Agent sign-in opens in a clean dialog.
+
+### Fixed
+
+- Choosing Cloud in a new chat picks one of your connected Cloud models, instead of asking you to choose one before starting.
+- A cloud chat that has started no longer says "Choose a Cloud model".
+- The model list always includes Zuse credit models.
+- Chat tabs show the model's own icon.
+- Closed cloud chats show their model's icon in the sidebar.
+- Native Grok models work, instead of failing with http_426.
+- Replies are no longer partly hidden as [redacted].
+- Cloud computers pick up updates in place again.
+- Slack settings let you choose a repository and connect Slack, with a cleaner layout.
+- Cloud agent sign-ins stay connected when their token refreshes, instead of showing "Signed out".
+- A cloud computer no longer freezes while a Zapper is working.
+- The download page always offers the installer, even when the release lookup fails.
 
 ## 0.28.0-preview.9 - 2026-12-16
 
