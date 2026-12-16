@@ -2153,6 +2153,14 @@ impl WorkspaceView {
                             this.select_settings_section(crate::settings_view::Section::Cloud, cx);
                             cx.notify();
                         }
+                        Some("cloudGithubLink") => {
+                            this.settings = true;
+                            this.select_settings_section(
+                                crate::settings_view::Section::CloudRepositories,
+                                cx,
+                            );
+                            cx.notify();
+                        }
                         Some("cloudHistoryOlder") => {
                             if this.cloud.history_request.is_none() {
                                 if let Some(head)=&this.cloud.head {
@@ -2402,6 +2410,10 @@ impl WorkspaceView {
                             } else if request["ui"]=="cloudSetup" {
                                 this.settings = true;
                                 this.select_settings_section(crate::settings_view::Section::Cloud, cx);
+                                cx.notify();
+                            } else if request["ui"]=="cloudGithubLink" {
+                                this.settings = true;
+                                this.select_settings_section(crate::settings_view::Section::CloudRepositories, cx);
                                 cx.notify();
                             } else if request["ui"]=="cloudPreparationLogs" {
                                 this.request_cloud_preparation_logs(cx);

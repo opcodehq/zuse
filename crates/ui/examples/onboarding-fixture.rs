@@ -5,8 +5,9 @@
 //! `FIXTURE_STEP` picks the step: `sign-in`, `workspace`, `local-agents`,
 //! `github`, `repositories`, `agents`, `agent-code`, `anywhere`, `plan`,
 //! `plan-waiting`, `plan-slow`, `plan-error`, `plan-active`,
-//! `base-computer`, `base-queued`, `base-ready`, `base-failed` or
-//! `first-task`. `FIXTURE_BROWSER=1` shows the browser's version. `FIXTURE_THEME=light` uses the light theme;
+//! `base-computer`, `base-queued`, `base-ready`, `base-failed`,
+//! `first-task`, or a teammate's Link your GitHub: `link-github`,
+//! `link-github-waiting`, `link-github-linked` or `link-github-none`. `FIXTURE_BROWSER=1` shows the browser's version. `FIXTURE_THEME=light` uses the light theme;
 //! `FIXTURE_WIDTH` and `FIXTURE_HEIGHT` size the window.
 use gpui::{
     App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Window,
@@ -41,7 +42,7 @@ const REPOSITORIES: [(&str, bool); 8] = [
 
 /// The workspace's connected repositories once GitHub is set up.
 fn projects(step: &str) -> Value {
-    if !step.starts_with("base") && !step.starts_with("plan") {
+    if !step.starts_with("base") && !step.starts_with("plan") && !step.starts_with("link") {
         return json!([]);
     }
     json!(
@@ -76,8 +77,36 @@ fn machine(step: &str) -> Value {
 
 /// What the scripted Cloud answers for this step.
 fn cloud_reply(step: &str, method: &str) -> Result<Value, String> {
-    let connected = !matches!(step, "github");
+    let connected = !matches!(step, "github" | "link-github" | "link-github-waiting");
     match method {
+        // A teammate's own GitHub: linked, reaching two of the workspace's
+        // three repositories, or none of them.
+        methods::CLOUD_GITHUB if step.starts_with("link-github-") && connected => {
+            let reaches = if step == "link-github-none" {
+                &[][..]
+            } else {
+                &["opcodehq/zuse", "opcodehq/web"][..]
+            };
+            Ok(bound(json!({
+                "configured": true, "canManageInstallations": false,
+                "user": {"login": "ada", "name": "Ada", "email": "ada@example.com"},
+                "installations": if reaches.is_empty() { json!([]) } else { json!([{
+                    "installationId": 101, "accountLogin": "opcodehq",
+                    "accountType": "Organization", "repositorySelection": "all",
+                    "suspended": false}]) },
+                "repositories": reaches.iter().map(|name| json!({
+                    "nameWithOwner": name, "description": null,
+                    "sshUrl": format!("git@github.com:{name}.git"),
+                    "httpsUrl": format!("https://github.com/{name}.git"),
+                    "isPrivate": true, "defaultBranch": "main",
+                    "updatedAt": "2026-12-10T12:00:00Z",
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        methods::CLOUD_GITHUB if step.starts_with("link") => Ok(bound(json!({
+            "configured": true, "canManageInstallations": false,
+            "user": null, "installations": [], "repositories": []
+        }))),
         methods::CLOUD_PROJECTS => Ok(bound(json!({"projects": projects(step)}))),
         methods::CLOUD_MACHINE => Ok(bound(machine(step))),
         methods::CLOUD_BILLING_ENTITLEMENTS => {
@@ -190,6 +219,28 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
                 s if s.starts_with("base") => "base-computer",
                 other => other,
             };
+            if step.starts_with("link") {
+                // A member of someone else's workspace, named "Opcode".
+                let team = cx.new(|cx| TeamCard::new(window, cx));
+                cx.subscribe(&team, |_, team, request: &workspace_team::Request, cx| {
+                    let data = if request.method == methods::CLOUD_WORKSPACE_LIST {
+                        json!({"workspaces": [{"id": "org-opcode", "name": "Opcode",
+                            "role": "member"}], "available": true,
+                            "selectedId": "org-opcode"})
+                    } else {
+                        json!({"invitations": [], "role": "member"})
+                    };
+                    let id = request.id;
+                    let reply = json!({"accountId": OWNER, "organizationId": "org-opcode",
+                        "data": data});
+                    team.update(cx, |card, cx| card.receive(id, Ok(reply), cx));
+                })
+                .detach();
+                team.update(cx, |card, cx| {
+                    card.set_owner(Some((OWNER.into(), Some("org-opcode".into()))), cx)
+                });
+                onboarding.update(cx, |view, cx| view.set_team(Some(team), cx));
+            }
             onboarding.update(cx, |view, cx| {
                 view.set_account(&signed_in, cx);
                 view.set_repositories(Some(panel.clone()), cx);
@@ -219,8 +270,15 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
                     ])),
                     cx,
                 );
-                view.open_at(Some(open), cx);
+                if step.starts_with("link") {
+                    view.fixture_link_github(cx);
+                } else {
+                    view.open_at(Some(open), cx);
+                }
             });
+            if step == "link-github-waiting" {
+                panel.update(cx, |panel, cx| panel.fixture_github_waiting(cx));
+            }
             if step == "repositories" {
                 panel.update(cx, |panel, cx| {
                     panel.fixture_choose("opcodehq/zuse", cx);

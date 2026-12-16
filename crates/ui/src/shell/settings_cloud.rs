@@ -34,6 +34,15 @@ impl Shell {
         page
     }
 
+    /// Links this person's own GitHub: Settings → GitHub & repositories,
+    /// with the same GitHub sign-in its Connect GitHub button starts.
+    pub(super) fn link_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.ensure_cloud_page(window, cx);
+        self.open_settings(SettingsSection::CloudRepositories, cx);
+        let panel = page.read(cx).repository_panel().clone();
+        panel.update(cx, |panel, cx| panel.link_github(cx));
+    }
+
     fn usage_view_switch(
         &self,
         title: SharedString,

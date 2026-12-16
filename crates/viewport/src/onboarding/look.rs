@@ -123,6 +123,31 @@ pub fn primary(
         .child(label)
 }
 
+/// The primary button while it waits on something elsewhere (the browser):
+/// its quiet disabled look with a spinner.
+pub fn waiting(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(-1)
+        .w_full()
+        .h(px(CONTROL_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(px(RADIUS))
+        .bg(surface())
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(muted())
+        .child(spinner("primary-waiting-spinner", 14.))
+        .child(label)
+}
+
 /// A full-width raised button for a second choice.
 pub fn secondary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();

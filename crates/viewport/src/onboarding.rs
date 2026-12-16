@@ -14,7 +14,7 @@ mod flow;
 pub mod look;
 mod view;
 
-pub use flow::{Facts, Flow, Path, Step};
+pub use flow::{Facts, Flow, GithubIdentity, Path, Step};
 pub use view::{Account, Event, LocalAgent, Onboarding, STARTER_TASKS, StarterTask};
 
 /// The browser link from a `CLOUD_ACCOUNT_SIGN_IN` reply; only secure links

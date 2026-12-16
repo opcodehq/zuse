@@ -47,7 +47,8 @@ impl RpcService for Controller {
             let mut frames = vec![json!({"state":"connecting","message":"Waking…"})];
             if !matches!(
                 std::env::var("FIXTURE_COMPUTER_STATE").as_deref(),
-                Ok("starting" | "asleep") | Ok("backing-up" | "creating" | "restoring")
+                Ok("starting" | "asleep" | "github-link")
+                    | Ok("backing-up" | "creating" | "restoring")
             ) {
                 frames.push(json!({"state":"ready","epoch":1}));
             }
@@ -340,8 +341,13 @@ fn main() -> anyhow::Result<()> {
                 cx,
             );
             theme_library::init(temp.path().to_path_buf(), cx);
+            // `FIXTURE_THEME=light` uses the light theme.
             appearance::init(
-                appearance::AppearanceMode::Dark,
+                if std::env::var("FIXTURE_THEME").as_deref() == Ok("light") {
+                    appearance::AppearanceMode::Light
+                } else {
+                    appearance::AppearanceMode::Dark
+                },
                 settings.theme_selection,
                 settings.accent,
                 settings.surface,
@@ -534,6 +540,9 @@ fn computer_seed() -> Value {
         let (state, desired, code) = match std::env::var("FIXTURE_COMPUTER_STATE").as_deref() {
             Ok("starting") => ("provisioning", "ready", "allocating"),
             Ok("asleep") => ("paused", "paused", "paused"),
+            // `FIXTURE_COMPUTER_STATE=github-link`: the start stopped because
+            // this member's own GitHub isn't linked.
+            Ok("github-link") => ("failed", "ready", "github_user_reconnect_required"),
             _ => ("ready", "ready", "ready"),
         };
         workspace["state"] = json!(state);

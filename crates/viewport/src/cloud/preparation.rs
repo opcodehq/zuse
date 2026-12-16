@@ -230,6 +230,8 @@ pub fn progress(status: &Value, awaiting_response: bool) -> Progress {
 pub(crate) enum Recovery {
     Billing,
     Github,
+    /// This person's own GitHub isn't linked: cloud chats push as them.
+    GithubLink,
     Agent,
     Environment,
     Operator,
@@ -241,6 +243,7 @@ impl Recovery {
         match self {
             Self::Billing => Some("Review compute access"),
             Self::Github => Some("Review GitHub access"),
+            Self::GithubLink => Some("Link GitHub"),
             Self::Agent => Some("Reconnect coding agent"),
             Self::Environment => Some("Review environment"),
             Self::Operator | Self::Network => None,
@@ -266,6 +269,9 @@ impl Issue {
             Recovery::Github => {
                 "Review GitHub authorization, repository access and the selected ref. Your draft remains in this app; a task has not been confirmed."
             }
+            Recovery::GithubLink => {
+                "Your cloud chats push and open pull requests as you. Link your GitHub to continue. Your draft remains in this app; a task has not been confirmed."
+            }
             Recovery::Agent => {
                 "Reconnect the selected coding agent in Cloud settings. Your draft remains in this app; a task has not been confirmed."
             }
@@ -280,6 +286,14 @@ impl Issue {
             }
         }
     }
+}
+/// A cloud chat's computer can't push because this person's GitHub isn't
+/// linked. The desktop's computer menu says the same.
+pub const GITHUB_LINK_TITLE: &str = "Link your GitHub account";
+pub const GITHUB_LINK_DETAIL: &str = "Cloud chats push as you. Your message stays saved.";
+/// Whether `code` means this person's own GitHub needs linking.
+pub fn needs_github_link(code: &str) -> bool {
+    issue(code).is_some_and(|issue| issue.recovery == Recovery::GithubLink)
 }
 pub(crate) fn issue(code: &str) -> Option<Issue> {
     let (stage, title, detail, recovery) = match code {
@@ -317,6 +331,14 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
             "Coding agent needs authorization",
             "Reconnect the account selected for this task in Cloud settings. The saved message will not be sent again by opening settings.",
             Recovery::Agent,
+        ),
+        // Nobody's identity to push as yet: linking it is the fix, unlike
+        // repository access, which an admin changes on GitHub.
+        "github_user_reconnect_required" | "github_user_connection_required" => (
+            "Repository sync",
+            GITHUB_LINK_TITLE,
+            GITHUB_LINK_DETAIL,
+            Recovery::GithubLink,
         ),
         "github_approval_required"
         | "github_organization_approval_required"
@@ -400,4 +422,34 @@ pub(crate) fn issue(code: &str) -> Option<Issue> {
         detail,
         recovery,
     })
+}
+
+#[cfg(test)]
+mod github_link_tests {
+    use super::*;
+
+    #[test]
+    fn an_unlinked_github_offers_to_link_it() {
+        for code in [
+            "github_user_reconnect_required",
+            "github_user_connection_required",
+        ] {
+            let issue = issue(code).unwrap();
+            assert_eq!(issue.title, GITHUB_LINK_TITLE);
+            assert_eq!(issue.detail, GITHUB_LINK_DETAIL);
+            assert_eq!(issue.recovery.label(), Some("Link GitHub"));
+            assert!(needs_github_link(code));
+        }
+        let denied = issue("github_repository_access_denied");
+        assert!(denied.is_none_or(|issue| issue.recovery != Recovery::GithubLink));
+        assert!(!needs_github_link("repository_preparation_failed"));
+        assert_eq!(
+            progress(
+                &serde_json::json!({"state":"failed","statusCode":"github_user_reconnect_required"}),
+                false
+            )
+            .title,
+            GITHUB_LINK_TITLE
+        );
+    }
 }

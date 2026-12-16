@@ -27,7 +27,10 @@
 //! out a code and keeps waiting; `FIXTURE_LOGIN=connect` finishes it after a
 //! few status checks. `FIXTURE_WORKSPACE=1` signs in to a team workspace
 //! you own, with its model policy; `FIXTURE_ALLOWED=a,b` presets the
-//! policy's allowed models.
+//! policy's allowed models. `FIXTURE_GITHUB_UNLINKED=1` answers as a
+//! member of a workspace whose repositories are on GitHub who hasn't linked
+//! their own GitHub yet. `FIXTURE_CLOUD_GITHUB_LINK=1` shows the composer's
+//! status line for a cloud computer that stopped until GitHub is linked.
 use chrono::{Duration, Utc};
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -599,6 +602,12 @@ impl RpcService for Controller {
                 &json!({"deviceId":"fixture-local","workspaceScope":"local","capabilities":[]}),
             ),
             methods::CLOUD_PROJECTS => bound(projects()),
+            // Until this member links, the catalog names no user and lists
+            // no installations.
+            methods::CLOUD_GITHUB if std::env::var_os("FIXTURE_GITHUB_UNLINKED").is_some() => {
+                bound(json!({"configured": true, "canManageInstallations": false,
+                    "user": null, "installations": [], "repositories": []}))
+            }
             methods::CLOUD_GITHUB => {
                 // `FIXTURE_NEW_INSTALL=1`: the organization's installation
                 // lands on the second read, as after installing it.
@@ -800,6 +809,16 @@ fn main() {
         cx.spawn(async move |cx| {
             let delay = std::env::var("FIXTURE_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2500);
             cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
+            if std::env::var_os("FIXTURE_GITHUB_UNLINKED").is_some() {
+                window
+                    .update(cx, |shell, _, cx| shell.fixture_github_unlinked(cx))
+                    .unwrap();
+            }
+            if std::env::var_os("FIXTURE_CLOUD_GITHUB_LINK").is_some() {
+                window
+                    .update(cx, |shell, _, cx| shell.fixture_cloud_github_link(cx))
+                    .unwrap();
+            }
             if let Some(step) = onboarding {
                 window
                     .update(cx, |shell, window, cx| {

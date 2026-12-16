@@ -174,6 +174,8 @@ fn joining_an_invitation_skips_github_and_repositories() {
     flow.advance(&facts);
     assert_eq!(flow.current(), Step::CloudAgents);
     flow.advance(&facts);
+    assert_eq!(flow.current(), Step::LinkGithub);
+    flow.advance(&facts);
     assert!(flow.finished());
     // In the browser the join goes straight to the person's own logins.
     let mut flow = Flow::default();
@@ -223,6 +225,7 @@ fn owner(subscribed: Option<bool>) -> Facts {
         can_pay: Some(true),
         subscribed,
         repositories: 2,
+        ..Facts::default()
     }
 }
 
@@ -707,4 +710,96 @@ fn paying_on_the_plan_step_shows_it_active_then_builds(cx: &mut TestAppContext) 
             assert_eq!(view.step(), Step::BaseComputer);
         })
         .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn a_teammate_who_joined_links_their_own_github() {
+    let joined = |github: GithubIdentity| {
+        let mut flow = Flow::default();
+        let mut facts = Facts {
+            signed_in: true,
+            can_pay: Some(false),
+            github,
+            ..desktop()
+        };
+        flow.sync(&facts);
+        flow.joining();
+        facts.has_workspace = true;
+        flow.sync(&facts);
+        (flow, facts)
+    };
+    let (flow, facts) = joined(GithubIdentity::Unlinked);
+    assert_eq!(
+        flow.steps(&facts),
+        vec![
+            Step::SignIn,
+            Step::Workspace,
+            Step::LocalAgents,
+            Step::CloudAgents,
+            Step::LinkGithub,
+        ]
+    );
+    // Still being read: the step waits instead of walking past.
+    let (flow, facts) = joined(GithubIdentity::Unknown);
+    assert!(flow.steps(&facts).contains(&Step::LinkGithub));
+    // No GitHub on this server: nothing to link.
+    let (flow, facts) = joined(GithubIdentity::Unavailable);
+    assert!(!flow.steps(&facts).contains(&Step::LinkGithub));
+    // An unpaid workspace's admin links before choosing the plan.
+    let (flow, mut facts) = joined(GithubIdentity::Unlinked);
+    facts.can_pay = Some(true);
+    facts.subscribed = Some(false);
+    let steps = flow.steps(&facts);
+    assert_eq!(&steps[steps.len() - 2..], &[Step::LinkGithub, Step::Plan]);
+}
+
+#[::core::prelude::v1::test]
+fn linking_github_is_skippable_and_only_for_teammates() {
+    let facts = Facts {
+        github: GithubIdentity::Unlinked,
+        ..desktop()
+    };
+    // Whoever set the workspace up connected GitHub on its own step.
+    assert!(!Flow::default().steps(&facts).contains(&Step::LinkGithub));
+    let mut local = Flow::default();
+    local.use_locally(&facts);
+    assert!(!local.steps(&facts).contains(&Step::LinkGithub));
+    assert!(Step::LinkGithub.skippable());
+    assert_eq!(Step::from_slug("link-github"), Some(Step::LinkGithub));
+    let mut flow = Flow::default();
+    flow.joining();
+    flow.open_at(Step::LinkGithub);
+    flow.skip(&facts);
+    assert!(flow.was_skipped(Step::LinkGithub));
+    assert!(flow.finished());
+}
+
+#[::core::prelude::v1::test]
+fn an_already_linked_github_walks_past_the_step() {
+    let mut facts = Facts {
+        signed_in: true,
+        has_workspace: true,
+        can_pay: Some(false),
+        github: GithubIdentity::Linked,
+        ..browser()
+    };
+    let mut flow = Flow::default();
+    flow.joining();
+    flow.open_at(Step::CloudAgents);
+    flow.advance(&facts);
+    flow.sync(&facts);
+    assert!(flow.finished());
+    // Linked from the step itself: it stays to show what the link reaches.
+    facts.github = GithubIdentity::Unlinked;
+    let mut flow = Flow::default();
+    flow.joining();
+    flow.open_at(Step::LinkGithub);
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::LinkGithub);
+    flow.linking_github();
+    facts.github = GithubIdentity::Linked;
+    flow.sync(&facts);
+    assert_eq!(flow.current(), Step::LinkGithub);
+    flow.advance(&facts);
+    assert!(flow.finished());
 }
