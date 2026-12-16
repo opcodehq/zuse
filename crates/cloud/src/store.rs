@@ -698,6 +698,14 @@ impl Workspace {
         {
             out["agent"] = json!("zuse");
         }
+        // The model the chat launched on, so a closed chat's row can show
+        // its model's maker (a credit or native model on Zuse's harness).
+        if let Some(model) = config["model"]
+            .as_str()
+            .filter(|model| zuse_protocol::cloud_catalog::valid_model_id(model))
+        {
+            out["model"] = json!(model);
+        }
         // A setup chat: the desktop marks its row.
         if crate::runtime::setup_workspace(row) {
             out[zuse_protocol::machine_setup::WORKSPACE_FIELD] = json!(true);
@@ -1071,6 +1079,22 @@ mod archive_projection_tests {
         .public();
         assert_eq!(public_agent_error(&failed), Some("agent_start_failed"));
         assert!(!failed.to_string().contains("never-public"));
+    }
+
+    #[test]
+    fn public_rows_carry_the_launch_model() {
+        let public = |model: Value| {
+            Workspace {
+                row: json!({"request_config":{"agent":"zuse","model":model}}),
+            }
+            .public()
+        };
+        assert_eq!(
+            public(json!("managed/deepseek-v4-flash"))["model"],
+            "managed/deepseek-v4-flash"
+        );
+        assert!(public(json!("bad model\n")).get("model").is_none());
+        assert!(public(Value::Null).get("model").is_none());
     }
 
     fn public_agent_error(public: &Value) -> Option<&str> {
