@@ -307,3 +307,137 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
         .unwrap();
     admin.close().await;
 }
+
+struct RejectingDriver;
+#[async_trait::async_trait]
+impl AuthDriver for RejectingDriver {
+    async fn execute(
+        &self,
+        _: AuthJob,
+        _: mpsc::Sender<DeviceChallenge>,
+    ) -> Result<VerifiedConnection, &'static str> {
+        Err("auth_verification_failed")
+    }
+}
+
+/// A first sign-in that never connects is an attempt, not an account: it
+/// is left out of the account list, reported once as a failed sign-in, and
+/// removed when a later sign-in for the same agent succeeds. An account
+/// that connected and later broke stays listed.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn failed_first_sign_ins_are_not_accounts_and_a_success_clears_them() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("localhost" | "127.0.0.1" | "::1")
+    ));
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("attempts_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let search = schema.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |c, _| {
+            let search = search.clone();
+            Box::pin(async move {
+                sqlx::query(&format!("SET search_path={search}"))
+                    .execute(c)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    for migration in [
+        include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0024_credential_delivery_journal.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    // A Codex account that connected once and was later signed out.
+    sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,provider_account_id,version,authority_epoch,last_error_code,created_at,updated_at,member_id) VALUES('broken-account','owner','broken','device-code','codex','device-code','reconnect-required','old-account',5,7,'authentication_required',$1,$1,'owner')").bind(now).execute(&pool).await.unwrap();
+    let control = Arc::new(authority(pool.clone()));
+    let store = Store::from_pool(pool.clone()).with_shared_connections(control.clone());
+    let start = |agent: AgentId, key: &'static str| {
+        let control = control.clone();
+        async move {
+            control
+                .start_login(
+                    "owner",
+                    "owner",
+                    StartConnectionLogin {
+                        owner: None,
+                        agent,
+                        connection_id: None,
+                        idempotency_key: key.into(),
+                    },
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let rejected = start(AgentId::Codex, "rejected").await;
+    control.work_once(&RejectingDriver).await.unwrap();
+    let grok = start(AgentId::Grok, "grok-rejected").await;
+    control.work_once(&RejectingDriver).await.unwrap();
+    let cancelled = start(AgentId::Codex, "cancelled").await;
+    control
+        .cancel(
+            "owner",
+            &cancelled.operation_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+
+    let ids = |rows: Vec<AgentConnection>| {
+        let mut ids: Vec<String> = rows.into_iter().map(|c| c.connection_id).collect();
+        ids.sort();
+        ids
+    };
+    let listed = store.agent_connections("owner", "owner").await.unwrap();
+    assert!(listed.iter().all(|c| !c.failed_sign_in()));
+    assert_eq!(ids(listed), vec!["broken-account".to_string()]);
+    // The cancelled one was the person's own choice; it is not reported.
+    let failed = store.failed_sign_ins("owner", "owner").await.unwrap();
+    let mut expected = vec![rejected.connection_id.clone(), grok.connection_id.clone()];
+    expected.sort();
+    assert_eq!(ids(failed.clone()), expected);
+    assert!(failed.iter().all(AgentConnection::failed_sign_in));
+
+    let success = start(AgentId::Codex, "success").await;
+    control
+        .work_once(&AccountDriver("new-account"))
+        .await
+        .unwrap();
+    let mut expected = vec!["broken-account".to_string(), success.connection_id.clone()];
+    expected.sort();
+    assert_eq!(
+        ids(store.agent_connections("owner", "owner").await.unwrap()),
+        expected
+    );
+    // Codex's attempts are gone; Grok's stays until Grok signs in.
+    assert_eq!(
+        ids(store.failed_sign_ins("owner", "owner").await.unwrap()),
+        vec![grok.connection_id.clone()]
+    );
+    let states: Vec<(String, String)> = sqlx::query_as("SELECT connection_id,state FROM cloud_agent_connections WHERE connection_id=ANY($1) ORDER BY connection_id").bind(vec![rejected.connection_id.clone(), cancelled.connection_id.clone()]).fetch_all(&pool).await.unwrap();
+    assert!(
+        states.iter().all(|(_, state)| state == "revoked"),
+        "{states:?}"
+    );
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}

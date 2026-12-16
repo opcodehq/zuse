@@ -698,6 +698,9 @@ impl ConnectionControl {
                     .map_err(|_| unavailable())?;
                 sqlx::query("UPDATE cloud_agent_connections SET state='connected',credential_ciphertext=$3,account_label=$4,provider_account_id=$5,expires_at=$6,version=version+1,authority_epoch=authority_epoch+1,refresh_lease_id=NULL,refresh_lease_expires_at=NULL,last_error_code=NULL,updated_at=$7 WHERE owner_id=$1 AND connection_id=$2").bind(&owner).bind(&connection).bind(encrypted).bind(verified.account_label).bind(verified.account_id).bind(verified.expires_at).bind(now).execute(&mut *tx).await?;
                 sqlx::query("UPDATE cloud_auth_operations SET state='connected',operation_ciphertext=NULL,lease_id=NULL,lease_expires_at=NULL,updated_at=$2 WHERE operation_id=$1").bind(&operation).bind(now).execute(&mut *tx).await?;
+                // Earlier sign-ins for this agent by the same person that never
+                // connected were attempts, not accounts: this one replaces them.
+                sqlx::query("UPDATE cloud_agent_connections a SET state='revoked',credential_ciphertext=NULL,updated_at=$3 FROM cloud_agent_connections c WHERE c.owner_id=$1 AND c.connection_id=$2 AND a.owner_id=c.owner_id AND a.agent=c.agent AND a.member_id IS NOT DISTINCT FROM c.member_id AND a.connection_id<>c.connection_id AND a.state='error' AND a.version=1 AND NOT EXISTS(SELECT 1 FROM cloud_auth_operations o WHERE o.connection_id=a.connection_id AND o.state IN ('queued','authorizing'))").bind(&owner).bind(&connection).bind(now).execute(&mut *tx).await?;
             }
             Err(code) => {
                 sqlx::query("UPDATE cloud_auth_operations SET state='error',last_error_code=$2,operation_ciphertext=NULL,lease_id=NULL,lease_expires_at=NULL,updated_at=$3 WHERE operation_id=$1").bind(&operation).bind(code).bind(now).execute(&mut *tx).await?;

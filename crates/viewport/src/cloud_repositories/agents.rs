@@ -13,6 +13,10 @@ mod dialog;
 
 pub(super) struct AgentView {
     connections: Vec<AgentConnection>,
+    /// Recent sign-ins that ended without ever connecting. They are not
+    /// accounts: each only says "Sign-in didn't finish" next to its
+    /// agent's Connect until dismissed or a sign-in succeeds.
+    failed_sign_ins: Vec<AgentConnection>,
     edit: Option<(AgentId, ConnectionMethod)>,
     credential_owner: ConnectionOwner,
     /// Which section the open form adds to: your connections or the
@@ -120,6 +124,7 @@ impl AgentView {
         });
         Self {
             connections: vec![],
+            failed_sign_ins: vec![],
             edit: None,
             credential_owner: ConnectionOwner::Member,
             form_owner: ConnectionOwner::Member,
@@ -145,6 +150,7 @@ impl AgentView {
     }
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.connections.clear();
+        self.failed_sign_ins.clear();
         self.edit = None;
         self.credential_owner = ConnectionOwner::Member;
         self.form_owner = ConnectionOwner::Member;
@@ -195,6 +201,8 @@ impl AgentView {
     }
     /// Optimistically records a finished sign-in as a connected account.
     fn mark_connected(&mut self, operation: &LoginOperation) {
+        // The server drops this agent's earlier failed sign-ins too.
+        self.failed_sign_ins.retain(|c| c.agent != operation.agent);
         if let Some(row) = self
             .connections
             .iter_mut()
@@ -395,14 +403,21 @@ impl RepositoryPanel {
         match kind {
             "agents" => {
                 match serde_json::from_value::<Vec<AgentConnection>>(data["connections"].clone()) {
-                    Ok(connections) => {
+                    Ok(mut connections) => {
+                        // A sign-in that never connected is not an account.
+                        // Servers before `failedSignIns` still list them.
+                        connections.retain(|c| !c.failed_sign_in());
+                        let failed: Vec<AgentConnection> =
+                            serde_json::from_value(data["failedSignIns"].clone())
+                                .unwrap_or_default();
                         // A hidden row stays hidden until the server agrees
                         // it is gone; a stale reply can't bring it back.
                         self.agents.disconnecting.retain(|id| {
-                            connections.iter().any(|c| {
+                            connections.iter().chain(&failed).any(|c| {
                                 &c.connection_id == id && c.state != ConnectionState::Revoked
                             })
                         });
+                        self.agents.failed_sign_ins = failed;
                         let changed = connection_states(&self.agents.connections)
                             != connection_states(&connections);
                         self.agents.connections = connections;
@@ -1026,6 +1041,15 @@ fn with_owner(name: String, connection: &AgentConnection, workspace: bool) -> St
     }
     let owner = connection.owner.unwrap_or(ConnectionOwner::Member);
     format!("{name} · {}", owner.label())
+}
+
+/// What a sign-in that never connected says next to its agent.
+fn failed_sign_in_text(attempt: &AgentConnection) -> String {
+    if attempt.method.interactive() {
+        "Sign-in didn't finish — try again".into()
+    } else {
+        "The key wasn't accepted — try again".into()
+    }
 }
 
 /// The account's own label, if it has one.
@@ -1772,6 +1796,18 @@ impl RepositoryPanel {
         // A workspace key's form opens in the workspace section instead.
         let open = self.agents.edit.is_some_and(|(open, _)| open == agent)
             && self.agents.form_owner != ConnectionOwner::Shared;
+        // A recent sign-in that never connected is not an account: it only
+        // says so next to Connect until dismissed or a sign-in succeeds.
+        let failed = self
+            .agents
+            .failed_sign_ins
+            .iter()
+            .find(|c| {
+                c.agent == agent
+                    && c.owner != Some(ConnectionOwner::Shared)
+                    && !self.agents.disconnecting.contains(&c.connection_id)
+            })
+            .filter(|_| !open);
         let attention = accounts.iter().any(|c| needs_attention(c));
         let many = accounts.len() > 1;
         let expanded = many && self.agents.is_expanded(agent, attention);
@@ -1794,6 +1830,7 @@ impl RepositoryPanel {
             }
             [] => {
                 let owner = owner.clone();
+                status = failed.map(|attempt| self.dismiss_failed_sign_in(attempt, busy, cx));
                 action = Some(
                     row_button(
                         SharedString::from(format!("cloud-agent-{key}")),
@@ -1835,7 +1872,11 @@ impl RepositoryPanel {
                 menu = Some(self.agent_menu(agent, None, busy, cx));
             }
         }
-        let subtitle = s::description_text(agent_subtitle(&accounts, workspace)).truncate();
+        let subtitle = s::description_text(match failed {
+            Some(attempt) if accounts.is_empty() => failed_sign_in_text(attempt),
+            _ => agent_subtitle(&accounts, workspace),
+        })
+        .truncate();
         let subtitle = if many {
             // Several accounts fold under the row; the chevron says so.
             row().min_w_0().gap(px(4.)).child(subtitle).child(
@@ -1898,6 +1939,43 @@ impl RepositoryPanel {
                 v.border_t_1().border_color(palette::rgb(BORDER))
             })
             .child(line);
+        // With accounts already listed, a failed extra sign-in gets its own
+        // line under the row.
+        if let Some(attempt) = failed.filter(|_| !accounts.is_empty()) {
+            let owner = owner.clone();
+            block = block.child(
+                row()
+                    .ml(px(NESTED))
+                    .mr(px(s::ROW_PAD_X))
+                    .mb(px(8.))
+                    .h(px(32.))
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(palette::rgb(MUTED))
+                            .child(failed_sign_in_text(attempt)),
+                    )
+                    .child(self.dismiss_failed_sign_in(attempt, busy, cx))
+                    .child(
+                        row_button(
+                            SharedString::from(format!("agent-failed-retry-{key}")),
+                            "Try again",
+                            busy,
+                            false,
+                        )
+                        .when(!busy, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.connect_agent(agent, owner.clone(), cx)
+                            }))
+                        }),
+                    ),
+            );
+        }
         if expanded {
             let mut list = column()
                 .ml(px(NESTED))
@@ -1911,6 +1989,27 @@ impl RepositoryPanel {
             block = block.child(list);
         }
         block
+    }
+
+    /// Forgets a sign-in that never connected: the server drops it.
+    fn dismiss_failed_sign_in(
+        &self,
+        attempt: &AgentConnection,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = attempt.connection_id.clone();
+        let owner = self.owner.clone();
+        kit::icon_button(
+            SharedString::from(format!("agent-failed-dismiss-{id}")),
+            "close",
+            "Dismiss",
+            busy,
+        )
+        .on_click(
+            cx.listener(move |this, _, _, cx| this.disconnect_agent(id.clone(), owner.clone(), cx)),
+        )
+        .into_any_element()
     }
 
     /// One of several accounts, on one line: an initial, its name, its
