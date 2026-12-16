@@ -2269,6 +2269,7 @@ async fn main() -> Result<()> {
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             tracing::info!(address = %listener.local_addr()?,runtime_control=runtime_enabled, "Zuse cloud API listening");
             let app = router(state.clone(), origins);
+            let gateway = state.gateway.clone();
             let state_for_pull_requests = state.clone();
             #[cfg(feature = "hosted-browser")]
             let app = if let Some(extension) = hosted_browser.as_ref() {
@@ -2296,7 +2297,7 @@ async fn main() -> Result<()> {
             let pull_request_worker =
                 zuse_cloud::github::native::PullRequestWorker::new(&state_for_pull_requests)
                     .map(|worker| worker.start());
-            let served = axum_serve(listener, app).await;
+            let served = axum_serve(listener, app, gateway).await;
             membership_worker.abort();
             let _ = membership_worker.await;
             if let Some(worker) = pull_request_worker {
@@ -2377,25 +2378,73 @@ async fn serve_gateway() -> Result<()> {
         .collect::<Result<Vec<_>, _>>()?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "Zuse WebSocket gateway listening");
-    axum_serve(listener, zuse_cloud::routes::gateway_router(state, origins)).await
+    let gateway = state.gateway.clone();
+    axum_serve(
+        listener,
+        zuse_cloud::routes::gateway_router(state, origins),
+        gateway,
+    )
+    .await
 }
-async fn axum_serve(listener: tokio::net::TcpListener, app: axum::Router) -> Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            #[cfg(unix)]
-            {
-                let mut terminate =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                        .expect("install SIGTERM handler");
-                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        })
-        .await?;
+/// How long a stopping process lets open requests finish. Long-lived streams
+/// (account events) never finish on their own; without a bound the container
+/// runtime waited out its whole stop timeout and killed the process, adding
+/// that wait to every deploy's downtime.
+const SHUTDOWN_DRAIN: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a stopping process waits for its gateway rooms to give up their
+/// leases (each releases within about a second).
+const GATEWAY_RELEASE_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+async fn axum_serve(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    gateway: Arc<zuse_cloud::gateway::Hub>,
+) -> Result<()> {
+    let (stopping, mut stopped) = tokio::sync::watch::channel(false);
+    let signal = async move {
+        terminate_signal().await;
+        let _ = stopping.send(true);
+    };
+    let serve = axum::serve(listener, app)
+        .with_graceful_shutdown(signal)
+        .into_future();
+    tokio::pin!(serve);
+    let served = tokio::select! {
+        served = &mut serve => Some(served),
+        _ = stopped.wait_for(|stopping| *stopping) => None,
+    };
+    let served = match served {
+        Some(served) => served,
+        None => {
+            // New connections are refused from here on. Hand every gateway
+            // room over (close its peers, release its lease) so the process
+            // that replaces this one can take the workspaces at once, while
+            // ordinary requests get a short time to finish.
+            let release = gateway.shutdown(GATEWAY_RELEASE_LIMIT);
+            let drain = async {
+                tokio::time::timeout(SHUTDOWN_DRAIN, &mut serve)
+                    .await
+                    .unwrap_or(Ok(()))
+            };
+            let ((), served) = tokio::join!(release, drain);
+            served
+        }
+    };
+    served?;
     Ok(())
+}
+async fn terminate_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("install SIGTERM handler");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn now_ms() -> i64 {

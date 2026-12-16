@@ -2,6 +2,11 @@
 	header Cache-Control "no-store"
 	reverse_proxy zuse-production-api:8080 {
 		flush_interval -1
+		# A deploy replaces the API process: hold a request (and a socket
+		# upgrade) that cannot reach it yet until the new one listens,
+		# instead of answering 502 and making every client see an outage.
+		lb_try_duration 30s
+		lb_try_interval 250ms
 	}
 }
 
@@ -9,5 +14,10 @@
 	header Cache-Control "no-store"
 	reverse_proxy zuse-staging-api:8080 {
 		flush_interval -1
+		# A deploy replaces the API process: hold a request (and a socket
+		# upgrade) that cannot reach it yet until the new one listens,
+		# instead of answering 502 and making every client see an outage.
+		lb_try_duration 30s
+		lb_try_interval 250ms
 	}
 }
