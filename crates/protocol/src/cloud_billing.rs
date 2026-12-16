@@ -78,6 +78,13 @@ pub struct PlanUsage {
     /// End of the newest settled time; the estimate starts here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_through: Option<i64>,
+    /// Settled credit used by machine and phone time this period, in micros.
+    /// With `model_usage_micros` it makes up the one shared allowance.
+    #[serde(default)]
+    pub machine_usage_micros: i64,
+    /// Settled credit used by credit models this period, in micros.
+    #[serde(default)]
+    pub model_usage_micros: i64,
 }
 fn is_zero(value: &i64) -> bool {
     *value == 0

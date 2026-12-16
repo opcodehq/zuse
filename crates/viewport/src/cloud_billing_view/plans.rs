@@ -150,6 +150,17 @@ pub fn extra_line(p: &PlanUsage) -> Option<String> {
         )
     })
 }
+/// What the one shared balance went to: "Machine time $3.10 · Models $1.25".
+/// `None` until credit models are used, when everything is machine time.
+pub fn split_line(p: &PlanUsage) -> Option<String> {
+    (p.model_usage_micros > 0).then(|| {
+        format!(
+            "Machine time {} · Models {}",
+            usd(p.machine_usage_micros),
+            usd(p.model_usage_micros)
+        )
+    })
+}
 /// "Trial · ends Nov 26 · 240 of 480 machine minutes left".
 pub fn trial_line(p: &PlanUsage) -> String {
     let mut parts = vec!["Trial".to_owned()];
@@ -759,4 +770,48 @@ pub fn plans_group<T: 'static>(
         false,
     ));
     cards
+}
+#[cfg(test)]
+mod split_tests {
+    use super::{split_line, usd};
+    use zuse_protocol::cloud_billing::PlanUsage;
+    #[test]
+    fn the_shared_balance_splits_once_models_are_used() {
+        let fields: [(&str, serde_json::Value); 17] = [
+            ("planId", "cloud".into()),
+            ("planName", "Cloud".into()),
+            ("priceMicros", 20_000_000.into()),
+            ("trial", false.into()),
+            ("renewsAt", 0.into()),
+            ("includedMachineMinutes", 33_600.into()),
+            ("usedMachineMinutes", 5_000.into()),
+            ("remainingMachineMinutes", 28_600.into()),
+            ("extraMachineMinutes", 0.into()),
+            ("extraChargeMicros", 0.into()),
+            ("overageCapMicros", 25_000_000.into()),
+            ("payAsYouGo", true.into()),
+            ("usageHold", false.into()),
+            ("defaultMachineRate", 4.into()),
+            ("maxVcpus", 4.into()),
+            ("maxMemoryMib", 16_384.into()),
+            ("machineUsageMicros", 3_100_000.into()),
+        ];
+        let value = serde_json::Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        );
+        let mut p: PlanUsage = serde_json::from_value(value).unwrap();
+        assert_eq!(split_line(&p), None);
+        p.model_usage_micros = 1_250_000;
+        assert_eq!(
+            split_line(&p).unwrap(),
+            format!(
+                "Machine time {} · Models {}",
+                usd(3_100_000),
+                usd(1_250_000)
+            )
+        );
+    }
 }
