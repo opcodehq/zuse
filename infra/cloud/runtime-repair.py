@@ -23,7 +23,24 @@ def process(pid):
         return dict(pid=pid,parent=int(fields[1]),start=fields[19],zombie=fields[0]=='Z')
     except (OSError,ValueError,IndexError):return None
 
-def owned_processes(supervisor):
+SERVICE='zuse-runtime-supervisor.service'
+
+def service_members(cgroup_file=Path('/proc/self/cgroup'),root=Path('/sys/fs/cgroup')):
+    """Every PID in the supervisor service's cgroup, or None outside it."""
+    try:
+        for line in cgroup_file.read_text().splitlines():
+            _,_,name=line.split(':',2)
+            parts=Path(name).parts
+            if SERVICE in parts:
+                group=root.joinpath(*parts[1:parts.index(SERVICE)+1])
+                members=set()
+                for membership in [group/'cgroup.procs',*group.glob('**/cgroup.procs')]:
+                    members.update(int(value) for value in membership.read_text().split())
+                return members
+    except (OSError,ValueError):pass
+    return None
+
+def owned_processes(supervisor,cgroup_file=Path('/proc/self/cgroup'),root=Path('/sys/fs/cgroup')):
     processes={}
     for entry in Path('/proc').iterdir():
         if entry.name.isdigit():
@@ -34,17 +51,16 @@ def owned_processes(supervisor):
         changed=False
         for pid,info in processes.items():
             if pid not in owned and info['parent'] in owned:owned.add(pid);changed=True
-    # Systemd retains descendants in its cgroup even when they reparent/setsid.
-    try:
-        for line in Path('/proc/self/cgroup').read_text().splitlines():
-            _,_,name=line.split(':',2)
-            if 'zuse-runtime-supervisor.service' in Path(name).parts:
-                for group in [Path('/sys/fs/cgroup')/name.lstrip('/')]:
-                    for membership in [group/'cgroup.procs',*group.glob('**/cgroup.procs')]:
-                        for value in membership.read_text().split():
-                            pid=int(value)
-                            if pid in processes:owned.add(pid)
-    except (OSError,ValueError):pass
+    # Systemd retains descendants in its cgroup even when they reparent/setsid,
+    # so the service's supervisor also owns every other member. Only the
+    # service's own top process may claim them: a process started inside the
+    # service (an agent's shell, or a test fixture that runs this code on a
+    # cloud computer) has its parent in the same cgroup, and sweeping from
+    # there would kill the real supervisor, its runtime and the caller.
+    members=service_members(cgroup_file,root)
+    top=supervisor in processes and processes[supervisor]['parent'] not in (members or ())
+    if members and supervisor in members and top:
+        owned.update(pid for pid in members if pid in processes)
     return [processes[p] for p in owned if p!=supervisor and p in processes and not processes[p]['zombie']]
 
 def signal_fenced(info,sig):
