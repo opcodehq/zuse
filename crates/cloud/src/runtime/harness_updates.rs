@@ -189,7 +189,7 @@ impl RuntimeControl {
         poll: &wire::HarnessPoll,
         now: i64,
     ) -> Result<wire::HarnessOffer, ApiError> {
-        if !runtime_capable(row, wire::CAPABILITY) {
+        if !super::capabilities::RuntimeCapabilities::recorded(row).has(wire::CAPABILITY) {
             return Ok(wire::HarnessOffer::default());
         }
         let id = required(row, "workspace_id")?;

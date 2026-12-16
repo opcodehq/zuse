@@ -29,7 +29,8 @@ fn eligible(row: &Value, now: i64) -> bool {
         && row["provider_sandbox_id"].is_string()
         && row["runtime_credential_hash"].is_string()
         && enrollment_matches(row)
-        && runtime_capable(row, MANAGED_INFERENCE_CAPABILITY)
+        && crate::runtime::capabilities::RuntimeCapabilities::recorded(row)
+            .has(MANAGED_INFERENCE_CAPABILITY)
 }
 fn rejected_grant() -> ApiError {
     ApiError::unauthorized("inference_workload_grant_rejected")
