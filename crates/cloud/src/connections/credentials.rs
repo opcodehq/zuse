@@ -127,13 +127,24 @@ impl ConnectionControl {
             authority_epoch: record.epoch,
         })
     }
+    /// The access credential for one connection, refreshed first when it is
+    /// about to expire (or `force`d after the provider answered Unauthorized).
+    ///
+    /// A refresh hands the refresh token to the provider, which may rotate it.
+    /// Once that has started, its outcome must be recorded whatever happens to
+    /// the caller: a runtime that stops waiting, a closed HTTP request or a
+    /// discovery timeout must not leave the rotation half done, because an
+    /// unrecorded rotation is fenced as uncertain and the user has to sign in
+    /// again. So the refresh runs in its own task, which finishes and records
+    /// the result even if this future is dropped; later callers wait on the
+    /// same per-connection gate and receive the rotated credential.
     pub async fn credential(
         &self,
         owner: &str,
         id: &str,
         agent: &str,
         force: bool,
-        driver: &dyn AuthDriver,
+        driver: Arc<dyn AuthDriver>,
     ) -> Result<ExecutionCredential, ApiError> {
         // Only forced Unauthorized refreshes need the pre-gate version to
         // coalesce another writer's completed rotation. Normal delivery still
@@ -155,7 +166,7 @@ impl ConnectionControl {
                 gate
             }
         };
-        let _guard = gate.lock().await;
+        let guard = gate.lock_owned().await;
         let mut record = self.credential_record(owner, id, agent).await?;
         let now = chrono::Utc::now().timestamp_millis();
         if record.method == "device-code"
@@ -194,14 +205,57 @@ impl ConnectionControl {
             }
             return Err(ApiError::unavailable("agent_connection_refresh_pending"));
         };
-        let bytes = self
-            .master
-            .open_api(
-                &format!("agent-connection:{owner}:{id}"),
-                &record.ciphertext,
-            )
-            .map_err(|_| reconnect())?;
-        let canonical = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| reconnect())?);
+        // From here the refresh token may reach the provider. The task owns
+        // the gate, so a caller arriving while it runs waits for its result.
+        let writer = self.refresh_writer();
+        let (owner, id, agent) = (owner.to_owned(), id.to_owned(), agent.to_owned());
+        let refresh = tokio::spawn(async move {
+            let _gate = guard;
+            writer
+                .dispatch_rotation(rotation, record, &owner, &id, &agent, driver.as_ref())
+                .await
+        });
+        refresh
+            .await
+            .unwrap_or_else(|_| Err(ApiError::unavailable("agent_connection_refresh_uncertain")))
+    }
+    /// A handle on the same database and key for a detached refresh. It has
+    /// its own (unused) gate map: the refresh already holds its gate.
+    fn refresh_writer(&self) -> ConnectionControl {
+        ConnectionControl {
+            pool: self.pool.clone(),
+            master: self.master.clone(),
+            accounts: self.accounts.clone(),
+            refresh_gates: Default::default(),
+        }
+    }
+    /// Run one started rotation to a recorded outcome: applied, abandoned
+    /// (the driver never started) or uncertain. Never call this from a future
+    /// that can be dropped mid-way; see [`Self::credential`].
+    async fn dispatch_rotation(
+        &self,
+        rotation: super::refresh_journal::Rotation,
+        record: Record,
+        owner: &str,
+        id: &str,
+        agent: &str,
+        driver: &dyn AuthDriver,
+    ) -> Result<ExecutionCredential, ApiError> {
+        let bytes = match self.master.open_api(
+            &format!("agent-connection:{owner}:{id}"),
+            &record.ciphertext,
+        ) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                // Nothing was sent: release the rotation instead of fencing it.
+                self.abandon_rotation(&rotation).await?;
+                return Err(reconnect());
+            }
+        };
+        let Ok(canonical) = String::from_utf8(bytes.to_vec()).map(Zeroizing::new) else {
+            self.abandon_rotation(&rotation).await?;
+            return Err(reconnect());
+        };
         let (send, _receive) = mpsc::channel(1);
         let result = driver
             .execute(
@@ -221,7 +275,7 @@ impl ConnectionControl {
             Ok(verified) => {
                 self.checkpoint_rotation(&rotation, &verified, now).await?;
                 self.apply_rotation(&rotation, now).await?;
-                record = self.credential_record(owner, id, agent).await?;
+                let record = self.credential_record(owner, id, agent).await?;
                 self.execution_credential(owner, id, agent, record)
             }
             // The driver never started, so the refresh token never left this

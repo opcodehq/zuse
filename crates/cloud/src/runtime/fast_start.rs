@@ -26,12 +26,12 @@ impl RuntimeControl {
             self.scope_access(&job.resource_id, config["rustActorId"].as_str(), true).await?;
             let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER").map(std::path::PathBuf::from)
                 .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into());
-            let driver = crate::connections::worker::CommandDriver::new(&script)
-                .map_err(|_| ApiError::unavailable("cloud_agent_prefetch_unavailable"))?;
+            let driver = std::sync::Arc::new(crate::connections::worker::CommandDriver::new(&script)
+                .map_err(|_| ApiError::unavailable("cloud_agent_prefetch_unavailable"))?);
             let agent = if agent == "claude-code" { "claude" } else { agent };
             // Central authority owns refresh serialization. Nothing is delivered
             // to the guest or retained in this allocation task.
-            let _access = authority.credential(owner, connection, agent, false, &driver).await?;
+            let _access = authority.credential(owner, connection, agent, false, driver).await?;
             Ok::<(), ApiError>(())
         }.await;
         tracing::info!(workspace=%job.resource_id, phase="selected-account-preparation", duration_ms=started.elapsed().as_millis() as u64, succeeded=result.is_ok(), "Cloud startup phase");

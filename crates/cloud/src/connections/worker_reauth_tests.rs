@@ -154,7 +154,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "task-pinned-connection",
             "codex",
             false,
-            &AccountDriver("must-not-execute"),
+            Arc::new(AccountDriver("must-not-execute")),
         )
         .await
         .unwrap();

@@ -16,7 +16,7 @@ pub mod worker;
 
 pub struct ConnectionControl {
     pub(crate) pool: PgPool,
-    pub(crate) master: MasterKey,
+    pub(crate) master: Arc<MasterKey>,
     pub(crate) accounts: crate::access_policy::Accounts,
     refresh_gates: tokio::sync::Mutex<
         std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -155,7 +155,7 @@ impl ConnectionControl {
     ) -> Self {
         Self {
             pool,
-            master,
+            master: Arc::new(master),
             accounts: accounts.into(),
             refresh_gates: Default::default(),
         }

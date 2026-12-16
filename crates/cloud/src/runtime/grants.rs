@@ -271,7 +271,7 @@ impl RuntimeControl {
         provider: CloudAuthProvider,
         request: ProviderGrantRequest,
         now: i64,
-        driver_override: Option<&dyn crate::connections::worker::AuthDriver>,
+        driver_override: Option<std::sync::Arc<dyn crate::connections::worker::AuthDriver>>,
     ) -> Result<SealedProviderGrant, ApiError> {
         if request.protocol_version != 1
             || uuid::Uuid::parse_str(&request.request_id)
@@ -381,14 +381,16 @@ impl RuntimeControl {
                         .unwrap_or_else(|| {
                             std::path::PathBuf::from("/usr/local/lib/zuse/auth-driver.py")
                         });
-                    let command_driver;
-                    let driver = if let Some(driver) = driver_override {
-                        driver
-                    } else {
-                        command_driver = crate::connections::worker::CommandDriver::new(&script)
-                            .map_err(|_| ApiError::unavailable(provider.reconnecting()))?;
-                        &command_driver
-                    };
+                    let driver: std::sync::Arc<dyn crate::connections::worker::AuthDriver> =
+                        if let Some(driver) = driver_override.clone() {
+                            driver
+                        } else {
+                            std::sync::Arc::new(
+                                crate::connections::worker::CommandDriver::new(&script).map_err(
+                                    |_| ApiError::unavailable(provider.reconnecting()),
+                                )?,
+                            )
+                        };
                     authority
                         .credential(
                             &credential_owner,

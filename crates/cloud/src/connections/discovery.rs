@@ -89,7 +89,7 @@ impl CredentialResolver for Selected {
                 &self.connection,
                 "codex",
                 unauthorized,
-                self.driver.as_ref(),
+                self.driver.clone(),
             )
             .await
             .map_err(|_| auth_failed())?;
@@ -129,7 +129,7 @@ impl ConnectionControl {
             return Err(failed());
         }
         let credential = self
-            .credential(owner, connection, "codex", false, driver.as_ref())
+            .credential(owner, connection, "codex", false, driver.clone())
             .await?;
         let epoch = credential.authority_epoch;
         let home = private_home()?;
@@ -186,7 +186,7 @@ impl ConnectionControl {
             .map_err(|_| failed())?,
         );
         let access = self
-            .credential(owner, connection, agent, false, driver.as_ref())
+            .credential(owner, connection, agent, false, driver.clone())
             .await?;
         let epoch = access.authority_epoch;
         let models = if matches!(agent, "codex" | "grok") {

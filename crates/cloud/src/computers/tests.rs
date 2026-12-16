@@ -464,7 +464,13 @@ async fn environments_are_scoped_revisioned_and_available_without_compute_entitl
     assert!(!verified.1.to_string().contains("test-private-key-value"));
     assert_eq!(
         authority
-            .credential("user-alice", connection, "codex", false, &VerifiedDriver)
+            .credential(
+                "user-alice",
+                connection,
+                "codex",
+                false,
+                Arc::new(VerifiedDriver)
+            )
             .await
             .unwrap()
             .secret
@@ -473,7 +479,13 @@ async fn environments_are_scoped_revisioned_and_available_without_compute_entitl
     );
     assert!(
         authority
-            .credential("user-alice", connection, "grok", false, &VerifiedDriver)
+            .credential(
+                "user-alice",
+                connection,
+                "grok",
+                false,
+                Arc::new(VerifiedDriver)
+            )
             .await
             .is_err()
     );
@@ -485,15 +497,14 @@ async fn environments_are_scoped_revisioned_and_available_without_compute_entitl
             .unwrap();
         sqlx::query("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,provider_account_id,credential_ciphertext,expires_at,authority_epoch,created_at,updated_at) VALUES($1,'user-alice',$1,'test','codex','device-code','connected','provider-A',$2,$3,9,$3,$3)").bind(id).bind(encrypted).bind(now-1).execute(&pool).await.unwrap();
     }
-    let driver = RefreshDriver {
+    let driver = Arc::new(RefreshDriver {
         calls: std::sync::atomic::AtomicUsize::new(0),
         entered: None,
         release: None,
-    };
-    let reads = futures::future::join_all(
-        (0..10)
-            .map(|_| authority.credential("user-alice", "refresh-test", "codex", false, &driver)),
-    )
+    });
+    let reads = futures::future::join_all((0..10).map(|_| {
+        authority.credential("user-alice", "refresh-test", "codex", false, driver.clone())
+    }))
     .await;
     assert!(reads.iter().all(|r| {
         r.as_ref()
@@ -502,12 +513,18 @@ async fn environments_are_scoped_revisioned_and_available_without_compute_entitl
     assert_eq!(driver.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let driver = RefreshDriver {
+    let driver = Arc::new(RefreshDriver {
         calls: std::sync::atomic::AtomicUsize::new(0),
         entered: Some(entered.clone()),
         release: Some(release.clone()),
-    };
-    let refresh = authority.credential("user-alice", "revocation-test", "codex", false, &driver);
+    });
+    let refresh = authority.credential(
+        "user-alice",
+        "revocation-test",
+        "codex",
+        false,
+        driver.clone(),
+    );
     let revoke = async {
         entered.notified().await;
         authority
