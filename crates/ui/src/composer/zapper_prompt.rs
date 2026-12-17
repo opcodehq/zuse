@@ -551,6 +551,20 @@ impl Composer {
         Some((question.question.clone(), question.options.clone()))
     }
 
+    /// Which card and page is in front, while unanswered: `(request, page)`.
+    /// Pages can repeat a question's text; this tells them apart.
+    pub(crate) fn gate_question_page(&self) -> Option<(String, usize)> {
+        let wizard = self
+            .zapper_prompt
+            .wizard
+            .as_ref()
+            .or(self.wizard.as_ref())?;
+        if self.answered_requests.contains(&wizard.request_id) {
+            return None;
+        }
+        Some((wizard.request_id.clone(), wizard.page))
+    }
+
     /// Answer the card as a person does: type `answer` and press Send when
     /// the composer takes the answer, else pick the first option. Says how.
     pub(crate) fn gate_answer_question(

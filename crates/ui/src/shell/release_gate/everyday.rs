@@ -139,6 +139,18 @@ impl Gate<'_> {
         })
     }
 
+    /// The question card in front and its page, while unanswered.
+    fn question_page(&mut self) -> Option<(String, usize)> {
+        let shell = self.shell.clone();
+        self.cx.update(|_, cx| {
+            shell
+                .read(cx)
+                .conversation_composer(cx)
+                .read(cx)
+                .gate_question_page()
+        })
+    }
+
     /// Type `text` in the composer in front and press Send. A question card
     /// in front takes it as its answer, as it does for a person.
     pub(super) fn send(&mut self, text: &str) -> Result<String, String> {
@@ -233,23 +245,25 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     // agent text on screen, not a new message.
     const ANSWER: &str = "Just say hello back in one short sentence; there is no work today.";
     let before = asked.assistant.join("\n");
+    let mut answered = gate.question_page();
     let how = gate.send(ANSWER)?;
     gate.note(format!("answered the question: {how}"));
     // A card with several questions shows them one page at a time and
-    // submits after the last: answer each page, as a person does.
-    let mut answered = question;
+    // submits after the last: answer each page, as a person does. Pages are
+    // told apart by card and page, since two can ask the same text.
     let mut pages = 1;
     gate.wait(
         "the answer is accepted: the question card goes away",
         Duration::from_secs(60),
         |gate| {
             let screen = gate.screen();
+            let page = gate.question_page();
             match &screen.question {
                 None => Ok(()),
-                Some((next, _)) if *next != answered && pages < 8 => {
+                Some((next, _)) if page.is_some() && page != answered && pages < 8 => {
+                    answered = page;
                     let how = gate.send(ANSWER)?;
                     gate.note(format!("answered the card's next page {next:?}: {how}"));
-                    answered = next.clone();
                     pages += 1;
                     Err(screen.brief())
                 }

@@ -90,8 +90,8 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 # target directory far less; never fill the disk.
 need=8
 [ -d "$CARGO_TARGET_DIR" ] && need=3
-free_gb=$(df -Pk "$(dirname "$CARGO_TARGET_DIR")" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}')
-if [ -z "$free_gb" ]; then
+if ! free_gb=$(df -Pk "$(dirname "$CARGO_TARGET_DIR")" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}') \
+  || [ -z "$free_gb" ]; then
   echo "Could not read the free space of $(dirname "$CARGO_TARGET_DIR")" >&2
   exit 2
 fi
@@ -121,6 +121,12 @@ if [ ! -f crates/ui/src/shell/release_gate/everyday.rs ]; then
 fi
 if [ -z "${runnable// /}" ]; then
   echo "None of the flows asked for ($flows) exist on $ref; nothing was checked. Rebase it onto main." >&2
+  echo
+  echo "| Flow | Result |"
+  echo "| --- | --- |"
+  for flow in $flows; do
+    echo "| $flow | NOT RUN: $ref predates this flow; NOT VERIFIED (rebase it onto main) |"
+  done
   exit 2
 fi
 
