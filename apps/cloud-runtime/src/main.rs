@@ -814,9 +814,25 @@ async fn run() -> Result<()> {
         } else { None };
         let git_recipient = identity.git_recipient(&bootstrap)?;
         let workload_recipient = identity.workload_recipient(&bootstrap)?;
-        let fast_start = canonical_task && bootstrap.launch_intent.is_some()
-            && bootstrap.extra.get("rustFastStartVersion") == Some(&serde_json::json!(1))
-            && selected_broker.is_some() && !interrupted_preparation;
+        // Zuse credits reach their model through the managed inference relay,
+        // which needs nothing from the checkout either.
+        let managed_credits = !args.test_harness
+            && choice.as_ref().is_some_and(|choice| choice.payer == zuse_protocol::cloud_launch::Payer::Credits)
+            && bootstrap.extra.get("rustManagedInferenceVersion") == Some(&serde_json::json!(1));
+        let agent_access = if selected_broker.is_some() {
+            zuse_cloud_runtime::preparation::AgentAccess::Account
+        } else if managed_credits {
+            zuse_cloud_runtime::preparation::AgentAccess::Credits
+        } else {
+            zuse_cloud_runtime::preparation::AgentAccess::Unbrokered
+        };
+        let fast_start = zuse_cloud_runtime::preparation::starts_alongside_checkout(
+            canonical_task,
+            bootstrap.launch_intent.is_some(),
+            bootstrap.extra.get("rustFastStartVersion") == Some(&serde_json::json!(1)),
+            agent_access,
+            interrupted_preparation,
+        );
         let early_workload = if fast_start {
             let workload = early_start::workload(&identity, &bootstrap, &authority, &updates)?;
             workload.set_secret_filter(secret_filter.clone())?;
@@ -1018,30 +1034,31 @@ async fn run() -> Result<()> {
         // Retained resumes keep their lazy grants/processes; only fresh task
         // preparation performs this selected-agent access prefetch.
         if bootstrap.launch_intent.is_none() { return Ok(()); }
-        let Some((_, broker)) = &selected_broker else { return Ok(()); };
-        let access = async {
-            tokio::select! {
-                _ = cancel.cancelled() => anyhow::bail!("runtime_preparation_cancelled"),
-                outcome = broker.credential() => outcome.map(|_| ()),
-            }
-        };
-        let outcome = if credential_reports {
-            zuse_cloud_runtime::preparation::access_with_progress(
+        if let Some((_, broker)) = &selected_broker {
+            let access = async {
+                tokio::select! {
+                    _ = cancel.cancelled() => anyhow::bail!("runtime_preparation_cancelled"),
+                    outcome = broker.credential() => outcome.map(|_| ()),
+                }
+            };
+            let outcome = if credential_reports {
+                zuse_cloud_runtime::preparation::access_with_progress(
+                    report_preparation(&authority, &updates, &cancel, &directory,
+                        PreparationStage::Credentials, PreparationStepState::Running, None),
+                    access,
+                ).await?
+            } else {
+                access.await
+            };
+            if credential_reports {
                 report_preparation(&authority, &updates, &cancel, &directory,
-                    PreparationStage::Credentials, PreparationStepState::Running, None),
-                access,
-            ).await?
-        } else {
-            access.await
-        };
-        if credential_reports {
-            report_preparation(&authority, &updates, &cancel, &directory,
-                PreparationStage::Credentials,
-                if outcome.is_ok() { PreparationStepState::Completed } else { PreparationStepState::Failed },
-                None).await?;
+                    PreparationStage::Credentials,
+                    if outcome.is_ok() { PreparationStepState::Completed } else { PreparationStepState::Failed },
+                    None).await?;
+            }
+            // Never expose authority/vendor error bodies or credential material.
+            outcome.map_err(|_| anyhow::anyhow!("credential_preparation_failed"))?;
         }
-        // Never expose authority/vendor error bodies or credential material.
-        outcome.map_err(|_| anyhow::anyhow!("credential_preparation_failed"))?;
         if let Some(workload) = &early_workload {
             for (provider, broker) in &early_brokers {
                 if selected_broker.as_ref().is_some_and(|(selected, _)| selected == provider)
@@ -1052,6 +1069,14 @@ async fn run() -> Result<()> {
                     let source = None;
                     early_start::install(&core, &bootstrap, &directory, *provider, broker.clone(), workload.clone(), source)?;
                 }
+            }
+            if agent_access == zuse_cloud_runtime::preparation::AgentAccess::Credits {
+                core.harness_models.set_hosted_managed_inference(
+                    bootstrap.workspace_id.clone(),
+                    zuse_cloud_runtime::inference_relay::start(bootstrap.workspace_id.clone(), cancel.clone()).await?,
+                    workload.clone(),
+                    cancel.clone(),
+                )?;
             }
             core.chat_runtime.complete_preparation(core.chat_runtime.preparation_epoch())?;
             let intent = bootstrap.launch_intent.as_ref().expect("fast start requires initial intent");
@@ -1109,7 +1134,9 @@ async fn run() -> Result<()> {
         workload_bindings,
     )?;
     workload.set_secret_filter(secret_filter.clone())?;
-    if !args.test_harness && bootstrap.extra.get("rustManagedInferenceVersion") == Some(&serde_json::json!(1)) {
+    // A credit model that started alongside the checkout already has it.
+    if !args.test_harness && !(fast_start && agent_access == zuse_cloud_runtime::preparation::AgentAccess::Credits)
+        && bootstrap.extra.get("rustManagedInferenceVersion") == Some(&serde_json::json!(1)) {
         core.harness_models.set_hosted_managed_inference(
             bootstrap.workspace_id.clone(), zuse_cloud_runtime::inference_relay::start(bootstrap.workspace_id.clone(), cancel.clone()).await?, workload.clone(), cancel.clone(),
         )?;

@@ -128,3 +128,14 @@ fn only_a_new_zapper_on_its_own_computer_and_model_is_sealed() {
         "zapper_launch_ids_required"
     );
 }
+
+/// Every entry point reaches the same admission; only whether the server
+/// brokers the agent's access decides how it starts, so a credit model is
+/// never on a slower path.
+#[test]
+fn every_brokered_managed_start_runs_alongside_checkout() {
+    assert!(starts_alongside_checkout(true, true, true));
+    assert!(!starts_alongside_checkout(false, true, true));
+    assert!(!starts_alongside_checkout(true, false, true));
+    assert!(!starts_alongside_checkout(true, true, false));
+}

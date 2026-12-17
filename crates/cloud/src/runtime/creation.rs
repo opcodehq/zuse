@@ -163,6 +163,18 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The one start decision every entry point shares: the desktop or web app,
+/// a Zapper, a Zapper's thread, Slack and automations all reach it. A managed
+/// computer whose agent access the server brokers starts its agent alongside
+/// the GitHub checkout instead of after it. Zuse credits are brokered access
+/// too (the inference grant), so a credit model starts the same way as a
+/// subscription one; the model or payer never selects a slower path. (The
+/// computer still needs server-admitted delivery to use it; see the runtime's
+/// `preparation::starts_alongside_checkout`.)
+pub(super) fn starts_alongside_checkout(managed: bool, brokered: bool, enabled: bool) -> bool {
+    managed && brokered && enabled
+}
+
 pub fn valid_git_ref(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
@@ -233,7 +245,38 @@ impl RuntimeControl {
             .await
     }
 
+    /// Every entry point's admission, timed: the first phase of a start's
+    /// timeline (request to committed computer and allocation job).
     async fn create_workspace_impl(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        now: i64,
+        slack: bool,
+        source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
+        automation_author: Option<&str>,
+    ) -> Result<(Value, bool), ApiError> {
+        let started = std::time::Instant::now();
+        let result = self
+            .admit_workspace(access, body, now, slack, source_fence, automation_author)
+            .await;
+        let workspace = result
+            .as_ref()
+            .ok()
+            .and_then(|(created, _)| created["workspace"]["workspaceId"].as_str())
+            .unwrap_or("");
+        tracing::info!(
+            workspace,
+            phase = "create-admission",
+            duration_ms = started.elapsed().as_millis() as u64,
+            succeeded = result.is_ok(),
+            created = result.as_ref().is_ok_and(|(_, created)| *created),
+            "Cloud startup phase"
+        );
+        result
+    }
+
+    async fn admit_workspace(
         &self,
         access: &Access,
         body: CreateWorkspace,
@@ -1205,7 +1248,7 @@ impl RuntimeControl {
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
-        if managed && brokered && !credits && self.fast_start_accounts.contains(owner) {
+        if starts_alongside_checkout(managed, brokered, self.fast_start_accounts.contains(owner)) {
             config["rustFastStartVersion"] = json!(1);
         }
         if managed
