@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.28.0-preview.11 - 2026-12-16
+## 0.28.0-preview.11 - 2026-12-17
 
 ### Added
 
@@ -43,20 +43,9 @@
 - A cloud chat no longer flickers between "Reconnecting" and "restored" after a server restart.
 - The Get started checklist no longer blinks while the sidebar refreshes.
 - A failed run says "Run failed" once.
-
-<!-- pending: #1031 #1032 #1033 -->
-<!-- Not merged when this was written. Drop the line for any PR that doesn't merge before the tag. -->
-
-### Fixed
-
-<!-- #1031 -->
 - Zapper threads follow their Zapper's access policy, so a thread on its own cloud computer goes ahead with routine work instead of waiting for an approval.
-<!-- #1032 -->
 - Deploys and short drops no longer show a Reconnecting banner. When the connection really is down, the banner says whether Zuse cloud or the computer can't be reached.
-<!-- #1033 -->
 - Older and newer versions of the app and a cloud computer keep working together.
-
-<!-- /pending -->
 
 ## 0.28.0-preview.10 - 2026-12-16
 

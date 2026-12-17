@@ -22,7 +22,7 @@
 			{
 				"icon": "cloud",
 				"title": "Steadier cloud",
-				"body": "The app no longer quits when a cloud chat reconnects, and a cloud computer recovers when its runtime is killed."
+				"body": "Server updates no longer interrupt cloud chats, and a cloud computer recovers on its own when its runtime is killed."
 			}
 		]
 	},
