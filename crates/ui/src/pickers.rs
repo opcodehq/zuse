@@ -5022,7 +5022,7 @@ impl Pickers {
                         .text_color(theme.text_muted)
                         .text_center()
                         .child(SharedString::from(
-                            "Enable an installed agent in Settings → Providers, \
+                            "Enable an installed agent in Settings → Local agents, \
                              or install an agent CLI.",
                         )),
                 )
