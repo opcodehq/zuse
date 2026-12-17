@@ -75,7 +75,7 @@ pub(super) struct SlackLinks {
     scroll: gpui::ScrollHandle,
     /// The computer whose chat the open menu is for; its engine answers.
     /// `None` is this computer.
-    computer: Option<String>,
+    pub(super) computer: Option<String>,
 }
 
 impl SlackLinks {

@@ -1038,6 +1038,8 @@ impl CloudApi {
                         Some("discord_bot_not_connected") => "Connect a Discord bot first.",
                         Some("workspace_admin_required") =>
                             "Only a workspace admin can add Zuse to a Discord server.",
+                        Some("zapper_owner_required") =>
+                            "Only this Zapper's owner or a workspace admin can change its Discord bot.",
                         Some("discord_server_connected_elsewhere") =>
                             "That Discord server is already connected to another Zuse workspace.",
                         Some("discord_server_not_connected") =>

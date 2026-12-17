@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS zuse_rust_discord_pending (
  user_name text NOT NULL,
  guild_id text,
  guild_name text,
+ workspace_id text,
+ zapper_id text,
  expires_at bigint NOT NULL
 );
 -- Threads a bot answers in without being mentioned again. For the shared bot,

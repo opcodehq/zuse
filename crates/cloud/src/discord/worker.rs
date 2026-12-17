@@ -107,7 +107,7 @@ impl Discord {
         }
         sqlx::query("DELETE FROM zuse_rust_discord_jobs WHERE ctid IN (SELECT ctid FROM zuse_rust_discord_jobs WHERE phase IN ('done','dead','choose') AND created_at<$1 LIMIT 100)")
             .bind(time - 30 * DAY_MS).execute(&self.pool).await?;
-        let row = sqlx::query("SELECT j.bot_id,j.event_id,j.result_message,j.payload,j.phase,j.attempts,j.created_at,COALESCE(j.account_id,b.account_id,'') AS account_id,COALESCE(j.workspace_id,b.workspace_id,'') AS workspace_id,COALESCE(j.zapper_id,b.zapper_id,'') AS zapper_id,b.zapper_id IS NULL AS shared,b.credentials,b.generation FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b USING(bot_id) WHERE j.phase NOT IN ('done','dead','choose') AND j.next_at<=$1 AND b.status IN ('connecting','online') AND NOT EXISTS(SELECT 1 FROM zuse_rust_discord_jobs earlier WHERE earlier.bot_id=j.bot_id AND earlier.conversation_id=j.conversation_id AND earlier.sequence<j.sequence AND earlier.phase IN ('queued','enqueue')) ORDER BY j.next_at,j.sequence LIMIT 1")
+        let row = sqlx::query("SELECT j.bot_id,j.event_id,j.conversation_id,j.result_message,j.payload,j.phase,j.attempts,j.created_at,COALESCE(j.account_id,b.account_id,'') AS account_id,COALESCE(j.workspace_id,b.workspace_id,'') AS workspace_id,COALESCE(j.zapper_id,b.zapper_id,'') AS zapper_id,b.zapper_id IS NULL AS shared,b.credentials,b.generation FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b USING(bot_id) WHERE j.phase NOT IN ('done','dead','choose') AND j.next_at<=$1 AND b.status IN ('connecting','online') AND NOT EXISTS(SELECT 1 FROM zuse_rust_discord_jobs earlier WHERE earlier.bot_id=j.bot_id AND earlier.conversation_id=j.conversation_id AND earlier.sequence<j.sequence AND earlier.phase IN ('queued','enqueue')) ORDER BY j.next_at,j.sequence LIMIT 1")
             .bind(time).fetch_optional(&self.pool).await?;
         let Some(row) = row else {
             return Ok(false);
@@ -135,9 +135,17 @@ impl Discord {
             bot,
         };
         let phase: String = row.get("phase");
+        let conversation: String = row.get("conversation_id");
         let message: String = row.get("result_message");
         let outcome = self
-            .process(&mut link, &mut event, &phase, &message, age > DAY_MS)
+            .process(
+                &mut link,
+                &mut event,
+                &phase,
+                &conversation,
+                &message,
+                age > DAY_MS,
+            )
             .await;
         match outcome {
             Ok(()) => {}
@@ -203,6 +211,7 @@ impl Discord {
         link: &mut Link,
         e: &mut Event,
         phase: &str,
+        conversation: &str,
         message: &str,
         expired: bool,
     ) -> Result<(), Stop> {
@@ -339,8 +348,8 @@ impl Discord {
         // A worker report was submitted by the Zapper itself under its own id.
         let command = message.strip_suffix("-message").unwrap_or(message);
         if phase == "enqueue" {
-            // If the Zapper is currently waiting on a question in this chat,
-            // deliver this thread reply as the answer instead of queuing a new turn.
+            // Only treat a reply as an answer to a pending question if the
+            // turn that asked it is actively polling in THIS Discord conversation.
             if !e.id.starts_with("report-")
                 && let Some(head) = crate::zapper_chat::read_head(
                     &self.app.store,
@@ -350,6 +359,15 @@ impl Discord {
                 )
                 .await?
                 && let Some(pending) = crate::zapper_chat::questions::pending(&head, None)
+                && let Some(turn) = pending.turn.as_deref()
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_jobs WHERE bot_id=$1 AND conversation_id=$2 AND result_message=$3 AND phase='poll')",
+                )
+                .bind(&link.bot)
+                .bind(conversation)
+                .bind(turn)
+                .fetch_one(&self.pool)
+                .await?
             {
                 let reply = e.raw_text.as_deref().unwrap_or(&e.text);
                 crate::zapper_chat::answer_question(
@@ -380,14 +398,20 @@ impl Discord {
                 now(),
             )
             .await?;
-            if !e.acknowledged && e.progress_message.is_none() {
-                let (posted, as_persona) = self
+            // Checkpoint `poll` immediately after submission succeeds so a
+            // failed progress post never replays `enqueue` under the same command id.
+            self.save(&link.bot, e, "poll", 3000).await?;
+            if !e.acknowledged
+                && e.progress_message.is_none()
+                && let Ok((posted, as_persona)) = self
                     .post(link, e, "On it. I'll post the answer here.", "progress")
-                    .await?;
+                    .await
+            {
                 e.progress_message = posted["id"].as_str().map(str::to_owned);
                 e.progress_as_persona = as_persona;
+                let _ = self.save(&link.bot, e, "poll", 3000).await;
             }
-            return Ok(self.save(&link.bot, e, "poll", 3000).await?);
+            return Ok(());
         }
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         let status = runtime
@@ -416,8 +440,15 @@ impl Discord {
                 && e.asked.as_deref() != Some(pending.request_id.as_str())
             {
                 let text = crate::zapper_chat::questions::prompt(&pending.questions);
-                self.post(link, e, &text, &format!("ask:{}", pending.request_id))
+                for (index, part) in split(&text, MESSAGE_LIMIT).into_iter().enumerate() {
+                    self.post(
+                        link,
+                        e,
+                        &part,
+                        &format!("ask:{}:{index}", pending.request_id),
+                    )
                     .await?;
+                }
                 e.asked = Some(pending.request_id);
                 // The final answer goes below the question, not into an earlier progress reply.
                 e.progress_message = None;

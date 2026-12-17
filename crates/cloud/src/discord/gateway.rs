@@ -48,6 +48,7 @@ enum End {
 /// Stops the connection when its entry is dropped.
 pub(super) struct Running {
     generation: String,
+    lease_until: i64,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Running {
@@ -62,6 +63,8 @@ impl Discord {
         loop {
             if let Err(error) = self.hold_gateways(&mut running).await {
                 tracing::warn!(code = error.code, "Discord gateway leases deferred");
+                let time = now();
+                running.retain(|_, run| run.lease_until > time && !run.task.is_finished());
             }
             tokio::time::sleep(TICK).await;
         }
@@ -75,13 +78,27 @@ impl Discord {
         let time = now();
         sqlx::query("UPDATE zuse_rust_discord_bots SET lease_owner=$1,lease_until=$2 WHERE status IN ('connecting','online') AND ((lease_owner=$1 AND lease_until<$3) OR lease_until<$4)")
             .bind(&self.holder).bind(time + LEASE_MS).bind(time + LEASE_MS / 2).bind(time).execute(&self.pool).await?;
-        let rows = sqlx::query("SELECT bot_id,generation,credentials,content_intent,resume,zapper_id IS NULL AS shared FROM zuse_rust_discord_bots WHERE lease_owner=$1 AND status IN ('connecting','online')")
+        let rows = sqlx::query("SELECT bot_id,generation,credentials,content_intent,resume,lease_until,zapper_id IS NULL AS shared FROM zuse_rust_discord_bots WHERE lease_owner=$1 AND status IN ('connecting','online')")
             .bind(&self.holder).fetch_all(&self.pool).await?;
-        let held: HashMap<String, String> = rows
+        let held: HashMap<String, (String, i64)> = rows
             .iter()
-            .map(|row| (row.get("bot_id"), row.get("generation")))
+            .map(|row| {
+                (
+                    row.get("bot_id"),
+                    (row.get("generation"), row.get("lease_until")),
+                )
+            })
             .collect();
-        running.retain(|id, run| held.get(id) == Some(&run.generation) && !run.task.is_finished());
+        running.retain(|id, run| {
+            let Some((generation, until)) = held.get(id) else {
+                return false;
+            };
+            if generation != &run.generation || run.task.is_finished() {
+                return false;
+            }
+            run.lease_until = *until;
+            true
+        });
         for row in rows {
             let id: String = row.get("bot_id");
             if running.contains_key(&id) {
@@ -105,11 +122,13 @@ impl Discord {
                 id: id.clone(),
             };
             let generation = bot.generation.clone();
+            let lease_until: i64 = row.get("lease_until");
             let service = self.clone();
             running.insert(
                 id,
                 Running {
                     generation,
+                    lease_until,
                     task: tokio::spawn(async move { service.keep_connected(bot).await }),
                 },
             );
@@ -138,7 +157,7 @@ impl Discord {
         }
     }
     async fn set_status(&self, bot: &Bot, status: &str) -> Result<(), ApiError> {
-        sqlx::query("UPDATE zuse_rust_discord_bots SET status=$3,content_intent=$4 WHERE bot_id=$1 AND generation=$2")
+        sqlx::query("UPDATE zuse_rust_discord_bots SET status=$3,content_intent=$4 WHERE bot_id=$1 AND generation=$2 AND status IN ('connecting','online')")
             .bind(&bot.id).bind(&bot.generation).bind(status).bind(bot.content).execute(&self.pool).await?;
         Ok(())
     }

@@ -111,28 +111,50 @@ pub(super) fn role_name(name: &str) -> String {
 }
 /// The Zapper `text` starts by naming ("scout, fix it", "@Scout fix it"), and
 /// the rest of the text. The longest name wins, so "Scout Two" is not "Scout".
+/// Ties are ambiguous and return `None` so the requester gets picker buttons.
 pub(super) fn named<'a>(text: &str, targets: &'a [Target]) -> Option<(&'a Target, String)> {
     let said = text.trim_start();
     let said = said.strip_prefix('@').unwrap_or(said);
-    targets
-        .iter()
-        .filter_map(|target| {
-            let mut rest = said.chars();
-            for expected in target.name.chars() {
-                let matches = rest
-                    .next()
-                    .is_some_and(|c| c.to_lowercase().eq(expected.to_lowercase()));
-                if !matches {
-                    return None;
-                }
+    let mut best: Option<(&'a Target, String)> = None;
+    let mut ambiguous = false;
+    for target in targets {
+        let mut rest = said.chars();
+        let mut matched = true;
+        for expected in target.name.chars() {
+            if !rest
+                .next()
+                .is_some_and(|c| c.to_lowercase().eq(expected.to_lowercase()))
+            {
+                matched = false;
+                break;
             }
-            let rest = rest.as_str();
-            (!rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')).then(|| {
-                let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || ",:".contains(c));
-                (target, rest.to_owned())
-            })
-        })
-        .max_by_key(|(target, _)| target.name.len())
+        }
+        if !matched {
+            continue;
+        }
+        let rest = rest.as_str();
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-') {
+            continue;
+        }
+        let rest = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || ",:".contains(c))
+            .to_owned();
+        match &best {
+            None => {
+                best = Some((target, rest));
+                ambiguous = false;
+            }
+            Some((current, _)) if target.name.len() > current.name.len() => {
+                best = Some((target, rest));
+                ambiguous = false;
+            }
+            Some((current, _)) if target.name.len() == current.name.len() => {
+                ambiguous = true;
+            }
+            Some(_) => {}
+        }
+    }
+    if ambiguous { None } else { best }
 }
 
 impl Discord {
@@ -405,11 +427,29 @@ impl Discord {
             Some((event, _)) if event.user != user => {
                 only_you("Only the person who asked can choose.")
             }
-            Some((_, target)) => {
-                sqlx::query("UPDATE zuse_rust_discord_jobs SET account_id=$3,workspace_id=$4,zapper_id=$5,phase='queued',attempts=0,next_at=$6 WHERE bot_id=$1 AND event_id=$2 AND phase='choose'")
-                    .bind(bot).bind(id).bind(&target.account).bind(&target.workspace).bind(&target.zapper).bind(now())
-                    .execute(&self.pool).await?;
-                json!({"type": 7, "data": {"content": format!("{} is on it.", target.name), "components": [], "allowed_mentions": {"parse": []}}})
+            Some((event, target)) => {
+                let still_enabled = match &event.guild {
+                    Some(guild) => {
+                        sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM zuse_rust_discord_zappers WHERE guild_id=$1 AND workspace_id=$2 AND zapper_id=$3)",
+                        )
+                        .bind(guild)
+                        .bind(&target.workspace)
+                        .bind(&target.zapper)
+                        .fetch_one(&self.pool)
+                        .await?
+                    }
+                    None => true,
+                };
+                if !still_enabled {
+                    self.set_phase(bot, id, "dead").await?;
+                    only_you("That Zapper is no longer enabled on this server.")
+                } else {
+                    sqlx::query("UPDATE zuse_rust_discord_jobs SET account_id=$3,workspace_id=$4,zapper_id=$5,phase='queued',attempts=0,next_at=$6 WHERE bot_id=$1 AND event_id=$2 AND phase='choose'")
+                        .bind(bot).bind(id).bind(&target.account).bind(&target.workspace).bind(&target.zapper).bind(now())
+                        .execute(&self.pool).await?;
+                    json!({"type": 7, "data": {"content": format!("{} is on it.", target.name), "components": [], "allowed_mentions": {"parse": []}}})
+                }
             }
         };
         // The choice is stored, so a lost reply only leaves the buttons up.
@@ -610,5 +650,7 @@ mod tests {
         assert_eq!(who("scout"), Some(("Scout", String::new())));
         assert_eq!(who("scouting report"), None);
         assert_eq!(who("ask scout"), None);
+        let duplicate = [targets[0].clone(), targets[0].clone()];
+        assert_eq!(named("scout fix it", &duplicate), None);
     }
 }

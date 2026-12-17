@@ -21,6 +21,11 @@ struct Started {
     actor: String,
     /// Choose a server too, not only prove who the person is.
     install: bool,
+    /// Originating Zapper when `install` is true, so confirmation enables that Zapper.
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    zapper_id: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct StateQuery {
@@ -81,7 +86,12 @@ impl Discord {
             .ok_or_else(|| ApiError::not_found("discord_shared_bot_disabled"))
     }
     /// A single-use address to continue at in a browser.
-    pub(super) async fn begin(&self, access: &Access, install: bool) -> Result<String, ApiError> {
+    pub(super) async fn begin(
+        &self,
+        access: &Access,
+        target: &http::Target,
+        install: bool,
+    ) -> Result<String, ApiError> {
         let config = self.config()?;
         if install && !administers(access) {
             return Err(ApiError::forbidden("workspace_admin_required"));
@@ -93,6 +103,8 @@ impl Discord {
                 account: access.owner_id.clone(),
                 actor: access.actor.account_id.clone(),
                 install,
+                workspace_id: install.then(|| target.workspace_id.clone()),
+                zapper_id: install.then(|| target.zapper_id.clone()),
             },
         )?;
         sqlx::query(
@@ -145,15 +157,16 @@ impl Discord {
             .map_err(|_| unavailable())?;
         Ok((user, granted["guild"].clone()))
     }
-    /// Accept or decline a finished sign-in. Returns the server it added.
+    /// Accept or decline a finished sign-in. Returns the added server and the
+    /// originating Zapper target (if any).
     pub(super) async fn confirm(
         &self,
         access: &Access,
         pending: &str,
         accept: bool,
-    ) -> Result<Option<String>, ApiError> {
+    ) -> Result<Option<(String, Option<http::Target>)>, ApiError> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query("DELETE FROM zuse_rust_discord_pending WHERE pending_id=$1 AND account_id=$2 AND actor_id=$3 AND expires_at>$4 RETURNING user_id,user_name,guild_id,guild_name")
+        let row = sqlx::query("DELETE FROM zuse_rust_discord_pending WHERE pending_id=$1 AND account_id=$2 AND actor_id=$3 AND expires_at>$4 RETURNING user_id,user_name,guild_id,guild_name,workspace_id,zapper_id")
             .bind(pending).bind(&access.owner_id).bind(&access.actor.account_id).bind(now()).fetch_optional(&mut *tx).await?
             .ok_or_else(|| ApiError::not_found("discord_confirmation_expired"))?;
         if !accept {
@@ -161,6 +174,13 @@ impl Discord {
             return Ok(None);
         }
         let guild: Option<String> = row.get("guild_id");
+        let origin = row
+            .get::<Option<String>, _>("workspace_id")
+            .zip(row.get::<Option<String>, _>("zapper_id"))
+            .map(|(workspace_id, zapper_id)| http::Target {
+                workspace_id,
+                zapper_id,
+            });
         if let Some(guild) = &guild {
             if !administers(access) {
                 return Err(ApiError::forbidden("workspace_admin_required"));
@@ -180,7 +200,7 @@ impl Discord {
         sqlx::query("INSERT INTO zuse_rust_discord_members(account_id,user_id,actor_id,user_name) VALUES($1,$2,$3,$4)")
             .bind(&access.owner_id).bind(&user).bind(&access.actor.account_id).bind(row.get::<String, _>("user_name")).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(guild)
+        Ok(guild.map(|guild| (guild, origin)))
     }
 }
 
@@ -277,9 +297,10 @@ pub(super) async fn callback(
     // Finishing Discord's page does not prove who asked for it: a leaked start
     // address could be completed by someone else. The Zuse account that
     // started this confirms the Discord user and server from inside Zuse.
-    sqlx::query("INSERT INTO zuse_rust_discord_pending(pending_id,account_id,actor_id,user_id,user_name,guild_id,guild_name,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+    sqlx::query("INSERT INTO zuse_rust_discord_pending(pending_id,account_id,actor_id,user_id,user_name,guild_id,guild_name,workspace_id,zapper_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind(nonce()).bind(&started.account).bind(&started.actor).bind(user_id).bind(gateway::display_name(&user))
         .bind(guild_id).bind(guild_id.map(|_| shared::role_name(guild["name"].as_str().unwrap_or("Discord server"))))
+        .bind(started.workspace_id.as_deref()).bind(started.zapper_id.as_deref())
         .bind(now() + PENDING_TTL_MS).execute(&s.pool).await?;
     page(
         &zuse_browser_page::Card {

@@ -277,23 +277,27 @@ impl RuntimeControl {
             wake: wire::WakePolicy::ExplicitResume,
         };
         let result = match Self::computer_access(&row) {
-            Ok(access) => self
+            Ok(access) => match self
                 .task_command_submit(&parent, &access, request, now)
                 .await
-                .map(|_| ()),
+            {
+                Ok(_) => {
+                    queue_worker_replies(
+                        &self.pool,
+                        &self.master,
+                        &child,
+                        &command,
+                        &format!("{id}-message"),
+                        now,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         match result {
             Ok(()) => {
-                queue_worker_replies(
-                    &self.pool,
-                    &self.master,
-                    &child,
-                    &command,
-                    &format!("{id}-message"),
-                    now,
-                )
-                .await?;
                 done().await?;
             }
             // The coordinator chat or its access is gone: it can never land.

@@ -491,12 +491,18 @@ impl Shell {
                 &format!("{} · {}", bot.name, bot.status_label()),
             ));
         }
-        if view.bot.is_none() || problem.is_some() {
+        let reconnecting = view.bot.is_some() && self.discord_links.own_bot;
+        if view.bot.is_none() || problem.is_some() || reconnecting {
             card = card
                 .child(note(problem.map_or_else(
                     || {
-                        "Give this Zapper its own Discord bot: create one, then copy its token from the Bot page."
-                            .into()
+                        if reconnecting {
+                            "Paste this bot's token to reconnect without losing pending work."
+                                .into()
+                        } else {
+                            "Give this Zapper its own Discord bot: create one, then copy its token from the Bot page."
+                                .into()
+                        }
                     },
                     str::to_owned,
                 )))
@@ -516,8 +522,16 @@ impl Shell {
                         .child(input.clone())
                 }))
                 .child(
-                    row("connect", icons::PLUS, "Connect bot")
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_discord_bot(cx))),
+                    row(
+                        "connect",
+                        icons::PLUS,
+                        if reconnecting {
+                            "Reconnect bot"
+                        } else {
+                            "Connect bot"
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.connect_discord_bot(cx))),
                 );
         }
         if let Some(bot) = view.bot.filter(|_| problem.is_none()) {
@@ -570,11 +584,20 @@ impl Shell {
                             ),
                         ),
                 })
-                .when(!bot.reads_threads, |card| {
+                .when(!bot.reads_threads && !reconnecting, |card| {
                     card.child(note(
                         "This bot only sees messages that mention it. Turn on Message Content Intent on its Bot page, then reconnect it, to reply without a mention."
                             .into(),
                     ))
+                    .child(
+                        row("reconnect", icons::REFRESH, "Reconnect bot…").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.discord_links.own_bot = true;
+                                this.focus_discord_token(cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
                 });
         }
         if connected {

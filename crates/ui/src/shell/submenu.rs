@@ -74,7 +74,7 @@ impl Shell {
     }
 
     /// The row key whose submenu is open, if any.
-    fn open_submenu_key(&self, host: SubmenuHost) -> Option<u8> {
+    pub(super) fn open_submenu_key(&self, host: SubmenuHost) -> Option<u8> {
         match host {
             SubmenuHost::Chat => self.chat_menu.as_open().and_then(|menu| match menu.page {
                 ChatMenuPage::Root | ChatMenuPage::Snooze => None,
