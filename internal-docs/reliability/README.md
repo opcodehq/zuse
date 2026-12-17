@@ -28,12 +28,12 @@ Status counts come from each file's Invariants table:
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 10 | 6 | 1 | 3 (ROLL-2, 3, 10) |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 12 | 1 | 5 (SLACK-4, 5, 8, 17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 14 | 1 | 3 (SLACK-8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 2 | 1 | 5 (VER-4, 5, 6, 7, 8) |
-| Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 0 | 0 | 6 (SENDER-1 to 5 in flight, SENDER-6) |
+| Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 5 | 1 | 0 |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 0 | 2 (SILENT-1, 2) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
@@ -44,6 +44,7 @@ Status counts come from each file's Invariants table:
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **143** | **79** | **17** | **47** |
+| **Total (excluding reconnect)** | | **138** | **86** | **14** | **38** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
@@ -55,7 +56,7 @@ Open work that will flip rows from Missing to Tested when it merges:
 Open work that will flip rows from Missing to Tested when it merges:
 
 - `swarajbachu/zapper-kickoff-on-start` and `swarajbachu/deleted-zapper-closes-everywhere`: the cloud Zapper becomes the local Zapper UI over a relayed engine (ZAP-9, ZAP-17).
-- `swarajbachu/slack-sender-org-access`: one resolver and one admission for every command sender, and release of a computer whose first Slack request is refused (SLACK-4, SLACK-5, SENDER-1 to SENDER-5).
+- `swarajbachu/slack-command-delivery`: Slack chats move to `server-admitted-v2` with the Slack label carried on task commands (SLACK-8).
 
 When one of these lands, update the Status column in the same PR.
 
