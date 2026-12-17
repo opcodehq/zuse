@@ -478,3 +478,133 @@ fn a_retry_from_a_thread_without_a_runtime_reaches_the_controller() {
         .unwrap();
     assert_eq!(retry["workspaceId"], "workspace-one");
 }
+
+/// 0.28.0, a new cloud Zapper: its computer's runtime came up while the
+/// desktop checked the computer's identity on the controller's first ready
+/// connection. The gateway ended that connection (`availability_changed`),
+/// the controller opened the next one on its own, and the desktop's first
+/// connection failed with "connection closed" and was never tried again:
+/// an empty chat while the Zapper ran. A first connection now follows the
+/// controller to its next connection, as a reconnect does.
+#[tokio::test]
+async fn a_first_connection_follows_the_controller_when_its_computer_becomes_available() {
+    struct Starting {
+        status: watch::Sender<Value>,
+        identity_checks: std::sync::atomic::AtomicUsize,
+        retries: std::sync::Mutex<Vec<Value>>,
+    }
+    #[async_trait]
+    impl RpcService for Starting {
+        async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async { json!({"user":{"id":"owner"}}) }).chain(stream::pending()),
+                ))),
+                methods::CLOUD_ENVIRONMENT => {
+                    let rx = self.status.subscribe();
+                    let initial = rx.borrow().clone();
+                    Ok(RpcReply::Stream(Box::pin(
+                        stream::once(async move { initial }).chain(stream::unfold(
+                            rx,
+                            |mut rx| async move {
+                                rx.changed().await.ok()?;
+                                let value = rx.borrow().clone();
+                                Some((value, rx))
+                            },
+                        )),
+                    )))
+                }
+                methods::CLOUD_RPC => {
+                    assert_eq!(params["method"], methods::ENGINE_INFO);
+                    let check = self
+                        .identity_checks
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    if check == 0 {
+                        // The runtime comes up: the gateway ends the first
+                        // connection before it answers, and the controller
+                        // opens the next one.
+                        self.status.send_replace(json!({"state":"reconnecting","epoch":1,
+                            "message":"Cloud connection interrupted. Accepted work continues in the runtime."}));
+                        self.status.send_replace(json!({"state":"ready","epoch":2}));
+                        return Ok(RpcReply::Stream(Box::pin(stream::pending())));
+                    }
+                    let id = params["requestId"].clone();
+                    Ok(RpcReply::Stream(Box::pin(stream::iter([
+                        json!({"id":id,"ok":{"deviceId":"computer","workspaceScope":"synced"}}),
+                    ]))))
+                }
+                methods::CLOUD_ENVIRONMENT_RETRY => {
+                    self.retries.lock().unwrap().push(params);
+                    RpcReply::value(&json!({"retrying": false}))
+                }
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let (status, _) = watch::channel(json!({"state":"ready","epoch":1}));
+    let controller = Arc::new(Starting {
+        status,
+        identity_checks: Default::default(),
+        retries: Default::default(),
+    });
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone())),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "zapper-seo-0".into(),
+    };
+    let engine = tokio::time::timeout(std::time::Duration::from_secs(5), bootstrap(target))
+        .await
+        .expect("the first connection does not hang")
+        .expect("the controller's next connection is used");
+    assert_eq!(engine.engine_info().device_id, "computer");
+    assert_eq!(
+        *engine.inner.remote_status().unwrap().borrow(),
+        super::super::remote_connection::Status::Ready
+    );
+    assert_eq!(
+        controller
+            .identity_checks
+            .load(std::sync::atomic::Ordering::Acquire),
+        2
+    );
+    // It told the controller which connection it lost; the controller
+    // replaces only that one, never the newer one.
+    let retries = controller.retries.lock().unwrap();
+    assert!(retries.iter().all(|retry| retry["failedEpoch"] == 1));
+}
+
+/// A typed stop during the first connection still ends it at once.
+#[tokio::test]
+async fn a_first_connection_ends_on_the_controllers_stop() {
+    struct Stopped;
+    #[async_trait]
+    impl RpcService for Stopped {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            let once = |value: Value| {
+                Ok(RpcReply::Stream(Box::pin(
+                    stream::once(async move { value }).chain(stream::pending()),
+                )))
+            };
+            match method {
+                methods::CLOUD_ACCOUNT_STATUS => once(json!({"user":{"id":"owner"}})),
+                methods::CLOUD_ENVIRONMENT => once(
+                    json!({"state":"blocked","epoch":1,"message":zuse_engine::cloud::environment::ARCHIVED_MESSAGE}),
+                ),
+                _ => Err(RpcError::UnknownMethod(method.into())),
+            }
+        }
+    }
+    let target = CloudTarget {
+        controller: EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(Stopped))),
+        subject: "owner".into(),
+        organization: None,
+        workspace: "workspace-one".into(),
+        initial_session: "session-one".into(),
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), bootstrap(target))
+        .await
+        .expect("a typed stop is not waited out");
+    assert!(result.is_err());
+}

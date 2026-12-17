@@ -145,6 +145,7 @@ Status: **W** worked · **P** partial (the class came back another way) · **R**
 | 12-16 | #1019, 12-17 #1026 | Agent tests killed the runtime cgroup → "runtime unavailable" until the backstop | Sweep only own service; agent scopes; relaunch after signal kill | U: real systemd not verified |
 | 12-17 | **#1032** | Strip on **every** deploy, sometimes >30 s. Old API ran out its 10 s stop; Caddy 502 for ~13 s; old process kept renewing 25 s leases → ~20 s `owned_elsewhere` | SIGTERM: close all with **1012**, release leases, 3 s drain. Caddy `lb_try_duration 30s`. One `ConnectionHealth` (10 s show, 2 s settle, re-drops merged), `fault: cloud\|computer`, Reconnect only after a typed stop. Fast retries capped at 4 s ×16, then 15 s | Server and edge live since 2026-12-17 00:20–00:23Z. Logs show 0 502s and 0 refusals across 2 deploys since. **U in the real app**: flow 5 not yet driven with screenshots. A runtime restart over 10 s still shows "The computer is reconnecting" (cause 6) |
 | 12-17 | #1033 | Unknown event kind → reconnect loop; unknown control dropped the connection | Tolerant decoders, `Control::Unknown` | U: needs app and runtime releases in the field |
+| 12-17 | `swarajbachu/fix-empty-zapper-after-reconnect` | New cloud Zapper's chat empty, model picker loading forever (prod, 0.28.0): the gateway's availability notice ended the controller's channel during the desktop's **first** identity check, and the first connection tried once ("connection closed", never retried; parking, item 3 below) | First connection follows the controller like a reconnect (`first_connection`); a failed start of a cloud computer is offline with Retry and retried with backoff | U until a new cloud Zapper is created in the real app |
 | 12-17 | this PR | Cause 1 (team loop); keepalive constants duplicated and untested; no guard on the edge config or the stop budget | See "Fixes in this PR" | U until a team chat is driven on staging |
 
 ## What retries did wrong, over time
@@ -164,6 +165,7 @@ Status: **W** worked · **P** partial (the class came back another way) · **R**
    - Any token error meant `blocked` with no timer (#754).
    - Any untyped `blocked` parked (#991).
    - One-shot `connect_execution` (#418).
+   - One-shot first connection of a link (0.28.0): only reconnects followed the controller, so a new computer becoming available during the first identity check left a cloud Zapper's chat empty for good.
    - Each fix covered only the causes seen that day. Since #991 only a typed `StopReason` stops retrying; everything else retries forever (`transient_failures_slow_down_but_never_stop_retrying`).
 4. **Banner timing.**
    - 20 s (#418): too slow to explain a real outage.
@@ -223,6 +225,7 @@ Status: **W** worked · **P** partial (the class came back another way) · **R**
 | I10 | A retry from the UI thread never crashes | `cloud_connection/tests.rs` `a_retry_from_a_thread_without_a_runtime_reaches_the_controller` (exists) |
 | I11 | A lease is never extended by a transient failure; a pause closes as pause | `gateway.rs` `capacity_tests::transient_failure_cannot_extend_ownership_or_mask_fencing`, `a_paused_computer_closes_as_paused_not_as_a_generation_change` (exist) |
 | I12 | Backpressure slows a socket instead of closing it; every compressed frame is whole | `backpressure_tests::a_replay_burst_larger_than_the_queue_waits_instead_of_closing_the_client`, `capacity_tests::each_gateway_frame_is_complete_even_for_large_image_like_payloads` (exist) |
+| I13 | A link's first connection follows the controller like a reconnect: a connection replaced under its identity check waits for the next one; only a typed stop ends it | `crates/ui/src/state/cloud_connection/tests.rs` `a_first_connection_follows_the_controller_when_its_computer_becomes_available`, `a_first_connection_ends_on_the_controllers_stop` (**new**) |
 
 **Invariants with no automated test yet:**
 

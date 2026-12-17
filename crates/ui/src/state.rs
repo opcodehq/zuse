@@ -45,15 +45,23 @@ use crate::change_requests::{
 const TRANSCRIPT_CACHE_CAP: usize = 12;
 const TRANSCRIPT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Startup attempts to reach a remote computer. A failed one waits for the
-/// user's Retry rather than trying again on its own.
+/// Startup attempts to reach another computer. A failed one on the network
+/// shows the computer offline with Retry and tries again on its own
+/// ([`AppState::retry_boot_later`]); a refusal or a sleeping computer waits
+/// for the user.
 #[derive(Default)]
 struct BootAttempt {
     in_flight: Option<uuid::Uuid>,
     /// The last attempt failed on the network, not a refusal.
     unreachable: bool,
-    /// The remote computer this workspace opens, kept for Retry.
+    /// The other computer this workspace opens (paired, account, routed or
+    /// cloud), kept for Retry.
     remote: Option<EngineBootConfig>,
+    /// Network failures in a row since the last attach: paces the retries.
+    failures: u32,
+    /// The retry scheduled after the last failure; another attempt (or an
+    /// attach) supersedes it.
+    retry_scheduled: Option<uuid::Uuid>,
     /// The cloud computer this workspace opens, kept for Wake.
     cloud: Option<EngineBootConfig>,
     /// A sleeping cloud computer is being woken.
@@ -81,11 +89,49 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
 /// How long opening another computer may take before it shows as offline.
 const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
-fn targets_remote_computer(config: &EngineBootConfig) -> bool {
-    matches!(
-        config.target,
-        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_))
-    )
+/// Which computer an engine boot opens. One answer for every boot, so a
+/// cloud computer is "another computer" exactly like a paired one: its
+/// failed start shows offline with Retry and retries on its own. 0.28.0
+/// left cloud out of that, so a new cloud Zapper whose first connection
+/// failed showed an empty chat and a model picker loading forever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootTarget {
+    /// The engine on this machine (embedded, or the daemon on the port).
+    ThisComputer,
+    /// A cloud computer, through this machine's controller.
+    Cloud,
+    /// A paired, account or routed computer.
+    Other,
+}
+
+impl BootTarget {
+    pub(crate) fn of(config: &EngineBootConfig) -> Self {
+        match config.target {
+            None => Self::ThisComputer,
+            Some(RemoteTarget::Cloud(_)) => Self::Cloud,
+            Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_)) => {
+                Self::Other
+            }
+        }
+    }
+
+    pub(crate) fn another_computer(self) -> bool {
+        self != Self::ThisComputer
+    }
+
+    /// How long the first connection may take before the computer reads as
+    /// offline. A cloud computer has none here: its controller reports ready
+    /// or a typed stop, and a new one can take minutes to start.
+    pub(crate) fn deadline(self) -> Option<std::time::Duration> {
+        (self == Self::Other).then_some(REMOTE_CONNECT_DEADLINE)
+    }
+}
+
+/// The wait before retrying another computer that failed to open, after
+/// `failures` failures in a row: 2 s doubling to a minute, never stopping.
+pub(crate) fn boot_retry_delay(failures: u32) -> std::time::Duration {
+    let exponent = failures.saturating_sub(1).min(5);
+    std::time::Duration::from_secs((2u64 << exponent).min(60))
 }
 
 struct CachedTranscript {
@@ -5259,7 +5305,8 @@ impl AppState {
     /// tokio, then attach subscriptions. Safe to call again after `Failed`.
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
         let data_dir = config.data_dir.clone();
-        let remote = targets_remote_computer(&config);
+        let target = BootTarget::of(&config);
+        let remote = target.another_computer();
         let preserve_sleep = state.read(cx).computer_asleep();
         let attempt = uuid::Uuid::new_v4();
         let started = state.update(cx, |s, cx| {
@@ -5269,6 +5316,7 @@ impl AppState {
             s.boot_attempt.waking = None;
             s.boot_attempt.wake_error = None;
             s.boot_attempt.in_flight = Some(attempt);
+            s.boot_attempt.retry_scheduled = None;
             if remote {
                 s.boot_attempt.remote = Some(config.clone());
             }
@@ -5292,13 +5340,13 @@ impl AppState {
         }
         let started_at = std::time::Instant::now();
         let boot = Tokio::spawn(cx, async move {
-            if !remote {
+            let Some(deadline) = target.deadline() else {
                 return EngineHandle::bootstrap(config).await;
-            }
+            };
             // Another computer that never answers (asleep, or a relay that
             // accepted and went quiet) must end as offline with Retry, never
             // as "Connecting…" forever.
-            tokio::time::timeout(REMOTE_CONNECT_DEADLINE, EngineHandle::bootstrap(config))
+            tokio::time::timeout(deadline, EngineHandle::bootstrap(config))
                 .await
                 .unwrap_or_else(|_| {
                     Err(anyhow::Error::new(RpcError::Transport(
@@ -5325,11 +5373,11 @@ impl AppState {
                 s.boot_attempt.in_flight = None;
                 match outcome {
                     Ok(handle) => {
-                        tracing::info!(ms, remote, "engine attached");
+                        tracing::info!(ms, remote, ?target, "engine attached");
                         s.attach_engine(handle, cx)
                     }
                     Err((message, unreachable)) => {
-                        tracing::error!(%message, ms, remote, "engine bootstrap failed");
+                        tracing::error!(%message, ms, remote, ?target, "engine bootstrap failed");
                         if preserve_sleep && s.computer_asleep() {
                             s.boot_attempt.wake_error = Some(message);
                         } else {
@@ -5340,6 +5388,9 @@ impl AppState {
                         // cached instead of waiting on it.
                         if s.computer_offline() {
                             s.transcript_replayed = true;
+                        }
+                        if s.boot_retries_on_its_own() {
+                            s.retry_boot_later(cx);
                         }
                         cx.notify();
                     }
@@ -5361,14 +5412,62 @@ impl AppState {
                     .is_some_and(|engine| !engine.connection_stopped()))
     }
 
+    /// A failed start of another computer that only the network stopped:
+    /// it is shown offline with Retry, and tried again on its own. A refusal
+    /// or a sleeping computer waits for the user (Wake, or a changed
+    /// account).
+    pub(crate) fn boot_retries_on_its_own(&self) -> bool {
+        self.engine.is_none()
+            && self.boot_attempt.remote.is_some()
+            && self.computer_offline()
+            && self.computer_unreachable()
+            && !self.computer_asleep()
+    }
+
+    /// Try a computer that failed to open again after a backoff, unless
+    /// something else (Retry, Wake, an attach) got there first.
+    fn retry_boot_later(&mut self, cx: &mut Context<Self>) {
+        self.boot_attempt.failures = self.boot_attempt.failures.saturating_add(1);
+        let delay = boot_retry_delay(self.boot_attempt.failures);
+        let scheduled = uuid::Uuid::new_v4();
+        self.boot_attempt.retry_scheduled = Some(scheduled);
+        tracing::info!(
+            failures = self.boot_attempt.failures,
+            delay_ms = delay.as_millis() as u64,
+            "computer failed to open; retrying on its own"
+        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Some(state) = this.upgrade() else {
+                return;
+            };
+            cx.update(|cx| {
+                let s = state.read(cx);
+                if s.boot_attempt.retry_scheduled != Some(scheduled)
+                    || s.connecting_now()
+                    || !s.boot_retries_on_its_own()
+                {
+                    return;
+                }
+                Self::retry_computer(state, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Whether this state opens another computer (paired, account, or
     /// cloud) rather than the one the app runs on.
     pub(crate) fn opens_another_computer(&self) -> bool {
         self.boot_attempt.remote.is_some() || self.boot_attempt.cloud.is_some()
     }
 
+    /// A paired, account or routed computer's first connection is opening.
+    /// A cloud computer's start reads in its chat (the Zapper's "Starting"
+    /// line, the connection strip), not as a tray pill.
     pub(crate) fn remote_computer_connecting(&self) -> bool {
-        self.boot_attempt.remote.is_some() && self.connection == ConnectionStatus::Connecting
+        self.boot_attempt.remote.is_some()
+            && self.boot_attempt.cloud.is_none()
+            && self.connection == ConnectionStatus::Connecting
     }
 
     /// A connection attempt (or a sleeping computer's wake) is running
@@ -5501,9 +5600,16 @@ impl AppState {
         {
             return;
         }
-        let Some(config) = s.boot_attempt.remote.clone() else {
+        let Some(mut config) = s.boot_attempt.remote.clone() else {
             return;
         };
+        // A cloud computer opens through this computer's current controller,
+        // as Wake does.
+        if let Some(RemoteTarget::Cloud(target)) = &mut config.target
+            && let Some(controller) = crate::computers::local_engine(cx)
+        {
+            target.controller = controller;
+        }
         Self::bootstrap(state, config, cx);
     }
 
@@ -5664,6 +5770,8 @@ impl AppState {
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
         self.boot_attempt.unreachable = false;
+        self.boot_attempt.failures = 0;
+        self.boot_attempt.retry_scheduled = None;
         self.boot_attempt.in_flight = None;
         self.boot_attempt.waking = None;
         self.boot_attempt.wake_error = None;
@@ -7767,6 +7875,120 @@ mod tests {
             anyhow::Error::new(RpcError::Transport("The computer didn't answer".into()));
         assert!(unreachable_error(&timed_out));
         assert!(REMOTE_CONNECT_DEADLINE <= std::time::Duration::from_secs(30));
+    }
+
+    fn boot_config(target: Option<RemoteTarget>) -> EngineBootConfig {
+        EngineBootConfig {
+            target,
+            data_dir: std::env::temp_dir(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: HarnessId::Mock,
+        }
+    }
+
+    fn cloud_boot_config() -> EngineBootConfig {
+        struct Silent;
+        #[async_trait]
+        impl RpcService for Silent {
+            async fn handle(
+                &self,
+                method: &str,
+                _: serde_json::Value,
+            ) -> Result<RpcReply, RpcError> {
+                Err(RpcError::UnknownMethod(method.into()))
+            }
+        }
+        boot_config(Some(RemoteTarget::Cloud(CloudTarget {
+            controller: EngineHandle::from_test_client(memory_client(Arc::new(Silent))),
+            subject: "owner".into(),
+            organization: None,
+            workspace: "workspace".into(),
+            initial_session: "zapper-seo-0".into(),
+        })))
+    }
+
+    /// 0.28.0: a new cloud Zapper's computer failed its first connection
+    /// ("engine bootstrap failed connection closed remote=false") and its
+    /// chat showed nothing at all, with the model picker loading forever:
+    /// a cloud computer was not "another computer", so its failure was
+    /// neither offline nor retried. Every other computer, cloud included,
+    /// is one now; only a cloud computer has no connect deadline of its own
+    /// (its controller says ready or why not, and a new one takes a while).
+    #[tokio::test]
+    async fn a_cloud_computer_is_another_computer_with_no_deadline_of_its_own() {
+        assert_eq!(BootTarget::of(&boot_config(None)), BootTarget::ThisComputer);
+        assert!(!BootTarget::ThisComputer.another_computer());
+        assert_eq!(BootTarget::ThisComputer.deadline(), None);
+        let cloud = BootTarget::of(&cloud_boot_config());
+        assert_eq!(cloud, BootTarget::Cloud);
+        assert!(cloud.another_computer());
+        assert_eq!(cloud.deadline(), None);
+        assert!(BootTarget::Other.another_computer());
+        assert_eq!(BootTarget::Other.deadline(), Some(REMOTE_CONNECT_DEADLINE));
+    }
+
+    /// The invariant behind the empty Zapper: a computer that failed to
+    /// open on the network ends offline, with Retry, and retries on its
+    /// own. A refusal or a sleeping computer waits for the user instead.
+    #[tokio::test]
+    async fn a_failed_start_of_another_computer_is_offline_and_retries_on_its_own() {
+        let failed = |message: &str, unreachable: bool| {
+            let mut state = AppState::new();
+            let config = cloud_boot_config();
+            state.boot_attempt.remote = Some(config.clone());
+            state.boot_attempt.cloud = Some(config);
+            state.boot_attempt.unreachable = unreachable;
+            state.connection = ConnectionStatus::Failed(message.into());
+            state
+        };
+
+        let lost = failed("connection closed", true);
+        assert!(lost.computer_offline(), "never an empty chat with no state");
+        assert_eq!(
+            crate::computers::Health::of(&lost),
+            crate::computers::Health::Offline
+        );
+        assert_eq!(lost.computer_refusal(), None, "offline, not refused");
+        assert!(lost.boot_retries_on_its_own());
+        assert!(!lost.remote_computer_connecting());
+
+        let refused = failed(
+            "Select this cloud workspace from its original account.",
+            false,
+        );
+        assert!(refused.computer_offline());
+        assert!(refused.computer_refusal().is_some(), "says why, with Retry");
+        assert!(!refused.boot_retries_on_its_own());
+
+        let asleep = failed(zuse_engine::cloud::environment::PAUSED_MESSAGE, true);
+        assert!(asleep.computer_asleep());
+        assert!(
+            !asleep.boot_retries_on_its_own(),
+            "a sleeping computer waits for Wake"
+        );
+
+        // This computer's own engine is not retried here.
+        let mut local = AppState::new();
+        local.boot_attempt.unreachable = true;
+        local.connection = ConnectionStatus::Failed("connection closed".into());
+        assert!(!local.boot_retries_on_its_own());
+    }
+
+    /// Retries after a failed start back off and never stop.
+    #[test]
+    fn retries_after_a_failed_start_back_off_to_a_minute() {
+        let delays: Vec<_> = (1..=12).map(boot_retry_delay).collect();
+        assert_eq!(delays[0], std::time::Duration::from_secs(2));
+        assert!(delays.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(*delays.last().unwrap(), std::time::Duration::from_secs(60));
+        assert_eq!(
+            boot_retry_delay(u32::MAX),
+            std::time::Duration::from_secs(60)
+        );
     }
     use chrono::TimeDelta;
     use gpui::AppContext;
