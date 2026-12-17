@@ -1702,7 +1702,8 @@ impl Onboarding {
     fn back_and_skip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let facts = self.facts(cx);
         let step = self.flow.current();
-        let back = self.flow.can_go_back(&facts);
+        // Choosing a plan, Back sits above the title instead.
+        let back = self.flow.can_go_back(&facts) && !self.choosing_plan(cx);
         // Sign-in's skip is the "without an account" button; the plan's
         // keeps Zuse on this computer.
         let linked = step == Step::LinkGithub
@@ -1847,6 +1848,16 @@ impl Onboarding {
             .max_w(px(if wide { PLAN_WIDTH } else { look::FORM_WIDTH }))
             .when_some(arrived, |v, arrived| {
                 v.child(div().pb(px(14.)).child(look::connected(arrived)))
+            })
+            .when(wide && self.flow.can_go_back(&self.facts(cx)), |v| {
+                v.child(
+                    row().pb(px(16.)).child(
+                        look::link("onboarding-back-top", "Back")
+                            .child(icon("arrow-left").size(px(14.)).text_color(look::muted()))
+                            .flex_row_reverse()
+                            .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                    ),
+                )
             })
             .child(look::title(heading))
             .child(div().pt(px(6.)).child(look::subtitle(summary)))
