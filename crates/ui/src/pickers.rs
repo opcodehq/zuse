@@ -776,9 +776,7 @@ pub(crate) fn agent_brand_icon(
     model: Option<&str>,
 ) -> (&'static str, Option<gpui::Hsla>) {
     match model.filter(|_| harness == HarnessId::Zuse) {
-        Some(model) => {
-            maker_brand_icon(ModelMaker::of(model, &model_name(model)))
-        }
+        Some(model) => maker_brand_icon(ModelMaker::of(model, &model_name(model))),
         None => harness_brand_icon(harness),
     }
 }

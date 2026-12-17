@@ -35,9 +35,7 @@ fn bare(id: &str) -> &str {
 /// Whether `label` names the model rather than repeating its id.
 fn readable(id: &str, label: &str) -> bool {
     let label = label.trim();
-    !label.is_empty()
-        && !label.eq_ignore_ascii_case(id)
-        && !label.eq_ignore_ascii_case(bare(id))
+    !label.is_empty() && !label.eq_ignore_ascii_case(id) && !label.eq_ignore_ascii_case(bare(id))
 }
 
 /// Remember one model's label. Ignored when it only repeats the id.

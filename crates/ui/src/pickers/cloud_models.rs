@@ -235,8 +235,8 @@ impl Pickers {
 
 #[cfg(test)]
 mod model_name_tests {
-    use super::*;
     use super::super::ModelName;
+    use super::*;
     use serde_json::json;
 
     fn bound_picker(cx: &mut gpui::TestAppContext, model: &str) -> Entity<Pickers> {
@@ -334,7 +334,10 @@ mod model_name_tests {
                 cx,
             );
             let row = &picker.cloud.catalog.as_ref().unwrap().providers[0].models[0];
-            assert_eq!(row.label, "GPT Chip Prefixed", "the picker row reads the same");
+            assert_eq!(
+                row.label, "GPT Chip Prefixed",
+                "the picker row reads the same"
+            );
         });
         assert_eq!(
             chip(&picker, cx),

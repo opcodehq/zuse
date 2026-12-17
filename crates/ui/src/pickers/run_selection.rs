@@ -27,8 +27,8 @@ use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
 
 use super::{
-    DraftConfig, accounts, clamp_reasoning, cloud_options, entry,
-    offered_harnesses, offered_options, to_wire,
+    DraftConfig, accounts, clamp_reasoning, cloud_options, entry, offered_harnesses,
+    offered_options, to_wire,
 };
 use crate::popover::Loadable;
 use crate::settings::composer::ComposerDefaults;
@@ -896,22 +896,20 @@ impl<'a> Selection<'a> {
             Mode::Titles(title) => Some(match (title.harness, title.model.as_deref()) {
                 (None, _) => SavedLabel::SessionAgent,
                 (Some(_), None) => SavedLabel::AgentDefault,
-                (Some(harness), Some(id)) => SavedLabel::Named(
-                    names::name(
-                        id,
-                        self.catalog
-                            .models_of(harness)
-                            .and_then(|models| resolve_model(harness, models, id))
-                            .map(|m| m.label.as_str())
-                            .or_else(|| {
-                                s.saved_default
-                                    .filter(|saved| {
-                                        Some(saved.provider) == self.harness && saved.model == id
-                                    })
-                                    .map(|saved| saved.label.as_str())
-                            }),
-                    ),
-                ),
+                (Some(harness), Some(id)) => SavedLabel::Named(names::name(
+                    id,
+                    self.catalog
+                        .models_of(harness)
+                        .and_then(|models| resolve_model(harness, models, id))
+                        .map(|m| m.label.as_str())
+                        .or_else(|| {
+                            s.saved_default
+                                .filter(|saved| {
+                                    Some(saved.provider) == self.harness && saved.model == id
+                                })
+                                .map(|saved| saved.label.as_str())
+                        }),
+                )),
             }),
             Mode::Composer(_) | Mode::CloudTask(_) => None,
         }
