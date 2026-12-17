@@ -142,6 +142,7 @@ mod cloud_info;
 mod cloud_sidebar;
 mod cloud_start;
 mod cloud_tabs;
+mod ended_conversations;
 mod conversation_strip;
 mod desktop_panel;
 mod front_conversation;
@@ -2687,6 +2688,9 @@ pub struct Shell {
     appearance_settings_sub: Option<Subscription>,
     /// Session-row context menu, including the Copy submenu.
     sidebar_thread_tabs: Vec<String>,
+    /// The ended-conversations revision last reconciled
+    /// (`close_ended_conversations`).
+    ended_seen: u64,
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
     /// Custom "Snooze until…" date entry.
     snooze_dialog: Option<attention::SnoozeDialog>,
@@ -3545,6 +3549,7 @@ impl Shell {
             appearance_settings_sub: None,
             chat_menu: popover::Popup::default(),
             sidebar_thread_tabs: Vec::new(),
+            ended_seen: 0,
             cloud_thread_rename: None,
             snooze_dialog: None,
             activity_settled_limit: 10,
@@ -3898,6 +3903,7 @@ impl Shell {
             }
             return;
         }
+        self.close_ended_conversations(cx);
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);

@@ -800,6 +800,11 @@ impl ChatSurface {
                 chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
             })
             .filter(|chat| zappers || !state.is_zapper_row(chat))
+            .filter(|chat| {
+                state
+                    .conversation_gone(crate::state::Conversation::Chat(&chat.id))
+                    .is_none()
+            })
             .filter(|chat| !state.attention_quiet(&chat.id, now))
             .collect();
         chats
@@ -828,6 +833,11 @@ impl ChatSurface {
             .iter()
             .filter(|chat| chat.is_top_level())
             .filter(|chat| zappers || !state.is_zapper_row(chat))
+            .filter(|chat| {
+                state
+                    .conversation_gone(crate::state::Conversation::Chat(&chat.id))
+                    .is_none()
+            })
             .filter(|chat| {
                 filter.is_none_or(|filter| {
                     let state = attention

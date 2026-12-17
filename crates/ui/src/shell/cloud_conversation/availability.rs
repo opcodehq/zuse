@@ -9,7 +9,7 @@
 //! operations, the attached tools) are read afresh with every event.
 pub(super) use crate::state::connection_health::Notice;
 use crate::state::connection_health::{ConnectionHealth, Fault, Observation};
-use crate::state::{Access, CloudAvailability, Controls, Lifecycle, Tools};
+use crate::state::{Access, CloudAvailability, Controls, Ended, Lifecycle, Tools};
 use gpui::SharedString;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -159,6 +159,9 @@ pub(super) struct Machine {
     connect_failed: bool,
     /// The typed reason the controller stopped trying, if it did.
     stop: Option<SharedString>,
+    /// The conversation ended (its computer deleted or its chat archived):
+    /// terminal. Nothing is watched, connected or retried again.
+    ended: Option<Ended>,
     /// Which side the controller last said was down.
     fault: Fault,
     /// The one connection-health value every surface of this chat reads.
@@ -178,6 +181,28 @@ pub(super) struct Machine {
 impl Machine {
     pub(super) fn handle(&mut self, event: Event, facts: Facts, now: Instant) -> Vec<Command> {
         self.facts = facts;
+        if let Some(ended) = Ended::of_lifecycle(facts.row) {
+            self.end(ended);
+        }
+        // An ended conversation's computer is not woken, slept or watched
+        // again, whoever asks.
+        if let Some(ended) = self.ended
+            && matches!(
+                event,
+                Event::Wake(_)
+                    | Event::ToggleSleep
+                    | Event::Sleep
+                    | Event::EnvironmentUnavailable { .. }
+                    | Event::RetryDue
+                    | Event::OpenTools
+            )
+        {
+            if matches!(event, Event::Wake(_)) {
+                self.failure = Some(ended.text().into());
+            }
+            self.track_health(now);
+            return std::mem::take(&mut self.commands);
+        }
         match event {
             Event::Authorized => {
                 if self.access != Access::Owner {
@@ -350,8 +375,7 @@ impl Machine {
             }
             Event::Deleting => {
                 self.environment = Environment::Waiting;
-                self.watching = false;
-                self.connecting = false;
+                self.end(Ended::Deleted);
             }
             Event::RuntimeReplaced => self.connecting = false,
         }
@@ -372,6 +396,9 @@ impl Machine {
     /// What the connection is doing, as its health reads it. Asleep, paused
     /// or another account's has nothing to report: its own state says so.
     fn observation(&self, facts: Facts) -> Observation {
+        if let Some(ended) = self.ended {
+            return Observation::Ended(ended);
+        }
         if !self.owner() || facts.row.sleeping() || self.environment == Environment::Paused {
             return Observation::Healthy;
         }
@@ -396,10 +423,38 @@ impl Machine {
     /// a typed stop at once, a retry only once it has lasted. Never shown on
     /// a sleeping computer (its own state says so) or for another account's.
     pub(super) fn notice(&self, facts: Facts, now: Instant) -> Option<Notice> {
-        if !self.owner() || facts.row.sleeping() {
+        if !self.owner() {
+            return None;
+        }
+        if let Some(ended) = self.ended {
+            return Some(Notice::Ended(ended));
+        }
+        if facts.row.sleeping() {
             return None;
         }
         self.health.notice(now)
+    }
+    /// Why the conversation ended, once it has: the shell closes it.
+    pub(super) fn ended(&self) -> Option<Ended> {
+        self.ended
+    }
+    /// The conversation ended: stop everything that would reach its
+    /// computer. Terminal, so a later status, Reconnect or wake changes
+    /// nothing.
+    fn end(&mut self, ended: Ended) {
+        if self.ended.is_some_and(|known| known != Ended::Archived || ended == Ended::Archived) {
+            return;
+        }
+        self.ended = Some(ended);
+        self.stop = None;
+        self.waking = false;
+        self.watching = false;
+        self.retry_pending = false;
+        self.wake_after_sleep = false;
+        self.wake_after_authorize = false;
+        if self.connecting || self.facts.link != Link::None {
+            self.detach();
+        }
     }
 
     pub(super) fn value_with(&self, facts: Facts) -> CloudAvailability {
@@ -455,6 +510,12 @@ impl Machine {
     }
 
     fn environment(&mut self, status: &Value, interactive: bool) {
+        if let Some(ended) = Ended::of_status(status) {
+            self.end(ended);
+        }
+        if self.ended.is_some() {
+            return;
+        }
         let state = status["state"].as_str();
         // A wait for the computer ends at a status that will not become
         // ready on its own: a failed start, or a blocked connection
@@ -561,7 +622,7 @@ impl Machine {
     }
 
     fn watch(&mut self, interactive: bool) {
-        if !self.owner() || interactive && (self.facts.operation || !self.facts.controls) {
+        if self.ended.is_some() || !self.owner() || interactive && (self.facts.operation || !self.facts.controls) {
             return;
         }
         self.watching = true;
@@ -571,7 +632,7 @@ impl Machine {
     /// A pending backoff wait is honored; its timer, Reconnect, a file tab
     /// asking for the computer, or the connection coming back clear it.
     fn connect(&mut self) {
-        if !self.owner() || self.connecting || self.retry_pending {
+        if self.ended.is_some() || !self.owner() || self.connecting || self.retry_pending {
             return;
         }
         match self.facts.link {
@@ -599,7 +660,8 @@ impl Machine {
     /// tools. A computer not watched yet is watched, which starts one.
     /// Never resumes a sleeping computer.
     fn retry(&mut self, interactive: bool) {
-        if !self.owner()
+        if self.ended.is_some()
+            || !self.owner()
             || self.connecting
             || self.facts.row.sleeping()
             || self.facts.link == Link::Connected && !self.connect_failed
@@ -868,6 +930,72 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(machine.value_with(asleep).failure, None);
+    }
+
+    /// REGRESSION GUARD (2026-12-17): deleting a cloud Zapper fenced its
+    /// computer (4101), the controller read the row as gone and the chat
+    /// showed "Unarchive this thread before connecting." with Reconnect.
+    /// A deleted or archived computer now ends the conversation: one quiet
+    /// line, no Reconnect, and nothing is retried, watched or woken again.
+    #[test]
+    fn a_deleted_or_archived_computer_ends_without_reconnect() {
+        use zuse_engine::cloud::environment::{ARCHIVED_MESSAGE, DELETED_MESSAGE};
+        let start = Instant::now();
+        let ready = facts("ready");
+        let mut connected = ready;
+        connected.link = Link::Connected;
+        for (stop, ended) in [
+            (json!({"state":"blocked","epoch":2,"reason":"deleted","message":DELETED_MESSAGE}), Ended::Deleted),
+            (json!({"state":"blocked","epoch":2,"reason":"archived","message":ARCHIVED_MESSAGE}), Ended::Archived),
+            // A controller from before the `deleted` reason.
+            (json!({"state":"blocked","epoch":2,"message":ARCHIVED_MESSAGE}), Ended::Archived),
+        ] {
+            let mut machine = owner();
+            environment(&mut machine, "ready", ready);
+            machine.handle(Event::ConnectFinished { connected: true }, connected, start);
+            // The gateway fences the computer (4101): the tools drop and the
+            // controller reconnects, which reads the row as gone.
+            let mut down = ready;
+            down.link = Link::Down;
+            status(&mut machine, json!({"state":"reconnecting","fault":"cloud"}), down, start);
+            let commands = status(&mut machine, stop.clone(), down, start);
+            assert_eq!(commands, vec![Command::Detach], "{stop}");
+            assert_eq!(machine.ended(), Some(ended), "{stop}");
+            let notice = machine.notice(ready, start).unwrap();
+            assert_eq!(notice, Notice::Ended(ended), "{stop}");
+            assert!(!notice.offers_reconnect(), "{stop}");
+            assert!(!notice.text().contains("Unarchive"), "{stop}");
+            assert!(!machine.watching(), "{stop}");
+            for event in [
+                Event::Reconnect,
+                Event::RetryDue,
+                Event::Wake(Wake::Desktop),
+                Event::ToggleSleep,
+                Event::Row,
+                Event::EnvironmentUnavailable { interactive: false },
+            ] {
+                assert_eq!(
+                    machine.handle(event, ready, start + Duration::from_secs(60)),
+                    vec![],
+                    "{stop}: {event:?}"
+                );
+            }
+            // A later ready status (a stale stream) changes nothing.
+            assert_eq!(
+                status(&mut machine, json!({"state":"ready","epoch":3}), ready, start),
+                vec![]
+            );
+            assert_eq!(machine.notice(ready, start + Duration::from_secs(600)), Some(Notice::Ended(ended)));
+        }
+        // The row alone (read on the computer menu's delete) ends it too.
+        let mut machine = owner();
+        let deleting = facts("deleting");
+        assert_eq!(machine.handle(Event::Row, deleting, start), vec![]);
+        assert_eq!(machine.ended(), Some(Ended::Deleted));
+        assert_eq!(
+            machine.notice(deleting, start).map(|notice| notice.offers_reconnect()),
+            Some(false)
+        );
     }
 
     fn status(machine: &mut Machine, status: Value, facts: Facts, now: Instant) -> Vec<Command> {

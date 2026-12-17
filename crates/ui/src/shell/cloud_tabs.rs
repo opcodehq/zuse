@@ -115,6 +115,13 @@ impl CloudTabs {
             })
             .cloned()
     }
+    /// Forget every conversation on a computer `gone` names (its Zapper or
+    /// computer deleted, its chat archived), tabs and remembered tab alike.
+    pub(super) fn forget_where(&mut self, gone: impl Fn(&str, &App) -> bool, cx: &App) {
+        self.views
+            .retain(|view| !gone(&view.read(cx).target.workspace, cx));
+        self.last_selected.retain(|workspace| !gone(workspace, cx));
+    }
     /// Another chat is opening: forget the chats left with a single tab.
     pub(super) fn forget_single_tab_chats(&mut self, opening: &str, cx: &App) {
         let mut counts = std::collections::HashMap::<String, usize>::new();

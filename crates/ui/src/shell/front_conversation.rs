@@ -400,6 +400,17 @@ impl ChatSurface {
                     this.open_path_in(target.clone(), path.clone(), cx);
                 }
                 CloudConversationEvent::RefreshOpenTargets => this.refresh_open_targets(cx),
+                // Recorded once for every surface; the shell's state
+                // observer closes its tabs (`close_ended_conversations`).
+                CloudConversationEvent::Ended(ended) => {
+                    let workspace = view.read(cx).target.workspace.clone();
+                    let ended = *ended;
+                    this.local_state.update(cx, |state, cx| {
+                        if state.end_cloud_conversation(&workspace, ended) {
+                            cx.notify();
+                        }
+                    });
+                }
                 CloudConversationEvent::OpenLocalChat(chat_id) => {
                     this.show_front(Front::Chat(chat_id.clone()), cx)
                 }

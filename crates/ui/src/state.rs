@@ -136,6 +136,8 @@ mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
 pub(crate) mod connection_health;
+mod conversation_end;
+pub(crate) use conversation_end::Ended;
 mod overlay;
 mod pull_request_route;
 pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};
@@ -1120,6 +1122,9 @@ pub struct AppState {
     pub(crate) cloud_zapper_computers: HashMap<String, serde_json::Value>,
     cloud_zapper_watch: Option<Task<()>>,
     cloud_zapper_scope: Option<(String, Option<String>)>,
+    /// The cloud conversations and Zappers this app learned are gone (see
+    /// [`Self::conversation_gone`]).
+    ended: conversation_end::EndedConversations,
     /// Devices whose Zapper list has arrived since the runtime started.
     zappers_loaded: HashSet<String>,
     /// When the Zapper watches started, bounding how long unloaded lists
@@ -1472,6 +1477,7 @@ impl AppState {
             cloud_zapper_computers: HashMap::new(),
             cloud_zapper_watch: None,
             cloud_zapper_scope: None,
+            ended: Default::default(),
             zappers_loaded: HashSet::new(),
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
@@ -2440,22 +2446,10 @@ impl AppState {
         ) {
             return true;
         }
-        if !zapper_chat_id(&chat.id) {
-            return false;
-        }
-        // A coordinator conversation of a deleted Zapper rejoins its project
-        // once every watched device's Zapper list is in (any of them may own
-        // it). Lists that never arrive (no Zapper support, failing watches)
-        // stop hiding anything after a short grace.
-        let fresh = (Utc::now() - chat.created_at).num_minutes() < 5;
-        let loading = !self
-            .zapper_watches
-            .keys()
-            .all(|device| self.zappers_loaded.contains(device))
-            && self
-                .zappers_watching_since
-                .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30));
-        fresh || loading
+        // A Zapper's own conversation is never a plain chat: not while its
+        // Zapper's list loads, and not once the Zapper is deleted
+        // ([`Self::conversation_gone`]).
+        zapper_chat_id(&chat.id)
     }
 
     pub fn apply_zappers(&mut self, zappers: Vec<zuse_protocol::zappers::Zapper>) -> bool {
@@ -2634,12 +2628,89 @@ impl AppState {
     }
 
 
-    /// A cloud Zapper and its computer are gone.
+    /// A cloud Zapper and its computer are gone, and with them every
+    /// conversation on its computer and on its threads' computers.
     pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
+        let mut ended: Vec<String> = self.cloud_zapper_workspaces.get(id).cloned().into_iter().collect();
+        if let Some(snapshot) = self.cloud_zapper_snapshots.get(id) {
+            ended.extend(snapshot.threads.values().map(|thread| thread.workspace_id.clone()));
+        }
+        for workspace in ended {
+            self.ended.end_workspace(&workspace, Ended::ZapperDeleted);
+        }
+        self.ended.end_zapper(id);
         self.zappers.retain(|z| z.id != id);
         self.cloud_zapper_workspaces.remove(id);
         self.cloud_zapper_snapshots.remove(id);
         self.cloud_zapper_computers.remove(id);
+    }
+
+    /// Zapper `id` was deleted (on any computer): its panel and pages close.
+    /// Its own conversations follow from its computer (cloud) or its list
+    /// (a computer's own Zappers).
+    pub(crate) fn end_zapper(&mut self, id: &str) -> bool {
+        self.ended.end_zapper(id)
+    }
+
+    /// A cloud conversation read that its computer ended (its row, or its
+    /// controller's stop). Returns whether that is news.
+    pub(crate) fn end_cloud_conversation(&mut self, workspace: &str, why: Ended) -> bool {
+        self.ended.end_workspace(workspace, why)
+    }
+
+    /// The user opens an archived cloud chat again (restored, or from its
+    /// live row): it is no longer ended. A deleted one stays gone.
+    pub(crate) fn reopen_cloud_conversation(&mut self, workspace: &str) -> bool {
+        self.ended.reopen(workspace)
+    }
+
+    /// Whether Zapper `id` was deleted while this app watched.
+    pub(crate) fn zapper_deleted(&self, id: &str) -> bool {
+        self.ended.zapper_deleted(id)
+    }
+
+    /// Moves whenever a conversation or Zapper ends: surfaces reconcile then.
+    pub(crate) fn ended_revision(&self) -> u64 {
+        self.ended.revision()
+    }
+
+    /// THE answer to "is this conversation's owner gone?": its Zapper was
+    /// deleted, its cloud computer was deleted, or its chat was archived.
+    /// Tabs, the conversation in front, the sidebar, Zappers, recents and
+    /// the connection strip all read this; none keeps a check of its own.
+    pub(crate) fn conversation_gone(&self, conversation: Conversation<'_>) -> Option<Ended> {
+        match conversation {
+            Conversation::Cloud(workspace) => self.ended.workspace(workspace),
+            Conversation::Chat(chat) => self.zapper_conversation_gone(chat).then_some(Ended::ZapperDeleted),
+        }
+    }
+
+    /// A Zapper's own conversation (its coordinator, current or earlier)
+    /// whose Zapper no list names anymore, once every list is in. A new
+    /// coordinator its list has not reported yet is not gone.
+    fn zapper_conversation_gone(&self, chat_id: &str) -> bool {
+        use zuse_protocol::presentation::zapper_panel::zapper_chat_id;
+        if !zapper_chat_id(chat_id) || self.coordinator_for_chat(chat_id).is_some() {
+            return false;
+        }
+        let fresh = self
+            .chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .is_some_and(|chat| (Utc::now() - chat.created_at).num_minutes() < 5);
+        !fresh && !self.zapper_lists_loading()
+    }
+
+    /// Some watched computer's Zapper list has not arrived yet (within a
+    /// short grace: lists that never arrive stop counting).
+    fn zapper_lists_loading(&self) -> bool {
+        !self
+            .zapper_watches
+            .keys()
+            .all(|device| self.zappers_loaded.contains(device))
+            && self
+                .zappers_watching_since
+                .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
     /// Whether the user may delete Zapper `id`: every Zapper except a team
@@ -2663,6 +2734,7 @@ impl AppState {
             .experiment_scope()
             .map(|account| (account, self.cloud_organization_id().map(str::to_owned)));
         if self.cloud_zapper_scope != scope {
+            self.ended.clear();
             self.zappers
                 .retain(|z| !self.cloud_zapper_workspaces.contains_key(&z.id));
             self.cloud_zapper_workspaces.clear();
@@ -7383,6 +7455,15 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
             format!("Snoozed until {when}")
         }
     }
+}
+
+/// A conversation whose owner may be gone (see [`AppState::conversation_gone`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Conversation<'a> {
+    /// A chat on a computer this app talks to, by id.
+    Chat(&'a str),
+    /// Every conversation on a cloud computer, by workspace.
+    Cloud(&'a str),
 }
 
 /// A conversation that may run a Zapper's thread (see

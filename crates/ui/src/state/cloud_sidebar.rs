@@ -760,7 +760,7 @@ impl AppState {
             catalog
                 .workspaces
                 .iter()
-                .any(|row| !archived_row(row) && !self.zapper_row(row))
+                .any(|row| !archived_row(row) && !self.zapper_row(row) && !self.gone_row(row))
         })
     }
     /// A listed computer a Zapper owns: its own, or one running a thread of
@@ -797,7 +797,7 @@ impl AppState {
             .cloud_catalog(cx)
             .map(Catalog::workspaces)
             .unwrap_or_default();
-        rows.retain(|row| !self.zapper_row(row));
+        rows.retain(|row| !self.zapper_row(row) && !self.gone_row(row));
         rows
     }
     /// The listed computers running threads of Zapper `zapper`, with each
@@ -811,6 +811,7 @@ impl AppState {
             .map(Catalog::workspaces)
             .unwrap_or_default()
             .into_iter()
+            .filter(|row| !self.gone_row(row))
             .filter_map(|row| {
                 let owner = self.zapper_thread_owner(
                     crate::state::ThreadConversation::Cloud {
@@ -868,7 +869,21 @@ impl AppState {
         workspace: &str,
         cx: &'a App,
     ) -> Option<&'a Value> {
-        self.cloud_catalog(cx)?.workspace(workspace)
+        self.cloud_catalog(cx)?
+            .workspace(workspace)
+            .filter(|_| !self.cloud_workspace_gone(workspace))
+    }
+    /// A listed computer whose conversations ended
+    /// ([`AppState::conversation_gone`]): it leaves every list at once,
+    /// before the account's list is read again.
+    fn cloud_workspace_gone(&self, workspace: &str) -> bool {
+        self.conversation_gone(crate::state::Conversation::Cloud(workspace))
+            .is_some()
+    }
+    fn gone_row(&self, row: &Value) -> bool {
+        row["workspaceId"]
+            .as_str()
+            .is_some_and(|workspace| self.cloud_workspace_gone(workspace))
     }
     pub(crate) fn set_cloud_sidebar_title(
         &mut self,

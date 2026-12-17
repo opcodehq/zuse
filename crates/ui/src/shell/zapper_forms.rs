@@ -1259,6 +1259,7 @@ impl Shell {
         }
         self.zapper_ui.retry = Some(command.clone());
         let command_id = command.command_id.clone();
+        let deleting = matches!(command.action, ZapperAction::Delete).then(|| command.zapper_id.clone());
         let mut params = serde_json::to_value(command).unwrap();
         if matches!(after, ZapperAfter::Created) {
             params["introduce"] = true.into();
@@ -1306,11 +1307,20 @@ impl Shell {
                             panel.update(cx, |p, cx| p.committed(cx));
                         }
                         this.zapper_ui.loaded = None;
-                        // Its computer went with it.
+                        // Its computer went with it, and every conversation
+                        // on it and on its threads' computers: their tabs
+                        // close (`close_ended_conversations`).
                         if let Some(deleted) = value["cloudZapperDeleted"].as_str() {
                             this.state.update(cx, |state, cx| {
                                 state.forget_cloud_zapper(deleted);
                                 cx.notify();
+                            });
+                        }
+                        if let Some(deleted) = &deleting {
+                            this.state.update(cx, |state, cx| {
+                                if state.end_zapper(deleted) {
+                                    cx.notify();
+                                }
                             });
                         }
                         if let Some(workspace) = value["cloudWorkspaceId"].as_str().filter(|id| !id.is_empty()) {

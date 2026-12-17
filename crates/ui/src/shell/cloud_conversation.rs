@@ -60,6 +60,9 @@ pub(super) enum CloudConversationEvent {
     RefreshOpenTargets,
     /// The chat moved to a device: open it there.
     OpenLocalChat(String),
+    /// Its computer was deleted (with its Zapper, perhaps) or its chat
+    /// archived: every tab of it closes.
+    Ended(crate::state::Ended),
     /// The composer's background-work tray asked for a running subagent.
     OpenSubagent {
         chat_id: String,
@@ -166,6 +169,8 @@ pub(super) struct CloudConversation {
     reconnect_wait: Option<Task<()>>,
     /// Paints the reconnecting strip once a drop outlasts its grace.
     reconnect_notice: Option<Task<()>>,
+    /// The conversation's end was reported to the shell (once).
+    ended_reported: bool,
     /// The attached computer connection has been down since then (it is
     /// reconnecting). Saved history keeps the chat current meanwhile.
     live_down_since: Option<std::time::Instant>,
@@ -491,6 +496,7 @@ impl CloudConversation {
             execution: None,
             reconnect_wait: None,
             reconnect_notice: None,
+            ended_reported: false,
             live_down_since: None,
             live_down_poll: None,
             saved_follow_poll: None,
@@ -832,6 +838,20 @@ impl CloudConversation {
             self.reconnect_wait = None;
         }
         self.publish_availability(cx);
+        // Its computer was deleted or its chat archived: the shell closes
+        // every tab of it and records why, for every other surface.
+        if let Some(ended) = self.availability.ended()
+            && !std::mem::replace(&mut self.ended_reported, true)
+        {
+            let zapper = !self.state.read(cx).zappers.is_empty();
+            tracing::info!(workspace = %self.target.workspace, ?ended, zapper, "Cloud chat: conversation ended");
+            cx.emit(CloudConversationEvent::Ended(ended.for_zapper(zapper)));
+        }
+    }
+    /// Why this conversation ended, if it has.
+    pub(super) fn ended(&self, cx: &App) -> Option<crate::state::Ended> {
+        let zapper = !self.state.read(cx).zappers.is_empty();
+        self.availability.ended().map(|ended| ended.for_zapper(zapper))
     }
     fn run(&mut self, command: availability::Command, cx: &mut Context<Self>) {
         use availability::Command;
@@ -1831,8 +1851,10 @@ impl CloudConversation {
     /// controller retries either way; nothing here does.
     pub(super) fn connection_notice(&self, cx: &App) -> Option<availability::Notice> {
         let facts = self.availability_facts(cx);
+        let zapper = !self.state.read(cx).zappers.is_empty();
         self.availability
             .notice(facts, cx.background_executor().now())
+            .map(|notice| notice.for_zapper(zapper))
     }
     /// The live transcript is flowing: a computer connection is attached and
     /// connected. An attached connection that is reconnecting delivers
@@ -2256,6 +2278,24 @@ impl ChatSurface {
         }
         if !self.cloud_tab_navigation_ready(cx) {
             return;
+        }
+        // A deleted computer's conversation never opens again; an archived
+        // one opened from a live row (restored) is no longer ended.
+        let ended = self
+            .local_state
+            .read(cx)
+            .conversation_gone(crate::state::Conversation::Cloud(&target.workspace));
+        match ended {
+            Some(crate::state::Ended::Archived) => {
+                self.local_state.update(cx, |state, _| {
+                    state.reopen_cloud_conversation(&target.workspace);
+                });
+            }
+            Some(ended) => {
+                crate::toast::error(cx, ended.text());
+                return;
+            }
+            None => {}
         }
         if let Some(front) = self.chat.front.cloud().cloned()
             && front.read(cx).target.same_conversation(&target)
