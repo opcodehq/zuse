@@ -1816,6 +1816,34 @@ mod tests {
         }
         assert_eq!(line(&client, cx), Line::None);
         assert_eq!(line(&local, cx), line(&client, cx));
+        // A turn runs: the Zapper's working line on both, never a cloud
+        // stage such as "Agent working…".
+        let started = chrono::Utc::now() - chrono::Duration::seconds(5);
+        for state in [&client, &local] {
+            state.update(cx, |state, _| {
+                state.apply_sessions(vec![zuse_protocol::Session {
+                    last_completed_turn_automatic: false,
+                    last_completed_turn_at: None,
+                    last_urgent_at: None,
+                    last_completed_turn: None,
+                    running_subagents: 0,
+                    awaiting_input: None,
+                    background_tasks: Vec::new(),
+                    notice: None,
+                    chat_id: coordinator.clone(),
+                    device_id: "cloud-device".into(),
+                    status: zuse_protocol::SessionStatus::Working,
+                    started_at: Some(started),
+                    updated_at: chrono::Utc::now(),
+                }]);
+            });
+        }
+        let working = line(&client, cx);
+        assert!(
+            matches!(&working, Line::Working { since: Some(at), .. } if *at == started),
+            "{working:?}"
+        );
+        assert_eq!(line(&local, cx), working);
         // Opening it again reuses the one computer.
         assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
         pump(cx);

@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 17 | 13 | 1 | 3 (ZAP-9, 16, 17) |
+| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 17 | 13 | 2 | 2 (ZAP-16, 17) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 2 | 4 (COST-02, 06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 2 | 3 (UPD-10, 11, 15) |
@@ -34,7 +34,7 @@ Status counts come from each file's Invariants table:
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 0 | 0 | 6 (SENDER-1 to 5 in flight, SENDER-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **138** | **79** | **13** | **46** |
+| **Total (excluding reconnect)** | | **138** | **79** | **14** | **45** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
