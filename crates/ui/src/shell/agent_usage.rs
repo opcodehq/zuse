@@ -164,6 +164,12 @@ impl Shell {
         buttons
     }
 
+    /// The cost of `scope`'s last report, for tests.
+    #[cfg(test)]
+    pub(super) fn agent_usage_cost(&self, scope: &str) -> Option<f64> {
+        self.agent_usage.reports.get(scope)?.1.as_ref()?.summary.cost_usd
+    }
+
     fn agent_usage_report(
         &self,
         scope: &'static str,
