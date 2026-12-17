@@ -143,6 +143,12 @@ async fn flush_results(
         Ok(())
     }
 }
+/// The server refused registration because automations are off there.
+fn server_disabled(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::authority::Failure>()
+        .is_some_and(|e| e.code == "automations_disabled")
+}
 pub async fn run(
     core: Arc<EngineCore>,
     authority: Authority,
@@ -166,14 +172,26 @@ pub async fn run(
             if synced.as_ref() != Some(&encoded)
                 || registered_at.elapsed() >= Duration::from_secs(60)
             {
-                let response = authority
+                let response = match authority
                     .post(
                         &bootstrap.workspace_id,
                         &["runtime", "automations"],
                         &bootstrap.runtime_credential,
                         &serde_json::to_value(snapshot)?,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        // The server has automations turned off: nothing here
+                        // can run, so say it where automations are saved and
+                        // switched on instead of retrying silently.
+                        if server_disabled(&error) {
+                            core.automations.set_server_disabled();
+                        }
+                        return Err(error);
+                    }
+                };
                 core.automations.set_hooks(
                     serde_json::from_value(response["hooks"].clone())?,
                     response["emailNotifications"] == true,
@@ -260,8 +278,11 @@ pub async fn run(
         .await;
         match result {
             Ok(()) => retry = 1000,
-            Err(_) => {
-                tracing::warn!("Automation synchronization deferred; durable work is retained");
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "Automation synchronization deferred; durable work is retained"
+                );
                 tokio::select! {_=cancel.cancelled()=>return Ok(()),changed=credentials.changed()=>{if changed.is_err(){return Ok(())}synced=None},_=tokio::time::sleep(Duration::from_millis(retry))=>{}}
                 retry = (retry * 2).min(60_000);
             }

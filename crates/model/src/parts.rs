@@ -971,8 +971,8 @@ fn merge_automation_result(call: &mut ToolCall, output: &str) {
 pub struct SavedAutomation {
     pub id: String,
     pub name: String,
-    /// On when saved. What a Zapper writes stays off until the owner turns
-    /// it on.
+    /// On when saved. What a Zapper creates is on unless its cloud server
+    /// can't run automations yet.
     pub enabled: bool,
     pub revision: Option<u64>,
 }

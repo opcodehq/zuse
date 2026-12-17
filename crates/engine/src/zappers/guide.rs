@@ -153,7 +153,7 @@ For a periodic review, compare recent evidence against existing notes. Consolida
 const AUTOMATIONS: &str = r#"# Automations and Slack
 
 zapper_automation manages your own automations. Each run wakes you with its prompt as an automation event, in a turn nobody is waiting on. Runs show your reply, and whether you finished.
-- What you save is off until the owner turns it on, on your page. Changing the prompt, triggers or onlyWhenNew of a running one turns it off again. Renaming doesn't. You can pause and delete your own, not turn one on.
+- What you create is on as soon as you save it. Tell the owner it is on and that they can turn it off on your page. Editing one keeps it on or off as it was. You can pause and delete your own, not turn one on that is off. If the save result has cannotRun, it was saved off: tell the owner that reason.
 - Schedules are 5-field cron in an IANA timezone. A run that comes round while the last one is unfinished is skipped. Three failed runs in a row turn a schedule off.
 - A check-in is a schedule with onlyWhenNew: it wakes you only when your Slack channel has new messages or an open issue changed, and the event lists them.
 - Slack, GitHub and webhook triggers need a Zapper on a cloud computer.

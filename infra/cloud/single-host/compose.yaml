@@ -117,6 +117,30 @@ services:
       api:
         condition: service_healthy
 
+  # Fires scheduled and event automations (project and Zapper ones a cloud
+  # computer registers): wakes the sleeping computer through normal lifecycle
+  # control and delivers results. It never calls a provider itself, so it gets
+  # no provider keys. Selected when runtime.env has ZUSE_AUTOMATIONS_ENABLED=true
+  # (deploy.py adds the profile); that same line turns on the API's
+  # registration routes. api.env carries the optional Slack signing secret and
+  # automation email settings, which the API and this worker both read.
+  automation-worker:
+    <<: *runtime
+    profiles: [automations]
+    command: [automation-worker]
+    env_file:
+      - path: ${ZUSE_CONFIG_DIR:?}/runtime.env
+        format: raw
+      - path: ${ZUSE_CONFIG_DIR:?}/api.env
+        format: raw
+        required: false
+    cpus: ${AUTOMATION_WORKER_CPUS:-0.25}
+    mem_limit: ${AUTOMATION_WORKER_MEMORY:-128m}
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_healthy
+
   # Settles provider usage into billing periods and exports overage meters.
   # Selected with the entitled access policy (see PRODUCTION_SETTINGS.md).
   billing-worker:
