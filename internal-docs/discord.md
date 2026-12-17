@@ -27,7 +27,12 @@ name and picture.
 | `@Zuse scout …`, or `scout …` in a direct message | Scout |
 | `@Zuse …` naming nobody | the only Zapper, or a question with buttons |
 
-Only linked Zuse members can ask. Access is checked again at every step.
+Only linked Zuse members can ask. Access and billing/team-computer admission are
+checked before opening a thread or queuing work. While a request runs, the bot
+reacts with 👀 (falling back to a progress message without Add Reactions), posts
+any clarifying question from the Zapper in the thread so a reply answers it, and
+swaps to ✅ or ⚠️ when finished. Untagged messages in a thread that mention
+another user/role or reply to a human are ignored.
 A server belongs to one Zuse workspace; only workspace admins add servers.
 
 Limits: Zappers are not in the member list and cannot be messaged directly (message

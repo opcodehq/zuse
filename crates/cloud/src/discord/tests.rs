@@ -16,6 +16,23 @@ const BOT: &str = "900";
 const GUILD: &str = "500";
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
+#[derive(Default)]
+struct OneObject {
+    key: String,
+    bytes: Vec<u8>,
+}
+#[async_trait::async_trait]
+impl crate::objects::Objects for OneObject {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok((!self.key.is_empty() && key == self.key).then(|| self.bytes.clone()))
+    }
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        assert_eq!(key, self.key);
+        assert_eq!(bytes, self.bytes);
+        Ok(())
+    }
+}
+
 struct Identity;
 #[async_trait::async_trait]
 impl crate::auth::Identity for Identity {
@@ -72,6 +89,7 @@ impl Fixture {
             .unwrap();
         for sql in [
             include_str!("../../tests/fixtures/legacy-catalog.sql"),
+            include_str!("../../tests/fixtures/transcript.sql"),
             crate::jobs::MIGRATION,
             crate::runtime::mailbox::MIGRATION,
             include_str!("../../migrations/0092_zapper_snapshots.sql"),
@@ -119,7 +137,10 @@ impl Fixture {
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let discord = Discord {
             app: AppState {
-                store: crate::store::Store::from_pool(pool.clone()),
+                store: crate::store::Store::from_pool(pool.clone()).with_transcripts(
+                    Arc::new(OneObject::default()),
+                    MasterKey::parse(&key).unwrap(),
+                ),
                 identity: Arc::new(Identity),
                 organizations_enabled: true,
                 organization_ids: Arc::new(vec![]),
@@ -565,6 +586,7 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
 async fn a_request_reaches_the_coordinator_queue_once() {
     let f = Fixture::new().await;
     for sql in [
+        include_str!("../../migrations/0011_transcript_heads.sql"),
         include_str!("../../migrations/0016_task_history.sql"),
         crate::runtime::allocation::MIGRATION,
         include_str!("../../tests/fixtures/creation.sql"),
@@ -577,15 +599,47 @@ async fn a_request_reaches_the_coordinator_queue_once() {
         sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
     }
     sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='ws-bob'")
-        .bind(json!({"commandDeliveryMode":"server-admitted-v2","rustCommandAdmissionVersion":2,
-            "rustCommandMailboxEnabled":true,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}))
-        .execute(&f.pool).await.unwrap();
+        .bind(
+            json!({"agent":"claude-code","commandDeliveryMode":"server-admitted-v2",
+            "rustCommandAdmissionVersion":2,"rustCommandMailboxEnabled":true,
+            "rustSessionCommandVersion":1,
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}),
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
     let at = now();
     sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,currency,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros) VALUES('period','user-bob','active','USD',$1,$2,1000000000,0,1000000000)")
         .bind(at - 1000).bind(at + 86_400_000).execute(&f.pool).await.unwrap();
-    sqlx::raw_sql("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,1) ON CONFLICT DO NOTHING;
-        INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES('ws-bob','user-bob',1,'sealed',1,1);
-        INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES('ws-bob','coordinator','chat-bob','active',1)")
+    let policy = json!({
+        "agent": "claude-code",
+        "runtimeMode": zuse_protocol::cloud::CloudRuntimeMode::Auto,
+        "initialModel": "claude-sonnet-4-6",
+        "reasoning": null,
+        "modelOptions": {},
+        "catalog": zuse_protocol::cloud_catalog::CloudAgentModels {
+            id: zuse_protocol::HarnessId::ClaudeCode,
+            name: "Claude Code".into(),
+            default_model: "claude-sonnet-4-6".into(),
+            models: vec![],
+        },
+    });
+    let sealed_policy = f
+        .discord
+        .master
+        .seal_api(
+            "task-command-v2:user-bob:ws-bob::policy:1",
+            &policy.to_string(),
+        )
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,1) ON CONFLICT DO NOTHING")
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES('ws-bob','user-bob',1,$1,1,1)")
+        .bind(sealed_policy)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES('ws-bob','coordinator','chat-bob','active',1)")
         .execute(&f.pool).await.unwrap();
     f.connect().await;
     f.link().await;
@@ -613,8 +667,8 @@ async fn a_request_reaches_the_coordinator_queue_once() {
             .await
             .unwrap();
     assert_eq!(queued, [command_id(BOT, "1001")]);
-    assert_eq!(f.posted().len(), 1);
-    assert_eq!(f.posted()[0].0, "/channels/70/messages");
+    assert!(f.event("1001").await.acknowledged);
+    assert!(f.posted().is_empty(), "👀 reaction replaces progress text");
     f.finish().await;
 }
 
@@ -1058,5 +1112,254 @@ async fn an_untagged_request_asks_who_should_take_it() {
                 .contains("linked Zuse accounts")
         );
     }
+    f.finish().await;
+}
+
+#[test]
+fn untagged_thread_messages_to_other_people_are_ignored() {
+    // Plain untagged follow-up in a thread still goes through.
+    let plain = message("1", "1001", "7", "looks good, ship it", false);
+    assert!(gateway::request(&plain, BOT, &[]).is_some());
+
+    // Mentioning another person in a thread is ignored.
+    let mut to_person = message("2", "1001", "7", "<@8> can you check?", false);
+    to_person["mentions"] = json!([{"id":"8","username":"sam"}]);
+    assert!(gateway::request(&to_person, BOT, &[]).is_none());
+
+    // Mentioning a non-Zapper role or @everyone is ignored.
+    let mut to_role = message("3", "1001", "7", "<@&999> fyi", false);
+    to_role["mention_roles"] = json!(["999"]);
+    assert!(gateway::request(&to_role, BOT, &[]).is_none());
+
+    let mut to_all = message("4", "1001", "7", "@everyone heads up", false);
+    to_all["mention_everyone"] = json!(true);
+    assert!(gateway::request(&to_all, BOT, &[]).is_none());
+
+    // Replying to another human's message is ignored.
+    let mut reply_human = message("5", "1001", "7", "agreed", false);
+    reply_human["type"] = json!(19);
+    reply_human["referenced_message"] = json!({"author":{"id":"8","bot":false}});
+    assert!(gateway::request(&reply_human, BOT, &[]).is_none());
+
+    // Replying to a Zapper webhook message still goes through.
+    let mut reply_zapper = message("6", "1001", "7", "use Postgres", false);
+    reply_zapper["type"] = json!(19);
+    reply_zapper["referenced_message"] = json!({"webhook_id":"w1","author":{"id":"w1","bot":true}});
+    assert!(gateway::request(&reply_zapper, BOT, &[]).is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires explicit ZUSE_CLOUD_TEST_DATABASE_URL"]
+async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
+    let f = Fixture::new().await;
+    for sql in [
+        include_str!("../../migrations/0011_transcript_heads.sql"),
+        include_str!("../../migrations/0016_task_history.sql"),
+        crate::runtime::allocation::MIGRATION,
+        include_str!("../../tests/fixtures/creation.sql"),
+        include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0008_launch_assets.sql"),
+        include_str!("../../migrations/0015_github.sql"),
+        include_str!("../../migrations/0017_account_events.sql"),
+        crate::runtime::task_commands::MIGRATION,
+    ] {
+        sqlx::raw_sql(sql).execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=$1 WHERE workspace_id='ws-bob'")
+        .bind(
+            json!({"agent":"claude-code","commandDeliveryMode":"server-admitted-v2",
+            "rustCommandAdmissionVersion":2,"rustCommandMailboxEnabled":true,
+            "rustSessionCommandVersion":1,
+            "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}),
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let at = now();
+    sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,currency,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros) VALUES('period','user-bob','active','USD',$1,$2,1000000000,0,1000000000)")
+        .bind(at - 1000).bind(at + 86_400_000).execute(&f.pool).await.unwrap();
+    let policy = json!({
+        "agent": "claude-code",
+        "runtimeMode": zuse_protocol::cloud::CloudRuntimeMode::Auto,
+        "initialModel": "claude-sonnet-4-6",
+        "reasoning": null,
+        "modelOptions": {},
+        "catalog": zuse_protocol::cloud_catalog::CloudAgentModels {
+            id: zuse_protocol::HarnessId::ClaudeCode,
+            name: "Claude Code".into(),
+            default_model: "claude-sonnet-4-6".into(),
+            models: vec![],
+        },
+    });
+    let sealed_policy = f
+        .discord
+        .master
+        .seal_api(
+            "task-command-v2:user-bob:ws-bob::policy:1",
+            &policy.to_string(),
+        )
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,1) ON CONFLICT DO NOTHING")
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES('ws-bob','user-bob',1,$1,1,1)")
+        .bind(sealed_policy)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES('ws-bob','coordinator','chat-bob','active',1)")
+        .execute(&f.pool).await.unwrap();
+    f.connect().await;
+    f.link().await;
+    // Start a request in a DM; it gets 👀 and moves to poll.
+    f.discord
+        .admit(BOT, &direct("2001", "7", "set up the database"))
+        .await
+        .unwrap();
+    assert!(f.step().await);
+    assert!(f.step().await);
+    assert_eq!(f.phase("2001").await, "poll");
+    assert!(
+        f.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p, _)| m == "PUT" && p.contains("/messages/2001/reactions/%F0%9F%91%80/@me")),
+        "received message gets 👀"
+    );
+
+    // Publish a projection where the agent asked a question mid-turn.
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let mut f = f;
+    let access = crate::access::Access {
+        actor: Principal {
+            account_id: "user-bob".into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: "user-bob".into(),
+        membership: None,
+    };
+    let data = f
+        .discord
+        .app
+        .runtime
+        .as_ref()
+        .unwrap()
+        .command_data_key("ws-bob", &access)
+        .await
+        .unwrap();
+    let encoded_key = data["encodedKey"].as_str().unwrap().to_owned();
+    let msg_id = format!("{}-message", command_id(BOT, "2001"));
+    let cursor = zuse_cloud_projection::Cursor {
+        epoch: "e1".into(),
+        version: 1,
+    };
+    let head_json = json!({
+        "schemaVersion": 1,
+        "payloadFormat": zuse_cloud_projection::FORMAT,
+        "workspaceId": "ws-bob",
+        "sessionId": "coordinator",
+        "runtimeGeneration": 1,
+        "cursor": cursor,
+        "chat": {"id": "coordinator", "deviceId": "runtime", "archived": false, "createdAt": "2026-10-29T00:00:00Z"},
+        "conversations": [],
+        "transcript": {"reset": [
+            {"id": msg_id, "role": "user", "parts": [], "createdAt": 1, "deviceId": "runtime"},
+            {"id": "a1", "role": "assistant", "createdAt": 2, "deviceId": "runtime", "parts": [{
+                "kind": "input",
+                "id": "in-req-1",
+                "requestId": "req-1",
+                "resolved": false,
+                "questions": [{
+                    "id": "db",
+                    "header": "",
+                    "question": "Which database?",
+                    "options": ["Postgres", "SQLite"]
+                }]
+            }]}
+        ]},
+        "queue": [],
+        "queuePaused": false,
+        "olderMessageSequence": null
+    });
+    let head: zuse_cloud_projection::Head = serde_json::from_value(head_json).unwrap();
+    let key = zuse_cloud_projection::TranscriptKey::parse(&encoded_key).unwrap();
+    let upload = key
+        .seal("ws-bob", "coordinator", &cursor, None, &head)
+        .unwrap();
+    let object = crate::transcript::formatted_key("ws-bob", "coordinator", 1, &cursor, None, true);
+    sqlx::query("INSERT INTO api_cloud_transcript_checkpoints VALUES('ws-bob','coordinator',1,$1,1,$2,$3,$4,$5)")
+        .bind(&cursor.epoch)
+        .bind(&object)
+        .bind(&upload.ciphertext_sha256)
+        .bind(upload.ciphertext.len() as i64)
+        .bind(now())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.discord.app.store = f.discord.app.store.clone().with_transcripts(
+        Arc::new(OneObject {
+            key: object,
+            bytes: upload.ciphertext.into_bytes(),
+        }),
+        MasterKey::parse(&B64.encode([27; 32])).unwrap(),
+    );
+
+    // Poll posts the question once (a second poll does not repeat it).
+    assert!(f.step().await);
+    assert_eq!(f.phase("2001").await, "poll");
+    assert_eq!(f.posted().len(), 1);
+    let asked_text = f.posted()[0].1["content"].as_str().unwrap().to_owned();
+    assert!(asked_text.contains("Which database?"), "{asked_text}");
+    assert!(asked_text.contains("2. SQLite"), "{asked_text}");
+    assert!(f.step().await);
+    assert_eq!(f.posted().len(), 1, "question is only posted once");
+
+    // Replying "2" in the same DM answers the pending question via RespondInput.
+    f.discord
+        .admit(BOT, &direct("2002", "7", "2"))
+        .await
+        .unwrap();
+    // Pause 2001 momentarily so 2002 runs next.
+    sqlx::query("UPDATE zuse_rust_discord_jobs SET next_at=$1 WHERE event_id='2001'")
+        .bind(now() + 600_000)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.discord.work_once().await.unwrap());
+    assert_eq!(f.phase("2002").await, "enqueue");
+    assert!(f.discord.work_once().await.unwrap());
+    assert_eq!(
+        f.phase("2002").await,
+        "done",
+        "{:?}",
+        f.event("2002").await.result
+    );
+    assert!(
+        f.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p, _)| m == "PUT" && p.contains("/messages/2002/reactions/%E2%9C%85/@me")),
+        "answered reply gets ✅"
+    );
+    // Verify the decrypted RespondInput command in the mailbox carries ["SQLite"] for req-1.
+    let envelope: Value = sqlx::query_scalar(
+        "SELECT envelope FROM zuse_rust_mailbox_commands WHERE workspace_id='ws-bob' AND command_id=$1",
+    )
+    .bind(command_id(BOT, "2002"))
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let envelope: zuse_protocol::cloud_commands::CommandEnvelope =
+        serde_json::from_value(envelope).unwrap();
+    let cmd_key = zuse_cloud_runtime::mailbox::CommandKey::parse(&encoded_key).unwrap();
+    let command: Value = serde_json::from_slice(&cmd_key.decrypt(&envelope).unwrap()).unwrap();
+    assert_eq!(command["payload"]["kind"], "respondInput");
+    assert_eq!(command["payload"]["requestId"], "req-1");
+    assert_eq!(
+        command["payload"]["answers"],
+        json!([{"questionId": "db", "labels": ["SQLite"]}])
+    );
+
     f.finish().await;
 }

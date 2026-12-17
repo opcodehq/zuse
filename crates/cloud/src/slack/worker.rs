@@ -934,7 +934,7 @@ pub(super) fn task_failed(status: &Value) -> bool {
         Some("rejected" | "expired" | "cancelled")
     )
 }
-async fn read_head(
+pub(crate) async fn read_head(
     store: &crate::store::Store,
     access: &Access,
     workspace: &str,
@@ -980,27 +980,16 @@ async fn read_head(
     }
     Ok(Some(head))
 }
-/// The finished reply to `message`, read from the saved projection without
-/// waking the computer.
-pub(crate) async fn completed_turn(
-    store: &crate::store::Store,
-    access: &Access,
-    workspace: &str,
-    session: &str,
-    message: &str,
-) -> Result<Option<String>, ApiError> {
-    Ok(read_head(store, access, workspace, session)
-        .await?
-        .and_then(|head| turn_result(&head, message))
-        .map(|(text, _)| text))
-}
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("16 bytes"))
         .into_uuid()
         .to_string()
 }
-fn turn_result(head: &zuse_cloud_projection::Head, message: &str) -> Option<(String, bool)> {
+pub(crate) fn turn_result(
+    head: &zuse_cloud_projection::Head,
+    message: &str,
+) -> Option<(String, bool)> {
     let result = head.slack_results.get(message)?;
     let suffix = match result.status {
         zuse_protocol::DoneStatus::Completed => "",
@@ -1017,9 +1006,9 @@ fn turn_result(head: &zuse_cloud_projection::Head, message: &str) -> Option<(Str
 
 const ACCESS_CHANGED: &str = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
 const TRY_AGAIN: &str = "Zuse couldn't start this task. Try again in a moment.";
-/// What a Slack user reads when a request is refused: what's wrong and what
+/// What a chat user reads when a request is refused: what's wrong and what
 /// to do, never an internal code.
-pub(super) fn refusal_text(code: &str) -> String {
+pub(crate) fn refusal_text(code: &str) -> String {
     use zuse_protocol::cloud_launch::{Purpose, Refusal};
     if let Some(refusal) = Refusal::from_code(code) {
         return refusal.message(Purpose::Slack);
@@ -1030,7 +1019,8 @@ pub(super) fn refusal_text(code: &str) -> String {
         | "organization_access_revoked"
         | "organization_workspaces_disabled"
         | "workspace_access_denied"
-        | "slack_workspace_access_denied" => ACCESS_CHANGED,
+        | "slack_workspace_access_denied"
+        | "discord_workspace_access_denied" => ACCESS_CHANGED,
         zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED => {
             "This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."
         }

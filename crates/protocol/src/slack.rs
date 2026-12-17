@@ -550,11 +550,16 @@ mod zapper_request_tests {
     use super::{Service, ZapperRequest};
 
     #[test]
-<<<<<<< HEAD
-    fn a_slack_request_round_trips_with_and_without_a_channel_name() {
-        for channel_name in [Some("web"), None] {
+    fn a_request_round_trips_with_and_without_a_channel_name() {
+        for (service, channel_name) in [
+            (Service::Slack, Some("web")),
+            (Service::Slack, None),
+            (Service::Discord, Some("web")),
+            (Service::Discord, None),
+        ] {
             for between_people in [None, Some("@Sam: @Ada is it up?\n@Ada: @Sam checking")] {
                 let request = ZapperRequest {
+                    service,
                     author: "Ada Park",
                     team: "T1",
                     channel: "C1",
@@ -565,25 +570,6 @@ mod zapper_request_tests {
                 };
                 assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
             }
-=======
-    fn a_request_round_trips_with_and_without_a_channel_name() {
-        for (service, channel_name) in [
-            (Service::Slack, Some("web")),
-            (Service::Slack, None),
-            (Service::Discord, Some("web")),
-            (Service::Discord, None),
-        ] {
-            let request = ZapperRequest {
-                service,
-                author: "Ada Park",
-                team: "T1",
-                channel: "C1",
-                channel_name,
-                thread: "1788900120.114209",
-                text: "is it up?\n\nasking for Sam",
-            };
-            assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
->>>>>>> 2ced0ee0e (Talk to cloud Zappers from Discord)
         }
         assert_eq!(
             ZapperRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")

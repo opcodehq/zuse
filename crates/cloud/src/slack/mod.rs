@@ -5,7 +5,7 @@ mod formatting;
 mod http;
 mod links;
 mod mentions;
-mod questions;
+pub(crate) mod questions;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-pub(crate) use worker::completed_turn;
+pub(crate) use worker::{read_head, refusal_text, turn_result};
 pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 

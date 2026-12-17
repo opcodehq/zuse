@@ -4,6 +4,7 @@ use super::*;
 use sqlx::Row;
 use zuse_protocol::{
     cloud_task_commands as wire,
+    session_commands::SessionCommandPayload,
     slack::{Service, ZapperRequest},
 };
 
@@ -12,6 +13,10 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const MESSAGE_LIMIT: usize = 1_900;
 /// Show links without a preview card under every answer.
 const SUPPRESS_EMBEDS: i64 = 1 << 2;
+/// Standard Unicode reactions, URL-encoded for Discord's reaction endpoints.
+const RECEIVED_REACTION: &str = "%F0%9F%91%80"; // 👀
+const SUCCEEDED_REACTION: &str = "%E2%9C%85"; // ✅
+const FAILED_REACTION: &str = "%E2%9A%A0%EF%B8%8F"; // ⚠️
 
 /// What a step ran into.
 pub(super) enum Stop {
@@ -141,10 +146,8 @@ impl Discord {
             }
             // Asking again would be refused the same way: say so instead.
             Err(Stop::Zuse(error)) if error.status.is_client_error() && !event.notice => {
-                let text = format!(
-                    "This request could not continue ({}). Open Zuse to check this Zapper, then send it again.",
-                    error.code
-                );
+                tracing::warn!(code = error.code, "Discord request refused");
+                let text = crate::slack::refusal_text(error.code);
                 self.notice(&link.bot, &mut event, &text).await?;
             }
             Err(Stop::Zuse(error)) => {
@@ -299,6 +302,24 @@ impl Discord {
                 )
                 .await?);
         }
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+        // Check billing and team-computer sender admission before creating a
+        // Discord thread or queuing work, so refused requests leave no trace.
+        if matches!(phase, "queued" | "enqueue") && !e.id.starts_with("report-") {
+            match runtime
+                .admit_slack_sender(&access, Some(&link.workspace), now())
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.status.is_client_error() => {
+                    e.succeeded = false;
+                    return Ok(self
+                        .notice(&link.bot, e, &crate::slack::refusal_text(error.code))
+                        .await?);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         if phase == "queued" {
             if e.has_files {
                 return Ok(self
@@ -316,11 +337,40 @@ impl Discord {
             }
             return self.open_conversation(link, e, &zapper).await;
         }
-        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         let session = e.session.clone().ok_or_else(unavailable)?;
         // A worker report was submitted by the Zapper itself under its own id.
         let command = message.strip_suffix("-message").unwrap_or(message);
         if phase == "enqueue" {
+            // If the Zapper is currently waiting on a question in this chat,
+            // deliver this thread reply as the answer instead of queuing a new turn.
+            if !e.id.starts_with("report-")
+                && let Some(head) =
+                    crate::slack::read_head(&self.app.store, &access, &link.workspace, &session)
+                        .await?
+                && let Some(pending) = crate::slack::questions::pending(&head, None)
+            {
+                let reply = e.raw_text.as_deref().unwrap_or(&e.text);
+                let request = wire::Request {
+                    command_id: command.to_owned(),
+                    session_id: session,
+                    wake: wire::WakePolicy::PreserveSleep,
+                    action: wire::Action::Submit {
+                        message_id: message.to_owned(),
+                        payload: SessionCommandPayload::RespondInput {
+                            answers: crate::slack::questions::answers(&pending.questions, reply),
+                            request_id: pending.request_id,
+                        },
+                        attachments: vec![],
+                        based_on: None,
+                    },
+                };
+                runtime
+                    .task_command_submit(&link.workspace, &access, request, now())
+                    .await?;
+                e.succeeded = true;
+                self.finish_reactions(link, e).await;
+                return Ok(self.save(&link.bot, e, "done", 0).await?);
+            }
             let request = wire::Request {
                 command_id: command.to_owned(),
                 session_id: session,
@@ -337,6 +387,7 @@ impl Discord {
                         skill_refs: vec![],
                         annotations: vec![],
                         as_goal: false,
+                        source: None,
                     },
                     hold_for_turn_end: false,
                 },
@@ -344,7 +395,7 @@ impl Discord {
             runtime
                 .task_command_submit(&link.workspace, &access, request, now())
                 .await?;
-            if e.progress_message.is_none() {
+            if !e.acknowledged && e.progress_message.is_none() {
                 let (posted, as_persona) = self
                     .post(link, e, "On it. I'll post the answer here.", "progress")
                     .await?;
@@ -363,6 +414,7 @@ impl Discord {
             status["deliveryState"].as_str(),
             Some("rejected" | "expired" | "cancelled")
         ) {
+            e.succeeded = false;
             return Ok(self
                 .notice(
                     &link.bot,
@@ -371,17 +423,24 @@ impl Discord {
                 )
                 .await?);
         }
-        let result = crate::slack::completed_turn(
-            &self.app.store,
-            &access,
-            &link.workspace,
-            &session,
-            message,
-        )
-        .await?;
-        if let Some(result) = result {
-            e.result = Some(result);
-            return Ok(self.save(&link.bot, e, "finish", 0).await?);
+        if let Some(head) =
+            crate::slack::read_head(&self.app.store, &access, &link.workspace, &session).await?
+        {
+            if let Some((result, succeeded)) = crate::slack::turn_result(&head, message) {
+                e.result = Some(result);
+                e.succeeded = succeeded;
+                return Ok(self.save(&link.bot, e, "finish", 0).await?);
+            }
+            if let Some(pending) = crate::slack::questions::pending(&head, Some(message))
+                && e.asked.as_deref() != Some(pending.request_id.as_str())
+            {
+                let text = crate::slack::questions::prompt(&pending.questions);
+                self.post(link, e, &text, &format!("ask:{}", pending.request_id))
+                    .await?;
+                e.asked = Some(pending.request_id);
+                // The final answer goes below the question, not into an earlier progress reply.
+                e.progress_message = None;
+            }
         }
         Ok(self.save(&link.bot, e, "poll", 5000).await?)
     }
@@ -408,6 +467,9 @@ impl Discord {
         e: &mut Event,
         zapper: &zuse_protocol::zappers::Zapper,
     ) -> Result<(), Stop> {
+        if e.raw_text.is_none() {
+            e.raw_text = Some(e.text.clone());
+        }
         let mut channel_name = None;
         let mut reply_channel = e.channel.clone();
         let mut joined = false;
@@ -467,6 +529,7 @@ impl Discord {
                 Err(refusal) => return Err(refusal.into()),
             }
         }
+        self.acknowledge(link, e).await;
         e.text = ZapperRequest {
             service: Service::Discord,
             author: &e.author,
@@ -475,6 +538,7 @@ impl Discord {
             channel_name: channel_name.as_deref(),
             thread: &reply_channel,
             text: &e.text,
+            between_people: None,
         }
         .prompt();
         e.reply_channel = Some(reply_channel);
@@ -584,7 +648,47 @@ impl Discord {
             e.sent += 1;
             self.save(&link.bot, e, "finish", 0).await?;
         }
+        self.finish_reactions(link, e).await;
         Ok(self.set_phase(&link.bot, &e.id, "done").await?)
+    }
+    /// Best-effort 👀 reaction on the user's message so we don't spam a
+    /// separate progress reply when the bot has Add Reactions permission.
+    async fn acknowledge(&self, link: &Link, e: &mut Event) {
+        if e.acknowledged || e.id.starts_with("report-") {
+            return;
+        }
+        let path = format!(
+            "/channels/{}/messages/{}/reactions/{RECEIVED_REACTION}/@me",
+            e.channel, e.message
+        );
+        if self
+            .api(&link.token, Method::PUT, &path, None)
+            .await
+            .is_ok()
+        {
+            e.acknowledged = true;
+        }
+    }
+    /// Swap 👀 for ✅ (or ⚠️ on failure/refusal). Best effort.
+    async fn finish_reactions(&self, link: &Link, e: &Event) {
+        if e.id.starts_with("report-") || !e.acknowledged {
+            return;
+        }
+        let done = if e.succeeded && !e.notice {
+            SUCCEEDED_REACTION
+        } else {
+            FAILED_REACTION
+        };
+        let add = format!(
+            "/channels/{}/messages/{}/reactions/{done}/@me",
+            e.channel, e.message
+        );
+        let remove = format!(
+            "/channels/{}/messages/{}/reactions/{RECEIVED_REACTION}/@me",
+            e.channel, e.message
+        );
+        let _ = self.api(&link.token, Method::PUT, &add, None).await;
+        let _ = self.api(&link.token, Method::DELETE, &remove, None).await;
     }
 }
 
@@ -680,6 +784,10 @@ pub(crate) async fn queue_worker_reply(
         event.result = None;
         event.notice = false;
         event.sent = 0;
+        event.acknowledged = false;
+        event.succeeded = true;
+        event.asked = None;
+        event.raw_text = None;
         sqlx::query("INSERT INTO zuse_rust_discord_jobs(bot_id,event_id,conversation_id,result_message,payload,phase,next_at,created_at,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,'poll',$6,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
             .bind(&bot).bind(&event.id).bind(row.get::<String, _>("conversation_id")).bind(message)
             .bind(seal(master, &job_context(&bot, &event.id), &event)?).bind(now)

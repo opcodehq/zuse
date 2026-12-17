@@ -263,6 +263,22 @@ struct Event {
     /// How many messages of a long result were already posted.
     #[serde(default)]
     sent: usize,
+    /// 👀 reaction was placed on the user's message; skip the extra progress reply.
+    #[serde(default)]
+    acknowledged: bool,
+    /// Whether the finished turn succeeded (controls ✅ vs ⚠️ reaction).
+    #[serde(default = "default_true")]
+    succeeded: bool,
+    /// The input request id already posted to Discord as a question.
+    #[serde(default)]
+    asked: Option<String>,
+    /// The user's reply text before wrapping in `ZapperRequest::prompt()`,
+    /// kept so a thread reply can answer a pending agent question directly.
+    #[serde(default)]
+    raw_text: Option<String>,
+}
+fn default_true() -> bool {
+    true
 }
 
 fn now() -> i64 {

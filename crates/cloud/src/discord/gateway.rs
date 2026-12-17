@@ -404,6 +404,22 @@ pub(super) fn request(
         .as_array()
         .is_some_and(|files| !files.is_empty());
     let addressed = mentioned || guild.is_none() || !tagged.is_empty();
+    // In a guild thread, don't hijack messages aimed at another person, role,
+    // or @everyone/@here, or replies to another person's message.
+    if !addressed {
+        let other_roles = message["mention_roles"]
+            .as_array()
+            .is_some_and(|roles| !roles.is_empty());
+        let everyone = message["mention_everyone"] == true;
+        let reply_to_human = message.get("referenced_message").is_some_and(|r| {
+            r.is_object()
+                && r["author"]["bot"] != true
+                && r.get("webhook_id").is_none_or(Value::is_null)
+        });
+        if !mentions.is_empty() || other_roles || everyone || reply_to_human {
+            return None;
+        }
+    }
     // Without the message content intent other messages arrive blank.
     if !addressed && text.is_empty() && !has_files {
         return None;
@@ -430,6 +446,10 @@ pub(super) fn request(
         choices: vec![],
         notice: false,
         sent: 0,
+        acknowledged: false,
+        succeeded: true,
+        asked: None,
+        raw_text: None,
     })
 }
 pub(super) fn display_name(user: &Value) -> String {
