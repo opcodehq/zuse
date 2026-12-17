@@ -14,6 +14,16 @@ pub const COMPRESSION_HEADER: &str = "x-zuse-gateway-compression";
 pub const DEFLATE_STREAM_V1: &str = "deflate-stream-v1";
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 pub const MAX_FRAME: usize = MAX_PAYLOAD + 521;
+/// Keepalive on every gateway socket, both directions. The gateway pings
+/// each peer this often and each peer pings the gateway after this long
+/// without hearing from it, so an idle socket (a chat with no running
+/// message) always carries a frame well inside every proxy's idle limit.
+/// One value for both ends: they used to be separate literals.
+pub const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+/// A socket silent for this long is dead (half-open after a sleep, a network
+/// change or a killed peer): either end drops it and the owner reconnects.
+/// Three missed pings, so one slow pong never drops a healthy socket.
+pub const SILENCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -126,3 +136,18 @@ pub struct InferenceReply {
 }
 pub const INFERENCE_REQUEST: &str = "inference.request";
 pub const INFERENCE_REPLY: &str = "inference.reply";
+
+#[cfg(test)]
+mod keepalive_tests {
+    use super::*;
+    /// INVARIANT: an idle gateway socket is kept alive by ping, never
+    /// dropped for silence while both ends answer. Silence must outlast
+    /// several ping intervals, or a single delayed pong ends a healthy socket.
+    #[test]
+    fn silence_outlasts_several_pings() {
+        assert!(SILENCE_LIMIT >= PING_EVERY * 3);
+        // The edge proxy (Caddy) has no websocket idle limit configured; any
+        // hop that adds one must allow at least two pings.
+        assert!(PING_EVERY <= std::time::Duration::from_secs(30));
+    }
+}

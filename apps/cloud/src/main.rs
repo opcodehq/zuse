@@ -2485,3 +2485,67 @@ async fn writable_runtime(role: Role) -> Result<(Arc<RuntimeControl>, ProcessDb)
         .map_err(|error| anyhow::anyhow!("{}; apply migration 0005_lifecycle.sql", error.code))?;
     Ok((runtime, db))
 }
+
+#[cfg(test)]
+mod deploy_invariant_tests {
+    use super::*;
+    use std::time::Duration;
+
+    const COMPOSE: &str = include_str!("../../../infra/cloud/single-host/compose.yaml");
+    const CADDYFILE: &str = include_str!("../../../infra/cloud/single-host/Caddyfile");
+
+    /// The container runtime's stop timeout for the API (`stop_grace_period`,
+    /// 10 s when unset), after which it kills the process outright.
+    fn stop_grace() -> Duration {
+        COMPOSE
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("stop_grace_period:"))
+            .map(|value| {
+                let value = value.trim().trim_end_matches('s');
+                Duration::from_secs(value.parse().expect("stop_grace_period in seconds"))
+            })
+            .unwrap_or(Duration::from_secs(10))
+    }
+
+    /// INVARIANT: a deploy never closes a stream without 1012 and a lease
+    /// release. That only holds if the stopping process gets to finish its
+    /// hand-over before the container runtime kills it: a killed process
+    /// sends no close frame and keeps its 25 s leases, so the new process
+    /// refuses every computer and desktop (`owned_elsewhere`) until they lapse.
+    #[test]
+    fn a_stopping_api_hands_over_before_it_is_killed() {
+        let hand_over = GATEWAY_RELEASE_LIMIT.max(SHUTDOWN_DRAIN);
+        assert!(
+            hand_over + Duration::from_secs(2) <= stop_grace(),
+            "hand-over {hand_over:?} does not fit the stop timeout {:?}",
+            stop_grace()
+        );
+    }
+
+    /// INVARIANT: a deploy is invisible at the edge. The proxy holds a
+    /// request or socket upgrade that cannot reach the API yet until the new
+    /// process listens (measured gaps were 1-10 s), instead of answering 502;
+    /// and it never times out a long-lived websocket on its own.
+    #[test]
+    fn the_edge_holds_requests_through_a_restart_and_never_times_out_sockets() {
+        let sites = CADDYFILE.matches("reverse_proxy").count();
+        assert!(sites >= 2, "production and staging sites");
+        let holds: Vec<Duration> = CADDYFILE
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("lb_try_duration"))
+            .map(|value| {
+                let value = value.trim().trim_end_matches('s');
+                Duration::from_secs(value.parse().expect("lb_try_duration in seconds"))
+            })
+            .collect();
+        assert_eq!(holds.len(), sites, "every site holds requests during a restart");
+        assert!(holds.iter().all(|hold| *hold >= Duration::from_secs(15)));
+        // A websocket stream limit closes every idle chat socket on a timer,
+        // whatever the keepalive does.
+        assert!(!CADDYFILE.contains("stream_timeout"));
+        for limit in ["read_timeout", "write_timeout", "idle_timeout"] {
+            assert!(!CADDYFILE.contains(limit), "{limit} would cut idle sockets");
+        }
+        assert!(zuse_protocol::cloud_gateway::PING_EVERY < Duration::from_secs(30));
+    }
+}

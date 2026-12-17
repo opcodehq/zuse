@@ -31,8 +31,8 @@ pub struct Grant {
 /// it. The gateway pings every 15s and drops a peer it has not heard from in
 /// 45s; both ends mirror that so neither keeps a half-open socket.
 const HEARTBEAT_TICK: Duration = Duration::from_secs(5);
-const PING_AFTER: Duration = Duration::from_secs(15);
-const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+const PING_AFTER: Duration = zuse_protocol::cloud_gateway::PING_EVERY;
+const SILENCE_LIMIT: Duration = zuse_protocol::cloud_gateway::SILENCE_LIMIT;
 /// Allow slower cellular links time to flush WebSocket control/data writes.
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A tick arriving this late means the machine itself was paused (or starved):
@@ -1324,5 +1324,61 @@ mod pump_tests {
             .unwrap();
         assert_eq!(end, PumpEnd::ClientStalled);
         drop(run.incoming);
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Drive the heartbeat on its real tick for `span`, with the far end
+    /// answering (`answering`) each ping at once.
+    fn run(liveness: &mut Liveness, start: Instant, span: Duration, answering: bool) -> Vec<Heartbeat> {
+        let mut seen = Vec::new();
+        let mut now = start;
+        while now < start + span {
+            now += HEARTBEAT_TICK;
+            let beat = liveness.tick(now);
+            if beat == Heartbeat::Ping && answering {
+                liveness.received(now);
+            }
+            seen.push(beat);
+        }
+        seen
+    }
+
+    /// INVARIANT: an idle stream is kept alive by ping. A socket with no
+    /// traffic but a far end that answers pings stays up indefinitely; it is
+    /// never reconnected for being quiet.
+    #[test]
+    fn an_idle_socket_that_answers_pings_is_kept() {
+        let start = Instant::now();
+        let mut liveness = Liveness::new(start);
+        let beats = run(&mut liveness, start, Duration::from_secs(600), true);
+        assert!(!beats.contains(&Heartbeat::Reconnect), "an idle socket was dropped");
+        let pings = beats.iter().filter(|b| **b == Heartbeat::Ping).count();
+        assert!(pings >= 600 / PING_AFTER.as_secs() as usize - 1, "pings: {pings}");
+    }
+
+    /// A half-open socket (the far end gone without a close) is replaced
+    /// within the silence limit, not left to look connected.
+    #[test]
+    fn a_silent_socket_is_replaced_at_the_silence_limit() {
+        let start = Instant::now();
+        let mut liveness = Liveness::new(start);
+        let beats = run(&mut liveness, start, SILENCE_LIMIT, false);
+        assert_eq!(beats.last(), Some(&Heartbeat::Reconnect));
+        assert!(!beats[..beats.len() - 1].contains(&Heartbeat::Reconnect));
+    }
+
+    /// A machine that slept holds a socket the gateway already dropped: the
+    /// first late tick reconnects at once instead of waiting for silence.
+    #[test]
+    fn a_tick_after_a_sleep_reconnects_at_once() {
+        let start = Instant::now();
+        let mut liveness = Liveness::new(start);
+        assert_eq!(liveness.tick(start + HEARTBEAT_TICK), Heartbeat::Idle);
+        assert_eq!(liveness.tick(start + HEARTBEAT_TICK + PAUSE_GAP), Heartbeat::Reconnect);
     }
 }

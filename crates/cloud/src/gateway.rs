@@ -497,6 +497,23 @@ fn lease_end_close<T>(failure: &Result<Result<(), ApiError>, T>) -> (u16, &'stat
     }
 }
 
+/// What the gateway does with a peer on each keepalive tick.
+#[derive(Debug, PartialEq, Eq)]
+enum Keepalive {
+    /// Send a ping: an idle peer (no running message) is kept alive by it.
+    Ping,
+    /// Nothing heard for the silence limit: the socket is half-open.
+    Drop,
+}
+/// A peer is dropped only after `SILENCE_LIMIT` without any frame (pongs
+/// count); otherwise it is pinged, however long it has been idle.
+fn keepalive(since_received: Duration) -> Keepalive {
+    if since_received >= zuse_protocol::cloud_gateway::SILENCE_LIMIT {
+        Keepalive::Drop
+    } else {
+        Keepalive::Ping
+    }
+}
 fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool {
     transient && now < confirmed_until
 }
@@ -837,7 +854,7 @@ impl SessionRoom {
                 }
             }
         }));
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        let mut heartbeat = tokio::time::interval(zuse_protocol::cloud_gateway::PING_EVERY);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
         let mut last_received = Instant::now();
@@ -848,7 +865,7 @@ impl SessionRoom {
                 _ = &mut writer.0 => break,
                 changed = closed.changed() => { if changed.is_err() { break; } },
                 _ = heartbeat.tick() => {
-                    if last_received.elapsed() >= Duration::from_secs(45) {
+                    if keepalive(last_received.elapsed()) == Keepalive::Drop {
                         tracing::info!(workspace = %self.0.workspace, role, reason = "heartbeat_timeout", "Gateway socket closed");
                         break;
                     }
@@ -1616,5 +1633,30 @@ mod shutdown_tests {
         let renewals = leases.renewals.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(leases.renewals.load(Ordering::SeqCst), renewals);
+    }
+}
+
+#[cfg(test)]
+mod keepalive_tests {
+    use super::*;
+    use zuse_protocol::cloud_gateway::{PING_EVERY, SILENCE_LIMIT};
+
+    /// INVARIANT: an idle stream is kept alive by ping. A desktop chat with
+    /// no running message sends nothing for minutes; the gateway keeps
+    /// pinging it and only drops a peer that has answered nothing (not even
+    /// a pong) for the silence limit.
+    #[test]
+    fn an_idle_peer_that_answers_pings_is_never_dropped() {
+        // A peer that answers every ping is heard from at most one ping
+        // interval ago on every tick, however long it stays idle.
+        assert_eq!(keepalive(PING_EVERY), Keepalive::Ping);
+        assert_eq!(keepalive(Duration::ZERO), Keepalive::Ping);
+        assert_eq!(keepalive(SILENCE_LIMIT - Duration::from_millis(1)), Keepalive::Ping);
+    }
+
+    #[test]
+    fn a_silent_peer_is_dropped_at_the_limit() {
+        assert_eq!(keepalive(SILENCE_LIMIT), Keepalive::Drop);
+        assert_eq!(keepalive(SILENCE_LIMIT * 2), Keepalive::Drop);
     }
 }
