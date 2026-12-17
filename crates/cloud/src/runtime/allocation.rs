@@ -19,6 +19,19 @@ pub(crate) mod timings;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0004_allocations.sql");
 pub const JOB_KIND: &str = "workspace-allocate";
+/// A new machine usually answers "running" within a second or two of its
+/// create returning. Look again every quarter second at first, then settle at
+/// the 2 s cadence, so a ready machine is not left waiting out a fixed two
+/// seconds before its runtime is launched.
+const READINESS_POLL_SCHEDULE_MS: [i64; 7] = [250, 250, 250, 250, 500, 500, 1000];
+const READINESS_FAST_POLLS: i64 = READINESS_POLL_SCHEDULE_MS.len() as i64;
+const READINESS_POLL_MAX_MS: i64 = 2000;
+pub(crate) fn readiness_poll_delay_ms(polls_so_far: i64) -> i64 {
+    usize::try_from(polls_so_far)
+        .ok()
+        .and_then(|i| READINESS_POLL_SCHEDULE_MS.get(i).copied())
+        .unwrap_or(READINESS_POLL_MAX_MS)
+}
 const BOOT_TTL: i64 = 30 * 60 * 1000;
 
 /// In-process continuation of one positive, already-persisted create receipt.
@@ -910,11 +923,12 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_allocation_boot_expired"));
         }
         self.allocation_capacity(&mut tx, &row, now).await?;
-        // Keep the original 120 failure deliveries while allowing bounded 2s
+        // Keep the original 120 failure deliveries while allowing bounded
         // observations until the original 30min boot deadline. Never reset attempts.
-        let ceiling = 120 + BOOT_TTL / 2000 + 1;
+        let ceiling = 120 + BOOT_TTL / READINESS_POLL_MAX_MS + READINESS_FAST_POLLS + 1;
+        let polls = job.payload["readinessPollCount"].as_i64().unwrap_or(0);
         let changed = sqlx::query("UPDATE zuse_rust_jobs SET state='pending',max_attempts=LEAST($6,max_attempts+1),payload=jsonb_set(payload,'{readinessPollCount}',to_jsonb(COALESCE((payload->>'readinessPollCount')::bigint,0)+1)),last_error_code=NULL,lease_token=NULL,lease_expires_at=NULL,due_at=$3,updated_at=$4 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$4 AND resource_generation=$5")
-            .bind(&job.id).bind(&job.lease_token).bind((now+2000).min(expires)).bind(now).bind(job.generation).bind(ceiling as i32).execute(&mut *tx).await?;
+            .bind(&job.id).bind(&job.lease_token).bind((now + readiness_poll_delay_ms(polls)).min(expires)).bind(now).bind(job.generation).bind(ceiling as i32).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Err(ApiError::conflict("cloud_allocation_fenced"));
         }
@@ -1187,7 +1201,7 @@ impl RuntimeControl {
             // (checked at claim) never fired and the computer showed
             // "Starting" forever. Bounded by the same ceiling as readiness,
             // and committed together with the deferral below.
-            let ceiling = 120 + BOOT_TTL / 2000 + 1;
+            let ceiling = 120 + BOOT_TTL / READINESS_POLL_MAX_MS + READINESS_FAST_POLLS + 1;
             // Workspace before job, the order the deferral itself locks in.
             sqlx::query("SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 FOR UPDATE")
                 .bind(&job.resource_id)

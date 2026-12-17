@@ -63,6 +63,35 @@ pub async fn access_with_progress<T>(
     Ok(access)
 }
 
+/// How a fresh computer's selected agent reaches its model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAccess {
+    /// A connected agent account, delivered by the server's broker.
+    Account,
+    /// Zuse credits, through the managed inference relay.
+    Credits,
+    /// Nothing the server brokers (test fixtures, legacy images).
+    Unbrokered,
+}
+
+/// Whether this start runs its agent and first turn alongside the GitHub
+/// checkout instead of after it. It is the one start every entry point takes
+/// (desktop, web, Zapper, Zapper thread, Slack): only what the server sealed
+/// into the launch decides it, never which model, payer or caller asked.
+pub fn starts_alongside_checkout(
+    canonical_task: bool,
+    initial_task: bool,
+    server_admitted_fast_start: bool,
+    access: AgentAccess,
+    interrupted_preparation: bool,
+) -> bool {
+    canonical_task
+        && initial_task
+        && server_admitted_fast_start
+        && access != AgentAccess::Unbrokered
+        && !interrupted_preparation
+}
+
 /// Do not use try_join: dropping spawn_blocking's handle does not stop Git's
 /// disk writes. On either failure/cancellation, drain both futures before the
 /// caller can park or release storage. A checkout failure keeps precedence.
@@ -80,6 +109,57 @@ pub async fn join_repository_and_credentials<T>(
 mod tests {
     use super::*;
     use tokio::sync::oneshot;
+
+    #[test]
+    fn credits_and_accounts_both_start_alongside_checkout() {
+        for access in [AgentAccess::Account, AgentAccess::Credits] {
+            assert!(starts_alongside_checkout(true, true, true, access, false));
+            // Retained starts, older delivery, unflagged launches and an
+            // interrupted preparation keep the gated path.
+            assert!(!starts_alongside_checkout(false, true, true, access, false));
+            assert!(!starts_alongside_checkout(true, false, true, access, false));
+            assert!(!starts_alongside_checkout(true, true, false, access, false));
+            assert!(!starts_alongside_checkout(true, true, true, access, true));
+        }
+        assert!(!starts_alongside_checkout(true, true, true, AgentAccess::Unbrokered, false));
+    }
+
+    /// The agent is ready while the checkout is still running: a checkout
+    /// that only finishes after the agent reports ready must not deadlock or
+    /// wait, and the whole start takes about the longer of the two, not
+    /// their sum.
+    /// The clock is virtual: the budget is exact, not a flaky wall time.
+    #[tokio::test(start_paused = true)]
+    async fn agent_readiness_overlaps_the_checkout() {
+        use std::time::Duration;
+        let checkout_running = Arc::new(tokio::sync::Notify::new());
+        let running = checkout_running.clone();
+        let started = tokio::time::Instant::now();
+        let mut agent_ready_at = None;
+        let outcome = join_repository_and_credentials(
+            async move {
+                running.notify_one();
+                // A clone that takes 3 s.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok("checkout")
+            },
+            async {
+                // Agent access starts while the clone is running and takes 1 s.
+                checkout_running.notified().await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                agent_ready_at = Some(started.elapsed());
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(outcome.unwrap(), "checkout");
+        // The agent is ready a second in, two seconds before the checkout
+        // finishes, and the start takes the longer of the two, not the sum.
+        let ready = agent_ready_at.unwrap();
+        assert!(ready >= Duration::from_secs(1) && ready < Duration::from_millis(1100));
+        let total = started.elapsed();
+        assert!(total >= Duration::from_secs(3) && total < Duration::from_millis(3100));
+    }
 
     #[tokio::test]
     async fn cancellation_drains_checkout_before_storage_can_be_parked() {

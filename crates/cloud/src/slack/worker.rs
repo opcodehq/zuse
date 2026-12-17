@@ -422,7 +422,17 @@ impl Slack {
                             && zuse_protocol::slack::project_ready(p)
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
-                let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
+                let mut request = creation_request(
+                    &member.settings.project_id,
+                    &project["defaultBranch"],
+                    &format!(
+                        "slack-thread:{}",
+                        hash(&format!(
+                            "{}:{}:{}:{}",
+                            e.team, e.channel, e.thread, member.revision
+                        ))
+                    ),
+                );
                 if let Some(offers) = self.launch_offers(&access).await? {
                     // The member's Slack settings are a preference; the
                     // Launch choice comes from their offers like every
@@ -435,19 +445,8 @@ impl Slack {
                     request["agent"] = json!(choice.agent);
                     request["model"] = json!(choice.model);
                     request["reasoning"] = json!(choice.reasoning);
-                    match choice.connection_id() {
-                        Some(connection) => request["agentConnectionId"] = json!(connection),
-                        // Credits are admitted only through server-admitted
-                        // delivery. The request is queued after creation,
-                        // like every follow-up, so its result is tracked and
-                        // it carries the thread's attribution and context.
-                        None => {
-                            request["initialMessageDelivery"] =
-                                json!(zuse_protocol::cloud_task_commands::MODE);
-                            if let Some(request) = request.as_object_mut() {
-                                request.remove("firstMessage");
-                            }
-                        }
+                    if let Some(connection) = choice.connection_id() {
+                        request["agentConnectionId"] = json!(connection);
                     }
                 } else {
                     request["agent"] = json!(member.settings.agent);
@@ -876,6 +875,20 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
+/// A Slack thread's computer starts like every other new chat: server-admitted
+/// delivery, so it takes the same start (agent alongside the GitHub checkout)
+/// and its first request is queued after creation, like every follow-up, so
+/// its result is tracked and it carries the thread's attribution and context.
+pub(super) fn creation_request(project: &str, base_ref: &Value, idempotency_key: &str) -> Value {
+    json!({
+        "projectId": project,
+        "providerId": "boxd",
+        "baseRef": base_ref,
+        "runtimeMode": "auto",
+        "idempotencyKey": idempotency_key,
+        "initialMessageDelivery": zuse_protocol::cloud_task_commands::MODE,
+    })
+}
 /// A task command that will not produce the request's result.
 pub(super) fn task_failed(status: &Value) -> bool {
     matches!(

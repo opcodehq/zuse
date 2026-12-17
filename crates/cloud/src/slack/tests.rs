@@ -26,6 +26,31 @@ fn signed(body: &[u8], timestamp: i64) -> HeaderMap {
     );
     headers
 }
+/// A Slack-created computer takes the same start as a desktop chat: never
+/// the older mailbox delivery, which skipped starting the agent alongside the
+/// checkout and refused follow-ups from the app.
+#[test]
+fn slack_threads_start_like_every_other_new_chat() {
+    let request = worker::creation_request("project", &json!("main"), "slack-thread:abc");
+    assert_eq!(
+        request["initialMessageDelivery"],
+        zuse_protocol::cloud_task_commands::MODE
+    );
+    assert!(request.get("firstMessage").is_none());
+    let body: crate::runtime::creation::CreateWorkspace = serde_json::from_value(json!({
+        "agent": "codex", "model": "fixture",
+        "projectId": request["projectId"], "providerId": request["providerId"],
+        "baseRef": request["baseRef"], "runtimeMode": request["runtimeMode"],
+        "idempotencyKey": request["idempotencyKey"],
+        "initialMessageDelivery": request["initialMessageDelivery"],
+    }))
+    .unwrap();
+    assert_eq!(
+        body.initial_message_delivery.as_deref(),
+        Some(zuse_protocol::cloud_task_commands::MODE)
+    );
+}
+
 #[test]
 fn signatures_use_recorded_raw_bytes_and_five_minute_window() {
     for body in [MENTION, DM, THREAD] {

@@ -1574,6 +1574,7 @@ async fn main() -> Result<()> {
                     registry.clone(),
                     concurrency,
                     allocation_kick.clone(),
+                    wakeups.enabled().then(|| wakeups.subscribe()),
                     cadence.idle,
                     allocation_cancel.clone(),
                 )))
