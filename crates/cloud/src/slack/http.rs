@@ -75,6 +75,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
     let too_large = text.len() > 40_000;
     Some(Event {
         result_message: None,
+        result_command: None,
         zapper: None,
         zapper_routes: Vec::new(),
         persona: None,

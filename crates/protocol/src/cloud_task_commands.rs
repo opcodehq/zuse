@@ -46,6 +46,9 @@ pub const QUEUE_COMPUTER_ASLEEP: &str = "cloud_task_queue_computer_asleep";
 /// Without it the server sends the request as the member, with the Slack
 /// thread named in the text only.
 pub const SLACK_SESSION_SOURCE_CAPABILITY: &str = "rust-slack-session-source-v1";
+/// The server-sealed launch intent field holding the Slack request a
+/// Slack-created chat launches with. Only the server writes it.
+pub const LAUNCH_SLACK_SOURCE: &str = "slackSource";
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";

@@ -26,7 +26,7 @@ Status counts come from each file's Invariants table:
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 15 | 6 | 5 | 4 (ROLL-2, 3, 10, 14) |
-| Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 14 | 2 | 2 (SLACK-17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
@@ -41,7 +41,7 @@ Status counts come from each file's Invariants table:
 
 Open work that will flip rows from Missing to Tested when it merges:
 
-- `swarajbachu/slack-command-delivery` (#1044): Slack chats move to `server-admitted-v2` with the Slack label carried on task commands (SLACK-8, PARTIAL: the Zapper channel route keeps Zapper turn labelling).
+- `swarajbachu/slack-command-delivery` (#1044): Slack chats launch like desktop chats (`server-admitted-v2`, start alongside checkout, request as first turn) and keep their Slack label on task commands (SLACK-8, SLACK-19).
 
 When one of these lands, update the Status column in the same PR.
 

@@ -171,6 +171,13 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
 /// subscription one; the model or payer never selects a slower path. (The
 /// computer still needs server-admitted delivery to use it; see the runtime's
 /// `preparation::starts_alongside_checkout`.)
+/// A chat Slack creates. `request` is the Slack request a server-admitted
+/// chat launches with (its first message), when it launches with one.
+#[derive(Clone, Copy)]
+pub(super) struct SlackLaunch<'a> {
+    request: Option<&'a zuse_protocol::slack::MessageSource>,
+}
+
 pub(super) fn starts_alongside_checkout(managed: bool, brokered: bool, enabled: bool) -> bool {
     managed && brokered && enabled
 }
@@ -211,17 +218,21 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, None, None)
+        self.create_workspace_impl(access, body, now, None, None, None)
             .await
     }
-    /// Slack uses the same tenant, billing and sharing checks as other chats.
+    /// Slack uses the same tenant, billing and sharing checks, and the same
+    /// start decision, as other chats. `request` is the Slack request a
+    /// server-admitted chat launches with: it titles the chat and labels the
+    /// first message on computers that read Slack session commands.
     pub(crate) async fn create_slack_workspace(
         &self,
         access: &Access,
         body: CreateWorkspace,
+        request: Option<&zuse_protocol::slack::MessageSource>,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, true, None, None)
+        self.create_workspace_impl(access, body, now, Some(SlackLaunch { request }), None, None)
             .await
     }
     pub(super) async fn create_workspace_for_orchestration(
@@ -231,7 +242,7 @@ impl RuntimeControl {
         now: i64,
         fence: super::orchestration_creation::SourceFence<'_>,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, Some(fence), None)
+        self.create_workspace_impl(access, body, now, None, Some(fence), None)
             .await
     }
     pub(super) async fn create_workspace_for_automation(
@@ -241,7 +252,7 @@ impl RuntimeControl {
         author: &str,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false, None, Some(author))
+        self.create_workspace_impl(access, body, now, None, None, Some(author))
             .await
     }
 
@@ -252,7 +263,7 @@ impl RuntimeControl {
         access: &Access,
         body: CreateWorkspace,
         now: i64,
-        slack: bool,
+        slack: Option<SlackLaunch<'_>>,
         source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
         automation_author: Option<&str>,
     ) -> Result<(Value, bool), ApiError> {
@@ -281,7 +292,7 @@ impl RuntimeControl {
         access: &Access,
         body: CreateWorkspace,
         now: i64,
-        slack: bool,
+        slack: Option<SlackLaunch<'_>>,
         source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
         automation_author: Option<&str>,
     ) -> Result<(Value, bool), ApiError> {
@@ -345,7 +356,7 @@ impl RuntimeControl {
             body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE);
         let handoff = staged_checkpoint || checkpoint_import;
         if handoff
-            && (slack
+            && (slack.is_some()
                 || source_fence.is_some()
                 || automation_author.is_some()
                 || access.membership.is_none())
@@ -378,7 +389,7 @@ impl RuntimeControl {
         {
             return Err(ApiError::bad_request("cloud_handoff_session_not_empty"));
         }
-        if setup && slack {
+        if setup && slack.is_some() {
             return Err(ApiError::forbidden("machine_setup_requires_chat_access"));
         }
         // An accepted idempotent retry must return its original receipt even if
@@ -449,7 +460,7 @@ impl RuntimeControl {
             return Err(ApiError::conflict("agent_connection_required"));
         }
         let digest = self.master.digest_api(
-            &if slack {
+            &if slack.is_some() {
                 format!("rust-slack-workspace-create:{owner}")
             } else if access.membership.is_some() {
                 format!(
@@ -950,7 +961,7 @@ impl RuntimeControl {
             );
             workload_bindings.truncate(64);
         }
-        if slack
+        if slack.is_some()
             && build["settings"]["rustSlackVersion"].as_u64().unwrap_or(0)
                 < if access.membership.is_some() { 2 } else { 1 }
         {
@@ -1192,8 +1203,19 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_branch_in_use"));
         }
         let command = super::launch_command_id(&id);
-        let turn = format!("turn:{id}");
-        let title = launch_title(body.first_message.as_deref(), &branch);
+        let turn = super::launch_turn_id(&id);
+        // A Slack chat is named for the request as its sender wrote it, not
+        // the attributed prompt around it.
+        let slack_request = slack.and_then(|slack| slack.request).filter(|_| {
+            body.initial_message_delivery.as_deref()
+                == Some(zuse_protocol::cloud_task_commands::MODE)
+        });
+        let title = match slack_request {
+            Some(zuse_protocol::slack::MessageSource::Slack { text, .. }) => {
+                launch_title(Some(text), &branch)
+            }
+            _ => launch_title(body.first_message.as_deref(), &branch),
+        };
         let mut intent = json!({"commandId":command,"turnId":turn,"title":title,"agent":body.agent,"model":body.model,"permissions":body.permissions.clone().unwrap_or_default(),"runtimeMode":body.runtime_mode.unwrap_or(CloudRuntimeMode::ApprovalRequired)});
         if let Some(reasoning) = body.reasoning {
             intent["reasoning"] = json!(reasoning);
@@ -1490,6 +1512,21 @@ impl RuntimeControl {
                     return Err(ApiError::conflict(
                         zuse_protocol::cloud_assets::LAUNCH_LIMITED,
                     ));
+                }
+                // The Slack request keeps its Slack label when the runtime
+                // this computer boots reads it; an older one gets the member.
+                if let Some(request) = slack_request
+                    && Self::runtime_release_has(
+                        &mut *tx,
+                        release["manifest"]["commandAdmission"]["runtimeSha256"]
+                            .as_str()
+                            .unwrap_or_default(),
+                        zuse_protocol::cloud_task_commands::SLACK_SESSION_SOURCE_CAPABILITY,
+                    )
+                    .await?
+                {
+                    admission[zuse_protocol::cloud_task_commands::LAUNCH_SLACK_SOURCE] =
+                        json!(request);
                 }
                 let initial_row = json!({"workspace_id":plan.workspace_id,"account_id":plan.owner_id,"chat_id":plan.chat_id,"initial_session_id":plan.session_id,"wrapped_transcript_key":plan.wrapped_transcript_key,"request_config":plan.request_config,"state":"provisioning","desired_state":"ready","runtime_state":"offline"});
                 plan.initial_task_command = Some(self.prepare_initial_task_command(

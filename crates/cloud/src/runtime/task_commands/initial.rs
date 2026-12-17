@@ -204,6 +204,13 @@ impl RuntimeControl {
             let request_digest = self
                 .master
                 .digest_api(&context(owner, id, session, "action", cid), &request_text);
+            // Set only by creation, for a Slack request on a runtime that
+            // reads Slack session commands.
+            let slack: Option<zuse_protocol::slack::MessageSource> = intent
+                .get(wire::LAUNCH_SLACK_SOURCE)
+                .map(|source| serde_json::from_value(source.clone()))
+                .transpose()
+                .map_err(|_| error("cloud_task_command_invalid"))?;
             let native = CloudSessionCommand {
                 command_id: cid.into(),
                 session_id: session.into(),
@@ -211,7 +218,7 @@ impl RuntimeControl {
                 based_on: None,
                 expires_at: None,
                 author: None,
-                source: None,
+                source: slack.clone(),
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
@@ -250,7 +257,15 @@ impl RuntimeControl {
                 iv: String::new(),
                 ciphertext: String::new(),
                 dependencies: vec![],
-                actor: authorized_actor(access),
+                actor: match slack {
+                    Some(_) => Some(
+                        zuse_protocol::cloud_commands::CommandActor::Slack {
+                            member: access.command_principal(),
+                        }
+                        .to_value(),
+                    ),
+                    None => authorized_actor(access),
+                },
                 author: row["request_config"]["automationAuthor"]
                     .as_str()
                     .map(|name| json!({"name":name})),
