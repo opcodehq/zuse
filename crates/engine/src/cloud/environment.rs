@@ -89,6 +89,10 @@ pub struct Environment {
     cancel: CancellationToken,
     control: Control,
     task: tokio::task::JoinHandle<()>,
+    /// The computer's runtime answers direct requests over this connection.
+    /// A team computer's runtime never does: it serves its chats through the
+    /// server, and ignores a client's direct-request channel by design.
+    direct_requests: bool,
 }
 impl Environment {
     fn updates(self: &Arc<Self>) -> futures::stream::BoxStream<'static, Value> {
@@ -127,6 +131,15 @@ impl Environment {
         if ready {
             if failed_epoch.is_some_and(|failed| failed != epoch) {
                 return Retry::AlreadyReplaced;
+            }
+            // A team computer never answers the probe, so the probe cannot
+            // tell a broken connection from a healthy one. Replacing it on
+            // every failed probe closed and reopened the shared socket every
+            // ~17 s for as long as a team chat stayed open (prod 2026-12-17:
+            // 131 of 142 gateway closes in an hour). Its socket is kept;
+            // keepalive (`SILENCE_LIMIT`) replaces it if it is really dead.
+            if !self.direct_requests {
+                return Retry::Healthy;
             }
             if self.answers().await {
                 return Retry::Healthy;
@@ -252,6 +265,7 @@ impl Manager {
             }
             return old;
         }
+        let direct_requests = organization.is_none();
         let (client, control) = RpcClient::reconnecting();
         let cancel = CancellationToken::new();
         let retry = Arc::new(Notify::new());
@@ -285,6 +299,7 @@ impl Manager {
             status: receiver,
             status_send: status,
             task,
+            direct_requests,
         });
         entries.insert(key, Arc::downgrade(&environment));
         environment
@@ -1047,6 +1062,7 @@ mod tests {
             resume_requested: Arc::new(AtomicBool::new(false)),
             cancel: CancellationToken::new(),
             task: tokio::spawn(std::future::pending()),
+            direct_requests: false,
         });
         manager.0.lock().unwrap().insert(
             (scope_key("actor", Some("org-a")), "same-computer".into()),
@@ -1282,6 +1298,9 @@ mod tests {
     /// A ready connection whose computer answers (or `answering: false`, one
     /// that does not), as the environment holds it.
     fn ready_environment(answering: bool, epoch: u64) -> Arc<Environment> {
+        environment_with(answering, epoch, true)
+    }
+    fn environment_with(answering: bool, epoch: u64, direct_requests: bool) -> Arc<Environment> {
         let (client, control) = RpcClient::reconnecting();
         let (outgoing, mut requests) = tokio::sync::mpsc::channel::<String>(16);
         let (replies, incoming) = tokio::sync::mpsc::channel::<String>(16);
@@ -1323,6 +1342,7 @@ mod tests {
             cancel: CancellationToken::new(),
             control,
             task: tokio::spawn(async {}),
+            direct_requests,
         })
     }
     fn retry_pending(environment: &Environment) -> bool {
@@ -1357,6 +1377,65 @@ mod tests {
             .send_modify(|status| status.state = "reconnecting");
         assert_eq!(waiting.retry(false, None).await, Retry::Retrying);
         assert!(retry_pending(&waiting));
+    }
+    /// REGRESSION GUARD (prod 2026-12-17): a team computer's runtime never
+    /// answers direct requests, so a chat link's identity check timed out
+    /// (10 s), asked for a retry, the health probe timed out (5 s) and the
+    /// shared socket was replaced: a close every ~16.7 s, forever, on every
+    /// open team chat. A team computer's ready connection is never replaced
+    /// by a retry; its keepalive alone decides it is dead.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_never_replaces_a_team_computers_connection() {
+        let team = environment_with(false, 3, false);
+        let started = tokio::time::Instant::now();
+        assert_eq!(team.retry(false, Some(3)).await, Retry::Healthy);
+        assert_eq!(team.retry(false, None).await, Retry::Healthy);
+        assert!(
+            started.elapsed() < HEALTH_PROBE_LIMIT,
+            "no probe it can't answer"
+        );
+        assert!(!retry_pending(&team), "the shared socket is kept");
+        // A failure on an older connection still says nothing about this one.
+        assert_eq!(team.retry(false, Some(2)).await, Retry::AlreadyReplaced);
+        // A waiting team connection still tries now.
+        team.status_send
+            .send_modify(|status| status.state = "reconnecting");
+        assert_eq!(team.retry(false, None).await, Retry::Retrying);
+        assert!(retry_pending(&team));
+    }
+    /// INVARIANT: one retry state machine. On the desktop only this
+    /// controller dials a cloud computer's gateway; every chat, tool panel
+    /// and Zapper link shares its connection and asks it to retry. A second
+    /// dialer is how the stacked loops of 2026-11/12 came back (#418, #581,
+    /// #991, #1009): each retried on its own timer and replaced the others'
+    /// sockets.
+    #[test]
+    fn only_the_controller_dials_a_cloud_computer() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    if text.contains("cloud::connect_channel(") || text.contains("cloud::connect(")
+                    {
+                        found.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        // The desktop's crates: the app, its views, the client and this engine.
+        for desktop in ["ui", "client", "viewport", "engine"] {
+            walk(&crates.join(desktop).join("src"), &mut found);
+        }
+        assert_eq!(found.len(), 1, "gateway dialers: {found:?}");
+        assert!(found[0].ends_with("cloud/environment.rs"), "{found:?}");
     }
     /// Real stops are typed, and an explicit retry (the strip's Reconnect,
     /// the same retry the timer runs) tries again at once.
