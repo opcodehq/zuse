@@ -1757,27 +1757,25 @@ mod tests {
                             .chain(futures::stream::pending()),
                     )))
                 }
-                zuse_protocol::usage::ZAPPER_SUMMARY => {
-                    Ok(zuse_rpc::RpcReply::Value(serde_json::json!(
-                        zuse_protocol::usage::ScopedSummary {
-                            generated_at: Utc::now(),
-                            summary: zuse_protocol::usage::Summary {
-                                cost_usd: Some(1.25),
-                                record_count: 3,
-                                ..Default::default()
-                            },
-                            partial: false,
-                            by_day: Vec::new(),
-                            by_model: Vec::new(),
-                            by_funding: Vec::new(),
-                            by_machine: Vec::new(),
-                            by_chat: Vec::new(),
-                            chat_machines: Default::default(),
-                            compute: None,
-                            team_minutes: None,
-                        }
-                    )))
-                }
+                zuse_protocol::usage::ZAPPER_SUMMARY => Ok(zuse_rpc::RpcReply::Value(
+                    serde_json::json!(zuse_protocol::usage::ScopedSummary {
+                        generated_at: Utc::now(),
+                        summary: zuse_protocol::usage::Summary {
+                            cost_usd: Some(1.25),
+                            record_count: 3,
+                            ..Default::default()
+                        },
+                        partial: false,
+                        by_day: Vec::new(),
+                        by_model: Vec::new(),
+                        by_funding: Vec::new(),
+                        by_machine: Vec::new(),
+                        by_chat: Vec::new(),
+                        chat_machines: Default::default(),
+                        compute: None,
+                        team_minutes: None,
+                    }),
+                )),
                 _ => Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
             }
         }
@@ -1825,7 +1823,9 @@ mod tests {
             state
                 .cloud_zapper_workspaces
                 .insert(zapper.id.clone(), "seo-computer".into());
-            state.cloud_zapper_snapshots.insert(zapper.id.clone(), snapshot);
+            state
+                .cloud_zapper_snapshots
+                .insert(zapper.id.clone(), snapshot);
             state.zappers = vec![zapper];
             cx.notify();
         });
@@ -1915,14 +1915,22 @@ mod tests {
         let coordinator = zapper.coordinator_chat_id.clone();
         // What the Zapper's creation does once the server answers.
         list_seo_zapper(&state, cx);
-        assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
         let client = root.read_with(cx, |shell, cx| {
             assert_eq!(shell.front_key(cx), key, "its computer is in front");
             assert_eq!(shell.zapper_ui.computer, key);
-            assert!(shell.computers.remote().is_empty(), "never a sidebar computer");
-            shell.computers.client_of(&key).expect("its computer is listed")
+            assert!(
+                shell.computers.remote().is_empty(),
+                "never a sidebar computer"
+            );
+            shell
+                .computers
+                .client_of(&key)
+                .expect("its computer is listed")
         });
         // A local Zapper's state, fed the same session events.
         let local = cx.new(|_| {
@@ -1952,7 +1960,11 @@ mod tests {
             notice: Some(ZAPPER_STARTING.into()),
         };
         assert_eq!(line(&client, cx), starting, "never an empty chat");
-        assert_eq!(line(&local, cx), line(&client, cx), "same as a local Zapper");
+        assert_eq!(
+            line(&local, cx),
+            line(&client, cx),
+            "same as a local Zapper"
+        );
 
         // Its hello asks where to start, and the owner types instead of
         // answering: the question stays up on both, as it does locally.
@@ -1972,14 +1984,22 @@ mod tests {
         for state in [&client, &local] {
             state.update(cx, |state, _| state.apply_transcript(vec![hello.clone()]));
         }
-        assert_eq!(line(&client, cx), Line::None, "its first reply ends Starting");
+        assert_eq!(
+            line(&client, cx),
+            Line::None,
+            "its first reply ends Starting"
+        );
         assert_eq!(line(&local, cx), line(&client, cx));
         for state in [&client, &local] {
             state.update(cx, |state, _| {
                 state.apply_transcript(vec![hello.clone(), hey.clone()])
             });
         }
-        assert_eq!(question(&client, cx).as_deref(), Some("start"), "the card stays");
+        assert_eq!(
+            question(&client, cx).as_deref(),
+            Some("start"),
+            "the card stays"
+        );
         assert_eq!(question(&local, cx), question(&client, cx));
 
         // A turn runs: the Zapper's working line on both, never a cloud
@@ -2011,7 +2031,9 @@ mod tests {
         );
         assert_eq!(line(&local, cx), working);
         // Opening it again reuses the one computer.
-        assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
         pump_cloud(&runtime, cx);
         root.read_with(cx, |shell, _| {
             let same = shell.computers.client_of(&key).unwrap();
@@ -2030,7 +2052,9 @@ mod tests {
         let _entered = runtime.enter();
         let coordinator = seo_zapper().coordinator_chat_id;
         list_seo_zapper(&state, cx);
-        assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
         let client = connect_zapper_computer(&root, &key, &coordinator, cx);
@@ -2038,7 +2062,10 @@ mod tests {
         // The background agent's panel, opened from the composer's tray.
         let doc = format!("{coordinator}--sub--toolu_research");
         root.update(cx, |shell, cx| {
-            assert!(shell.zapper_computer_live(cx), "read live, not its snapshot");
+            assert!(
+                shell.zapper_computer_live(cx),
+                "read live, not its snapshot"
+            );
             shell.chat_surface.clone().update(cx, |surface, cx| {
                 surface.add_subagent_surface(
                     coordinator.clone(),
@@ -2074,7 +2101,9 @@ mod tests {
         let _entered = runtime.enter();
         let coordinator = seo_zapper().coordinator_chat_id;
         list_seo_zapper(&state, cx);
-        assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
         pump_cloud(&runtime, cx);
         // The strip's click: its thread, on the computer in front.
         let front = crate::computers::cloud_key("seo-computer");
@@ -2088,7 +2117,10 @@ mod tests {
         pump_cloud(&runtime, cx);
         client.read_with(cx, |client, _| {
             assert_eq!(client.selected_chat.as_deref(), Some("s-1"));
-            assert!(client.is_zapper_chat("s-1"), "dressed as the Zapper's thread");
+            assert!(
+                client.is_zapper_chat("s-1"),
+                "dressed as the Zapper's thread"
+            );
             assert_eq!(client.transcript.len(), 1, "its live transcript");
             assert_eq!(client.transcript[0].id, "live-s-1");
         });
@@ -2132,20 +2164,37 @@ mod tests {
         let _entered = runtime.enter();
         let coordinator = seo_zapper().coordinator_chat_id;
         list_seo_zapper(&state, cx);
-        assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
         pump_cloud(&runtime, cx);
         let key = crate::computers::cloud_key("seo-computer");
         let source = root.read_with(cx, |shell, cx| {
             let client = shell.computers.client_of(&key).unwrap();
-            assert!(client.read(cx).computer_asleep(), "{:?}", client.read(cx).connection);
+            assert!(
+                client.read(cx).computer_asleep(),
+                "{:?}",
+                client.read(cx).connection
+            );
             shell.computers.remote_source(&key).unwrap()
         });
-        assert_eq!(controller.wakes.load(std::sync::atomic::Ordering::SeqCst), 0);
-        source.update(cx, |source, cx| source.hold(coordinator.clone(), "hey".into(), cx));
+        assert_eq!(
+            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        source.update(cx, |source, cx| {
+            source.hold(coordinator.clone(), "hey".into(), cx)
+        });
         pump_cloud(&runtime, cx);
-        assert_eq!(controller.wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            controller.wakes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
         source.read_with(cx, |source, _| {
-            assert_eq!(source.held(&coordinator).map(|m| m.text.as_str()), Some("hey"));
+            assert_eq!(
+                source.held(&coordinator).map(|m| m.text.as_str()),
+                Some("hey")
+            );
         });
     }
 

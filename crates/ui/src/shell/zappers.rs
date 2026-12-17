@@ -695,11 +695,14 @@ impl Shell {
         self.zapper_ui
             .computer
             .starts_with(crate::computers::CLOUD_PREFIX)
-            && self.computers.client_of(&self.zapper_ui.computer).is_some_and(|client| {
-                let client = client.read(cx);
-                client.engine().is_some()
-                    && client.connection == crate::state::ConnectionStatus::Ready
-            })
+            && self
+                .computers
+                .client_of(&self.zapper_ui.computer)
+                .is_some_and(|client| {
+                    let client = client.read(cx);
+                    client.engine().is_some()
+                        && client.connection == crate::state::ConnectionStatus::Ready
+                })
     }
 
     /// The state of the computer the Zapper pages and panel act on.
@@ -1964,12 +1967,13 @@ impl Shell {
                 let mut request = serde_json::json!({"zapperId":zapper.id,"targetDeviceId":zapper.config.home_device_id,"history":requested_history});
                 let state = self.state.read(cx);
                 if !live
-                    && let Some(cloud) = state
-                        .cloud_zapper_workspaces
-                        .get(&zapper.id)
-                        .and_then(|workspace| {
-                            zuse_protocol::zappers::CloudZapperTarget::computer(workspace)
-                        })
+                    && let Some(cloud) =
+                        state
+                            .cloud_zapper_workspaces
+                            .get(&zapper.id)
+                            .and_then(|workspace| {
+                                zuse_protocol::zappers::CloudZapperTarget::computer(workspace)
+                            })
                 {
                     cloud.attach(
                         &mut request,
@@ -3931,10 +3935,7 @@ impl Shell {
         let Some(front) = self.computers.saved.front.clone() else {
             return;
         };
-        let Some(workspace) = front
-            .computer
-            .strip_prefix(crate::computers::CLOUD_PREFIX)
-        else {
+        let Some(workspace) = front.computer.strip_prefix(crate::computers::CLOUD_PREFIX) else {
             return;
         };
         if self.front_chat(cx).is_some() || self.chat(cx).front.cloud().is_some() {
@@ -3959,7 +3960,9 @@ impl Shell {
                 .get(&zapper.id)?
                 .threads
                 .iter()
-                .find(|(_, thread)| thread.workspace_id == workspace && thread.session_id == front.chat)
+                .find(|(_, thread)| {
+                    thread.workspace_id == workspace && thread.session_id == front.chat
+                })
                 .map(|(logical, _)| logical.clone())
         });
         let Some(chat) = chat else {

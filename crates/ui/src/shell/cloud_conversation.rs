@@ -133,7 +133,6 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
     })
 }
 
-
 pub(super) struct CloudConversation {
     pub(super) target: CloudTarget,
     pub(super) state: Entity<AppState>,

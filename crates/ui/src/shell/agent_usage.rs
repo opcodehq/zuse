@@ -121,9 +121,23 @@ impl Shell {
             return Vec::new();
         };
         let local = state.selected_chat_row().map(|chat| {
-            let members = zuse_protocol::view::thread_usage_members(&state.chats, chat.thread_id(), &chat.device_id);
-            let activity: Vec<_> = state.chats.iter().filter(|row| members.contains(row.id.as_str()))
-                .map(|row| (&row.id, state.session_for(&row.id).and_then(|session| session.last_completed_turn.as_deref())))
+            let members = zuse_protocol::view::thread_usage_members(
+                &state.chats,
+                chat.thread_id(),
+                &chat.device_id,
+            );
+            let activity: Vec<_> = state
+                .chats
+                .iter()
+                .filter(|row| members.contains(row.id.as_str()))
+                .map(|row| {
+                    (
+                        &row.id,
+                        state
+                            .session_for(&row.id)
+                            .and_then(|session| session.last_completed_turn.as_deref()),
+                    )
+                })
                 .collect();
             json!({
                 "threadId":chat.thread_id(),"targetDeviceId":chat.device_id,
@@ -167,7 +181,13 @@ impl Shell {
     /// The cost of `scope`'s last report, for tests.
     #[cfg(test)]
     pub(super) fn agent_usage_cost(&self, scope: &str) -> Option<f64> {
-        self.agent_usage.reports.get(scope)?.1.as_ref()?.summary.cost_usd
+        self.agent_usage
+            .reports
+            .get(scope)?
+            .1
+            .as_ref()?
+            .summary
+            .cost_usd
     }
 
     fn agent_usage_report(
