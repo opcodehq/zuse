@@ -131,8 +131,49 @@ async fn departure_closes_gateway_and_rejects_queued_author(
         .command_status("task", &admin, "before-departure", false, now())
         .await
         .unwrap();
+    // A team member's Slack request reaches the team computer. Its actor is
+    // the nested Slack sender, which the lease check once read as no member
+    // and rejected as revoked on its first lease.
+    control
+        .command_enqueue_slack("task", &member, envelope("slack-request"), now())
+        .await
+        .unwrap();
+    let slack = control
+        .command_lease("task", "runtime-fixture", &lease_request, now())
+        .await
+        .unwrap();
+    assert_eq!(slack.leases.len(), 1, "a member's Slack request is delivered");
+    let slack = &slack.leases[0];
+    assert_eq!(slack.command.command_id, "slack-request");
+    assert_eq!(
+        commands::CommandActor::parse(slack.command.actor.as_ref()),
+        Some(commands::CommandActor::Slack {
+            member: member.command_principal()
+        })
+    );
+    control
+        .command_ack(
+            "task",
+            "runtime-fixture",
+            &commands::RuntimeAcknowledgment {
+                command_id: slack.command.command_id.clone(),
+                lease_token: slack.lease_token.clone(),
+                fingerprint: slack.command.fingerprint.clone(),
+                state: commands::AcknowledgmentState::Applied,
+                category: None,
+                result_iv: None,
+                result_ciphertext: None,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
     control
         .command_enqueue("task", &member, envelope("pending-departure"), now())
+        .await
+        .unwrap();
+    control
+        .command_enqueue_slack("task", &member, envelope("slack-pending-departure"), now())
         .await
         .unwrap();
     control
@@ -277,6 +318,21 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     assert_eq!(rejected["state"], "rejected");
     assert_eq!(rejected["everLeased"], false);
     assert_eq!(rejected["category"], "organization-access-revoked");
+    // A departed member's Slack request is refused like any other of theirs.
+    let rejected = control
+        .command_status("task", &admin, "slack-pending-departure", false, now())
+        .await
+        .unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["category"], "organization-access-revoked");
+    // The computer already did work and still has some: it stays up.
+    let desired: String = sqlx::query_scalar(
+        "SELECT desired_state FROM api_cloud_workspaces WHERE workspace_id='task'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(desired, "ready");
     assert_eq!(
         control
             .command_status("task", &admin, "before-departure", false, now())
@@ -317,6 +373,65 @@ async fn departure_closes_gateway_and_rejects_queued_author(
     .unwrap();
     admin_socket.close(None).await.unwrap();
     server.abort();
+    // Invariant: a computer whose first command, a Slack request, is refused
+    // at delivery doesn't stay up or allocated with nothing to do. Model a
+    // fresh Slack-started computer: no command ever reached it, and its only
+    // one comes from the member who just left.
+    sqlx::raw_sql("ALTER TABLE api_cloud_workspaces ADD COLUMN IF NOT EXISTS status_code text, ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS updated_at bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS next_action_at bigint")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(crate::runtime::lifecycle::MIGRATION)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM zuse_rust_mailbox_commands WHERE workspace_id='task'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut refused = envelope("slack-first-refused");
+    refused.actor = Some(
+        commands::CommandActor::Slack {
+            member: member.command_principal(),
+        }
+        .to_value(),
+    );
+    let refused = serde_json::to_value(&refused).unwrap();
+    sqlx::query("INSERT INTO zuse_rust_mailbox_commands (workspace_id,command_id,workspace_sequence,revision,lane,fingerprint,envelope,envelope_bytes,state,accepted_at,updated_at) VALUES('task','slack-first-refused',1000,1000,'session:slack-first-refused',$1,$2,100,'accepted',$3,$3)")
+        .bind(refused["fingerprint"].as_str())
+        .bind(&refused)
+        .bind(now())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        control
+            .command_lease("task", "runtime-fixture", &lease_request, now())
+            .await
+            .is_err(),
+        "nothing is delivered from a released computer"
+    );
+    let rejected = control
+        .command_status("task", &admin, "slack-first-refused", false, now())
+        .await
+        .unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["category"], "organization-access-revoked");
+    let (state, desired, released): (String, String, bool) = sqlx::query_as(
+        "SELECT state,desired_state,request_config ? 'rustRefusedLaunch' FROM api_cloud_workspaces WHERE workspace_id='task'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (state.as_str(), desired.as_str(), released),
+        ("pausing", "paused", true),
+        "the refused launch's computer is released at once"
+    );
+    sqlx::raw_sql("DELETE FROM zuse_rust_lifecycle_operations WHERE workspace_id='task'; DELETE FROM zuse_rust_jobs WHERE resource_id='task'; DELETE FROM zuse_rust_mailbox_commands WHERE workspace_id='task'; UPDATE api_cloud_workspaces SET desired_state='ready' WHERE workspace_id='task'")
+        .execute(pool)
+        .await
+        .unwrap();
     fixture.departed_member.store(false, Ordering::SeqCst);
     sqlx::raw_sql("DELETE FROM api_github_enrollments; DELETE FROM api_github_join_policies")
         .execute(pool)

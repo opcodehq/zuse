@@ -189,9 +189,8 @@ impl RuntimeControl {
         let not_found = || ApiError::not_found("zapper_call_not_found");
         let (state, category, iv, ciphertext, envelope) = found.ok_or_else(not_found)?;
         if envelope["kind"] != relay::KIND
-            || envelope["actor"]["subject"]
-                .as_str()
-                .unwrap_or(&access.owner_id)
+            || zuse_protocol::cloud_commands::command_principal(envelope.get("actor"))
+                .map_or_else(|| access.owner_id.clone(), |sender| sender.subject)
                 != authorized.actor.account_id
         {
             return Err(not_found());

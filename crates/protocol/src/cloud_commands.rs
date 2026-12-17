@@ -42,6 +42,83 @@ pub struct CloudSessionCommand {
     #[serde(skip)]
     pub author: Option<crate::slack::MessageSource>,
 }
+/// The workspace member a command acts for: the identity the server attaches
+/// to a command on an organization computer, re-checked before delivery and
+/// bound into the computer's execution identity.
+///
+/// Strict on purpose: a field a reader doesn't know could narrow the sender's
+/// authority, and ignoring it would widen it. Field order is part of the
+/// execution identity (`actor-v1`); don't reorder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandPrincipal {
+    pub subject: String,
+    pub membership_id: String,
+    pub organization_id: String,
+    pub role: String,
+}
+
+/// A command envelope's server-attached `actor`, by how the command entered.
+/// Every reader resolves the sender through [`CommandActor::principal`]
+/// instead of reading fields off the raw JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandActor {
+    /// A member sent it from an app: `{subject, membershipId, organizationId, role}`.
+    Member(CommandPrincipal),
+    /// It came in through Slack: `{"kind":"slack","member":…}`. `member` is
+    /// the linked member on an organization computer, absent on a personal one.
+    Slack { member: Option<CommandPrincipal> },
+}
+impl CommandActor {
+    pub const SLACK_KIND: &'static str = "slack";
+    /// `None` for a missing or malformed actor; callers treat that as no sender.
+    pub fn parse(value: Option<&Value>) -> Option<Self> {
+        let value = value.filter(|value| !value.is_null())?;
+        if value.get("kind").is_none() {
+            return serde_json::from_value(value.clone()).ok().map(Self::Member);
+        }
+        let object = value.as_object()?;
+        if object.get("kind")? != Self::SLACK_KIND
+            || object.keys().any(|key| key != "kind" && key != "member")
+        {
+            return None;
+        }
+        let member = match object.get("member") {
+            None | Some(Value::Null) => None,
+            Some(member) => Some(serde_json::from_value(member.clone()).ok()?),
+        };
+        Some(Self::Slack { member })
+    }
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::Member(principal) => json!(principal),
+            Self::Slack { member: Some(member) } => {
+                json!({"kind": Self::SLACK_KIND, "member": member})
+            }
+            Self::Slack { member: None } => json!({"kind": Self::SLACK_KIND}),
+        }
+    }
+    /// The member behind the command, whatever way it entered.
+    pub fn principal(&self) -> Option<&CommandPrincipal> {
+        match self {
+            Self::Member(principal) => Some(principal),
+            Self::Slack { member } => member.as_ref(),
+        }
+    }
+    pub fn into_principal(self) -> Option<CommandPrincipal> {
+        match self {
+            Self::Member(principal) => Some(principal),
+            Self::Slack { member } => member,
+        }
+    }
+    pub fn is_slack(&self) -> bool {
+        matches!(self, Self::Slack { .. })
+    }
+}
+/// The member behind an envelope `actor`, for any actor kind.
+pub fn command_principal(actor: Option<&Value>) -> Option<CommandPrincipal> {
+    CommandActor::parse(actor)?.into_principal()
+}
 pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_NONTERMINAL: i64 = 256;
 pub const MAX_MAILBOX_BYTES: i64 = 8 * 1024 * 1024;
@@ -213,6 +290,38 @@ pub struct LeasePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_actor_kind_resolves_to_its_member() {
+        let member = json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+        let principal = command_principal(Some(&member)).unwrap();
+        assert_eq!(
+            (principal.subject.as_str(), principal.membership_id.as_str(), principal.organization_id.as_str(), principal.role.as_str()),
+            ("alice", "m", "org", "member")
+        );
+        let slack = json!({"kind":"slack","member":member});
+        assert_eq!(command_principal(Some(&slack)), Some(principal.clone()));
+        let actor = CommandActor::parse(Some(&slack)).unwrap();
+        assert!(actor.is_slack());
+        assert_eq!(actor.to_value(), slack);
+        assert_eq!(CommandActor::parse(Some(&member)).unwrap().to_value(), member);
+        // Slack on a personal computer has no member.
+        let bare = json!({"kind":"slack"});
+        assert_eq!(CommandActor::parse(Some(&bare)), Some(CommandActor::Slack { member: None }));
+        assert_eq!(CommandActor::Slack { member: None }.to_value(), bare);
+        assert_eq!(command_principal(Some(&bare)), None);
+        assert_eq!(command_principal(None), None);
+        assert_eq!(command_principal(Some(&Value::Null)), None);
+        // Unknown kinds, unknown fields and nested Slack are refused, never read loosely.
+        for bad in [
+            json!({"kind":"email","member":member}),
+            json!({"kind":"slack","member":member,"extra":true}),
+            json!({"kind":"slack","member":{"kind":"slack"}}),
+            json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member","untrusted":true}),
+            json!({"subject":"alice"}),
+        ] {
+            assert_eq!(CommandActor::parse(Some(&bad)), None, "{bad}");
+        }
+    }
     #[test]
     fn cloud_command_original_v3_aad_and_wire_round_trip() {
         let value = json!({"protocolVersion":3,"workspaceId":"ws-original","sessionId":"session-original","commandId":"command-original","kind":"messages.send","fingerprint":"hmac-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","schemaVersion":1,"keyVersion":1,"destructionFence":2,"createdAt":1790000000000i64,"iv":"AAAAAAAAAAAAAAAA","ciphertext":"encrypted-original","dependencies":[]});

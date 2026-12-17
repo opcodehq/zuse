@@ -2104,6 +2104,7 @@ impl crate::auth::Identity for TeamIdentity {
 async fn a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     slack.app.identity = Arc::new(TeamIdentity);
+    team_authority(&slack, &pool, true).await;
     link(&slack).await;
     // Alice created the Zapper in the team; Bob (U_ADA) and Eve are mapped.
     sqlx::raw_sql(
@@ -2239,4 +2240,120 @@ fn saved_slack_settings_become_the_same_preference_as_a_picker_pick() {
     let codex = super::preference("codex", "gpt-6");
     assert_eq!(codex.agent, Some(HarnessId::Codex));
     assert_eq!(codex.payer, None);
+}
+
+/// The runtime checks team members with the same identity Slack does, and
+/// the team has a plan (or not).
+async fn team_authority(slack: &Slack, pool: &PgPool, paid: bool) {
+    slack
+        .app
+        .runtime
+        .as_ref()
+        .unwrap()
+        .configure_scope_authority(Arc::new(TeamIdentity), None, vec!["org-team".into()])
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE IF NOT EXISTS api_github_join_policies(organization_id text,installation_id bigint,data jsonb); ALTER TABLE api_entitlements ADD COLUMN IF NOT EXISTS period_start bigint; ALTER TABLE api_cloud_billing_periods ADD COLUMN IF NOT EXISTS plan_id text")
+        .execute(pool)
+        .await
+        .unwrap();
+    if paid {
+        sqlx::query("INSERT INTO api_entitlements(entitlement_id,account_id,kind,offer_id,provider,provider_subscription_id,status,paid_through,created_at,updated_at,period_start) VALUES('team-plan','organization:org-team','cloud-workspace','cloud-starter-v1','polar','team-subscription','active',$1,0,0,$2)")
+            .bind(now() + 86_400_000)
+            .bind(now() - 1000)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id,plan_id) VALUES('team-period','organization:org-team','active',$1,$2,100000,500,50000,'team-subscription','cloud')")
+            .bind(now() - 1000)
+            .bind(now() + 86_400_000)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// A team's Slack request is checked exactly as delivery will check it
+/// before anything is created: when it would be refused, the thread gets a
+/// plain reason and ⚠️, and no computer, chat or thread is made.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_refused_team_slack_request_creates_nothing_and_says_what_to_do() {
+    let (admin, pool, schema, mut slack, calls) = fixture().await;
+    slack.app.identity = Arc::new(TeamIdentity);
+    // The team has no plan, so its computers could never take the request.
+    team_authority(&slack, &pool, false).await;
+    link(&slack).await;
+    sqlx::raw_sql(
+        "UPDATE zuse_rust_slack_installs SET scope_owner='organization:org-team';
+         UPDATE zuse_rust_slack_members SET account_id='organization:org-team',organization_id='org-team'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let workspaces = || async {
+        sqlx::query_scalar::<_, i64>("SELECT (SELECT count(*) FROM api_cloud_workspaces WHERE idempotency_key LIKE 'slack-thread:%')+(SELECT count(*) FROM zuse_rust_slack_threads)+(SELECT count(*) FROM zuse_rust_mailbox_commands)")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    ingress(&slack, MENTION).await;
+    for _ in 0..3 {
+        due(&slack).await;
+        slack.clone().work_once().await.unwrap();
+    }
+    assert_eq!(workspaces().await, 0, "nothing is created for a refused request");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "done"
+    );
+    {
+        let calls = calls.lock().unwrap();
+        let posts: Vec<&str> = calls
+            .iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .map(|(_, body)| body["text"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            posts,
+            ["This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."]
+        );
+        assert!(calls.iter().any(|(method, body)| method == "reactions.add" && body["name"] == "warning"));
+    }
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[test]
+fn slack_failures_read_as_what_to_do_never_as_codes() {
+    use super::worker::{delivery_failure, refusal_text};
+    let revoked = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
+    assert_eq!(refusal_text("organization-access-revoked"), revoked);
+    assert_eq!(refusal_text("organization_access_denied"), revoked);
+    assert_eq!(
+        delivery_failure("rejected", Some("organization-access-revoked")),
+        Some(revoked)
+    );
+    for (state, category) in [
+        ("rejected", Some("runtime-storage-replaced")),
+        ("expired", None),
+        ("rejected", None),
+    ] {
+        assert_eq!(
+            delivery_failure(state, category),
+            Some("Zuse couldn't start this task. Try again in a moment.")
+        );
+    }
+    assert_eq!(delivery_failure("accepted", None), None);
+    assert_eq!(delivery_failure("applied", None), None);
+    for code in ["cloud_workspace_runtime_not_ready", "something_new", "slack_runtime_update_required"] {
+        let text = refusal_text(code);
+        assert!(!text.contains('(') && !text.contains('_'), "{text}");
+    }
+    for state in ["rejected", "expired", "cancelled", "outcome-unknown"] {
+        let text = delivery_failure(state, Some("internal-category")).unwrap();
+        assert!(!text.contains(state) && !text.contains("internal"), "{text}");
+    }
 }

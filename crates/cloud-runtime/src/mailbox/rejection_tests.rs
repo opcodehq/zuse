@@ -78,3 +78,42 @@ async fn a_failure_after_a_write_stays_outcome_unknown() {
         Some("runtime-admission-not-proven")
     );
 }
+
+/// A Slack request on a team computer keeps its Slack label (author and
+/// channel) and the member it acts for; an app message there is labelled with
+/// its member instead, and only the server's Slack marker may carry a label.
+#[test]
+fn a_slack_request_on_a_team_computer_keeps_its_slack_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("receipts.sqlite3");
+    drop(Connection::open(&database).unwrap());
+    let boot:CloudRuntimeBootstrap=serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"organization:org","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"providerSandboxId":"machine"})).unwrap();
+    let key = CommandKey::parse(&B64.encode([23; 32])).unwrap();
+    let mailbox = Mailbox::new(
+        &database,
+        &boot,
+        CommandKey::parse(&B64.encode([23; 32])).unwrap(),
+        Arc::new(Failing::AfterWrite),
+    )
+    .unwrap();
+    let member = json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+    let sealed = |actor: Value| {
+        let plain = serde_json::to_vec(&json!({"commandId":"slack-1","sessionId":"session","clientMessageId":"slack-1-message","text":"Request from Slack (thread 1):\n\nwhat is this repo about?","source":{"kind":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"}})).unwrap();
+        let mut envelope:CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-1","kind":"messages.send","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();
+        (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
+        envelope
+    };
+    let slack = sealed(json!({"kind":"slack","member":member}));
+    let Ok(DecodedCommand::Message(payload)) = mailbox.decode(&slack) else {
+        panic!("a Slack request from a team member decodes");
+    };
+    assert!(matches!(
+        &payload.source,
+        Some(zuse_protocol::slack::MessageSource::Slack { text, author: Some(author), channel: Some(channel) })
+            if text == "what is this repo about?" && author == "Ada Lovelace" && channel == "zapper-staging"
+    ));
+    // The same label from an app sender is refused: only Slack ingress may set it.
+    assert!(mailbox.decode(&sealed(member)).is_err());
+    // A Slack marker without a team member can't run on a team computer.
+    assert!(mailbox.decode(&sealed(json!({"kind":"slack"}))).is_err());
+}

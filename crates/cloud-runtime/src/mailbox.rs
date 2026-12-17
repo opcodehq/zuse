@@ -922,14 +922,7 @@ impl Mailbox {
 /// narrow the sender's authority, and ignoring it would widen it. A server
 /// adds actor fields only for runtimes that advertise reading them
 /// (`internal-docs/version-skew.md`).
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CommandActor {
-    subject: String,
-    membership_id: String,
-    organization_id: String,
-    role: String,
-}
+use zuse_protocol::cloud_commands::CommandPrincipal as CommandActor;
 mod sender;
 use sender::{execution_identity, member_source};
 fn code(error: &anyhow::Error) -> Option<&'static str> {
