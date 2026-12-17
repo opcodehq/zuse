@@ -322,7 +322,10 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
 }
 
 /// Remove the gate's chat and its computer from staging.
-pub(super) fn delete_cloud_chat(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), String> {
+pub(super) fn delete_cloud_chat(
+    gate: &mut Gate,
+    chat: &Entity<CloudConversation>,
+) -> Result<(), String> {
     let target = gate.cx.update(|_, cx| chat.read(cx).target.clone());
     let mut params = gate.scope();
     params["workspaceId"] = json!(target.workspace);

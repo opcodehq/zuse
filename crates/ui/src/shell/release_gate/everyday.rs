@@ -51,7 +51,9 @@ impl Screen {
             self.assistant.len(),
             self.assistant.last().map(|text| {
                 let chars: Vec<char> = text.chars().collect();
-                chars[chars.len().saturating_sub(60)..].iter().collect::<String>()
+                chars[chars.len().saturating_sub(60)..]
+                    .iter()
+                    .collect::<String>()
             }),
             self.line,
             self.question.as_ref().map(|(q, _)| q),
@@ -220,7 +222,10 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     let (question, options) = asked.question.clone().unwrap_or_default();
     gate.note(format!(
         "hello {:?}; question {question:?} with options {options:?}",
-        asked.assistant.first().map(|t| t.chars().take(120).collect::<String>())
+        asked
+            .assistant
+            .first()
+            .map(|t| t.chars().take(120).collect::<String>())
     ));
     // Answer the card as a person does.
     // A reply after an answered question continues the same agent message
@@ -291,7 +296,11 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
         Duration::from_secs(60),
         |gate| {
             let screen = gate.screen();
-            if screen.zapper { Ok(()) } else { Err(screen.brief()) }
+            if screen.zapper {
+                Ok(())
+            } else {
+                Err(screen.brief())
+            }
         },
     )?;
     let coordinator = gate
@@ -305,7 +314,10 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 .map(|z| z.coordinator_chat_id.clone())
         })
         .ok_or_else(|| gate.failure("the Zapper is listed", "missing"))?;
-    let token = format!("gate-worker-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let token = format!(
+        "gate-worker-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
     let how = gate.send(&format!(
         "Start one worker thread now. Its objective: run the shell command `sleep 60; echo {token}` \
          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
@@ -442,7 +454,9 @@ fn watch_connection(
     chat: &Entity<crate::shell::cloud_conversation::CloudConversation>,
 ) -> Result<(), String> {
     let chat = chat.clone();
-    let organization = gate.cx.update(|_, cx| chat.read(cx).target.organization.clone());
+    let organization = gate
+        .cx
+        .update(|_, cx| chat.read(cx).target.organization.clone());
     gate.expect(
         "the chat runs on a team computer",
         organization.is_some(),
@@ -454,7 +468,11 @@ fn watch_connection(
         |gate| {
             gate.cx.update(|_, cx| {
                 let view = chat.read(cx);
-                if view.gate_live(cx) { Ok(()) } else { Err(view.gate_availability(cx)) }
+                if view.gate_live(cx) {
+                    Ok(())
+                } else {
+                    Err(view.gate_availability(cx))
+                }
             })
         },
     )?;
@@ -465,7 +483,11 @@ fn watch_connection(
     while Instant::now() < until {
         let (live, strip, availability) = gate.cx.update(|_, cx| {
             let view = chat.read(cx);
-            (view.gate_live(cx), view.gate_strip(cx), view.gate_availability(cx))
+            (
+                view.gate_live(cx),
+                view.gate_strip(cx),
+                view.gate_availability(cx),
+            )
         });
         if was_live && !live {
             drops += 1;
@@ -510,7 +532,11 @@ fn quiet_through_restart(
         |gate| {
             gate.cx.update(|_, cx| {
                 let view = chat.read(cx);
-                if view.gate_live(cx) { Ok(()) } else { Err(view.gate_availability(cx)) }
+                if view.gate_live(cx) {
+                    Ok(())
+                } else {
+                    Err(view.gate_availability(cx))
+                }
             })
         },
     )?;
@@ -554,7 +580,10 @@ pub(super) fn slack_started_chat(gate: &mut Gate) -> Result<(), String> {
         Err(SlackAccess::Missing(why)) => return Err(gate.skipped(&why)),
         Err(SlackAccess::Failed(error)) => return Err(infra(gate.flow, &error)),
     };
-    gate.note(format!("Slack mention {nonce} sent in {}", mention["channel"]));
+    gate.note(format!(
+        "Slack mention {nonce} sent in {}",
+        mention["channel"]
+    ));
     let state = gate.state.clone();
     let shell = gate.shell.clone();
     let workspace = gate.wait(
@@ -566,11 +595,15 @@ pub(super) fn slack_started_chat(gate: &mut Gate) -> Result<(), String> {
                 rows.iter()
                     .find(|row| row.to_string().contains(&nonce))
                     .and_then(|row| row["workspaceId"].as_str().map(str::to_owned))
-                    .ok_or_else(|| format!("{} cloud chats listed, none from the mention", rows.len()))
+                    .ok_or_else(|| {
+                        format!("{} cloud chats listed, none from the mention", rows.len())
+                    })
             })
         },
     )?;
-    shell.update(gate.cx, |shell, cx| shell.open_cloud_workspace(&workspace, cx));
+    shell.update(gate.cx, |shell, cx| {
+        shell.open_cloud_workspace(&workspace, cx)
+    });
     gate.tick();
     gate.wait(
         "the Slack chat opens and shows the agent's reply",

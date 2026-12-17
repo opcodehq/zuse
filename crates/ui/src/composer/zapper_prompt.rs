@@ -539,7 +539,11 @@ fn choice(theme: &Theme, index: usize, label: &str, picked: bool, custom: bool) 
 impl Composer {
     /// The question the card shows and its option labels, while unanswered.
     pub(crate) fn gate_question(&self) -> Option<(String, Vec<String>)> {
-        let wizard = self.zapper_prompt.wizard.as_ref().or(self.wizard.as_ref())?;
+        let wizard = self
+            .zapper_prompt
+            .wizard
+            .as_ref()
+            .or(self.wizard.as_ref())?;
         if self.answered_requests.contains(&wizard.request_id) {
             return None;
         }
