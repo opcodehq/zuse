@@ -485,7 +485,7 @@ pub fn plan_features(offer: &PlanOffer) -> Vec<String> {
 fn feature_glyph(line: &str) -> &'static str {
     if line.ends_with("machine minutes") {
         "clock-circle"
-    } else if line.starts_with("Asleep") {
+    } else if line.starts_with("Asleep") || line.ends_with("asleep") {
         "moon"
     } else if line.contains("vCPU") || line.contains("computers") {
         "monitor"
@@ -874,10 +874,16 @@ pub fn plans_row<T: 'static>(
         let (amount, unit, note) = if cloud_trial {
             ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
         } else {
-            (monthly_price, "/mo", String::new())
+            (monthly_price, "/mo", "billed monthly".to_string())
         };
         cards = cards.child(compact_card(
-            is_current.then_some("Current"),
+            if is_current {
+                Some("Current")
+            } else if cloud_trial {
+                Some("$1 first week")
+            } else {
+                None
+            },
             offer.name.clone(),
             amount,
             unit,
@@ -890,6 +896,8 @@ pub fn plans_row<T: 'static>(
                 .map(|line| {
                     if line.starts_with("Pay as you go") {
                         "Pay as you go, capped".into()
+                    } else if line.starts_with("Asleep") {
+                        "Free while asleep".into()
                     } else {
                         line.replace("Computers up to", "Up to")
                     }
@@ -905,7 +913,7 @@ pub fn plans_row<T: 'static>(
         "Enterprise".into(),
         "Custom".into(),
         "",
-        String::new(),
+        "for your team".into(),
         "Machine minutes to fit".into(),
         vec![
             "Larger computers".into(),
@@ -941,8 +949,8 @@ fn compact_button(
     .w_full()
     .h(px(26.))
 }
-/// One plan in [`plans_row`]: name, price, what it includes, and its
-/// button at the bottom so every card's button lines up.
+/// One plan in [`plans_row`]: Billing's double card (name in the frame,
+/// details in the inner card) at a smaller size.
 #[allow(clippy::too_many_arguments)]
 fn compact_card(
     tag: Option<&'static str>,
@@ -957,49 +965,80 @@ fn compact_card(
     let line = |text: String, color: u32| {
         div()
             .text_size(px(12.))
-            .line_height(px(18.))
+            .line_height(px(16.))
             .text_color(palette::rgb(color))
             .child(text)
     };
-    let mut list = div().flex().flex_col().child(line(usage, TEXT));
-    for feature in features {
-        list = list.child(line(feature, MUTED));
-    }
-    div()
+    let header = s::header_bar(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(s::title_text(name).truncate())
+            .when_some(tag, |v, tag| {
+                v.child(
+                    crate::cloud_settings::kit::pill(tag, crate::cloud_settings::kit::Tone::Ready)
+                        .flex_none()
+                        .my(px(-1.)),
+                )
+            }),
+        None,
+    );
+    let top = div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w_0()
-        .p(px(16.))
-        .rounded(px(12.))
-        .bg(s::card_bg())
+        .gap(px(12.))
+        .p(px(12.))
         .child(
             div()
                 .flex()
-                .justify_between()
-                .gap(px(6.))
-                .child(line(name, MUTED).truncate())
-                .when_some(tag, |v, tag| v.child(line(tag.into(), MUTED).flex_none())),
-        )
-        .child(
-            div()
-                .pt(px(6.))
-                .flex()
-                .items_baseline()
-                .gap(px(4.))
+                .flex_col()
                 .child(
                     div()
-                        .text_size(px(24.))
-                        .line_height(px(30.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette::rgb(TEXT))
-                        .child(amount),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(22.))
+                                .line_height(px(28.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette::rgb(TEXT))
+                                .child(amount),
+                        )
+                        .child(line(unit.into(), MUTED)),
                 )
-                .child(line(unit.into(), MUTED)),
+                .child(line(note, MUTED)),
         )
-        // Kept when empty so every card's list starts at the same height.
-        .child(line(note, MUTED).h(px(18.)))
-        .child(div().pt(px(16.)).child(list))
-        .child(div().flex_1().min_h(px(20.)))
-        .child(control)
+        .child(line(usage, TEXT))
+        .child(control);
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .p(px(12.))
+        .border_t_1()
+        .border_color(palette::rgb(BORDER));
+    for feature in features {
+        list = list.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(7.))
+                .child(
+                    crate::assets::icon(feature_glyph(&feature))
+                        .mt(px(2.))
+                        .flex_none()
+                        .size(px(12.))
+                        .text_color(palette::rgb(MUTED)),
+                )
+                .child(line(feature, TEXT).flex_1().min_w_0()),
+        );
+    }
+    s::frame()
+        .flex_1()
+        .min_w_0()
+        .child(header)
+        .child(s::card().flex_grow(1.).child(top).child(list))
 }
