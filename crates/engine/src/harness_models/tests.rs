@@ -467,3 +467,66 @@ async fn credit_models_are_listed_beside_hosted_subscription_models() {
     models.shutdown().await;
     server.abort();
 }
+
+/// ROLL-13: one provider's list failing never hides behind another's: the
+/// list still loads (2026-12-17: ChatGPT's failed, Grok's listed, and a
+/// ChatGPT turn said only "model unavailable"), the failure is kept with its
+/// code for the turn to name, and it clears once the list loads. A list well
+/// past the old 2 MiB limit still loads.
+#[tokio::test]
+async fn a_failed_provider_list_is_named_not_masked_by_another_provider() {
+    use axum::response::IntoResponse;
+    let failing = Arc::new(AtomicBool::new(true));
+    let fail = failing.clone();
+    let router = Router::new()
+        .route(
+            "/openai",
+            get(move || {
+                let fail = fail.clone();
+                async move {
+                    if fail.load(Ordering::SeqCst) {
+                        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "busy").into_response();
+                    }
+                    // About 3 MiB, like a list whose models carry long instructions.
+                    let padding = "x".repeat(3 * 1024 * 1024);
+                    Json(json!({"models":[{"slug":"alpha","visibility":"list","base_instructions":padding}]})).into_response()
+                }
+            }),
+        )
+        .route("/xai", get(|| async { Json(json!({"data":[{"id":"gamma"}]})) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = Arc::new(Source {
+        rows: Mutex::new(vec![
+            row("a", Provider::Chatgpt, true),
+            row("g", Provider::Supergrok, true),
+        ]),
+        mismatch: AtomicBool::new(false),
+        lifetime: CancellationToken::new(),
+    });
+    let models = HarnessModels::configured(
+        source,
+        Arc::new(MockWire::default()),
+        [
+            format!("http://{address}/openai"),
+            format!("http://{address}/xai"),
+        ],
+    )
+    .unwrap();
+    let cancel = CancellationToken::new();
+    let listed = models.models(false, &cancel).await.unwrap();
+    assert!(listed.iter().all(|m| !m.id.starts_with("chatgpt/")));
+    assert!(listed.iter().any(|m| m.id == "supergrok/gamma"));
+    let reason = models.catalog_failure("chatgpt/alpha").expect("the failure is kept");
+    assert!(reason.contains("503"), "{reason}");
+    assert_eq!(models.catalog_failure("supergrok/gamma"), None);
+    failing.store(false, Ordering::SeqCst);
+    let listed = models.models(true, &cancel).await.unwrap();
+    assert!(listed.iter().any(|m| m.id == "chatgpt/alpha"));
+    assert_eq!(models.catalog_failure("chatgpt/alpha"), None);
+    models.shutdown().await;
+    server.abort();
+}

@@ -1839,7 +1839,7 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
 /// A harness that fails before streaming (an OpenCode server that never
 /// booted) must leave its reason in the transcript, not only a bare
 /// "Run failed" status, and its turn must end: a failure the harness says
-/// ran nothing ends failed (RUN-1: the conversation moves on and the message
+/// ran nothing ends failed (ROLL-12: the conversation moves on and the message
 /// can be sent again; a cloud first message stayed "Running" otherwise), any
 /// other start failure ends with an unknown outcome.
 #[tokio::test(flavor = "multi_thread")]

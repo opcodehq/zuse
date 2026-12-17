@@ -19,7 +19,9 @@ use zuse_harness::{
     transport::{Credential as TransportCredential, ModelTransport, NativeTransport, Route},
 };
 pub use zuse_model_accounts::{Connection, Credential, Provider};
-const INVENTORY_LIMIT: usize = 2 * 1024 * 1024;
+/// Generous: the ChatGPT list carries each model's instructions (664 KB for 13
+/// models in December 2026). Running out of room must never hide a provider.
+const INVENTORY_LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessModel {
@@ -259,6 +261,9 @@ struct Transport {
     endpoints: [String; 2],
     caches: Mutex<HashMap<String, CacheSlot>>,
     versions: Mutex<HashMap<String, (u64, bool)>>,
+    /// Why each provider's model list last failed to load (`chatgpt` →
+    /// code), cleared when it loads. A turn on a missing model names it.
+    failures: Mutex<HashMap<&'static str, String>>,
     names: Mutex<HashMap<String, String>>,
     broker: OnceLock<Weak<AccountBroker>>,
     notices: broadcast::Sender<AccountNotice>,
@@ -326,6 +331,7 @@ impl HarnessModels {
             endpoints,
             caches: Mutex::new(HashMap::new()),
             versions: Mutex::new(HashMap::new()),
+            failures: Mutex::new(HashMap::new()),
             names: Mutex::new(HashMap::new()),
             broker: OnceLock::new(),
             notices: broadcast::channel(128).0,
@@ -396,6 +402,13 @@ impl HarnessModels {
         }
         self.transport.notices.subscribe()
     }
+    /// Why the model list of `model`'s provider (`chatgpt/…`) last failed to
+    /// load on this computer, if its latest read failed.
+    pub fn catalog_failure(&self, model: &str) -> Option<String> {
+        let models = self.transport.hosted.get().unwrap_or(self);
+        let provider = model.split_once('/')?.0;
+        lock(&models.transport.failures).get(provider).cloned()
+    }
     pub fn remove_root(&self, id: &str) {
         if let Some(hosted) = self.transport.hosted.get() {
             hosted.remove_root(id);
@@ -446,10 +459,12 @@ impl HarnessModels {
             .await;
             let mut result = BTreeMap::new();
             let mut succeeded = false;
+            let mut failures = HashMap::new();
             for (connection, inventory) in inventories {
                 match inventory {
                     Ok(models) => {
                         succeeded = true;
+                        failures.insert(connection.provider.as_str(), None);
                         for model in models {
                             result.entry(model.id.clone()).or_insert(model);
                         }
@@ -457,11 +472,29 @@ impl HarnessModels {
                     // Another connection's models still list, so this one's
                     // are simply absent: say so, or a turn on one of them
                     // fails as "model unavailable" with nothing to go on.
-                    Err(error) => tracing::warn!(
-                        provider = connection.provider.as_str(),
-                        ?error,
-                        "Model inventory unavailable for a connection"
-                    ),
+                    Err(error) => {
+                        tracing::warn!(
+                            provider = connection.provider.as_str(),
+                            ?error,
+                            "Model inventory unavailable for a connection"
+                        );
+                        let code = match &error {
+                            Error::Model { code, status: Some(status) } => format!("{code}, HTTP {status}"),
+                            Error::Model { code, status: None } => code.clone(),
+                            other => other.to_string(),
+                        };
+                        failures.entry(connection.provider.as_str()).or_insert(Some(code));
+                    }
+                }
+            }
+            // A provider loads when any of its connections did.
+            {
+                let mut recorded = lock(&self.transport.failures);
+                for (provider, failure) in failures {
+                    match failure {
+                        Some(code) => recorded.insert(provider, code),
+                        None => recorded.remove(provider),
+                    };
                 }
             }
             if !succeeded && local.is_empty() && self.transport.api.models().is_empty() {

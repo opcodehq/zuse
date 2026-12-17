@@ -27,6 +27,8 @@ test("errors read as the same classes as desktop", () => {
 
 test("server records name a class; unknown keeps the generic wording", () => {
   assert.equal(failureWording(failureClass("runtime_lost"))?.title, "Computer lost this turn");
+  // A first message that never started (ROLL-11, ROLL-12) offers Retry.
+  assert.equal(failureWording(failureClass("not_started"))?.title, "Agent didn't start");
   assert.equal(failureWording(failureClass("unknown")), null);
   assert.equal(failureClass("toString"), null);
   assert.equal(failureClass(undefined), null);

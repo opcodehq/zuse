@@ -1386,7 +1386,7 @@ impl Models for StaleUntilRefreshed {
     fn remove_root(&self, _: &str) {}
 }
 
-/// RUN-2: a model missing from the cached inventory is read fresh once
+/// ROLL-13: a model missing from the cached inventory is read fresh once
 /// before the turn is refused (2026-12-17: every new computer's first turn
 /// failed "This model is unavailable" from the list it read at boot).
 #[tokio::test]
@@ -1408,7 +1408,7 @@ async fn a_model_missing_from_the_cached_inventory_is_read_again_once() {
     assert_eq!(models.forced.load(Ordering::SeqCst), 1);
 }
 
-/// RUN-1/RUN-2: a model still missing after the fresh read refuses the turn
+/// ROLL-12, ROLL-13: a model still missing after the fresh read refuses the turn
 /// as not started (nothing reached the model), so the engine ends it failed
 /// and the message can be sent again, instead of an unknown outcome.
 #[tokio::test]
@@ -1428,8 +1428,64 @@ async fn a_model_that_stays_missing_refuses_the_turn_as_not_started() {
         Err(error) => error,
     };
     assert!(
-        matches!(&error, HarnessError::NotStarted(message) if message.contains("This model is unavailable")),
+        matches!(&error, HarnessError::NotStarted(message) if message.contains("No ChatGPT sign-in")),
         "{error:?}"
     );
     assert_eq!(models.forced.load(Ordering::SeqCst), 1, "read again exactly once");
+}
+
+struct FailedList;
+#[async_trait]
+impl Models for FailedList {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Ok(vec![HarnessModel {
+            description: None,
+            reasoning_levels: None,
+            id: "supergrok/other".into(),
+            label: "other".into(),
+            context_window_tokens: None,
+            auto_compact_token_limit: None,
+            effective_context_window_percent: None,
+        }])
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn catalog_failure(&self, model: &str) -> Option<String> {
+        model
+            .starts_with("chatgpt/")
+            .then(|| "model_inventory_unavailable, HTTP 503".into())
+    }
+}
+
+/// ROLL-13: a model missing because its provider's list failed to load says
+/// so, with the reason, instead of "model unavailable"; a provider with no
+/// sign-in on the computer says that.
+#[tokio::test]
+async fn a_missing_model_names_why_it_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let failed = NativeHarness {
+        models: Arc::new(FailedList),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let error = failed
+        .options(&request(root.path()), &CancellationToken::new())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("ChatGPT model list couldn't be loaded"), "{error}");
+    assert!(error.contains("HTTP 503"), "{error}");
+    let signed_out = NativeHarness {
+        models: Arc::new(StaleUntilRefreshed { model: None, forced: Default::default() }),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let error = signed_out
+        .options(&request(root.path()), &CancellationToken::new())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("No ChatGPT sign-in reached this computer"), "{error}");
 }
