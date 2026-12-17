@@ -1277,9 +1277,7 @@ async fn upstream_credentials_seam_routes_per_owner_and_blocks_before_admit() {
         async fn bearer(&self, owner: &str) -> Result<Zeroizing<String>, ApiError> {
             match owner {
                 "organization:acme" => Ok(Zeroizing::new("sk-acme".into())),
-                "organization:suspended" => {
-                    Err(ApiError::forbidden("boundless_account_suspended"))
-                }
+                "organization:suspended" => Err(ApiError::forbidden("boundless_account_suspended")),
                 _ => Ok(Zeroizing::new("sk-team-fallback".into())),
             }
         }

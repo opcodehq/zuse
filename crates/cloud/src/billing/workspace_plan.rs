@@ -60,7 +60,9 @@ pub(crate) async fn paid_subscription(
         .filter(|plan| *plan != PlanId::CloudTrial)
         .map(PlanId::as_str)
         .collect();
-    Ok(active_plan_in(connection, owner, now, &plans).await?.is_some())
+    Ok(active_plan_in(connection, owner, now, &plans)
+        .await?
+        .is_some())
 }
 
 /// Whether `owner` may use credit models (any active plan period, trials included).
