@@ -1750,10 +1750,6 @@ mod tests {
                 zuse_rpc::memory_client(std::sync::Arc::new(Controller)),
             ));
             state.cloud_account = Some(json!({"user":{"id":"owner"}}));
-            state.zappers = vec![zapper.clone()];
-            state
-                .cloud_zapper_workspaces
-                .insert(zapper.id.clone(), "seo-computer".into());
         });
         let boot = test_boot(dir.path());
         let (root, cx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
@@ -1764,7 +1760,14 @@ mod tests {
             }
         };
         pump(cx);
-        // What the Zapper's creation does once the server answers.
+        // What the Zapper's creation does once the server answers: the
+        // account's list now has the Zapper and its computer.
+        state.update(cx, |state, _| {
+            state.zappers = vec![zapper.clone()];
+            state
+                .cloud_zapper_workspaces
+                .insert(zapper.id.clone(), "seo-computer".into());
+        });
         assert!(root.update(cx, |shell, cx| shell.open_cloud_zapper_chat(&coordinator, cx)));
         pump(cx);
         let key = crate::computers::cloud_key("seo-computer");
