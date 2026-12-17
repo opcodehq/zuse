@@ -16,6 +16,7 @@ mod progress;
 mod queue;
 mod read;
 mod sessions;
+pub(in crate::runtime) use sessions::{launch_config, launch_sandbox};
 mod usage_resume;
 mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");

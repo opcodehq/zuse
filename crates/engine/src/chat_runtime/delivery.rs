@@ -62,6 +62,19 @@ pub enum Wake {
     Never,
 }
 
+/// How a delivery from one of this computer's own sources reaches the chat
+/// (see [`ChatRuntime::deliver_from`]).
+#[derive(Debug)]
+pub enum Admission {
+    /// Handled like [`ChatRuntime::deliver`].
+    Done(Delivered),
+    /// This computer runs only admitted commands: the turn, for
+    /// [`DocHost::admit_computer_command`], as a Zapper's introduction is.
+    ///
+    /// [`DocHost::admit_computer_command`]: crate::DocHost::admit_computer_command
+    Admit(zuse_doc::SessionCommandEntry),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivered {
     /// A run is queued (or already was, for a repeated id).
@@ -86,6 +99,33 @@ impl ChatRuntime {
     /// thaws when it starts, as a typed message does; a message kept as
     /// context leaves the queue alone.
     pub fn deliver(&self, chat: &str, delivery: Delivery) -> Result<Delivered, EngineError> {
+        match self.deliver_as(chat, delivery, None)? {
+            Admission::Done(delivered) => Ok(delivered),
+            Admission::Admit(_) => unreachable!("only an issuer's delivery is admitted"),
+        }
+    }
+
+    /// [`Self::deliver`] for a source of this computer's own, `issuer`
+    /// (`zapper:<id>`). A computer that runs only admitted commands gets the
+    /// turn back for [`DocHost::admit_computer_command`] instead of queueing
+    /// it locally, which it would refuse.
+    ///
+    /// [`DocHost::admit_computer_command`]: crate::DocHost::admit_computer_command
+    pub fn deliver_from(
+        &self,
+        chat: &str,
+        delivery: Delivery,
+        issuer: String,
+    ) -> Result<Admission, EngineError> {
+        self.deliver_as(chat, delivery, Some(issuer))
+    }
+
+    fn deliver_as(
+        &self,
+        chat: &str,
+        delivery: Delivery,
+        issuer: Option<String>,
+    ) -> Result<Admission, EngineError> {
         let Delivery {
             id,
             text,
@@ -148,7 +188,7 @@ impl ChatRuntime {
             if written {
                 self.notes.keep(chat, prompt);
             }
-            return Ok(Delivered::Kept);
+            return Ok(Admission::Done(Delivered::Kept));
         }
         let mut request = self
             .docs
@@ -159,16 +199,20 @@ impl ChatRuntime {
         if worktree.is_some() {
             request.worktree = worktree;
         }
-        self.docs.queue_identified_command(
-            chat,
-            SessionCommandPayload::Run {
-                request,
-                message_id: id.clone(),
-            },
-            vec![],
-            id,
-        )?;
-        Ok(Delivered::Woke)
+        let payload = SessionCommandPayload::Run {
+            request,
+            message_id: id.clone(),
+        };
+        if let Some(issuer) = issuer
+            && self.docs.canonical_cloud_commands()
+        {
+            return Ok(Admission::Admit(crate::doc_host::computer_turn(
+                id, payload, issuer,
+            )));
+        }
+        self.docs
+            .queue_identified_command(chat, payload, vec![], id)?;
+        Ok(Admission::Done(Delivered::Woke))
     }
 }
 

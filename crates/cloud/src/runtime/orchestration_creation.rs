@@ -175,7 +175,7 @@ impl RuntimeControl {
         let saved: Option<ChatConfig> = self
             .task_session_saved_config_tx(tx, &source, fence.session)
             .await?
-            .map(serde_json::from_value)
+            .map(|saved| serde_json::from_value(saved.config))
             .transpose()
             .map_err(|_| ApiError::forbidden("cloud_orchestration_source_config_missing"))?;
         if !registered || saved.as_ref() != Some(fence.config) || fence.config.plan {

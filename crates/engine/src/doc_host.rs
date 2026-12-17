@@ -8159,3 +8159,25 @@ mod stop_target_tests {
 /// Issuers of turns a computer starts by itself; see
 /// [`DocHost::admit_computer_command`].
 const COMPUTER_ISSUERS: &[&str] = &["automation:", "zapper:"];
+
+/// A turn this computer starts by itself, as
+/// [`DocHost::admit_computer_command`] admits it: a Zapper's introduction
+/// and its wakes are built here, so both take the same admitted path.
+/// `issuer` starts with one of [`COMPUTER_ISSUERS`].
+pub(crate) fn computer_turn(
+    id: String,
+    payload: SessionCommandPayload,
+    issuer: String,
+) -> SessionCommandEntry {
+    let now = crate::now_ms();
+    SessionCommandEntry {
+        id,
+        payload,
+        issued_by: issuer,
+        issued_at: now,
+        based_on: None,
+        expires_at: Some(now + zuse_doc::COMMAND_DEFAULT_TTL_MS),
+        status: zuse_doc::SessionCommandStatus::Pending,
+        resolution: None,
+    }
+}

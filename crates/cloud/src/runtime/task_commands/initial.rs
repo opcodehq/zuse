@@ -119,12 +119,8 @@ impl RuntimeControl {
             );
             return Err(error("cloud_task_model_option_invalid"));
         }
-        let (sandbox, auto) = match policy.runtime_mode {
-            zuse_protocol::cloud::CloudRuntimeMode::FullAccess => ("danger-full-access", true),
-            zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
-            _ => ("workspace-write", false),
-        };
-        let config = json!({"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
+        let (sandbox, auto) = launch_sandbox(&policy.runtime_mode);
+        let config = launch_config(&policy);
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
                 .seal_api(&context(owner, id, session, kind, key), &value.to_string())

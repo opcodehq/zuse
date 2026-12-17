@@ -72,11 +72,7 @@ impl RuntimeControl {
             .map_err(|_| error("cloud_task_queue_selection_invalid"))?;
         let config = selected_config.as_ref().unwrap_or(saved_config);
         let (policy, _) = self.task_policy_tx(tx, row).await?;
-        let (default_sandbox, _) = match policy.runtime_mode {
-            zuse_protocol::cloud::CloudRuntimeMode::FullAccess => ("danger-full-access", true),
-            zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
-            _ => ("workspace-write", false),
-        };
+        let (default_sandbox, _) = launch_sandbox(&policy.runtime_mode);
         let sandbox = input
             .run_selection
             .as_ref()

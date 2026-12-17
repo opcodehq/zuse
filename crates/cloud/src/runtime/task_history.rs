@@ -439,9 +439,12 @@ impl RuntimeControl {
             let conversations = self.task_registered_chats_tx(&mut tx, &row).await?;
             // The computer's chat config is the one the chat was created with;
             // the server records what every later message ran with.
+            // Only a message's settings replace the computer's own record.
             let saved_config = self
                 .task_session_saved_config_tx(&mut tx, &row, session)
-                .await?;
+                .await?
+                .filter(|saved| saved.admitted)
+                .map(|saved| saved.config);
             let queue_paused = registered.as_ref().and_then(|v| v["queuePaused"].as_bool());
 
             let orig_before = before;
