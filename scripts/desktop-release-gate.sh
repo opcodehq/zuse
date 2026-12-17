@@ -19,8 +19,10 @@
 #
 # Outcomes per flow: passed; skipped (staging has the feature off, a
 # warning); failed (the app did the wrong thing: blocks the release, exit 1);
-# infra (staging or the gate's access to it was down, so nothing was tested:
-# reported loudly as an error but does not block, exit 0).
+# infra (staging or the gate's access to it was down, so nothing was tested).
+# Infra blocks a release: with ZUSE_GATE_FOR_RELEASE=1 (release.yml, v* tags)
+# it fails the gate, exit 1, so a release never passes without testing
+# anything. Otherwise (manual runs) it is reported loudly but exits 0.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,8 +36,17 @@ trap 'rm -rf "$work"' EXIT
 staging=https://api-rust-stag.zuse.sh
 summary=()
 
-# Staging or the gate's access is down: say so loudly, block nothing.
+for_release=${ZUSE_GATE_FOR_RELEASE:-0}
+
+# Staging or the gate's access is down: nothing was tested. A release fails;
+# a manual run says so loudly and blocks nothing.
 infra_exit() {
+  if [ "$for_release" = 1 ]; then
+    echo "::error title=Desktop release gate: INFRA (blocks the release)::$1. No flow was tested, so this release is not verified; fix access and run the release again."
+    summary+=("| all | — | **infra** (blocks the release): $1 |")
+    report
+    exit 1
+  fi
   echo "::error title=Desktop release gate: INFRA (not blocking)::$1. No flow was tested; run the gate again once staging is back."
   summary+=("| all | — | **infra** (not blocking): $1 |")
   report
@@ -61,7 +72,7 @@ if [ -z "${ZUSE_GATE_TOKEN_COMMAND:-}" ]; then
     (umask 077 && printf '%s\n' "$ZUSE_GATE_SSH_KEY" > "$key")
   fi
   if [ -z "$key" ]; then
-    infra_exit "No staging access: set ZUSE_GATE_SSH_KEY (secret DESKTOP_GATE_SSH_KEY) or ZUSE_GATE_TOKEN_COMMAND"
+    infra_exit "No staging access: the repository secret DESKTOP_GATE_SSH_KEY is missing or empty (it sets ZUSE_GATE_SSH_KEY; locally set ZUSE_GATE_SSH_KEY, ZUSE_GATE_SSH_KEY_FILE or ZUSE_GATE_TOKEN_COMMAND)"
   fi
   ssh_cmd="ssh -i '$key' -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='$work/known_hosts' -o ConnectTimeout=20 $host"
   export ZUSE_GATE_TOKEN_COMMAND="$ssh_cmd $access token"
@@ -140,8 +151,8 @@ for flow in "${flows[@]}"; do
   printf '%s\n' "$block"
   if [ "$result" = infra ]; then
     infra=1
-    echo "::error title=Desktop release gate: flow $flow INFRA (not blocking)::staging or the gate's access failed, the app was not tested: ${seen:-see log}"
-    summary+=("| $flow | $test | **infra** (not blocking) after $attempts attempts: ${seen:-see log} |")
+    echo "::error title=Desktop release gate: flow $flow INFRA::staging or the gate's access failed, the app was not tested: ${seen:-see log}"
+    summary+=("| $flow | $test | **infra** after $attempts attempts: ${seen:-see log} |")
   else
     failed=1
     echo "::error title=Desktop release gate: flow $flow failed::expected ${expected:-see log} — UI state seen: ${seen:-see log}"
@@ -151,6 +162,10 @@ done
 
 report
 if [ "$failed" = 0 ] && [ "$infra" = 1 ]; then
+  if [ "$for_release" = 1 ]; then
+    echo "::error title=Desktop release gate: INFRA (blocks the release)::Some flows could not run because of staging, so this release is not verified"
+    exit 1
+  fi
   echo "::error title=Desktop release gate: INFRA (not blocking)::Some flows could not run because of staging; no flow failed on the app itself"
 fi
 exit $failed

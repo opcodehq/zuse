@@ -28,9 +28,9 @@ Status counts come from each file's Invariants table:
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 10 | 6 | 1 | 3 (ROLL-2, 3, 10) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 12 | 1 | 5 (SLACK-4, 5, 8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
-| Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 4 | 3 (BASE-4, 5, 6) |
+| Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
-| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 2 | 0 | 6 (VER-2, 4, 5, 6, 7, 8) |
+| Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 2 | 1 | 5 (VER-4, 5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 0 | 0 | 6 (SENDER-1 to 5 in flight, SENDER-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |

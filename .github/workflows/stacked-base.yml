@@ -2,9 +2,10 @@ name: Stacked base
 
 # A stacked PR targets its parent's branch. Once the parent merges, that branch
 # is dead: merging the child there never reaches main (#1024, re-landed as
-# #1030). This keeps stacks pointed at a live base and fails loudly when a
-# merge lands nowhere. See internal-docs/reliability/wrong-merge-base.md and
-# scripts/check_stacked_base.py.
+# #1030). This check turns such a PR red. It is check-only: it never edits,
+# comments on or retargets a PR; retargeting stays a human or orchestrator
+# action (scripts/check_stacked_base.py retarget <n>). See
+# internal-docs/reliability/wrong-merge-base.md.
 on:
   pull_request:
     types: [opened, reopened, edited, synchronize, closed]
@@ -15,7 +16,7 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   # Open PRs: the base must be main or a branch whose PR is still open.
@@ -29,26 +30,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 scripts/check_stacked_base.py pr ${{ github.event.pull_request.number }}
 
-  # A merge: move PRs stacked on this branch to the base it merged into, then
-  # fail if this merge itself landed on a dead branch.
-  after-merge:
-    if: github.event.action == 'closed' && github.event.pull_request.merged
+  # A merge into a stacked base: fail when it landed on a dead branch.
+  merge-reached-main:
+    if: github.event.action == 'closed' && github.event.pull_request.merged && github.base_ref != 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Retarget PRs stacked on the merged branch
-        # A fork's token can't edit PRs; stacks live in this repository.
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: python3 scripts/check_stacked_base.py retarget ${{ github.event.pull_request.number }}
-      - name: The merge reached main
-        if: github.base_ref != 'main'
-        run: |
+      - run: |
           if ! out=$(python3 scripts/check_stacked_base.py landed ${{ github.event.pull_request.number }}); then
             echo "::error title=Merged into a dead stacked base::$out"
-            gh pr comment ${{ github.event.pull_request.number }} --body "$out"
             exit 1
           fi
           echo "$out"
