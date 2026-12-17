@@ -4248,8 +4248,8 @@ fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
 const SLACK_ZAPPERS_WIDTH: f32 = 340.0;
 const SLACK_ZAPPERS_HEIGHT: f32 = 160.0;
 const SLACK_ZAPPERS_HEADER_HEIGHT: f32 = 28.0;
-const SLACK_ZAPPERS_ASK_HEIGHT: f32 = 38.0;
-const SLACK_ZAPPERS_REPLY_HEIGHT: f32 = 52.0;
+const SLACK_ZAPPERS_ASK_HEIGHT: f32 = 36.0;
+const SLACK_ZAPPERS_REPLY_HEIGHT: f32 = 58.0;
 const SLACK_ZAPPERS_STRIP_HEIGHT: f32 = 32.0;
 const SLACK_ZAPPERS_THREADS: [(&str, bool); 2] = [("Fix flaky test", true), ("Bump deps", false)];
 
@@ -4389,7 +4389,7 @@ fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
                     div()
                         .text_size(k.px(10.0))
                         .text_color(theme.text_muted)
-                        .child("• 3 checks passed  • 1 flaky test re-run"),
+                        .child("3 checks passed · 1 flaky test re-run"),
                 ),
         );
     let strip = div()
