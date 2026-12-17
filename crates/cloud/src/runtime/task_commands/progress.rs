@@ -24,6 +24,36 @@ fn transition(before: &str, after: wire::ExecutionState) -> bool {
 fn still_waiting(before: Option<&str>, after: wire::ExecutionState) -> bool {
     before == Some("waiting-input") && after == wire::ExecutionState::WaitingInput
 }
+/// How a reported end is recorded. A computer's first message (its
+/// `launch:` command) that ended with an unknown outcome before any turn
+/// started is a failed first message: nothing holds the conversation for
+/// review, and the app offers Retry with the class's wording. Runtimes
+/// before the engine's not-started rule report every start failure that way
+/// (a turn whose model could not be resolved on a computer seconds old,
+/// 2026-12-17). Every other report is recorded as given.
+pub(in crate::runtime) fn settled_end(
+    command: &str,
+    workspace: &str,
+    turn_started: bool,
+    state: wire::ExecutionState,
+    code: Option<&str>,
+) -> (wire::ExecutionState, Option<String>) {
+    use zuse_protocol::failure_class::FailureClass;
+    if state != wire::ExecutionState::OutcomeUnknown
+        || turn_started
+        || command != super::super::launch_command_id(workspace)
+    {
+        return (state, code.map(str::to_owned));
+    }
+    let class = match FailureClass::from_error_code(code) {
+        Some(FailureClass::Unknown) | None => FailureClass::NotStarted,
+        Some(class) => class,
+    };
+    (
+        wire::ExecutionState::Failed,
+        Some(class.as_str().to_owned()),
+    )
+}
 impl RuntimeControl {
     pub async fn task_command_progress(
         &self,
@@ -115,19 +145,31 @@ impl RuntimeControl {
                 json!({"commandId":report.command_id,"revision":revision,"state":existing["state"],"terminal":true,"superseded":true}),
             );
         }
-        if !transition(existing["state"].as_str().unwrap_or(""), report.state) {
+        let (reported, error_code) = settled_end(
+            &report.command_id,
+            id,
+            report.turn_id.is_some()
+                || existing["turn_id"].is_string()
+                || matches!(
+                    existing["state"].as_str(),
+                    Some("running" | "waiting-input")
+                ),
+            report.state,
+            report.error_code.as_deref(),
+        );
+        if !transition(existing["state"].as_str().unwrap_or(""), reported) {
             return Err(error("cloud_task_progress_terminal_or_invalid_transition"));
         }
-        let state = serde_json::to_value(report.state)
+        let state = serde_json::to_value(reported)
             .map_err(|_| ApiError::bad_request("cloud_task_progress_invalid"))?;
         // A turn still waiting for the user's answer does no work: repeating
         // that (older computers heartbeat it every minute) is no command
         // write and no activity, so idle sleep is not held off by it.
-        let still_waiting = still_waiting(existing["state"].as_str(), report.state);
+        let still_waiting = still_waiting(existing["state"].as_str(), reported);
         sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END WHERE workspace_id=$1 AND command_id=$2")
-            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&report.error_code).bind(now).bind(still_waiting).execute(&mut *tx).await?;
+            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&error_code).bind(now).bind(still_waiting).execute(&mut *tx).await?;
         if matches!(
-            report.state,
+            reported,
             wire::ExecutionState::Running | wire::ExecutionState::WaitingInput
         ) {
             crate::billing::turn_attribution::start(&mut tx, &row, &report.command_id, now).await?;
@@ -141,13 +183,13 @@ impl RuntimeControl {
         // Only accepted new runtime revisions count; duplicate/stale reports
         // returned above. Terminal completion always starts a full idle window.
         if !still_waiting {
-            self.record_activity_tx(&mut tx, &row, now, report.state.terminal())
+            self.record_activity_tx(&mut tx, &row, now, reported.terminal())
                 .await?;
         }
         // The computer fetches every server-held file a run binds before its
         // turn starts, so these states prove delivery. A command that ends
         // without starting only stops holding its files.
-        let release = match report.state {
+        let release = match reported {
             wire::ExecutionState::Running
             | wire::ExecutionState::WaitingInput
             | wire::ExecutionState::Completed => {
@@ -169,7 +211,7 @@ impl RuntimeControl {
             }
             _ => vec![],
         };
-        if report.state.terminal() {
+        if reported.terminal() {
             self.enqueue_task_drain_tx(&mut tx, &row, required(&existing, "session_id")?, now)
                 .await?;
         }
@@ -177,8 +219,8 @@ impl RuntimeControl {
             &mut tx,
             id,
             &report.command_id,
-            report.state,
-            report.error_code.as_deref(),
+            reported,
+            error_code.as_deref(),
             now,
         )
         .await?;
@@ -196,6 +238,57 @@ impl RuntimeControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// ROLL-11: a computer's first message whose start failed on an older
+    /// runtime (reported as an unknown outcome, no turn) is a failed first
+    /// message with a class the app offers Retry for; it never holds the
+    /// conversation for review. Every other report is kept as given.
+    #[test]
+    fn a_first_message_that_never_started_ends_failed_and_retryable() {
+        use wire::ExecutionState::*;
+        use zuse_protocol::failure_class::FailureClass;
+        let launch = "launch:workspace_a";
+        let (state, code) = settled_end(
+            launch,
+            "workspace_a",
+            false,
+            OutcomeUnknown,
+            Some("unknown"),
+        );
+        assert!(state == Failed);
+        let class = FailureClass::from_error_code(code.as_deref()).unwrap();
+        assert_eq!(class, FailureClass::NotStarted);
+        assert!(
+            class.wording().is_some(),
+            "the app offers Retry only for a worded class"
+        );
+        // A known reason keeps its own wording.
+        let (state, code) = settled_end(
+            launch,
+            "workspace_a",
+            false,
+            OutcomeUnknown,
+            Some("auth_failed"),
+        );
+        assert!(state == Failed);
+        assert_eq!(code.as_deref(), Some("auth_failed"));
+        // A turn that started may have acted: it stays unknown for review.
+        let (state, code) =
+            settled_end(launch, "workspace_a", true, OutcomeUnknown, Some("unknown"));
+        assert!(state == OutcomeUnknown);
+        assert_eq!(code.as_deref(), Some("unknown"));
+        // Later messages, and another computer's launch id, are untouched.
+        for (command, workspace) in [("queue:abc", "workspace_a"), (launch, "workspace_b")] {
+            let (state, _) =
+                settled_end(command, workspace, false, OutcomeUnknown, Some("unknown"));
+            assert!(state == OutcomeUnknown, "{command}");
+        }
+        // Other ends are never rewritten.
+        for end in [Completed, Cancelled, Failed, Running] {
+            let (state, code) = settled_end(launch, "workspace_a", false, end, Some("network"));
+            assert!(state == end);
+            assert_eq!(code.as_deref(), Some("network"));
+        }
+    }
     #[test]
     fn delivery_admission_cannot_complete_a_turn_or_reopen_a_terminal_outcome() {
         assert!(!transition("queued", wire::ExecutionState::Completed));

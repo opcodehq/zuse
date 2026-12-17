@@ -27,6 +27,10 @@ trait Models: Send + Sync {
     fn supports_managed_inference(&self) -> bool {
         false
     }
+    /// Why the model list of `model`'s provider last failed to load.
+    fn catalog_failure(&self, _model: &str) -> Option<String> {
+        None
+    }
 }
 #[async_trait]
 impl Models for HarnessModels {
@@ -45,6 +49,9 @@ impl Models for HarnessModels {
     }
     fn supports_managed_inference(&self) -> bool {
         self.supports_managed_inference()
+    }
+    fn catalog_failure(&self, model: &str) -> Option<String> {
+        self.catalog_failure(model)
     }
 }
 /// An isolated request spends nothing from a conversation's turn budget.
@@ -73,6 +80,51 @@ const CREDITS_UNREACHABLE: &str =
 fn failure(error: impl std::fmt::Display) -> HarnessError {
     HarnessError::Protocol(error.to_string())
 }
+/// Why a chosen model is missing, in the words the user acts on: its
+/// provider's list could not be loaded (and why), no sign-in for that
+/// provider reached this computer, or the list loaded without it.
+fn missing_model(model: &str, inventory: &[HarnessModel], loading: Option<String>) -> HarnessError {
+    let provider = model.split_once('/').map_or("", |(provider, _)| provider);
+    let name = match provider {
+        "chatgpt" => "ChatGPT",
+        "supergrok" => "SuperGrok",
+        _ => "",
+    };
+    if let Some(reason) = loading.filter(|_| !name.is_empty()) {
+        if reason.contains("model_reauthorization_required") {
+            return failure(format!(
+                "Your {name} sign-in needs to be reconnected. Reconnect {name} in Settings, then send the message again."
+            ));
+        }
+        return failure(format!(
+            "The {name} model list couldn't be loaded on this computer ({reason}). Send the message again in a moment."
+        ));
+    }
+    if !name.is_empty()
+        && !inventory
+            .iter()
+            .any(|m| m.id.starts_with(&format!("{provider}/")))
+    {
+        return failure(format!(
+            "No {name} sign-in reached this computer, so its models can't run. Reconnect {name}, then send the message again."
+        ));
+    }
+    failure("This model is unavailable. Choose a model from the current catalog.")
+}
+/// How many models each source contributed (`chatgpt=12 managed=4`): enough
+/// to tell a missing connection from a missing model, without listing ids.
+fn summary(inventory: &[HarnessModel]) -> String {
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for model in inventory {
+        let source = model.id.split_once('/').map_or("", |(source, _)| source);
+        *counts.entry(source).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(source, count)| format!("{source}={count}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 const REASONING: &[ReasoningLevel] = &[
     ReasoningLevel::Low,
     ReasoningLevel::Medium,
@@ -99,6 +151,26 @@ impl NativeHarness {
             zappers: Some(zappers),
         })
     }
+    /// The model list, or, when no list could be read at all, why the
+    /// picked model's provider failed to list (its sign-in refused, its
+    /// list unreachable) rather than a bare inventory code.
+    async fn read_inventory(
+        &self,
+        force: bool,
+        request: &RunRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, HarnessError> {
+        match self.models.inventory(force, cancel).await {
+            Ok(inventory) => Ok(inventory),
+            Err(error) => Err(match request.model.as_deref() {
+                Some(model) => match self.models.catalog_failure(model) {
+                    Some(reason) => missing_model(model, &[], Some(reason)),
+                    None => failure(error),
+                },
+                None => failure(error),
+            }),
+        }
+    }
     async fn options(
         &self,
         request: &RunRequest,
@@ -112,11 +184,23 @@ impl NativeHarness {
         {
             return Err(failure(crate::harness_models::CLOUD_INFERENCE_REQUIRED));
         }
-        let inventory = self
-            .models
-            .inventory(false, cancel)
-            .await
-            .map_err(failure)?;
+        let mut inventory = self.read_inventory(false, request, cancel).await?;
+        // A list read before this computer's sign-ins were in place, or one
+        // with a connection whose fetch failed, can lack a model the user
+        // just picked. Read it fresh once before refusing the turn.
+        if let Some(id) = request.model.as_deref()
+            && !inventory.iter().any(|model| model.id == id)
+        {
+            let stale = summary(&inventory);
+            inventory = self.read_inventory(true, request, cancel).await?;
+            tracing::warn!(
+                model = id,
+                found = inventory.iter().any(|model| model.id == id),
+                before = %stale,
+                after = %summary(&inventory),
+                "Model missing from the cached inventory; read it again"
+            );
+        }
         let selected = match &request.model {
             Some(id) => inventory.iter().find(|model| &model.id == id),
             // Credits are spent only on a model the user picked.
@@ -135,6 +219,8 @@ impl NativeHarness {
                 // The credit catalog could not be read (it is fetched per
                 // turn), which is not the same as the model being withdrawn.
                 failure(CREDITS_UNREACHABLE)
+            } else if let Some(model) = request.model.as_deref() {
+                missing_model(model, &inventory, self.models.catalog_failure(model))
             } else {
                 failure("This model is unavailable. Choose a model from the current catalog.")
             }

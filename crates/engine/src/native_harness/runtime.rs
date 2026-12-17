@@ -320,7 +320,14 @@ pub(super) async fn start(
         });
     }
     drop(saved);
-    let options = harness.options(&request, &stop).await?;
+    // A new message has not reached the model yet: a refusal here ends its
+    // turn as failed (safe to send again), never with an unknown outcome. A
+    // message an earlier process already took may have run; it stays as is.
+    let options = match harness.options(&request, &stop).await {
+        Ok(options) => options,
+        Err(error) if !pending && !resuming_request => return Err(error.not_started()),
+        Err(error) => return Err(error),
+    };
     let selected_model = options.model.clone();
     let initial = if pending {
         Attachments::default()

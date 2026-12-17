@@ -51,8 +51,8 @@ None yet. Fix shape (owned by a separate PR, not #1046):
 
 | ID | Invariant | Enforced by | Status |
 |---|---|---|---|
-| SILENT-1 | A turn whose run fails to start ends with an error the user sees, and the chat stops showing it as working. | MISSING. Spec: in `crates/engine/tests/chat_runtime.rs`, give a chat a harness whose `options` fails; send a message; assert the chat's last entry is an error entry and its lifecycle is idle, and that a second message is delivered and runs. Repeat through the cloud admission path (`admit_computer_command`). | MISSING |
-| SILENT-2 | A model missing from a stale inventory is looked up again before the turn fails. | MISSING. Spec: in `crates/engine/src/native_harness/tests.rs`, a `Models` fake whose first `inventory(false)` lacks the model and whose `inventory(true)` has it; assert the run starts. | MISSING |
+| SILENT-1 | A turn whose run fails to start ends with an error the user sees, and the chat stops showing it as working. | `crates/engine/tests/e2e.rs` `start_failure_lands_in_the_transcript` (the error entry, and `failed` / `not_started` so nothing holds the chat); `crates/ui/src/composer/tray.rs` `a_cloud_turn_that_ends_errored_shows_its_error_with_retry`; `crates/ui/src/shell/cloud_conversation.rs` `a_failed_run_settles_its_message_without_a_reply` (#1047) | ADDED |
+| SILENT-2 | A model missing from a stale inventory is looked up again before the turn fails. | `crates/engine/src/native_harness/tests.rs` `a_model_missing_from_the_cached_inventory_is_read_again_once`, `a_model_that_stays_missing_refuses_the_turn_as_not_started` (#1047) | ADDED |
 
 ## Before you touch turn start, harness model lookup or cloud admission, read this
 

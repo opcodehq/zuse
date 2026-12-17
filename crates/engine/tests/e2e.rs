@@ -1838,10 +1838,14 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
 
 /// A harness that fails before streaming (an OpenCode server that never
 /// booted) must leave its reason in the transcript, not only a bare
-/// "Run failed" status.
+/// "Run failed" status, and its turn must end: a failure the harness says
+/// ran nothing ends failed (ROLL-12: the conversation moves on and the message
+/// can be sent again; a cloud first message stayed "Running" otherwise), any
+/// other start failure ends with an unknown outcome.
 #[tokio::test(flavor = "multi_thread")]
 async fn start_failure_lands_in_the_transcript() {
-    struct FailsToStart;
+    use zuse_engine::execution_progress::{FailureClass, State};
+    struct FailsToStart(bool);
     #[async_trait]
     impl Harness for FailsToStart {
         fn id(&self) -> HarnessId {
@@ -1867,37 +1871,59 @@ async fn start_failure_lands_in_the_transcript() {
             _request: RunRequest,
             _controls: RunControls,
         ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-            Err(HarnessError::Protocol("server never booted".into()))
+            Err(if self.0 {
+                HarnessError::NotStarted("server never booted".into())
+            } else {
+                HarnessError::Protocol("server never booted".into())
+            })
         }
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let core = assemble(dir.path(), Arc::new(FailsToStart));
-    let handle = core.doc_host.open(CHAT).unwrap();
-    queue_as_viewer(
-        handle.doc(),
-        "cmd-run-fails",
-        SessionCommandPayload::Run {
-            request: run_request("hello"),
-            message_id: "m-1".into(),
-        },
-    );
-    wait_for(
-        || core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored),
-        "errored",
-    )
-    .await;
-    let entries = entries_now(&core);
-    let assistant = entries
-        .iter()
-        .find(|e| e.role == MessageRole::Assistant)
-        .expect("assistant entry for the failed start");
-    assert_eq!(assistant.status, Some(MessageStatus::Complete));
-    assert!(matches!(
-        assistant.parts.as_slice(),
-        [MessagePart::Error { message, .. }] if message.contains("server never booted")
-    ));
-    core.chat_runtime.stop_runs().await;
+    for (not_started, end) in [
+        (true, State::Failed(FailureClass::NotStarted)),
+        (false, State::OutcomeUnknown(FailureClass::Unknown)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = assemble(dir.path(), Arc::new(FailsToStart(not_started)));
+        let facts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = facts.clone();
+        core.chat_runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                observed.lock().unwrap().push(fact.state);
+                Ok(())
+            }))
+            .unwrap();
+        let handle = core.doc_host.open(CHAT).unwrap();
+        queue_as_viewer(
+            handle.doc(),
+            "cmd-run-fails",
+            SessionCommandPayload::Run {
+                request: run_request("hello"),
+                message_id: "m-1".into(),
+            },
+        );
+        wait_for(
+            || core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored),
+            "errored",
+        )
+        .await;
+        let entries = entries_now(&core);
+        let assistant = entries
+            .iter()
+            .find(|e| e.role == MessageRole::Assistant)
+            .expect("assistant entry for the failed start");
+        assert_eq!(assistant.status, Some(MessageStatus::Complete));
+        assert!(matches!(
+            assistant.parts.as_slice(),
+            [MessagePart::Error { message, .. }] if message.contains("server never booted")
+        ));
+        wait_for(
+            || facts.lock().unwrap().last() == Some(&end),
+            "terminal execution fact",
+        )
+        .await;
+        core.chat_runtime.stop_runs().await;
+    }
 }
 
 #[tokio::test]
