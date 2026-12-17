@@ -207,8 +207,8 @@ impl ChatSurface {
     }
 
     /// Whether the conversation in front is a Zapper's coordinator, wherever
-    /// the Zapper runs: a cloud conversation's state carries its Zapper like
-    /// a chat on this or another computer (see `AppState::carry_zapper`).
+    /// the Zapper runs: this computer, another, or its cloud computer (read
+    /// like another computer, see `Shell::cloud_zapper_computer`).
     /// The one test for the Zapper surface; never which transport is in front.
     pub(super) fn front_is_zapper_coordinator(&self, cx: &App) -> bool {
         self.conversation_state(cx)

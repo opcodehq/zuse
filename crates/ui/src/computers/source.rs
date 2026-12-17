@@ -192,6 +192,11 @@ impl RemoteComputerSource {
             return;
         }
         self.held.insert(chat, HeldMessage { text });
+        // A cloud computer asleep comes back only when asked: the user
+        // pressing Send asks, so the message goes once it is up.
+        if self.client.read(cx).computer_asleep() {
+            AppState::wake_computer(self.client.clone(), cx);
+        }
         cx.notify();
     }
 

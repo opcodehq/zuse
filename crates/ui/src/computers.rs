@@ -115,8 +115,8 @@ pub(crate) enum Recipe {
     Local,
     /// Its routes, in the order they are tried (see [`ComputerRoutes`]).
     Routes(ComputerRoutes),
-    /// A connection with nothing to reconnect from (fixtures); never saved.
-    #[cfg_attr(not(any(test, feature = "appshots-fixture")), allow(dead_code))]
+    /// A connection with nothing to reconnect from, never saved: a
+    /// Zapper's cloud computer (the account lists it again) or a fixture.
     Unsaved,
 }
 
@@ -411,6 +411,12 @@ pub(crate) struct ComputerSource {
 pub(crate) struct Computers {
     local: ComputerConnection,
     remote: Vec<RemoteComputer>,
+    /// Cloud computers a Zapper lives on (its own, its threads'). Each is
+    /// another computer read through its relayed engine, exactly like
+    /// `remote`, so its Zapper chats use the same views as this computer's.
+    /// They are reached only through their Zapper (never a sidebar heading
+    /// of their own) and never saved: the account lists them again.
+    cloud: Vec<RemoteComputer>,
     /// Saved connections and caches; see [`saved`].
     pub(crate) saved: saved::Registry,
 }
@@ -425,6 +431,7 @@ impl Computers {
                 Recipe::Local,
             ),
             remote: Vec::new(),
+            cloud: Vec::new(),
             saved: Default::default(),
         }
     }
@@ -458,6 +465,23 @@ impl Computers {
         }
         self.position(key)
             .map(|index| self.remote[index].key.clone())
+            .or_else(|| self.cloud(key).map(|cloud| cloud.key.clone()))
+    }
+
+    /// The cloud computer with this key ([`cloud_key`]).
+    fn cloud(&self, key: &str) -> Option<&RemoteComputer> {
+        self.cloud.iter().find(|cloud| cloud.key == key)
+    }
+
+    /// Add a cloud computer a Zapper lives on (see [`Self::cloud`]).
+    pub(crate) fn add_cloud(&mut self, cloud: RemoteComputer) {
+        self.cloud.retain(|known| known.key != cloud.key);
+        self.cloud.push(cloud);
+    }
+
+    /// Keep the cloud computers `keep` accepts, by key.
+    pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.cloud.retain(|cloud| keep(&cloud.key));
     }
 
     /// The data source of the computer known by `key` (an alias included):
@@ -468,12 +492,17 @@ impl Computers {
         }
         self.position(key)
             .map(|index| ChatSource::Remote(self.remote[index].source.clone()))
+            .or_else(|| {
+                self.cloud(key)
+                    .map(|cloud| ChatSource::Remote(cloud.source.clone()))
+            })
     }
 
     /// The source of the other computer known by `key` (an alias included).
     pub(crate) fn remote_source(&self, key: &str) -> Option<Entity<RemoteComputerSource>> {
         self.position(key)
             .map(|index| self.remote[index].source.clone())
+            .or_else(|| self.cloud(key).map(|cloud| cloud.source.clone()))
     }
 
     /// The engine client of the computer known by `key`, for work on the
@@ -484,6 +513,7 @@ impl Computers {
         }
         self.position(key)
             .map(|index| self.remote[index].client.clone())
+            .or_else(|| self.cloud(key).map(|cloud| cloud.client.clone()))
     }
 
     /// The computer with this key or verified device id.
@@ -587,6 +617,15 @@ impl Computers {
         !merges.is_empty()
     }
 }
+
+/// The key of the cloud computer `workspace` in [`Computers`]: a Zapper's
+/// own computer, or one of its threads'.
+pub(crate) fn cloud_key(workspace: &str) -> String {
+    format!("{CLOUD_PREFIX}{workspace}")
+}
+
+/// What every [`cloud_key`] starts with.
+pub(crate) const CLOUD_PREFIX: &str = "cloud:";
 
 /// This computer's state, registered by the root shell so code without a
 /// [`Computers`] at hand (settings pages, pickers, `AppState` itself) reaches
