@@ -1305,6 +1305,14 @@ pub enum RowKind {
     ZapperOutcome {
         label: SharedString,
     },
+    /// A Zapper saved an automation with its `zapper_automation` tool: one
+    /// muted line with its name and whether it was on, that opens it on the
+    /// Zapper's page. Read from the tool's result, never from the reply.
+    AutomationSaved {
+        id: SharedString,
+        name: SharedString,
+        enabled: bool,
+    },
     ToolGroup {
         summary: ToolGroupSummary,
         tools: Arc<Vec<ToolItem>>,
@@ -2092,6 +2100,34 @@ pub fn rows_for_entry(
                         version: fnv1a(format!("{state:?}").as_bytes()),
                         turn_start: false,
                         kind: RowKind::Compaction(state),
+                        entry_id: entry_id.clone(),
+                        timestamp: None,
+                        copy_text: None,
+                        compact_fold: None,
+                    });
+                    continue;
+                }
+                if *resolved
+                    && !*is_error
+                    && let Some(saved) = zuse_doc::parts::saved_automation(call)
+                {
+                    if !compact {
+                        flush_group(
+                            &mut rows,
+                            &mut pending_group,
+                            &mut group_ix,
+                            group_last_part_ix,
+                        );
+                    }
+                    rows.push(Row {
+                        id: format!("{}#{}-automation", entry.id, item.part_id).into(),
+                        version: fnv1a(format!("{saved:?}").as_bytes()),
+                        turn_start: false,
+                        kind: RowKind::AutomationSaved {
+                            id: saved.id.into(),
+                            name: single_line(&saved.name).into(),
+                            enabled: saved.enabled,
+                        },
                         entry_id: entry_id.clone(),
                         timestamp: None,
                         copy_text: None,
@@ -4583,6 +4619,11 @@ pub enum TranscriptEvent {
     /// A Zuse MCP child-chat spawn chip: open that child chat in the right pane.
     OpenChildChat {
         chat_id: String,
+    },
+    /// A "Created automation" row: open that automation on the Zapper's
+    /// page, where it is reviewed and turned on.
+    OpenZapperAutomation {
+        automation_id: String,
     },
     /// A workflow board's agent row: open that agent in the right pane.
     /// `row_id` names the board row in the emitting transcript.
@@ -11099,6 +11140,16 @@ impl Transcript {
                 .text_color(theme.text_muted)
                 .child(label.clone())
                 .into_any_element(),
+            RowKind::AutomationSaved { id, name, enabled } => {
+                let automation_id = id.to_string();
+                automation_saved_marker(&row.id, name, *enabled, &theme)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TranscriptEvent::OpenZapperAutomation {
+                            automation_id: automation_id.clone(),
+                        });
+                    }))
+                    .into_any_element()
+            }
             RowKind::ToolGroup {
                 tools,
                 live,
@@ -13338,6 +13389,63 @@ pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
         )
         .child(rule())
         .into_any_element()
+}
+
+/// "Created automation · ⏱ Name · Off": one muted line, the name in the
+/// text colour. Off is the state it was saved in; the Zapper's page holds
+/// the switch.
+fn automation_saved_marker(
+    row_id: &SharedString,
+    name: &SharedString,
+    enabled: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let muted = theme.text_muted;
+    let dot = || div().flex_none().text_color(muted.opacity(0.6)).child("·");
+    let mut line = div()
+        .id(SharedString::from(format!("{row_id}-marker")))
+        .debug_selector(|| "zapper-automation-marker".into())
+        .role(gpui::Role::Link)
+        .aria_label(SharedString::from(format!("Created automation {name}")))
+        .max_w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(crate::typography::text_sm())
+        .text_color(muted)
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme.text))
+        .tip(if enabled {
+            "Open on the Zapper's page"
+        } else {
+            "Off until you turn it on, on the Zapper's page"
+        })
+        .child(div().flex_none().child("Created automation"))
+        .child(dot())
+        .child(
+            crate::icons::icon(crate::icons::CLOCK_CIRCLE)
+                .size(px(13.0))
+                .flex_none()
+                .text_color(muted),
+        )
+        .child(
+            div()
+                .debug_selector(|| "zapper-automation-marker-name".into())
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text)
+                .child(name.clone()),
+        );
+    if !enabled {
+        line = line.child(dot()).child(
+            div()
+                .debug_selector(|| "zapper-automation-marker-off".into())
+                .flex_none()
+                .child("Off"),
+        );
+    }
+    line
 }
 
 fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
@@ -15582,6 +15690,96 @@ mod tests {
         // Someone pasting such a line keeps every word of it.
         let (typed, slack) = rows("typed", None);
         assert!(typed.contains("thread 1.2") && slack.is_none());
+    }
+
+    /// A Zapper's `zapper_automation` save shows as one "Created automation"
+    /// row with the automation's name and Off, read from the tool's result,
+    /// and clicking it asks to open that automation. (ZAP-21)
+    #[gpui::test]
+    fn a_saved_automation_row_names_it_and_opens_it(cx: &mut gpui::TestAppContext) {
+        use zuse_protocol::AgentEvent;
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            crate::settings::init(Default::default(), dir.path(), cx);
+        });
+        let state = cloud_chat_state(cx, "zapper-host");
+        let mut parts = Vec::new();
+        for event in [
+            AgentEvent::ToolCall {
+                id: "save".into(),
+                call: ToolCall::Mcp {
+                    server: "zuse".into(),
+                    tool: "zapper_automation".into(),
+                    input: Some(serde_json::json!({"zapperId": "seo", "action": "save",
+                        "automation": {"name": "Hourly SEO check", "prompt": "Check rankings",
+                            "triggers": [{"_tag": "schedule", "cron": "0 * * * *"}]}})),
+                },
+            },
+            AgentEvent::ToolResult {
+                id: "save".into(),
+                is_error: false,
+                output: Some(
+                    serde_json::json!({"id": "auto-1", "revision": 1, "needsApproval": true,
+                        "config": {"name": "Hourly SEO check", "enabled": false}})
+                    .to_string(),
+                ),
+                diff: None,
+            },
+        ] {
+            zuse_doc::fold_event_into_parts(&mut parts, &event);
+        }
+        parts.push(text_part("said", "Hourly automation created."));
+        state.update(cx, |state, _| {
+            state.zappers = vec![
+                serde_json::from_value(serde_json::json!({
+                    "id":"seo","revision":1,"status":"active",
+                    "config":{"name":"seo","purpose":"","homeDeviceId":"zapper-host",
+                        "repositories":[],"coordinatorModel":{"harness":"mock"},
+                        "workerDeviceId":"zapper-host","maxConcurrentWorkers":1,"maxFollowups":1},
+                    "coordinatorChatId":"cloud-chat","previousCoordinatorChats":[],
+                    "workers":[],"decisions":[]
+                }))
+                .unwrap(),
+            ];
+            state.apply_transcript(vec![assistant("answer", MessageStatus::Complete, parts)]);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = opened.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &TranscriptEvent, _| {
+                if let TranscriptEvent::OpenZapperAutomation { automation_id } = event {
+                    seen.borrow_mut().push(automation_id.clone());
+                }
+            })
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(800.)));
+        cx.run_until_parked();
+        let saved: Vec<_> = view.read_with(cx, |view, _| {
+            view.rows()
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::AutomationSaved { id, name, enabled } => {
+                        Some((id.to_string(), name.to_string(), *enabled))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(
+            saved,
+            [("auto-1".to_owned(), "Hourly SEO check".to_owned(), false)]
+        );
+        let marker = cx
+            .debug_bounds("zapper-automation-marker")
+            .expect("the row is on screen");
+        assert!(cx.debug_bounds("zapper-automation-marker-name").is_some());
+        assert!(cx.debug_bounds("zapper-automation-marker-off").is_some());
+        cx.simulate_click(marker.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*opened.borrow(), ["auto-1".to_owned()]);
     }
 
     #[gpui::test]
