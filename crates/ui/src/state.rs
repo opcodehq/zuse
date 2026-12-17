@@ -2627,7 +2627,6 @@ impl AppState {
         Some(zapper)
     }
 
-
     /// A cloud Zapper and its computer are gone, and with them every
     /// conversation on its computer and on its threads' computers.
     pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
@@ -7724,9 +7723,17 @@ mod tests {
         let mut carried = AppState::new();
         carried.selected_chat = Some(coordinator.clone());
         let carry = |found: Option<zuse_protocol::zappers::Zapper>| found.into_iter().collect();
-        assert!(carried.apply_zappers(carry(state.cloud_zapper_for_session("w1", &coordinator, None))));
+        assert!(carried.apply_zappers(carry(state.cloud_zapper_for_session(
+            "w1",
+            &coordinator,
+            None
+        ))));
         assert!(carried.selected_chat_is_zapper_coordinator());
-        assert!(!carried.apply_zappers(carry(state.cloud_zapper_for_session("w1", &coordinator, None))));
+        assert!(!carried.apply_zappers(carry(state.cloud_zapper_for_session(
+            "w1",
+            &coordinator,
+            None
+        ))));
         assert!(carried.apply_zappers(Vec::new()));
         assert!(!carried.selected_chat_is_zapper_coordinator());
     }
