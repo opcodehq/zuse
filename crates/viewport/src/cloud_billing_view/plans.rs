@@ -485,7 +485,7 @@ pub fn plan_features(offer: &PlanOffer) -> Vec<String> {
 fn feature_glyph(line: &str) -> &'static str {
     if line.ends_with("machine minutes") {
         "clock-circle"
-    } else if line.starts_with("Asleep") {
+    } else if line.starts_with("Asleep") || line.ends_with("asleep") {
         "moon"
     } else if line.contains("vCPU") || line.contains("computers") {
         "monitor"
@@ -814,4 +814,238 @@ mod split_tests {
             )
         );
     }
+}
+
+/// Onboarding's plan picker: the same plans and details as Billing, at a
+/// smaller size, all in one row.
+pub fn plans_row<T: 'static>(
+    data: &Data<'_>,
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    let catalog = catalog(data.catalog);
+    let current = plan_id(data.summary);
+    let subscribed = data.subscribed == Some(true);
+    let trial = catalog.trial_available && data.subscribed == Some(false);
+    let busy = data.pending.subscription;
+    let mut cards = div().flex().w_full().gap(px(8.));
+    for offer in catalog.plans.iter().filter(|o| {
+        plans::CLOUD_OFFERS.contains(&o.offer_id.as_str())
+            && PlanId::for_offer(&o.offer_id, false) == Some(o.plan_id)
+    }) {
+        let cloud_trial = trial && offer.plan_id == PlanId::Cloud;
+        let monthly_price = dollars(offer.price_micros);
+        let recommended = !subscribed && offer.plan_id == PlanId::Cloud;
+        let (control, is_current) = match plan_control(offer, current, subscribed) {
+            PlanControl::Current(label) => (
+                compact_button(
+                    SharedString::from(format!("cloud-plan-current-{}", offer.offer_id)),
+                    label,
+                    false,
+                    false,
+                ),
+                true,
+            ),
+            PlanControl::Checkout {
+                offer: offer_id, ..
+            } => {
+                let (label, offer_id) = if cloud_trial {
+                    ("Start for $1", plans::CLOUD_TRIAL_OFFER)
+                } else {
+                    ("Choose", offer_id)
+                };
+                let disabled = busy || !offer.available || data.subscribed.is_none();
+                (
+                    compact_button(
+                        SharedString::from(format!("cloud-plan-{offer_id}")),
+                        label,
+                        !disabled,
+                        recommended,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !disabled {
+                            act(this, Action::Checkout(offer_id), window, cx)
+                        }
+                    })),
+                    false,
+                )
+            }
+        };
+        let (amount, unit, note) = if cloud_trial {
+            (
+                "$1".to_string(),
+                "first week",
+                format!("then {monthly_price}/mo"),
+            )
+        } else {
+            (monthly_price, "/mo", "billed monthly".to_string())
+        };
+        cards = cards.child(compact_card(
+            if is_current {
+                Some("Current")
+            } else if cloud_trial {
+                Some("$1 first week")
+            } else {
+                None
+            },
+            offer.name.clone(),
+            amount,
+            unit,
+            note,
+            format!("{} / mo", vcpu_hours(offer.included_machine_minutes)),
+            // The minutes are the line above, in hours; the rest, short.
+            plan_features(offer)
+                .into_iter()
+                .skip(1)
+                .map(|line| {
+                    if line.starts_with("Pay as you go") {
+                        "Pay as you go, capped".into()
+                    } else if line.starts_with("Asleep") {
+                        "Free while asleep".into()
+                    } else {
+                        line.replace("Computers up to", "Up to")
+                    }
+                })
+                .collect(),
+            control,
+        ));
+    }
+    let url = catalog.enterprise_contact_url.clone();
+    let valid = url.starts_with("https://") || url.starts_with("mailto:");
+    cards.child(compact_card(
+        None,
+        "Enterprise".into(),
+        "Custom".into(),
+        "",
+        "for your team".into(),
+        "Machine minutes to fit".into(),
+        vec![
+            "Larger computers".into(),
+            "Invoicing".into(),
+            "Support".into(),
+        ],
+        compact_button("cloud-plan-enterprise", "Contact us", valid, false).on_click(cx.listener(
+            move |_, _, _, cx| {
+                if valid {
+                    cx.open_url(&url)
+                }
+            },
+        )),
+    ))
+}
+/// The full-width button in a compact plan.
+fn compact_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    primary: bool,
+) -> Stateful<Div> {
+    let button = crate::styling::solid_action(id, label, enabled, primary).tab_index(if enabled {
+        0
+    } else {
+        -1
+    });
+    // The others are a quiet fill that reads in both themes.
+    if primary {
+        button
+    } else {
+        button
+            .bg(Hsla::from(palette::rgb(TEXT)).opacity(0.08))
+            .text_color(palette::rgb(TEXT))
+    }
+    .w_full()
+    .h(px(26.))
+}
+/// One plan in [`plans_row`]: Billing's double card (name in the frame,
+/// details in the inner card) at a smaller size.
+#[allow(clippy::too_many_arguments)]
+fn compact_card(
+    tag: Option<&'static str>,
+    name: String,
+    amount: String,
+    unit: &'static str,
+    note: String,
+    usage: String,
+    features: Vec<String>,
+    control: Stateful<Div>,
+) -> Div {
+    let line = |text: String, color: u32| {
+        div()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(palette::rgb(color))
+            .child(text)
+    };
+    let header = s::header_bar(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(s::title_text(name).truncate())
+            .when_some(tag, |v, tag| {
+                v.child(
+                    crate::cloud_settings::kit::pill(tag, crate::cloud_settings::kit::Tone::Ready)
+                        .flex_none()
+                        .my(px(-1.)),
+                )
+            }),
+        None,
+    );
+    let top = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(22.))
+                                .line_height(px(28.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette::rgb(TEXT))
+                                .child(amount),
+                        )
+                        .child(line(unit.into(), MUTED)),
+                )
+                .child(line(note, MUTED)),
+        )
+        .child(line(usage, TEXT))
+        .child(control);
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .p(px(12.))
+        .border_t_1()
+        .border_color(palette::rgb(BORDER));
+    for feature in features {
+        list = list.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(7.))
+                .child(
+                    crate::assets::icon(feature_glyph(&feature))
+                        .mt(px(2.))
+                        .flex_none()
+                        .size(px(12.))
+                        .text_color(palette::rgb(MUTED)),
+                )
+                .child(line(feature, TEXT).flex_1().min_w_0()),
+        );
+    }
+    s::frame()
+        .flex_1()
+        .min_w_0()
+        .child(header)
+        .child(s::card().flex_grow(1.).child(top).child(list))
 }
