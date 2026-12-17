@@ -299,8 +299,7 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
                 // The Zuse agent's chats read as their model, and say when
                 // that model runs on credits.
                 let model = peek.model.as_deref().unwrap_or_default();
-                let label =
-                    crate::pickers::known_model_label(model).unwrap_or_else(|| model.to_owned());
+                let label = crate::pickers::model_name(model);
                 let text = if crate::pickers::is_billed_by_zuse(model) {
                     format!("{label} · Zuse credits")
                 } else {

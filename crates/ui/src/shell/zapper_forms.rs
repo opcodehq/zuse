@@ -2507,7 +2507,7 @@ impl Shell {
             .unwrap_or(model.harness);
         match model.model {
             Some(id) => {
-                let label = crate::pickers::known_model_label(&id).unwrap_or(id);
+                let label = crate::pickers::model_name(&id);
                 format!("{harness} · {label}")
             }
             None => harness,

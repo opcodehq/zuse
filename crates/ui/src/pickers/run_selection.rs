@@ -22,11 +22,12 @@ use zuse_engine::registry::{HarnessDescriptor, TitleSettings};
 use zuse_protocol::cloud_catalog::resolve_model;
 use zuse_protocol::cloud_catalog::{CloudAgentCatalog, CloudAgentModels};
 use zuse_protocol::cloud_launch::{LaunchChoice, Offers, Preference, Refusal};
+use zuse_protocol::model_names as names;
 use zuse_protocol::presentation::{DefaultModelSelection, PermissionMode};
 use zuse_protocol::{ChatConfig, HarnessId, Model, ReasoningLevel, SandboxLevel};
 
 use super::{
-    DraftConfig, accounts, clamp_reasoning, cloud_options, entry, known_model_label,
+    DraftConfig, accounts, clamp_reasoning, cloud_options, entry,
     offered_harnesses, offered_options, to_wire,
 };
 use crate::popover::Loadable;
@@ -240,7 +241,7 @@ pub(super) fn claude_code_recorded(
 /// compact panel so the two never disagree about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ModelName {
-    /// The catalog row's label, else the remembered pick's, else the id.
+    /// The resolved name (see [`Selection::label`]); never the raw id.
     Named(String),
     /// Nothing names it yet, but the harness or model catalog that would
     /// is still on its way.
@@ -830,11 +831,14 @@ impl<'a> Selection<'a> {
         })
     }
 
-    /// The selection's label: the catalog row's, else whatever remembered
-    /// the id, else the id itself.
+    /// The selection's label, from the one model-name resolver
+    /// ([`zuse_protocol::model_names`]): the catalog row's when readable,
+    /// else the pick's remembered label, else any name a catalog gave the
+    /// id, else the id humanised. A catalog that is refreshing, emptied or
+    /// missing the model never turns the name back into the raw id.
     pub fn label(&self) -> Option<String> {
         if let Some(model) = self.model {
-            return Some(model.label.clone());
+            return Some(names::name(&model.id, Some(&model.label)));
         }
         let s = &self.sources;
         let remembered = self.harness.and_then(|h| s.sticky.model_for(h));
@@ -843,24 +847,20 @@ impl<'a> Selection<'a> {
             // remembered from this computer.
             return remembered
                 .filter(|_| !s.revalidate_local_model(&self.catalog) && !self.catalog.is_cloud())
-                .map(|m| m.label.clone());
+                .map(|m| names::name(&m.id, Some(&m.label)));
         };
-        Some(
-            remembered
-                .filter(|m| m.id == id)
-                .map(|m| m.label.clone())
-                .or_else(|| {
-                    s.saved_default
-                        .filter(|saved| {
-                            Some(entry(saved.provider, &saved.model_options)) == self.harness
-                                && saved.model == id
-                        })
-                        .map(|saved| saved.label.clone())
-                })
-                .or_else(|| s.sticky.label_for(id).map(str::to_owned))
-                .or_else(|| known_model_label(id))
-                .unwrap_or_else(|| id.to_owned()),
-        )
+        let label = remembered
+            .filter(|m| m.id == id)
+            .map(|m| m.label.as_str())
+            .or_else(|| {
+                s.saved_default
+                    .filter(|saved| {
+                        Some(entry(saved.provider, &saved.model_options)) == self.harness
+                            && saved.model == id
+                    })
+                    .map(|saved| saved.label.as_str())
+            });
+        Some(names::name(id, label))
     }
 
     /// What the composer chip names the model.
@@ -897,19 +897,20 @@ impl<'a> Selection<'a> {
                 (None, _) => SavedLabel::SessionAgent,
                 (Some(_), None) => SavedLabel::AgentDefault,
                 (Some(harness), Some(id)) => SavedLabel::Named(
-                    self.catalog
-                        .models_of(harness)
-                        .and_then(|models| resolve_model(harness, models, id))
-                        .map(|m| m.label.clone())
-                        .or_else(|| {
-                            s.saved_default
-                                .filter(|saved| {
-                                    Some(saved.provider) == self.harness && saved.model == id
-                                })
-                                .map(|saved| saved.label.clone())
-                        })
-                        .or_else(|| s.sticky.label_for(id).map(str::to_owned))
-                        .unwrap_or_else(|| id.to_owned()),
+                    names::name(
+                        id,
+                        self.catalog
+                            .models_of(harness)
+                            .and_then(|models| resolve_model(harness, models, id))
+                            .map(|m| m.label.as_str())
+                            .or_else(|| {
+                                s.saved_default
+                                    .filter(|saved| {
+                                        Some(saved.provider) == self.harness && saved.model == id
+                                    })
+                                    .map(|saved| saved.label.as_str())
+                            }),
+                    ),
                 ),
             }),
             Mode::Composer(_) | Mode::CloudTask(_) => None,
@@ -1279,7 +1280,8 @@ mod tests {
         assert_eq!(selection.model_id, Some("chatgpt/gpt-6.3-astra"));
         assert!(selection.model.is_some());
         assert_eq!(selection.cloud_refusal, None);
-        assert_eq!(selection.label().as_deref(), Some("chatgpt/gpt-6.3-astra"));
+        // The row only repeats its id: the chip reads a name, never the id.
+        assert_eq!(selection.label().as_deref(), Some("GPT-6.3 Astra"));
 
         // A local model Cloud doesn't list: the connected agent's default,
         // never credits.
@@ -1374,7 +1376,7 @@ mod tests {
             "first listed agent"
         );
         assert_eq!(selection.model_id, Some("gpt-sol"));
-        assert_eq!(selection.label().as_deref(), Some("gpt-sol"));
+        assert_eq!(selection.label().as_deref(), Some("GPT Sol"));
 
         world.draft.harness = Some(HarnessId::Opencode);
         world.draft.model = Some("gpt-luna".into());

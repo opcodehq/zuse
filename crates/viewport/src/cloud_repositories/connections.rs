@@ -168,13 +168,15 @@ fn add_catalog(groups: &mut Vec<ModelGroup>, catalog: &Value) {
     groups.retain(|g| !g.models.is_empty());
 }
 
-/// A model's name in the picker, else its id.
-pub(super) fn model_label<'a>(groups: &'a [ModelGroup], id: &'a str) -> &'a str {
-    groups
+/// A model's name in the picker, else the shared resolver's
+/// ([`zuse_protocol::model_names`]): never the raw id.
+pub(super) fn model_label(groups: &[ModelGroup], id: &str) -> String {
+    let row = groups
         .iter()
         .flat_map(|g| &g.models)
         .find(|(m, _)| m == id)
-        .map_or(id, |(_, label)| label.as_str())
+        .map(|(_, label)| label.as_str());
+    zuse_protocol::model_names::name(id, row)
 }
 
 /// The picker's trigger: "Every model", or up to two names and a count of
@@ -183,7 +185,7 @@ pub(super) fn allowed_summary(groups: &[ModelGroup], allowed: &[String]) -> Stri
     if allowed.is_empty() {
         return "Every model".into();
     }
-    let names: Vec<&str> = allowed
+    let names: Vec<String> = allowed
         .iter()
         .take(2)
         .map(|id| model_label(groups, id))
@@ -886,7 +888,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("claude-code", 2), ("codex", 1)]
         );
-        assert_eq!(model_label(&groups, "claude-haiku-5"), "claude-haiku-5");
+        assert_eq!(model_label(&groups, "claude-haiku-5"), "Claude Haiku 5");
         assert_eq!(allowed_summary(&groups, &[]), "Every model");
         assert_eq!(allowed_summary(&groups, &["gpt-5.5".into()]), "GPT-5.5");
         assert_eq!(
