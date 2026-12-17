@@ -43,12 +43,16 @@ pub(super) struct Screen {
 impl Screen {
     pub(super) fn brief(&self) -> String {
         format!(
-            "{} conversation {:?} (Zapper {}), {} entries, {} agent messages, line {}, question {:?}, strip {:?}, live {:?}",
+            "{} conversation {:?} (Zapper {}), {} entries, {} agent messages (last ends {:?}), line {}, question {:?}, strip {:?}, live {:?}",
             self.host,
             self.chat,
             self.zapper,
             self.entries,
             self.assistant.len(),
+            self.assistant.last().map(|text| {
+                let chars: Vec<char> = text.chars().collect();
+                chars[chars.len().saturating_sub(60)..].iter().collect::<String>()
+            }),
             self.line,
             self.question.as_ref().map(|(q, _)| q),
             self.strip,
@@ -219,7 +223,10 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
         asked.assistant.first().map(|t| t.chars().take(120).collect::<String>())
     ));
     // Answer the card as a person does.
-    let before = asked.assistant.len();
+    // A reply after an answered question continues the same agent message
+    // (the question is a tool call inside the turn), so the reply is new
+    // agent text on screen, not a new message.
+    let before = asked.assistant.join("\n");
     let how = gate.send("Just say hello back in one short sentence; there is no work today.")?;
     gate.note(format!("answered the question: {how}"));
     gate.wait(
@@ -244,8 +251,13 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
                 last_note = Instant::now();
                 gate.note(format!("waiting for the reply: {}", screen.brief()));
             }
-            if screen.assistant.len() > before && !screen.working() {
-                Ok(screen.assistant.last().cloned().unwrap_or_default())
+            let now = screen.assistant.join("\n");
+            if now != before && now.len() > before.len() && !screen.working() {
+                Ok(now
+                    .strip_prefix(before.as_str())
+                    .map(str::trim)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| screen.assistant.last().cloned().unwrap_or_default()))
             } else {
                 Err(screen.brief())
             }
