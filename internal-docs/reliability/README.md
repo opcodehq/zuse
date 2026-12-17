@@ -37,7 +37,7 @@ Status counts come from each file's Invariants table:
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 5 | 0 | 4 | 1 (INF-5) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **163** | **87** | **38** | **38** |
+| **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
