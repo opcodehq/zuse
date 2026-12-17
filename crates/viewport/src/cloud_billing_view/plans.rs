@@ -847,14 +847,12 @@ pub fn plans_row<T: 'static>(
                 true,
             ),
             PlanControl::Checkout {
-                label,
-                offer: offer_id,
-                ..
+                offer: offer_id, ..
             } => {
                 let (label, offer_id) = if cloud_trial {
-                    ("Start for $1".to_string(), plans::CLOUD_TRIAL_OFFER)
+                    ("Start for $1", plans::CLOUD_TRIAL_OFFER)
                 } else {
-                    (label, offer_id)
+                    ("Choose", offer_id)
                 };
                 let disabled = busy || !offer.available || data.subscribed.is_none();
                 (
@@ -876,16 +874,10 @@ pub fn plans_row<T: 'static>(
         let (amount, unit, note) = if cloud_trial {
             ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
         } else {
-            (monthly_price, "/mo", "billed monthly".to_string())
+            (monthly_price, "/mo", String::new())
         };
         cards = cards.child(compact_card(
-            if is_current {
-                Some("Current")
-            } else if recommended {
-                Some("Recommended")
-            } else {
-                None
-            },
+            is_current.then_some("Current"),
             offer.name.clone(),
             amount,
             unit,
@@ -913,7 +905,7 @@ pub fn plans_row<T: 'static>(
         "Enterprise".into(),
         "Custom".into(),
         "",
-        "for your team".into(),
+        String::new(),
         "Machine minutes to fit".into(),
         vec![
             "Larger computers".into(),
@@ -949,8 +941,8 @@ fn compact_button(
     .w_full()
     .h(px(26.))
 }
-/// One plan in [`plans_row`]: name, price, allowance, what it includes,
-/// and its button at the bottom so every card's button lines up.
+/// One plan in [`plans_row`]: name, price, what it includes, and its
+/// button at the bottom so every card's button lines up.
 #[allow(clippy::too_many_arguments)]
 fn compact_card(
     tag: Option<&'static str>,
@@ -965,11 +957,11 @@ fn compact_card(
     let line = |text: String, color: u32| {
         div()
             .text_size(px(12.))
-            .line_height(px(17.))
+            .line_height(px(18.))
             .text_color(palette::rgb(color))
             .child(text)
     };
-    let mut list = div().flex().flex_col().gap(px(6.));
+    let mut list = div().flex().flex_col().child(line(usage, TEXT));
     for feature in features {
         list = list.child(line(feature, MUTED));
     }
@@ -984,46 +976,30 @@ fn compact_card(
         .child(
             div()
                 .flex()
-                .items_center()
                 .justify_between()
                 .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette::rgb(TEXT))
-                        .truncate()
-                        .child(name),
-                )
-                .when_some(tag, |v, tag| {
-                    v.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(palette::rgb(MUTED))
-                            .child(tag),
-                    )
-                }),
+                .child(line(name, MUTED).truncate())
+                .when_some(tag, |v, tag| v.child(line(tag.into(), MUTED).flex_none())),
         )
         .child(
             div()
-                .pt(px(12.))
+                .pt(px(6.))
                 .flex()
                 .items_baseline()
                 .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(24.))
-                        .line_height(px(28.))
+                        .line_height(px(30.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette::rgb(TEXT))
                         .child(amount),
                 )
                 .child(line(unit.into(), MUTED)),
         )
-        .child(line(note, MUTED))
-        .child(div().pt(px(14.)).child(line(usage, TEXT)))
-        .child(div().pt(px(8.)).child(list))
-        .child(div().flex_1().min_h(px(16.)))
+        // Kept when empty so every card's list starts at the same height.
+        .child(line(note, MUTED).h(px(18.)))
+        .child(div().pt(px(16.)).child(list))
+        .child(div().flex_1().min_h(px(20.)))
         .child(control)
 }
