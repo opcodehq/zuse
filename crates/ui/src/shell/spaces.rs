@@ -5032,17 +5032,19 @@ impl Shell {
         }
     }
 
+    /// The Pinned heading over `lists`, one per computer with pins.
+    /// `body_height` covers the inset, every row and the gaps between them.
     pub(super) fn render_pinned_section(
         &mut self,
-        on: &RowComputer,
-        items: Vec<AnyElement>,
+        lists: Vec<AnyElement>,
+        row_count: usize,
         body_height: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.pinned_open;
         self.begin_queued_sidebar_reveal("pinned", open, body_height);
-        let count = (!open).then_some(items.len());
+        let count = (!open).then_some(row_count);
         let chevron = self.sidebar_disclosure_chevron("pinned", open, theme);
         let header = sidebar_disclosure_header(theme, None, "Pinned".into(), count, None, chevron)
             .id("pinned-toggle")
@@ -5067,10 +5069,10 @@ impl Shell {
                     }
                 },
             ))
-            .on_drop::<SidebarSessionDrag>(cx.listener({
-                let computer = on.key.clone();
-                move |this, payload, _, cx| {
-                    this.on_row_computer(&computer, cx, |this, on, cx| {
+            .on_drop::<SidebarSessionDrag>(cx.listener(
+                |this, payload: &SidebarSessionDrag, _, cx| {
+                    // Computers share this heading; a row pins on its own.
+                    this.on_row_computer(&payload.computer, cx, |this, on, cx| {
                         this.finish_sidebar_session_transfer(
                             on,
                             payload,
@@ -5078,8 +5080,8 @@ impl Shell {
                             cx,
                         )
                     });
-                }
-            }))
+                },
+            ))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let was_open = this.pinned_open;
                 this.cancel_pinned_session_drag(cx);
@@ -5096,12 +5098,10 @@ impl Shell {
             }));
         let content = div()
             .pt(px(SIDEBAR_DISCLOSURE_BODY_INSET))
-            .child(Self::render_pinned_session_group(
-                on.key.clone(),
-                items,
-                self.sidebar_transfer_extra_gap("pinned"),
-                cx,
-            ))
+            .flex()
+            .flex_col()
+            .gap(px(SIDEBAR_LIST_GAP))
+            .children(lists)
             .into_any_element();
         let body = self.render_sidebar_disclosure_body("pinned", open, body_height, content);
         div()

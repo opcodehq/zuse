@@ -1,6 +1,7 @@
 //! Isolated native sidebar review fixture. ZUSE_SIDEBAR_COMPACT / ZUSE_SIDEBAR_HIDE_LABEL select layout;
 //! ZUSE_SIDEBAR_BY_PROJECT groups by project, with a remote clone of the local repository.
 //! ZUSE_SIDEBAR_CONNECTED uses separate computer shells to review the unified sidebar.
+//! ZUSE_SIDEBAR_PINS keeps the pinned chats in that view too, and pins the open chat.
 //! ZUSE_SIDEBAR_WHATS_NEW opens the "What's new" dialog (a number picks a release, 0 = newest).
 //! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window. ZUSE_SIDEBAR_ACTIVITY=1 (or `collapsed`) shows Activity.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
@@ -31,8 +32,11 @@ fn main() -> anyhow::Result<()> {
                 settings.sidebar_collapsed_shelves.push("active".into());
             }
         }
-        if std::env::var_os("ZUSE_SIDEBAR_CONNECTED").is_none() {
+        if std::env::var_os("ZUSE_SIDEBAR_CONNECTED").is_none() || std::env::var_os("ZUSE_SIDEBAR_PINS").is_some() {
             settings.sidebar_pins_mut("local".into()).extend(["chat-0".into(), "chat-1".into()]);
+        }
+        if std::env::var_os("ZUSE_SIDEBAR_PINS").is_some() {
+            settings.sidebar_pins_mut("local".into()).push("browser-fixture".into());
         }
         let project_path = data.join("fieldnotes");
         std::fs::create_dir_all(project_path.join("public")).unwrap();

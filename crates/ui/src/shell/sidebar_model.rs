@@ -652,6 +652,9 @@ impl ComputerRow {
     }
 }
 
+/// The key of the one Pinned group in the multi-computer project layout.
+pub(crate) const PINNED_GROUP: &str = "pinned";
+
 /// A group of the multi-computer project layout.
 #[derive(Debug, PartialEq)]
 pub(crate) struct SharedGroup {
@@ -682,7 +685,7 @@ pub(crate) fn merge_shared(
     for (computer_index, (computer, parts)) in computers.iter().enumerate() {
         for (part_index, part) in parts.iter().enumerate() {
             let (key, project) = match &part.place {
-                SharedPlace::Pinned => ("pinned".to_owned(), false),
+                SharedPlace::Pinned => (PINNED_GROUP.to_owned(), false),
                 SharedPlace::Section(id) => (format!("{computer}:custom:{id}"), false),
                 SharedPlace::Project(project, row) => {
                     if row
@@ -709,6 +712,8 @@ pub(crate) fn merge_shared(
             }
         }
     }
+    // Pins lead the list even when only a later computer has any.
+    groups.sort_by_key(|group| group.key != PINNED_GROUP);
     let part = |(computer, part): (usize, usize)| &computers[computer].1[part];
     for group in &mut groups {
         group.expanded = expanded.contains(&format!("shared:{}", group.key));
@@ -1076,5 +1081,23 @@ mod tests {
             .map(|target| target.row.key())
             .collect();
         assert_eq!(order, ["pin", "pin2", "member"]);
+    }
+
+    #[test]
+    fn pinned_leads_when_only_a_later_computer_has_pins() {
+        let mut here = Fixture::new(SidebarOrganization::ByProject);
+        here.shared = Some(HashSet::new());
+        here.chats = vec![chat("a", 2, Some("p"))];
+        let mut there = Fixture::new(SidebarOrganization::ByProject);
+        there.shared = Some(HashSet::new());
+        there.chats = vec![chat("pin", 1, Some("p")), chat("b", 1, Some("q"))];
+        there.pins = vec!["pin".into()];
+        let computers = vec![
+            ("local".to_owned(), shared(&here)),
+            ("mac".to_owned(), shared(&there)),
+        ];
+        let groups = merge_shared(&computers, &HashSet::new(), &HashSet::new(), &[]);
+        let keys: Vec<_> = groups.iter().map(|group| group.key.as_str()).collect();
+        assert_eq!(keys, ["pinned", "repo:p", "repo:q"]);
     }
 }
