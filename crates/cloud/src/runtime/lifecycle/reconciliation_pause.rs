@@ -41,7 +41,7 @@ impl RuntimeControl {
         {
             return Ok(PauseAdmission::Busy);
         }
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_gateway_leases WHERE workspace_id=$1 AND expires_at>$3) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running','waiting-input') OR updated_at>$2))")
+        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_gateway_leases WHERE workspace_id=$1 AND expires_at>$3) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running') OR updated_at>$2))")
             .bind(id).bind(cutoff).bind(now).fetch_one(&mut *tx).await?;
         if busy {
             return Ok(PauseAdmission::Busy);

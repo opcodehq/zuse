@@ -1,5 +1,6 @@
 //! Background poller: fetch directives, verify, download at low priority,
-//! install side by side, adopt at quiescent boundaries and attest.
+//! install side by side, adopt each agent's bundle once no turn of that agent
+//! is working, and attest.
 use super::{ARTIFACT_INVALID, BundleFile, DOWNLOAD_FAILED, Harnesses, store, verify_bundle};
 use crate::Authority;
 use crate::updates::Activity;
@@ -93,16 +94,25 @@ impl Updater {
                 if cancel.is_cancelled() || authority.update_wake.generation() != generation {
                     break;
                 }
+                // Per agent: only a working turn of the same agent holds its
+                // bundle back. Another agent's turn, or a turn waiting for
+                // the user's answer, does not.
+                let free: Vec<String> = self
+                    .harnesses
+                    .staged_agents()
+                    .into_iter()
+                    .filter(|agent| !activity.agent_working(agent))
+                    .collect();
                 if retry.ready()
-                    && self.harnesses.has_staged()
-                    && activity.quiescent()
+                    && !free.is_empty()
+                    && activity.mailbox_quiescent()
                     && boot.borrow().runtime_credential_expires_at > crate::now_ms()
                 {
                     let current = boot.borrow().clone();
                     if let Some(lease) = authority.begin_update_swap(&current, "harness").await {
                         if lease.expires_at - crate::now_ms() > 1000 {
-                            if let Some(boundary) = activity.try_swap() {
-                                match self.harnesses.adopt_staged() {
+                            if let Some(boundary) = activity.try_adopt(&free) {
+                                match self.harnesses.adopt_staged_for(Some(&free)) {
                                     Ok(adopted) => boundary.retire_idle_clis(&adopted),
                                     Err(error) => {
                                         tracing::warn!(%error,"harness_update_adoption_failed")
@@ -116,7 +126,7 @@ impl Updater {
                         self.harnesses.collect_garbage();
                         self.attest(&authority, &boot).await;
                     }
-                    if self.harnesses.has_staged() {
+                    if free.iter().any(|agent| self.harnesses.staged_agents().contains(agent)) {
                         retry.rejected();
                     }
                 }

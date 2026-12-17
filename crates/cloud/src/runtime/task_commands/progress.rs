@@ -20,6 +20,10 @@ fn transition(before: &str, after: wire::ExecutionState) -> bool {
         _ => false,
     }
 }
+/// The report only repeats that a turn waits for the user's answer.
+fn still_waiting(before: Option<&str>, after: wire::ExecutionState) -> bool {
+    before == Some("waiting-input") && after == wire::ExecutionState::WaitingInput
+}
 impl RuntimeControl {
     pub async fn task_command_progress(
         &self,
@@ -116,8 +120,12 @@ impl RuntimeControl {
         }
         let state = serde_json::to_value(report.state)
             .map_err(|_| ApiError::bad_request("cloud_task_progress_invalid"))?;
-        sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=$8 WHERE workspace_id=$1 AND command_id=$2")
-            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&report.error_code).bind(now).execute(&mut *tx).await?;
+        // A turn still waiting for the user's answer does no work: repeating
+        // that (older computers heartbeat it every minute) is no command
+        // write and no activity, so idle sleep is not held off by it.
+        let still_waiting = still_waiting(existing["state"].as_str(), report.state);
+        sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$3,runtime_revision=$4,runtime_report_digest=$5,turn_id=$6,error_code=$7,updated_at=CASE WHEN $9 THEN updated_at ELSE $8 END WHERE workspace_id=$1 AND command_id=$2")
+            .bind(id).bind(&report.command_id).bind(state.as_str().unwrap_or("outcome-unknown")).bind(report.revision).bind(digest).bind(&report.turn_id).bind(&report.error_code).bind(now).bind(still_waiting).execute(&mut *tx).await?;
         if matches!(
             report.state,
             wire::ExecutionState::Running | wire::ExecutionState::WaitingInput
@@ -132,8 +140,10 @@ impl RuntimeControl {
         }
         // Only accepted new runtime revisions count; duplicate/stale reports
         // returned above. Terminal completion always starts a full idle window.
-        self.record_activity_tx(&mut tx, &row, now, report.state.terminal())
-            .await?;
+        if !still_waiting {
+            self.record_activity_tx(&mut tx, &row, now, report.state.terminal())
+                .await?;
+        }
         // The computer fetches every server-held file a run binds before its
         // turn starts, so these states prove delivery. A command that ends
         // without starting only stops holding its files.
@@ -196,5 +206,16 @@ mod tests {
             wire::ExecutionState::Completed
         ));
         assert!(!transition("running", wire::ExecutionState::Starting));
+    }
+    /// A question that keeps waiting is no activity; asking it, answering it
+    /// and ending the turn are.
+    #[test]
+    fn only_a_repeated_waiting_report_is_not_activity() {
+        use wire::ExecutionState::*;
+        assert!(still_waiting(Some("waiting-input"), WaitingInput));
+        assert!(!still_waiting(Some("running"), WaitingInput));
+        assert!(!still_waiting(Some("waiting-input"), Running));
+        assert!(!still_waiting(Some("waiting-input"), Completed));
+        assert!(!still_waiting(Some("running"), Running));
     }
 }

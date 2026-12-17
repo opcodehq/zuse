@@ -661,8 +661,18 @@ async fn update_boundary_excludes_live_turn_and_replays_message_arriving_during_
         runtime.try_park_idle().is_none(),
         "a live turn excludes every swap"
     );
+    assert!(runtime.any_working(), "a working turn is work");
+    assert!(
+        runtime.try_park_for_cli(&[HarnessId::Mock]).is_none(),
+        "a working turn holds its own agent's CLI adoption"
+    );
+    let other = runtime
+        .try_park_for_cli(&[HarnessId::Codex])
+        .expect("another agent's working turn holds no CLI adoption");
+    runtime.resume(other).unwrap();
     rig.finish.send(()).unwrap();
     wait_for(|| !runtime.turn_in_flight(CHAT), "idle boundary").await;
+    assert!(!runtime.any_working());
     wait_for(
         || {
             rig.command("before-swap")

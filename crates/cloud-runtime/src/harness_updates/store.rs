@@ -257,10 +257,17 @@ impl Harnesses {
     }
     /// A staged bundle can be adopted at the next boundary.
     pub fn has_staged(&self) -> bool {
+        !self.staged_agents().is_empty()
+    }
+    /// The agents with a staged bundle that can be adopted at their next
+    /// boundary.
+    pub fn staged_agents(&self) -> Vec<String> {
         self.state()
             .staged
             .keys()
-            .any(|agent| self.adoptable(agent))
+            .filter(|agent| self.adoptable(agent))
+            .cloned()
+            .collect()
     }
 
     /// Install a verified bundle tree (in a private directory on the same
@@ -327,10 +334,14 @@ impl Harnesses {
     /// caller guarantees a boundary: no turn is running and no command lacks
     /// an acknowledged outcome. Returns the agents that moved.
     pub fn adopt_staged(&self) -> Result<Vec<String>> {
+        self.adopt_staged_for(None)
+    }
+    /// Adopt the staged bundles of `agents` only (every agent for `None`).
+    pub fn adopt_staged_for(&self, agents: Option<&[String]>) -> Result<Vec<String>> {
         let staged = self.state().staged;
         let mut adopted = Vec::new();
         for (agent, staged) in staged {
-            if !self.adoptable(&agent) {
+            if !self.adoptable(&agent) || agents.is_some_and(|only| !only.contains(&agent)) {
                 continue;
             }
             let file = self.bundle_file(&staged.sha256);

@@ -29,23 +29,82 @@ pub(crate) fn next_poll(retry: Option<Duration>) -> Duration {
 /// Without a completed turn, a Background download waits this long after wake.
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
 pub const MAX_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+/// The longest a background download waits for the computer to stop
+/// working. Past it the release downloads and stages anyway; only the swap
+/// itself waits for a boundary.
+pub const BACKGROUND_GATE_MAX: Duration = Duration::from_secs(30 * 60);
+const GATE_CHECK: Duration = Duration::from_secs(2);
+
+/// See [`Updater::background_gate`]. Returns whether it passed because the
+/// computer stopped working (`true`) or at the `max` backstop (`false`).
+pub(crate) async fn background_gate(
+    activity: &dyn Activity,
+    woke: &Mutex<Instant>,
+    max: Duration,
+    check: Duration,
+) -> bool {
+    let started = Instant::now();
+    let mut saw_turn = false;
+    loop {
+        let since_wake = woke
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .elapsed();
+        if activity.working() {
+            saw_turn = true;
+        } else if saw_turn || since_wake >= FIRST_TURN_GRACE {
+            return true;
+        }
+        if started.elapsed() >= max {
+            tracing::warn!(
+                waited_s = started.elapsed().as_secs(),
+                "Runtime update download no longer waits for the working turn"
+            );
+            return false;
+        }
+        tokio::time::sleep(check).await;
+    }
+}
 /// How long a `now` or sleep swap waits for the root helper's result.
 pub const ROOT_WAIT: Duration = Duration::from_secs(2);
 
-/// What the swap boundaries need to know about the engine.
+/// What updates need to know about the engine. One definition of activity
+/// (the engine's): a turn is *working* while it streams or runs tools. A turn
+/// waiting for the user's answer is not working. Idle sleep, update
+/// downloads and CLI installs wait only for work; only the in-place runtime
+/// swap, which would lose a waiting turn, also waits for turns in flight.
 pub trait Activity: Send + Sync {
-    /// A turn is working or waiting on the user.
-    fn turn_active(&self) -> bool;
+    /// A turn is working (streaming, running tools). Waiting on the user's
+    /// answer is not working.
+    fn working(&self) -> bool;
+    /// A turn of `agent` is working. Another agent's turn does not count.
+    fn agent_working(&self, _agent: &str) -> bool {
+        self.working()
+    }
+    /// A turn is working or waiting on the user's answer: live state an
+    /// in-place runtime swap would lose. Only that swap checks it.
+    fn turn_in_flight(&self) -> bool {
+        self.working()
+    }
     fn idle_hint(&self) -> futures::future::BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }
     /// No leased mailbox command lacks a delivered terminal ACK.
     fn mailbox_quiescent(&self) -> bool;
-    fn quiescent(&self) -> bool {
-        !self.turn_active() && self.mailbox_quiescent()
+    /// The runtime may swap itself in place now.
+    fn swappable(&self) -> bool {
+        !self.turn_in_flight() && self.mailbox_quiescent()
     }
+    /// Hold the runtime swap boundary: nothing in flight, execution closed.
     fn try_swap(&self) -> Option<Box<dyn SwapBoundary>> {
-        self.quiescent()
+        self.swappable()
+            .then(|| Box::new(IdleBoundary) as Box<dyn SwapBoundary>)
+    }
+    /// Hold the boundary for adopting new CLI bundles of `agents`: none of
+    /// their turns is working. Other agents' turns and turns waiting for the
+    /// user do not block it.
+    fn try_adopt(&self, agents: &[String]) -> Option<Box<dyn SwapBoundary>> {
+        (!agents.iter().any(|agent| self.agent_working(agent)) && self.mailbox_quiescent())
             .then(|| Box::new(IdleBoundary) as Box<dyn SwapBoundary>)
     }
 }
@@ -371,23 +430,13 @@ impl Updater {
         }
     }
 
-    /// Never during the first turn after wake: wait until a turn finished, or
-    /// the computer stayed idle for [`FIRST_TURN_GRACE`].
+    /// Never during the first turn after wake: wait until a working turn
+    /// finished, or the computer did no work for [`FIRST_TURN_GRACE`]. A turn
+    /// waiting for the user's answer is not work. However busy the computer
+    /// stays, the download starts after [`BACKGROUND_GATE_MAX`]: it runs at
+    /// low priority and only stages, which never interrupts a turn.
     async fn background_gate(&self, activity: &dyn Activity) {
-        let mut saw_turn = false;
-        loop {
-            let since_wake = self
-                .woke
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .elapsed();
-            if activity.turn_active() {
-                saw_turn = true;
-            } else if saw_turn || since_wake >= FIRST_TURN_GRACE {
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+        background_gate(activity, &self.woke, BACKGROUND_GATE_MAX, GATE_CHECK).await;
     }
 
     async fn prepare(&self, staged: stage::Staged) -> Result<(), &'static str> {
@@ -572,13 +621,13 @@ impl Updater {
         result
     }
 
-    /// Resolves once a `now` release is staged and the engine is quiescent.
+    /// Resolves once a release is staged and the runtime may swap in place.
     pub async fn now_ready(&self, activity: &dyn Activity) -> Ready {
         let mut changes = self.ready.subscribe();
         loop {
             let ready = changes.borrow_and_update().clone();
             if let Some(ready) = ready {
-                if activity.quiescent() {
+                if activity.swappable() {
                     return ready;
                 }
             }

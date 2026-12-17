@@ -1141,6 +1141,185 @@ async fn respond_input_resolves_pending_question() {
     .await;
 }
 
+/// INVARIANT (2026-12-16: an unanswered Zapper question kept a cloud computer
+/// awake and every update blocked for 15 hours): a turn waiting for the
+/// user's answer is not work. Nothing that waits for work (idle sleep, update
+/// downloads, CLI installs) waits for it; only the in-place runtime swap,
+/// which would lose it, does. A memory sleep keeps the question: the answer
+/// that arrives while the computer sleeps applies on wake and the same turn
+/// continues.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sleep() {
+    struct AskingHarness;
+    #[async_trait]
+    impl Harness for AskingHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Asking"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            _request: RunRequest,
+            controls: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
+            tokio::spawn(async move {
+                let answers = (controls.request_input)(vec![zuse_protocol::UserInputQuestion {
+                    approval_prompt: None,
+                    approval: None,
+                    id: "q1".into(),
+                    header: "Start".into(),
+                    question: "Where should we start?".into(),
+                    options: vec!["here".into(), "there".into()],
+                    prefill: None,
+                    multiline: false,
+                    multi_select: false,
+                }])
+                .await
+                .unwrap_or_default();
+                let picked = answers
+                    .first()
+                    .and_then(|a| a.labels.first().cloned())
+                    .unwrap_or_else(|| "none".into());
+                let _ = tx
+                    .send(Ok(AgentEvent::TextDelta {
+                        text: format!("starting {picked}"),
+                    }))
+                    .await;
+                let _ = tx.send(Ok(done(DoneStatus::Completed))).await;
+            });
+            Ok(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|event| (event, rx))
+            })
+            .boxed())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(AskingHarness));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-run-ask",
+        SessionCommandPayload::Run {
+            request: run_request("plan the work"),
+            message_id: "m-1".into(),
+        },
+    );
+    wait_for(
+        || {
+            core.sessions.session_status(CHAT).map(|s| s.status)
+                == Some(SessionStatus::AwaitingInput)
+        },
+        "awaiting input",
+    )
+    .await;
+    wait_for(
+        || {
+            entries_now(&core).iter().any(|e| {
+                e.parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        MessagePart::Input {
+                            resolved: false,
+                            ..
+                        }
+                    )
+                })
+            })
+        },
+        "the question in the transcript",
+    )
+    .await;
+    let runtime = &core.chat_runtime;
+    // Not work: idle sleep, downloads and every agent's CLI install go on.
+    assert!(!runtime.any_working(), "a waiting turn is not work");
+    assert_eq!(runtime.latest_working_run_alive_at(), None);
+    assert!(!runtime.agents_working(&[HarnessId::Mock]));
+    let adopt = runtime
+        .try_park_for_cli(&[HarnessId::Mock])
+        .expect("a waiting turn holds no CLI adoption, not even its own agent's");
+    runtime.resume(adopt).unwrap();
+    // Still a turn in flight: the in-place swap would lose it.
+    assert!(runtime.turn_in_flight(CHAT));
+    assert!(runtime.any_active());
+    assert!(
+        runtime.try_park_idle().is_none(),
+        "the in-place runtime swap waits for the answer"
+    );
+
+    // Memory sleep: the question and its resolver sleep with the computer.
+    let parked = runtime.park().await.expect("a waiting turn parks for sleep");
+    assert_eq!(
+        core.sessions.session_status(CHAT).map(|s| s.status),
+        Some(SessionStatus::AwaitingInput),
+        "sleep keeps the question pending"
+    );
+    let request_id = entries(&core)
+        .iter()
+        .find_map(|e| {
+            e.parts.iter().find_map(|p| match p {
+                MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    ..
+                } => Some(request_id.clone()),
+                _ => None,
+            })
+        })
+        .expect("the question stays open across sleep");
+    // The answer arrives while the computer sleeps; it applies on wake.
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-answer",
+        SessionCommandPayload::RespondInput {
+            request_id,
+            answers: vec![zuse_protocol::UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["here".into()],
+            }],
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        core.sessions.session_status(CHAT).map(|s| s.status),
+        Some(SessionStatus::AwaitingInput),
+        "nothing runs while asleep"
+    );
+    runtime.resume(parked).unwrap();
+    wait_for(
+        || {
+            entries_now(&core).iter().any(|e| {
+                e.status == Some(MessageStatus::Complete)
+                    && e.parts.iter().any(
+                        |p| matches!(p, MessagePart::Text { text, .. } if text == "starting here"),
+                    )
+            })
+        },
+        "the same turn to continue with the answer",
+    )
+    .await;
+    assert_eq!(
+        command_status(&core, "cmd-answer"),
+        Some((SessionCommandStatus::Applied, None)),
+        "answered by the live resolver, not as a new turn"
+    );
+}
+
 /// Resilience: a RespondInput whose id matches no pending request is REJECTED
 /// with a resolution (never silently dropped), the question stays live (the
 /// panel persists), and a subsequent correct answer still resumes the run —

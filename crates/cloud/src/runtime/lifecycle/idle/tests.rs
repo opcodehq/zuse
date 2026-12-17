@@ -29,6 +29,49 @@ fn control(pool: PgPool) -> RuntimeControl {
     control.task_command_schema_ready.set(true).unwrap();
     control
 }
+/// INVARIANT (2026-12-16: an unanswered question kept a computer awake for
+/// 15 hours): every query that decides whether a computer is busy enough to
+/// stay awake counts only working commands (queued, starting, running). A
+/// command waiting for the user's answer is not work. Only the in-place
+/// runtime swap, which would lose the waiting turn, still counts it.
+#[test]
+fn waiting_for_an_answer_never_keeps_a_computer_awake() {
+    let awake = include_str!("../awake.sql");
+    let hold = &awake[..awake.find("THEN 'live-turn'").unwrap()];
+    for (name, sql) in [
+        ("idle.rs BUSY", BUSY),
+        ("idle_candidates.sql", include_str!("../idle_candidates.sql")),
+        ("idle_deadline.sql", include_str!("../idle_deadline.sql")),
+        ("awake.sql live-turn hold", hold),
+        (
+            "keep_running.rs BUSY_COMPUTERS",
+            crate::runtime::keep_running::BUSY_COMPUTERS,
+        ),
+        (
+            "reconciliation_pause.rs",
+            include_str!("../reconciliation_pause.rs"),
+        ),
+        (
+            "provider_reconciliation facts.sql",
+            include_str!("../../provider_reconciliation/facts.sql"),
+        ),
+    ] {
+        // Comments may explain the rule; no statement may count the state.
+        let statements: String = sql
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--") && !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(
+            !statements.contains("'waiting-input'"),
+            "{name} counts a turn waiting for the user's answer as busy"
+        );
+        assert!(
+            statements.contains("'running'"),
+            "{name} no longer counts a working turn"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause() {
@@ -83,8 +126,8 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
         "the deadline is the instant admission becomes possible"
     );
     sqlx::query("UPDATE api_cloud_workspaces SET last_activity_at=1,next_action_at=0 WHERE workspace_id='ws-bob'").execute(&pool).await.unwrap();
-    // Live turns of a runtime that renews its credential: no deadline at all.
-    for state in ["starting", "running", "waiting-input"] {
+    // Working turns of a runtime that renews its credential: no deadline at all.
+    for state in ["starting", "running"] {
         sqlx::query("INSERT INTO zuse_rust_task_command_execution VALUES('ws-bob','held',$1,1) ON CONFLICT(workspace_id,command_id) DO UPDATE SET state=excluded.state")
             .bind(state).execute(&pool).await.unwrap();
         assert!(
@@ -97,6 +140,31 @@ async fn idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause(
             "a live command has no idle deadline ({state})"
         );
     }
+    // A turn waiting for the user's answer is not work: the question (its
+    // last write) starts one idle window, then the computer sleeps with it.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='waiting-input',updated_at=$1")
+        .bind(now - 1_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !control.idle_sleep_once(now).await.unwrap(),
+        "a question just asked gets its idle window"
+    );
+    assert_eq!(
+        control.idle_sleep_due(now).await.unwrap(),
+        Some(now - 1_000 + quiet),
+        "a pending question has an idle deadline"
+    );
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET updated_at=1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        control.idle_sleep_due(now).await.unwrap(),
+        Some(1 + quiet),
+        "an old pending question leaves the computer due for idle sleep"
+    );
     // A queued command blocks ordinary idle sleep; only the max-quiet-awake
     // backstop has a deadline for it.
     sqlx::query("UPDATE zuse_rust_task_command_execution SET state='queued'")
