@@ -82,7 +82,7 @@ scripts/real-usage-check.sh --flows "2 6" swarajbachu/my-branch
 scripts/real-usage-check.sh --strict swarajbachu/my-fix      # known failures count too
 ```
 
-- A ref cut before flows 6-10 existed gets them by merging `--gate-from` (default `origin/main`) into the scratch checkout. If that merge conflicts, only the ref's own flows run.
+- The ref's own desktop and gate run; nothing is merged in. A ref cut before flows 6-10 existed runs only its flows 1-5 and reports any of 6-10 asked for as NOT RUN; rebase it onto main for the rest. One run at a time holds the scratch checkout (a second run waits), and a relative `ZUSE_GATE_SSH_KEY_FILE` resolves from where the script was started.
 - Every cargo call goes through the shared build slots (`/run/vercel/share/cargo-slot.sh` when present, or `ZUSE_CARGO_SLOT`). The flows run outside the slot. The build uses 4 jobs; a full-width build ran out of memory beside other builds.
 - The result table marks each flow as passed, expected failure (a known bug, with the PR or branch meant to fix it), FAILED, or NOT VERIFIED (skipped or infra). It exits 1 on any unexpected failure. Use `--strict` on the branch that claims the fix. A listed failure that passes is reported so it can be dropped from the list in the script.
 - Flow 10 needs the staging host to replay Slack events. The gate never holds the signing secret: `scripts/desktop-release-gate/staging-access.py` has a `slack-mention NONCE [THREAD_TS]` verb that signs on the host. Until the owner installs that script as `/root/e2e/desktop-gate-access.py` and writes `/etc/zuse/cloud/staging/slack-gate.json` (`team_id`, `user_id` of a linked member, `bot_user_id`, `channel`), flow 10 reports NOT VERIFIED.

@@ -8,11 +8,10 @@
 #   scripts/real-usage-check.sh <ref>                    # every flow
 #   scripts/real-usage-check.sh --flows "2 6" <ref>      # some flows
 #   scripts/real-usage-check.sh --strict <ref>           # known failures count too
-#   scripts/real-usage-check.sh --gate-from <ref2> <ref> # take flows 6-10 from ref2
 #
-# A ref without flows 6-10 (cut before they landed) gets them by merging
-# --gate-from (default origin/main) into a scratch checkout; if that merge
-# conflicts, only the ref's own flows run.
+# The ref's own desktop and gate are what run: nothing is merged in. A ref
+# cut before flows 6-10 landed runs its flows 1-5, and any of 6-10 asked for
+# are reported NOT RUN (rebase the ref onto main to get them).
 #
 # Staging access, as for scripts/desktop-release-gate.sh (never printed):
 # ZUSE_GATE_SSH_KEY_FILE (locally .context/deploy-access/desktop-gate_ed25519)
@@ -29,32 +28,32 @@
 # branch meant to fix it, listed below); FAILED; skipped or infra, which mean
 # NOT VERIFIED. Exit 1 on any unexpected failure, or on any failure with
 # --strict. A known failure that passes is reported so it can be dropped from
-# the list. The gate runs headless (GPUI's test platform), so it takes no
+# the list. Exit 2 when none of the asked-for flows can run. One run at a
+# time per ZUSE_CHECK_ROOT: a second run waits for the scratch checkout. The
+# gate runs headless (GPUI's test platform), so it takes no
 # screenshots: AGENTS.md still asks for screenshots of the real app.
 set -uo pipefail
 
 # Known failures on main: flow -> the PR or branch expected to fix it.
 # Remove a line when its fix lands and the flow passes on main.
 declare -A expected=(
-  [7]="a cloud Zapper's worker thread stays on Thread is starting: the server refuses create-thread (cloud_orchestration_source_config_missing) for a coordinator whose turns all came from the computer; no fix in flight"
+  [7]="a cloud Zapper's worker thread stays on Thread is starting: the server refused create-thread (cloud_orchestration_source_config_missing) for a coordinator whose turns all came from the computer; #1046 (drop this once flow 7 passes on main)"
   [8]="team computers replace a healthy socket every ~17 s; #1037 (skips until staging has a team)"
 )
 
 flows="1 2 3 4 5 6 7 8 9 10"
 strict=0
-gate_from=origin/main
 ref=
 while [ $# -gt 0 ]; do
   case $1 in
     --flows) flows=$2; shift 2 ;;
     --strict) strict=1; shift ;;
-    --gate-from) gate_from=$2; shift 2 ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) ref=$1; shift ;;
   esac
 done
-[ -n "$ref" ] || { echo "usage: scripts/real-usage-check.sh [--flows \"1 2\"] [--strict] [--gate-from REF] <ref>" >&2; exit 2; }
+[ -n "$ref" ] || { echo "usage: scripts/real-usage-check.sh [--flows \"1 2\"] [--strict] <ref>" >&2; exit 2; }
 
 repo=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel) || exit 2
 if [ -z "${ZUSE_CHECK_ROOT:-}" ]; then
@@ -62,6 +61,24 @@ if [ -z "${ZUSE_CHECK_ROOT:-}" ]; then
 fi
 work=$ZUSE_CHECK_ROOT/real-usage-check
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ZUSE_CHECK_ROOT/real-usage-check-target}
+mkdir -p "$ZUSE_CHECK_ROOT" "$(dirname "$CARGO_TARGET_DIR")" || exit 2
+# The scratch checkout is shared by every run with this root: hold it from
+# the checkout through the last flow so another run cannot switch it.
+exec 8> "$work.lock" || exit 2
+if ! flock -n 8; then
+  echo "Another real-usage check is using $work; waiting for it to finish" >&2
+  flock 8 || exit 2
+fi
+# The gate runs from the scratch checkout: a relative key path must not
+# resolve inside it.
+if [ -n "${ZUSE_GATE_SSH_KEY_FILE:-}" ]; then
+  case $ZUSE_GATE_SSH_KEY_FILE in
+    /*) ;;
+    *) ZUSE_GATE_SSH_KEY_FILE=$PWD/$ZUSE_GATE_SSH_KEY_FILE ;;
+  esac
+  [ -r "$ZUSE_GATE_SSH_KEY_FILE" ] || { echo "ZUSE_GATE_SSH_KEY_FILE $ZUSE_GATE_SSH_KEY_FILE is not readable" >&2; exit 2; }
+  export ZUSE_GATE_SSH_KEY_FILE
+fi
 slot=${ZUSE_CARGO_SLOT:-}
 [ -n "$slot" ] || { [ -x /run/vercel/share/cargo-slot.sh ] && slot=/run/vercel/share/cargo-slot.sh; }
 export ZUSE_GATE_ATTEMPTS=${ZUSE_GATE_ATTEMPTS:-1}
@@ -73,8 +90,12 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 # target directory far less; never fill the disk.
 need=8
 [ -d "$CARGO_TARGET_DIR" ] && need=3
-free_gb=$(df -Pk "$(dirname "$CARGO_TARGET_DIR")" | awk 'NR==2 {print int($4/1048576)}')
-if [ "${free_gb:-0}" -lt "$need" ]; then
+free_gb=$(df -Pk "$(dirname "$CARGO_TARGET_DIR")" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}')
+if [ -z "$free_gb" ]; then
+  echo "Could not read the free space of $(dirname "$CARGO_TARGET_DIR")" >&2
+  exit 2
+fi
+if [ "$free_gb" -lt "$need" ]; then
   echo "Only ${free_gb} GB free for $CARGO_TARGET_DIR; the desktop build needs about $need. Free space first." >&2
   exit 2
 fi
@@ -92,15 +113,15 @@ fi
 cd "$work" || exit 2
 echo "Checking $ref ($(git log -1 --format='%h %s'))"
 
-gate_file=crates/ui/src/shell/release_gate/everyday.rs
-if [ ! -f "$gate_file" ]; then
-  if git -c user.name=real-usage-check -c user.email=check@localhost merge -q --no-edit "$gate_from" > /dev/null 2>&1; then
-    echo "The ref predates flows 6-10: merged them in from $gate_from (scratch checkout only)"
-  else
-    git merge --abort > /dev/null 2>&1
-    echo "warning: $ref predates flows 6-10 and merging $gate_from conflicts; running its own flows 1-5 only" >&2
-    flows=$(for f in $flows; do [ "$f" -le 5 ] && printf '%s ' "$f"; done)
-  fi
+# The flows asked for stay in the report; the ones this ref has are run.
+runnable=$flows
+if [ ! -f crates/ui/src/shell/release_gate/everyday.rs ]; then
+  runnable=$(for f in $flows; do [ "$f" -le 5 ] && printf '%s ' "$f"; done)
+  echo "warning: $ref predates flows 6-10; running only its own flows 1-5 (rebase it onto main for the rest)" >&2
+fi
+if [ -z "${runnable// /}" ]; then
+  echo "None of the flows asked for ($flows) exist on $ref; nothing was checked. Rebase it onto main." >&2
+  exit 2
 fi
 
 # cargo, through the build slots. A flow run builds through the slot (a
@@ -138,10 +159,10 @@ chmod +x "$shim/cargo"
 
 log=$(mktemp)
 # shellcheck disable=SC2086
-PATH="$shim:$PATH" bash scripts/desktop-release-gate.sh $flows 2>&1 | tee "$log"
+PATH="$shim:$PATH" bash scripts/desktop-release-gate.sh $runnable 2>&1 | tee "$log"
 
 echo
-echo "Real-usage check of $ref ($(git rev-parse --short HEAD)) against staging"
+echo "Real-usage check of $ref (${commit:0:9}) against staging"
 echo
 echo "| Flow | Result |"
 echo "| --- | --- |"
@@ -150,6 +171,10 @@ for flow in $flows; do
   line=$(grep -E "^\| $flow \| " "$log" | tail -n 1)
   result=$(printf '%s' "$line" | awk -F' \\| ' '{print $3}' | sed 's/ |$//')
   known=${expected[$flow]:-}
+  if [[ " $runnable " != *" $flow "* ]]; then
+    echo "| $flow | NOT RUN: $ref predates this flow; NOT VERIFIED (rebase it onto main) |"
+    continue
+  fi
   if [ -z "$result" ]; then
     unexpected=1
     echo "| $flow | NOT RUN: the gate stopped before this flow (see the log above) |"
@@ -158,7 +183,7 @@ for flow in $flows; do
   case $result in
     passed*)
       [ -n "$known" ] && result="$result. Listed as a known failure ($known): it passes now, drop it from scripts/real-usage-check.sh" ;;
-    skipped*|*infra*)
+    skipped*|'**infra**'*)
       result="NOT VERIFIED: $result" ;;
     *)
       if [ -n "$known" ] && [ "$strict" = 0 ]; then

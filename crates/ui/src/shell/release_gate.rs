@@ -461,6 +461,15 @@ impl Gate<'_> {
 
     /// Restart the staging API (and the gateway in it).
     pub(super) fn restart_staging_api(&mut self) -> Result<(), String> {
+        self.restart_staging_api_watching(|_| {})
+    }
+
+    /// [`Self::restart_staging_api`], calling `watch` on every tick while the
+    /// restart runs, so a flow can see what the window shows meanwhile.
+    pub(super) fn restart_staging_api_watching(
+        &mut self,
+        mut watch: impl FnMut(&mut Self),
+    ) -> Result<(), String> {
         let command = self
             .access
             .restart_api
@@ -468,6 +477,7 @@ impl Gate<'_> {
             .ok_or("ZUSE_GATE_RESTART_API_COMMAND is not set")?;
         let task = self.runtime.spawn_blocking(move || Access::run(&command));
         while !task.is_finished() {
+            watch(self);
             self.tick();
         }
         if let Err(error) = self

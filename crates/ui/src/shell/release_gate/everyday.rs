@@ -231,18 +231,29 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
     // A reply after an answered question continues the same agent message
     // (the question is a tool call inside the turn), so the reply is new
     // agent text on screen, not a new message.
+    const ANSWER: &str = "Just say hello back in one short sentence; there is no work today.";
     let before = asked.assistant.join("\n");
-    let how = gate.send("Just say hello back in one short sentence; there is no work today.")?;
+    let how = gate.send(ANSWER)?;
     gate.note(format!("answered the question: {how}"));
+    // A card with several questions shows them one page at a time and
+    // submits after the last: answer each page, as a person does.
+    let mut answered = question;
+    let mut pages = 1;
     gate.wait(
         "the answer is accepted: the question card goes away",
         Duration::from_secs(60),
         |gate| {
             let screen = gate.screen();
-            if screen.question.is_none() {
-                Ok(())
-            } else {
-                Err(screen.brief())
+            match &screen.question {
+                None => Ok(()),
+                Some((next, _)) if *next != answered && pages < 8 => {
+                    let how = gate.send(ANSWER)?;
+                    gate.note(format!("answered the card's next page {next:?}: {how}"));
+                    answered = next.clone();
+                    pages += 1;
+                    Err(screen.brief())
+                }
+                Some(_) => Err(screen.brief()),
             }
         },
     )?;
@@ -540,7 +551,22 @@ fn quiet_through_restart(
             })
         },
     )?;
-    gate.restart_staging_api()?;
+    // A strip that comes and goes while the restart command runs counts too.
+    let mut during: Vec<String> = Vec::new();
+    gate.restart_staging_api_watching(|gate| {
+        let strip = gate.cx.update(|_, cx| chat.read(cx).gate_strip(cx));
+        if let Some((_, text)) = strip
+            && during.last() != Some(&text)
+        {
+            during.push(text);
+        }
+    })?;
+    if !during.is_empty() {
+        return Err(gate.failure(
+            "a deploy (staging API restart) shows no reconnect strip",
+            &format!("strips during the restart {during:?}"),
+        ));
+    }
     let until = Instant::now() + RESTART_WATCH;
     while Instant::now() < until {
         let (strip, availability) = gate.cx.update(|_, cx| {
@@ -585,7 +611,6 @@ pub(super) fn slack_started_chat(gate: &mut Gate) -> Result<(), String> {
         mention["channel"]
     ));
     let state = gate.state.clone();
-    let shell = gate.shell.clone();
     let workspace = gate.wait(
         "the Slack-started chat is listed in the app",
         Duration::from_secs(240),
@@ -601,8 +626,22 @@ pub(super) fn slack_started_chat(gate: &mut Gate) -> Result<(), String> {
             })
         },
     )?;
+    // The Slack worker keeps the computer it made: remove it however the
+    // checks end, keeping the check's error first.
+    let checked = slack_chat_answers(gate, &workspace, &nonce, &mention);
+    let deleted = cloud_chat::delete_computer(gate, &workspace);
+    checked.and(deleted)
+}
+
+fn slack_chat_answers(
+    gate: &mut Gate,
+    workspace: &str,
+    nonce: &str,
+    mention: &serde_json::Value,
+) -> Result<(), String> {
+    let shell = gate.shell.clone();
     shell.update(gate.cx, |shell, cx| {
-        shell.open_cloud_workspace(&workspace, cx)
+        shell.open_cloud_workspace(workspace, cx)
     });
     gate.tick();
     gate.wait(
@@ -636,7 +675,7 @@ pub(super) fn slack_started_chat(gate: &mut Gate) -> Result<(), String> {
     )
 }
 
-pub(super) enum SlackAccess {
+pub(in crate::shell) enum SlackAccess {
     /// The staging host can't replay Slack events for the gate yet.
     Missing(String),
     Failed(String),

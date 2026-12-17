@@ -327,17 +327,22 @@ pub(super) fn delete_cloud_chat(
     chat: &Entity<CloudConversation>,
 ) -> Result<(), String> {
     let target = gate.cx.update(|_, cx| chat.read(cx).target.clone());
+    delete_computer(gate, &target.workspace)
+}
+
+/// Remove one of the gate's cloud computers from staging by its id.
+pub(super) fn delete_computer(gate: &mut Gate, workspace: &str) -> Result<(), String> {
     let mut params = gate.scope();
-    params["workspaceId"] = json!(target.workspace);
+    params["workspaceId"] = json!(workspace);
     params["commandId"] = json!(uuid::Uuid::new_v4().to_string());
     match gate.engine_call(zuse_protocol::methods::CLOUD_DELETE, params) {
         Ok(_) => {
-            gate.note(format!("deleted computer {}", target.workspace));
+            gate.note(format!("deleted computer {workspace}"));
             Ok(())
         }
         Err(error) => Err(gate.failure(
             "the gate's cloud chat is deleted",
-            &format!("CloudDelete {}: {error}", target.workspace),
+            &format!("CloudDelete {workspace}: {error}"),
         )),
     }
 }
