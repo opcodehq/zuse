@@ -3301,6 +3301,17 @@ impl EngineRpc {
                 .map_err(crate::cloud::rpc_error)?;
             return RpcReply::value(&value);
         }
+        if matches!(
+            method,
+            methods::DISCORD_ZAPPER | methods::DISCORD_ZAPPER_CHANGE
+        ) {
+            let identity = crate::cloud::identity::CloudIdentity::workspace(self.auth()?.clone())
+                .with_account(self.account.clone());
+            let value = crate::cloud::discord_zapper(&identity, method, &params)
+                .await
+                .map_err(crate::cloud::rpc_error)?;
+            return RpcReply::value(&value);
+        }
         if crate::slack_links::handles(method) {
             let links = self
                 .slack_links

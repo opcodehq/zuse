@@ -10,6 +10,11 @@
 //! [`wake`]). It is counted separately in [`Budget::total`] and can be turned
 //! off with `ZUSE_CLOUD_DB_LISTEN=false`.
 //!
+//! Chat bridge workers (Slack, Discord) serialize replicas with an advisory
+//! lock held in a transaction for a whole delivery step, outside requests
+//! included. Those lock transactions get their own pool, one connection per
+//! enabled bridge, so they never take a connection from the shared pool.
+//!
 //! The app must connect to PostgreSQL directly: a transaction-pooling proxy
 //! cannot deliver `LISTEN` notifications and breaks prepared statements.
 use sqlx::{
@@ -126,6 +131,9 @@ pub struct Budget {
     /// Connections of the plugin executor child process (`serve` with
     /// plugins enabled), outside this process's pools.
     pub executor: u32,
+    /// Connections reserved for chat bridge worker locks (`serve` only): one
+    /// per enabled bridge, outside the shared pool.
+    pub worker_locks: u32,
     pub acquire_timeout: Duration,
 }
 
@@ -170,6 +178,13 @@ impl Budget {
             }
             _ => 0,
         };
+        let worker_locks = match role {
+            Role::Serve => ["ZUSE_SLACK_ENABLED", "ZUSE_DISCORD_ENABLED"]
+                .into_iter()
+                .filter(|name| value(name).as_deref() == Some("true"))
+                .count() as u32,
+            _ => 0,
+        };
         let acquire_timeout = match value("ZUSE_CLOUD_DB_ACQUIRE_TIMEOUT_MS") {
             None => Duration::from_secs(5),
             Some(raw) => raw
@@ -184,6 +199,7 @@ impl Budget {
             connections,
             listen,
             executor,
+            worker_locks,
             acquire_timeout,
         })
     }
@@ -207,9 +223,10 @@ impl Budget {
     pub fn shared_connections(&self) -> u32 {
         self.connections - self.read_only_connections() - self.receipt_connections()
     }
-    /// Every connection this process can open, including `LISTEN`.
+    /// Every connection this process can open, including `LISTEN` and
+    /// worker locks.
     pub fn total(&self) -> u32 {
-        self.connections + u32::from(self.listen)
+        self.connections + u32::from(self.listen) + self.worker_locks
     }
     /// [`Self::total`] plus the plugin executor child's connections.
     pub fn total_with_executor(&self) -> u32 {
@@ -227,6 +244,8 @@ pub struct ProcessDb {
     pub read_only: Option<PgPool>,
     /// Billing delivery receipts (serve and billing worker).
     pub receipts: Option<PgPool>,
+    /// Chat bridge worker lock transactions (serve with Slack or Discord).
+    pub worker_locks: Option<PgPool>,
     url: String,
 }
 
@@ -241,11 +260,16 @@ impl ProcessDb {
             0 => None,
             n => Some(connect_pool(url, &budget, n, Kind::Shared).await?),
         };
+        let worker_locks = match budget.worker_locks {
+            0 => None,
+            n => Some(connect_pool(url, &budget, n, Kind::WorkerLock).await?),
+        };
         tracing::info!(
             role = budget.role.as_str(),
             shared = budget.shared_connections(),
             read_only = budget.read_only_connections(),
             receipts = budget.receipt_connections(),
+            worker_locks = budget.worker_locks,
             listen = budget.listen,
             total = budget.total(),
             executor = budget.executor,
@@ -258,6 +282,7 @@ impl ProcessDb {
             pool,
             read_only,
             receipts,
+            worker_locks,
             url: url.to_owned(),
         })
     }
@@ -281,6 +306,13 @@ impl ProcessDb {
     }
     pub fn receipts_pool(&self) -> PgPool {
         self.receipts.clone().unwrap_or_else(|| self.pool.clone())
+    }
+    /// The pool chat bridge workers hold their lock transactions on. Falls
+    /// back to the shared pool where none is reserved (tests, other roles).
+    pub fn worker_lock_pool(&self) -> PgPool {
+        self.worker_locks
+            .clone()
+            .unwrap_or_else(|| self.pool.clone())
     }
     pub fn url(&self) -> &str {
         &self.url
@@ -307,6 +339,7 @@ pub async fn dedicated_pool(url: &str, role: Role, max: u32) -> anyhow::Result<P
 enum Kind {
     Shared,
     ReadOnly,
+    WorkerLock,
 }
 
 pub(crate) fn connect_options(
@@ -321,6 +354,7 @@ pub(crate) fn connect_options(
 async fn connect_pool(url: &str, budget: &Budget, max: u32, kind: Kind) -> anyhow::Result<PgPool> {
     let name = match kind {
         Kind::Shared => budget.role.application_name(),
+        Kind::WorkerLock => format!("{}-lock", budget.role.application_name()),
         Kind::ReadOnly => format!("{}-read", budget.role.application_name()),
     };
     let options = connect_options(url, &name)?;
@@ -377,4 +411,40 @@ fn pool_options(budget: &Budget, max: u32, kind: Kind) -> PgPoolOptions {
 pub fn failure_backoff(consecutive_failures: u32, base: Duration, cap: Duration) -> Duration {
     let shift = consecutive_failures.saturating_sub(1).min(16);
     base.saturating_mul(1u32 << shift).min(cap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budget(role: Role, env: &[(&str, &str)]) -> Budget {
+        Budget::from_lookup(role, |name| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn chat_bridge_locks_never_come_from_the_shared_pool() {
+        let plain = budget(Role::Serve, &[]);
+        let both = budget(
+            Role::Serve,
+            &[
+                ("ZUSE_SLACK_ENABLED", "true"),
+                ("ZUSE_DISCORD_ENABLED", "true"),
+            ],
+        );
+        assert_eq!(plain.worker_locks, 0);
+        assert_eq!(both.worker_locks, 2);
+        // Enabling bridges adds lock connections beside the shared pool.
+        assert_eq!(both.shared_connections(), plain.shared_connections());
+        assert_eq!(both.total(), plain.total() + 2);
+        let one = budget(Role::Serve, &[("ZUSE_DISCORD_ENABLED", "true")]);
+        assert_eq!(one.worker_locks, 1);
+        // Only `serve` runs the bridge workers.
+        let worker = budget(Role::Worker, &[("ZUSE_SLACK_ENABLED", "true")]);
+        assert_eq!(worker.worker_locks, 0);
+    }
 }

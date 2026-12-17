@@ -1261,7 +1261,7 @@ pub enum RowKind {
         agent_reaction: Option<&'static str>,
         sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
         /// Sent to a Zapper from Slack: "#channel in Slack".
-        slack: Option<SharedString>,
+        origin: Option<(zuse_protocol::slack::Service, SharedString)>,
         /// Visible prompt (attachment-ref trailer already stripped). When the
         /// prompt carries file mentions this is the *projected* display text —
         /// chip labels in place of the raw Markdown links.
@@ -1751,18 +1751,21 @@ pub fn rows_for_entry(
             .as_ref()
             .and_then(|s| s.text().map(str::to_owned))
             .unwrap_or(raw);
-        // A Zapper reads the Slack ids with the request; people see the
+        // A Zapper reads the Slack or Discord ids with the request; people see the
         // channel above the bubble instead.
-        let (raw, slack) = match zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
+        let (raw, origin) = match zuse_protocol::slack::ZapperRequest::is_message_id(&entry.id)
             .then(|| zuse_protocol::slack::ZapperRequest::parse(&raw))
             .flatten()
         {
             Some(request) => {
                 let place = match request.channel_name {
-                    Some(channel) => format!("#{channel} in Slack"),
-                    None => "Slack".into(),
+                    Some(channel) => format!("#{channel} in {}", request.service.name()),
+                    None => request.service.name().into(),
                 };
-                (request.text.to_owned(), Some(SharedString::from(place)))
+                (
+                    request.text.to_owned(),
+                    Some((request.service, SharedString::from(place))),
+                )
             }
             None => (raw, None),
         };
@@ -1856,7 +1859,7 @@ pub fn rows_for_entry(
             kind: RowKind::User {
                 agent_reaction: None,
                 sender,
-                slack,
+                origin,
                 text: text.into(),
                 mentions: Arc::new(mentions),
                 attachments: Arc::new(attachments),
@@ -10800,7 +10803,7 @@ impl Transcript {
             }
             RowKind::User {
                 sender,
-                slack,
+                origin,
                 text,
                 mentions,
                 attachments,
@@ -10811,7 +10814,7 @@ impl Transcript {
                 zapper,
                 ..
             } => {
-                let slack = slack.clone();
+                let origin = origin.clone();
                 let full_prompt = full_prompt.clone();
                 let zapper = *zapper;
                 let attachments = attachments.clone();
@@ -10840,22 +10843,32 @@ impl Transcript {
                     let teammate = sender
                         .as_ref()
                         .filter(|sender| coordinator && sender.person.is_some());
-                    let mut speaker = (teammate.is_some() || slack.is_some()).then(|| {
+                    let mut speaker = (teammate.is_some() || origin.is_some()).then(|| {
                         zuse_viewport::zapper_issues::speaker_label(
                             teammate.and_then(zuse_viewport::zapper_issues::speaker_photo),
                             teammate.map(|sender| sender.name.clone().into()),
                             theme.text,
                         )
                         .pb(px(4.))
-                        .children(slack.clone().map(|place| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_color(theme.text_muted)
-                                .child(gpui::img(crate::icons::SLACK_MARK).size(px(12.)))
-                                .child(place)
-                        }))
+                        .children(origin.clone().map(
+                            |(service, place)| {
+                                let mark = match service {
+                                    zuse_protocol::slack::Service::Slack => {
+                                        crate::icons::SLACK_MARK
+                                    }
+                                    zuse_protocol::slack::Service::Discord => {
+                                        crate::icons::DISCORD_MARK
+                                    }
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_color(theme.text_muted)
+                                    .child(gpui::img(mark).size(px(12.)))
+                                    .child(place)
+                            },
+                        ))
                     });
                     // Attachments alone draw no bubble: name the sender over them.
                     if text.is_empty() {
@@ -15657,9 +15670,10 @@ mod tests {
     }
 
     #[test]
-    fn a_slack_request_to_a_zapper_shows_its_channel_not_its_ids() {
-        let rows = |id: &str, channel_name| {
+    fn an_outside_request_to_a_zapper_shows_its_channel_not_its_ids() {
+        let rows = |service, id: &str, channel_name| {
             let request = zuse_protocol::slack::ZapperRequest {
+                service,
                 author: "Ada Park",
                 team: "T1",
                 channel: "C1",
@@ -15676,19 +15690,30 @@ mod tests {
             let rows = rows_for_entry(&entry, false, false, &mut |_, text| {
                 Arc::new(parse_full(text))
             });
-            let RowKind::User { text, slack, .. } = &rows[0].kind else {
+            let RowKind::User { text, origin, .. } = &rows[0].kind else {
                 panic!("a user row")
             };
-            (text.to_string(), slack.as_ref().map(ToString::to_string))
+            (
+                text.to_string(),
+                origin.as_ref().map(|(_, place)| place.to_string()),
+            )
         };
+        use zuse_protocol::slack::Service::{Discord, Slack};
         let id = "cloud-slack-1-message";
         assert_eq!(
-            rows(id, Some("web")),
+            rows(Slack, id, Some("web")),
             ("is it up?".into(), Some("#web in Slack".into()))
         );
-        assert_eq!(rows(id, None), ("is it up?".into(), Some("Slack".into())));
+        assert_eq!(
+            rows(Slack, id, None),
+            ("is it up?".into(), Some("Slack".into()))
+        );
+        assert_eq!(
+            rows(Discord, id, Some("web")),
+            ("is it up?".into(), Some("#web in Discord".into()))
+        );
         // Someone pasting such a line keeps every word of it.
-        let (typed, slack) = rows("typed", None);
+        let (typed, slack) = rows(Slack, "typed", None);
         assert!(typed.contains("thread 1.2") && slack.is_none());
     }
 

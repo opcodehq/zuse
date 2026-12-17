@@ -192,8 +192,7 @@ impl SlackLinks {
                 }
                 _ => anyhow::bail!("Unknown Slack operation."),
             };
-            let data =
-                crate::cloud::slack_link_request(identity, verb, &path, body, &query).await?;
+            let data = crate::cloud::link_request(identity, verb, &path, body, &query).await?;
             return Ok(
                 json!({"accountId":identity.user_id(),"organizationId":identity.state().org_id(),"data":data}),
             );
@@ -203,7 +202,7 @@ impl SlackLinks {
         let organization = identity.state().org_id().map(str::to_owned);
         let data = match method {
             methods::SLACK_CHANNELS => {
-                crate::cloud::slack_link_request(
+                crate::cloud::link_request(
                     identity,
                     reqwest::Method::GET,
                     &["v1", "cloud", "slack", "channels"],
@@ -214,7 +213,7 @@ impl SlackLinks {
             }
             methods::SLACK_CHAT_LINK => {
                 let chat = chat_id_param(&params)?;
-                let value = crate::cloud::slack_link_request(
+                let value = crate::cloud::link_request(
                     identity,
                     reqwest::Method::GET,
                     &["v1", "cloud", "slack", "links"],
@@ -243,7 +242,7 @@ impl SlackLinks {
             methods::SLACK_CHAT_LINK_UPDATE => {
                 let chat = chat_id_param(&params)?;
                 let sync = params["sync"].as_bool().context("Missing sync setting.")?;
-                let value = crate::cloud::slack_link_request(
+                let value = crate::cloud::link_request(
                     identity,
                     reqwest::Method::POST,
                     &["v1", "cloud", "slack", "links", "update"],
@@ -258,7 +257,7 @@ impl SlackLinks {
             }
             methods::SLACK_CHAT_LINK_REMOVE => {
                 let chat = chat_id_param(&params)?;
-                let value = crate::cloud::slack_link_request(
+                let value = crate::cloud::link_request(
                     identity,
                     reqwest::Method::POST,
                     &["v1", "cloud", "slack", "links", "remove"],
@@ -288,7 +287,7 @@ impl SlackLinks {
         );
         let persona = self.persona(chat);
         let title = self.title(chat, persona.as_ref());
-        let value = crate::cloud::slack_link_request(
+        let value = crate::cloud::link_request(
             identity,
             reqwest::Method::POST,
             &["v1", "cloud", "slack", "links"],
@@ -479,7 +478,7 @@ impl SlackLinks {
         };
         for (chat, turn) in due {
             if let Some(text) = self.last_reply(&chat) {
-                let value = crate::cloud::slack_link_request(
+                let value = crate::cloud::link_request(
                     identity,
                     reqwest::Method::POST,
                     &["v1", "cloud", "slack", "links", "post"],
@@ -548,7 +547,7 @@ impl SlackLinks {
         if !lock(&self.inner.state).chats.values().any(|l| l.sync) {
             return Ok(());
         }
-        let value = crate::cloud::slack_link_request(
+        let value = crate::cloud::link_request(
             identity,
             reqwest::Method::GET,
             &["v1", "cloud", "slack", "inbox"],
@@ -578,7 +577,7 @@ impl SlackLinks {
             }
         }
         if !handled.is_empty() {
-            crate::cloud::slack_link_request(
+            crate::cloud::link_request(
                 identity,
                 reqwest::Method::POST,
                 &["v1", "cloud", "slack", "inbox", "ack"],
@@ -616,7 +615,7 @@ impl crate::zappers::RemoteSlack for LinkedChannel {
             let identity = identity.context("Sign in to Zuse to use Slack.")?;
             request.chat_key = Some(chat_key(&chat));
             request.persona = links.persona(&chat);
-            crate::cloud::slack_link_request(
+            crate::cloud::link_request(
                 &identity,
                 reqwest::Method::POST,
                 &["v1", "cloud", "slack", "channel"],

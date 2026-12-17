@@ -1026,6 +1026,40 @@ impl CloudApi {
                     }
                 );
             }
+            if path.get(2) == Some(&"discord") {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                anyhow::bail!(
+                    "{}",
+                    match error["error"].as_str() {
+                        Some("discord_token_invalid") =>
+                            "Discord didn't accept that token. On your bot's page in Discord, reset the token and paste the new one.",
+                        Some("discord_bot_already_connected") =>
+                            "That bot already belongs to another Zapper. Disconnect it there, or create a new bot for this one.",
+                        Some("discord_bot_not_connected") => "Connect a Discord bot first.",
+                        Some("workspace_admin_required") =>
+                            "Only a workspace admin can add Zuse to a Discord server.",
+                        Some("zapper_owner_required") =>
+                            "Only this Zapper's owner or a workspace admin can change its Discord bot.",
+                        Some("discord_server_connected_elsewhere") =>
+                            "That Discord server is already connected to another Zuse workspace.",
+                        Some("discord_server_not_connected") =>
+                            "Zuse is no longer in that Discord server. Add it again.",
+                        Some("discord_permission_missing") =>
+                            "Discord didn't let Zuse create this Zapper's name. Give the Zuse bot the Manage Roles permission in that server.",
+                        Some("discord_role_refused") =>
+                            "Discord refused this Zapper's name. Rename the Zapper, or remove unused roles in that server.",
+                        Some("discord_confirmation_expired") =>
+                            "That request expired. Connect Discord again.",
+                        Some("discord_rate_limited") =>
+                            "Discord is limiting requests. Try again in a minute.",
+                        Some("cloud_zapper_not_found" | "cloud_workspace_not_found") =>
+                            "This Zapper is no longer available.",
+                        _ if status.as_u16() == 404 =>
+                            "Discord is not enabled on this cloud service.",
+                        _ => "Discord settings are unavailable. Try again.",
+                    }
+                );
+            }
             if path.get(2) == Some(&"github") && path.get(3) == Some(&"pull-requests") {
                 let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 anyhow::bail!(
@@ -3381,8 +3415,38 @@ impl CloudApi {
         Ok(result)
     }
 }
+/// Discord settings of one cloud Zapper: which bot it answers as, and which
+/// Discord user the caller is.
+pub(crate) async fn discord_zapper(auth: &Auth, method: &str, params: &Value) -> Result<Value> {
+    use anyhow::Context as _;
+    let workspace = params["cloudWorkspaceId"]
+        .as_str()
+        .context("Discord bots need a cloud Zapper.")?;
+    let zapper = params["zapperId"].as_str().context("Choose a Zapper.")?;
+    let path = ["v1", "cloud", "discord", "zappers"];
+    let data = if method == zuse_protocol::methods::DISCORD_ZAPPER {
+        let query = [
+            ("workspaceId".to_owned(), workspace.to_owned()),
+            ("zapperId".to_owned(), zapper.to_owned()),
+        ];
+        link_request(auth, reqwest::Method::GET, &path, None, &query).await?
+    } else {
+        let mut body = json!({
+            "workspaceId": workspace,
+            "zapperId": zapper,
+            "action": params["action"],
+        });
+        for key in ["token", "install", "pendingId", "accept", "guildId", "on"] {
+            if !params[key].is_null() {
+                body[key] = params[key].clone();
+            }
+        }
+        link_request(auth, reqwest::Method::POST, &path, Some(body), &[]).await?
+    };
+    Ok(json!({ "data": data }))
+}
 /// Slack link calls follow the profile's active workspace and member link.
-pub(crate) async fn slack_link_request(
+pub(crate) async fn link_request(
     auth: &Auth,
     verb: reqwest::Method,
     path: &[&str],
@@ -3390,7 +3454,7 @@ pub(crate) async fn slack_link_request(
     query: &[(String, String)],
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
-    ensure!(api.signed_in(auth), "Sign in to Zuse Cloud to use Slack.");
+    ensure!(api.signed_in(auth), "Sign in to Zuse Cloud first.");
     let account = auth.user_id();
     let organization = auth.state().org_id().map(str::to_owned);
     let token = auth.access_token().await.map_err(session_error)?;

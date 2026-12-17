@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::Principal;
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode},
@@ -167,6 +168,7 @@ async fn fixture() -> (
     let slack = Slack {
         app,
         pool: pool.clone(),
+        locks: pool.clone(),
         master: Arc::new(MasterKey::parse(&key).unwrap()),
         config: Arc::new(Config {
             signing_secret: "signing-fixture".into(),
@@ -1679,7 +1681,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
     .unwrap();
     sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','team-bot','worker','Worker', $1)").bind(now()+1).execute(&pool).await.unwrap();
     for _ in 0..2 {
-        queue_worker_reply(
+        crate::runtime::zapper_threads::queue_worker_replies(
             &pool,
             &slack.master,
             "ws-alice",
@@ -1719,7 +1721,7 @@ async fn cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox
         .execute(&pool)
         .await
         .unwrap();
-    queue_worker_reply(
+    crate::runtime::zapper_threads::queue_worker_replies(
         &pool,
         &slack.master,
         "ws-alice",

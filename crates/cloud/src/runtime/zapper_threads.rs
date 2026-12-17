@@ -277,23 +277,27 @@ impl RuntimeControl {
             wake: wire::WakePolicy::ExplicitResume,
         };
         let result = match Self::computer_access(&row) {
-            Ok(access) => self
+            Ok(access) => match self
                 .task_command_submit(&parent, &access, request, now)
                 .await
-                .map(|_| ()),
+            {
+                Ok(_) => {
+                    queue_worker_replies(
+                        &self.pool,
+                        &self.master,
+                        &child,
+                        &command,
+                        &format!("{id}-message"),
+                        now,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         match result {
             Ok(()) => {
-                crate::slack::queue_worker_reply(
-                    &self.pool,
-                    &self.master,
-                    &child,
-                    &command,
-                    &format!("{id}-message"),
-                    now,
-                )
-                .await?;
                 done().await?;
             }
             // The coordinator chat or its access is gone: it can never land.
@@ -317,4 +321,62 @@ impl RuntimeControl {
         }
         Ok(true)
     }
+}
+
+/// The coordinator turn that spawned a worker thread, resolved once from
+/// runtime-owned tables before fanning out to external chat adapters.
+pub(crate) struct WorkerReportOrigin {
+    pub child_workspace: String,
+    pub parent_workspace: String,
+    pub coordinator_chat: String,
+    pub zapper_id: String,
+    pub origin_message: String,
+    pub thread_created_at: i64,
+    pub report_id: String,
+    pub reply_message: String,
+    pub now: i64,
+}
+
+/// Resolve the originating coordinator message for `child` from runtime tables,
+/// then notify every external chat adapter (Slack, Discord) across the sink seam.
+pub(crate) async fn queue_worker_replies(
+    pool: &sqlx::PgPool,
+    master: &crate::crypto::MasterKey,
+    child: &str,
+    report: &str,
+    reply_message: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    use sqlx::Row;
+    let Some(row) = sqlx::query(
+        "SELECT t.parent_workspace,t.coordinator_chat,t.zapper_id,t.created_at,e.message_id AS origin_message \
+         FROM zuse_rust_zapper_threads t \
+         JOIN LATERAL ( \
+             SELECT message_id FROM zuse_rust_task_command_execution \
+             WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat \
+               AND message_id IS NOT NULL AND created_at<=t.created_at \
+             ORDER BY created_at DESC LIMIT 1 \
+         ) e ON true \
+         WHERE t.child_workspace=$1",
+    )
+    .bind(child)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(());
+    };
+    let origin = WorkerReportOrigin {
+        child_workspace: child.to_owned(),
+        parent_workspace: row.get("parent_workspace"),
+        coordinator_chat: row.get("coordinator_chat"),
+        zapper_id: row.get("zapper_id"),
+        origin_message: row.get("origin_message"),
+        thread_created_at: row.get("created_at"),
+        report_id: report.to_owned(),
+        reply_message: reply_message.to_owned(),
+        now,
+    };
+    crate::slack::queue_worker_reply(pool, master, &origin).await?;
+    crate::discord::queue_worker_reply(pool, master, &origin).await?;
+    Ok(())
 }
