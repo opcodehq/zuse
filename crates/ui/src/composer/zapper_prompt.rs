@@ -531,3 +531,45 @@ fn choice(theme: &Theme, index: usize, label: &str, picked: bool, custom: bool) 
                 .child(label.to_owned()),
         )
 }
+
+/// The question card as the desktop release gate (`crate::shell::release_gate`)
+/// reads and answers it: what the user sees above the composer, and the
+/// answer a person gives.
+#[cfg(all(test, feature = "release-gate"))]
+impl Composer {
+    /// The question the card shows and its option labels, while unanswered.
+    pub(crate) fn gate_question(&self) -> Option<(String, Vec<String>)> {
+        let wizard = self.zapper_prompt.wizard.as_ref().or(self.wizard.as_ref())?;
+        if self.answered_requests.contains(&wizard.request_id) {
+            return None;
+        }
+        let question = wizard.current()?;
+        Some((question.question.clone(), question.options.clone()))
+    }
+
+    /// Answer the card as a person does: type `answer` and press Send when
+    /// the composer takes the answer, else pick the first option. Says how.
+    pub(crate) fn gate_answer_question(
+        &mut self,
+        answer: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if self.zapper_answering(cx) || self.wizard.is_some() {
+            self.input
+                .update(cx, |input, cx| input.set_text(answer.to_owned(), cx));
+            self.submit_with(SubmitIntent::Enter, cx);
+            return Ok(format!("typed {answer:?} and pressed Send"));
+        }
+        let Some(option) = self
+            .zapper_prompt
+            .wizard
+            .as_ref()
+            .and_then(|wizard| wizard.current())
+            .and_then(|question| question.options.first().cloned())
+        else {
+            return Err("no question card to answer".into());
+        };
+        self.pick_zapper_option(0, cx);
+        Ok(format!("picked the first option {option:?}"))
+    }
+}
