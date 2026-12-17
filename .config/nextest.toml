@@ -28,7 +28,7 @@ max-threads = 2
 [[profile.ci.overrides]]
 # These fixtures intentionally recreate the same schema and restricted role.
 # Their in-process STAGING_SCHEMA_LOCK cannot serialize nextest processes.
-filter = 'package(zuse-cloud) & (test(managed_bases::admission::) | test(runtime::admission_batch::))'
+filter = 'package(zuse-cloud) & (test(managed_bases::admission::) | test(managed_bases::slack_launch_tests::) | test(runtime::admission_batch::))'
 test-group = 'cloud-staging'
 
 [[profile.ci.overrides]]

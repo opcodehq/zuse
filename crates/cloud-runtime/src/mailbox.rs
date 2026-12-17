@@ -596,7 +596,8 @@ impl Mailbox {
                 return Err("command-expiry-invalid");
             }
             let mut command = command;
-            command.author = member_source(envelope, self.organization.as_deref());
+            command.author = session_source(envelope, &command, self.organization.as_deref());
+            command.source = None;
             return Ok(DecodedCommand::Session(Box::new(command)));
         }
         if envelope.kind == zuse_protocol::zapper_relay::KIND {
@@ -924,7 +925,7 @@ impl Mailbox {
 /// (`internal-docs/version-skew.md`).
 use zuse_protocol::cloud_commands::CommandPrincipal as CommandActor;
 mod sender;
-use sender::{execution_identity, member_source};
+use sender::{execution_identity, member_source, session_source};
 fn code(error: &anyhow::Error) -> Option<&'static str> {
     error.downcast_ref::<Failure>().map(|v| v.code)
 }

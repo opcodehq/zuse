@@ -271,6 +271,7 @@ impl PullRequestWorker {
                         skill_refs: vec![],
                         annotations: vec![],
                         as_goal: false,
+                        source: None,
                     },
                     hold_for_turn_end: false,
                 },

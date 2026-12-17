@@ -118,3 +118,50 @@ fn a_slack_request_on_a_team_computer_keeps_its_slack_label() {
     // A Slack marker without a team member can't run on a team computer.
     assert!(mailbox.decode(&sealed(json!({"kind":"slack"}))).is_err());
 }
+
+/// On a computer that takes server-admitted commands, a Slack request is a run
+/// that carries its Slack label; the label counts only with the server's Slack
+/// marker, and an app sender's run is labelled with its member.
+#[test]
+fn a_slack_run_keeps_its_slack_label_only_with_the_slack_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("receipts.sqlite3");
+    drop(Connection::open(&database).unwrap());
+    let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"organization:org","chatId":"thread","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"providerSandboxId":"machine","commandAdmissionVersion":2,"commandDeliveryMode":"server-admitted-v2"})).unwrap();
+    let key = CommandKey::parse(&B64.encode([23; 32])).unwrap();
+    let mailbox = Mailbox::new(
+        &database,
+        &boot,
+        CommandKey::parse(&B64.encode([23; 32])).unwrap(),
+        Arc::new(Failing::AfterWrite),
+    )
+    .unwrap();
+    let member =
+        json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+    let sealed = |actor: Value| {
+        let plain = serde_json::to_vec(&json!({"commandId":"slack-run","sessionId":"session","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"},"payload":{"kind":"run","messageId":"message","request":{"prompt":"Request from Slack:\n\nwhat is this repo about?","cwd":".","harness":"codex","model":"fixture","sandbox":"workspace-write"}}})).unwrap();
+        let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-run","kind":"zuse.session.run","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();
+        (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
+        envelope
+    };
+    let Ok(DecodedCommand::Session(run)) =
+        mailbox.decode(&sealed(json!({"kind":"slack","member":member})))
+    else {
+        panic!("a Slack run from a team member decodes");
+    };
+    assert!(matches!(
+        &run.author,
+        Some(zuse_protocol::slack::MessageSource::Slack { author: Some(author), channel: Some(channel), .. })
+            if author == "Ada Lovelace" && channel == "zapper-staging"
+    ));
+    assert!(run.source.is_none());
+    // Without the server's Slack marker the payload's label is ignored and
+    // the run is labelled with its member.
+    let Ok(DecodedCommand::Session(run)) = mailbox.decode(&sealed(member)) else {
+        panic!("an app run decodes");
+    };
+    assert!(matches!(
+        &run.author,
+        Some(zuse_protocol::slack::MessageSource::Member { subject, .. }) if subject == "alice"
+    ));
+}

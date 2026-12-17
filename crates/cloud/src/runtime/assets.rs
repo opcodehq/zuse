@@ -351,12 +351,26 @@ impl RuntimeControl {
         conn: &mut sqlx::PgConnection,
         sha256: &str,
     ) -> Result<bool, ApiError> {
+        Self::runtime_release_has(
+            conn,
+            sha256,
+            zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY,
+        )
+        .await
+    }
+    /// Whether the runtime release `sha256` (the one a new computer boots)
+    /// advertises `capability`. Unknown release or schema: no.
+    pub(in crate::runtime) async fn runtime_release_has(
+        conn: &mut sqlx::PgConnection,
+        sha256: &str,
+        capability: &str,
+    ) -> Result<bool, ApiError> {
         if sha256.is_empty() || !Self::base_runtime_schema(&mut *conn).await? {
             return Ok(false);
         }
         let capable: Option<bool> = sqlx::query_scalar(RUNTIME_CAPABLE)
             .bind(sha256)
-            .bind(zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY)
+            .bind(capability)
             .fetch_optional(&mut *conn)
             .await?;
         Ok(capable == Some(true))

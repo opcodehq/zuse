@@ -483,6 +483,10 @@ fn preference(agent: &str, model: &str) -> zuse_protocol::cloud_launch::Preferen
 struct Event {
     #[serde(default)]
     result_message: Option<String>,
+    /// The task command tracking `result_message` when it isn't
+    /// `<message>` without its `-message` suffix (a chat's launch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_command: Option<String>,
     #[serde(default)]
     zapper: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -10,8 +10,13 @@ pub(super) fn execution_identity(
         .as_ref()
         .is_some_and(|actor| actor["kind"] == "slack");
     if slack {
+        // A Slack request arrives as a message, or (on computers that take
+        // server-admitted commands) as a run or a steer of the running turn.
         ensure!(
-            envelope.kind == "messages.send",
+            matches!(
+                envelope.kind.as_str(),
+                "messages.send" | "zuse.session.run" | "zuse.session.steer"
+            ),
             "command-author-scope-mismatch"
         );
         let mut command = envelope.clone();
@@ -85,4 +90,24 @@ pub(super) fn member_source(
         email,
         image_url: text("imageUrl", 2048).filter(|url| url.starts_with("https://")),
     })
+}
+
+/// The label a session command's message shows: the Slack label it carries
+/// when the server attached the Slack ingress marker, otherwise the member
+/// who sent it. A label in the payload alone is never trusted.
+pub(super) fn session_source(
+    envelope: &CommandEnvelope,
+    command: &CloudSessionCommand,
+    organization: Option<&str>,
+) -> Option<zuse_protocol::slack::MessageSource> {
+    let slack = envelope
+        .actor
+        .as_ref()
+        .is_some_and(|actor| actor["kind"] == "slack");
+    match &command.source {
+        Some(source @ zuse_protocol::slack::MessageSource::Slack { .. }) if slack => {
+            Some(source.clone())
+        }
+        _ => member_source(envelope, organization),
+    }
 }

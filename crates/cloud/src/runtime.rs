@@ -2000,8 +2000,12 @@ fn enrollment_matches(row: &Value) -> bool {
 }
 
 /// The command carrying a task's first message, fixed at creation.
-pub(super) fn launch_command_id(workspace: &str) -> String {
+pub(crate) fn launch_command_id(workspace: &str) -> String {
     format!("launch:{workspace}")
+}
+/// The message id of a chat's first turn (its launch command's message).
+pub(crate) fn launch_turn_id(workspace: &str) -> String {
+    format!("turn:{workspace}")
 }
 
 /// Records the first time the runtime reports `key` for the task's first

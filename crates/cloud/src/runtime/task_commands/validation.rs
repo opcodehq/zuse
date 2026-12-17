@@ -70,6 +70,16 @@ pub(super) fn held_bytes(assets: &[zuse_protocol::cloud_assets::Asset]) -> usize
         .iter()
         .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes))
 }
+/// Whether a request's message carries a source label, which only the
+/// server's own Slack intake may set.
+pub(super) fn carries_source(request: &wire::Request) -> bool {
+    match &request.action {
+        wire::Action::Queue { input, .. } | wire::Action::Edit { input, .. } => {
+            input.source.is_some()
+        }
+        _ => false,
+    }
+}
 pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
     if !id(&request.command_id) || !id(&request.session_id) {
         return Err(ApiError::bad_request("cloud_task_command_identity_invalid"));

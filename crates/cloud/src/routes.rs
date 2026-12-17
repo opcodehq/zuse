@@ -1443,16 +1443,13 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
             chrono::Utc::now().timestamp_millis(),
         )
         .await?;
-    let command_admission_version = if let Some(runtime) = &state.runtime {
-        if runtime.creation_enabled_for(&access.owner_id)
-            && runtime.task_command_creation_available().await?
-        {
-            Some(zuse_protocol::cloud_task_commands::VERSION)
-        } else {
-            None
+    let command_admission_version = match &state.runtime {
+        Some(runtime) => {
+            runtime
+                .launch_command_admission_version(&access.owner_id)
+                .await?
         }
-    } else {
-        None
+        None => None,
     };
     // A new chat's first-message files may still be uploading when it is
     // created: its first turn waits for them (server-admitted chats only).
