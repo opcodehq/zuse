@@ -398,6 +398,7 @@ impl Slack {
         let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4 AND account_id=$5)")
             .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).bind(&access.owner_id).fetch_one(&self.pool).await?;
         if !bound {
+            self.drop_progress(e, token).await;
             return self.save(e, "done", 0).await;
         }
         // The sender is a mapped member here: a refusal is never fixed by
@@ -519,6 +520,10 @@ impl Slack {
             }
             sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,workspace_id,session_id,zapper_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
                 .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(&workspace).bind(&e.session).bind(&zapper_id).execute(&self.pool).await?;
+            // A turn will run: show the persona's loading line now.
+            if e.persona_progress {
+                self.set_status(e, token, super::worker::WORKING).await;
+            }
             return self.save(e, "enqueue", 0).await;
         }
         let command = format!("cloud-slack-{}", hash(&format!("{}:{}", e.team, e.id)));
@@ -724,6 +729,8 @@ pub(crate) async fn queue_worker_reply(
         event.status_at = None;
         event.succeeded = false;
         event.asked = None;
+        event.persona_progress = false;
+        event.progress_step = 0;
         let payload = master
             .seal(
                 job_context(&team, &event.id).as_bytes(),

@@ -253,6 +253,9 @@ async fn due(slack: &Slack) {
 async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
+    // Plain Zuse keeps Slack's own loading status even when the install may
+    // post under another name and icon.
+    grant_all_scopes(&slack).await;
     ingress(&slack, MENTION).await;
     ingress(&slack, MENTION).await;
     let mut duplicate: Value = serde_json::from_str(MENTION).unwrap();
@@ -2501,4 +2504,185 @@ async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
     task["event"]["text"] = json!("nice");
     assert!(super::http::followup(&task, "U_ZUSE").is_some());
     finish(admin, pool, schema).await;
+}
+async fn grant_all_scopes(slack: &Slack) {
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$1")
+        .bind(BOT_SCOPES.join(","))
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+}
+
+/// A mention of the Zapper linked to #tasks, run through its `queued` pass.
+async fn zapper_request(slack: &Slack) -> Event {
+    publish_zapper(slack).await;
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event"]["channel"] = json!("C_TASKS");
+    ingress(slack, &mention.to_string()).await;
+    slack.work_once().await.unwrap();
+    let (phase, payload): (String, String) =
+        sqlx::query_as("SELECT phase,payload FROM zuse_rust_slack_jobs")
+            .fetch_one(&slack.pool)
+            .await
+            .unwrap();
+    assert_eq!(phase, "enqueue");
+    slack
+        .open(
+            &job_context("T_WORKSPACE", mention["event_id"].as_str().unwrap()),
+            &payload,
+        )
+        .unwrap()
+}
+
+/// Run the request's last pass with `result`, as the worker does once its
+/// turn ended (or could not run).
+async fn finish_with(slack: &Slack, mut e: Event, result: &str, succeeded: bool) {
+    e.result = Some(result.into());
+    e.succeeded = succeeded;
+    slack.save(&e, "finish", 0).await.unwrap();
+    slack.work_once().await.unwrap();
+}
+
+fn calls_of(calls: &std::sync::Mutex<Vec<(String, Value)>>, method: &str) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == method)
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+/// Slack's assistant status always shows the app's own name and icon, so a
+/// request to a Zapper shows its loading line as one message from the
+/// Zapper's persona instead, and the reply replaces that same message.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_zapper_request_loads_as_its_persona_and_the_reply_replaces_that_message() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    grant_all_scopes(&slack).await;
+    let e = zapper_request(&slack).await;
+    assert!(e.persona_progress);
+    let posts = calls_of(&calls, "chat.postMessage");
+    assert_eq!(posts.len(), 1, "one loading message");
+    assert_eq!(posts[0]["username"], "Team Bot");
+    assert_eq!(posts[0]["thread_ts"], e.thread);
+    assert_eq!(posts[0]["text"], "_Working on it…_");
+    assert!(
+        calls_of(&calls, "assistant.threads.setStatus").is_empty(),
+        "no status under the app's own name"
+    );
+    assert_eq!(e.progress_ts.as_deref(), Some("1793296801.000001"));
+
+    finish_with(&slack, e, "Fixed the test.", true).await;
+    assert_eq!(
+        calls_of(&calls, "chat.postMessage").len(),
+        1,
+        "no second message"
+    );
+    let updates = calls_of(&calls, "chat.update");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["ts"], "1793296801.000001");
+    assert_eq!(updates[0]["text"], "Fixed the test.");
+    assert!(
+        calls_of(&calls, "reactions.add")
+            .iter()
+            .any(|b| b["name"] == "white_check_mark")
+    );
+    assert!(calls_of(&calls, "assistant.threads.setStatus").is_empty());
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// A Zapper request that fails never leaves its persona loading line
+/// behind: the reason replaces it.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_failed_zapper_request_replaces_its_loading_message() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    grant_all_scopes(&slack).await;
+    let e = zapper_request(&slack).await;
+    let failure = "The task could not finish. Open Zuse to inspect it before retrying.";
+    finish_with(&slack, e, failure, false).await;
+    let updates = calls_of(&calls, "chat.update");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["ts"], "1793296801.000001");
+    assert_eq!(updates[0]["text"], failure);
+    assert_eq!(calls_of(&calls, "chat.postMessage").len(), 1);
+    assert!(
+        calls_of(&calls, "reactions.add")
+            .iter()
+            .any(|b| b["name"] == "warning")
+    );
+
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// A Zapper unlinked from the channel while its request ran ends it without
+/// a reply; its persona loading line is deleted, never left "working".
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_unlinked_zapper_request_removes_its_loading_message() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    grant_all_scopes(&slack).await;
+    let e = zapper_request(&slack).await;
+    sqlx::query("DELETE FROM zuse_rust_slack_zappers")
+        .execute(&pool)
+        .await
+        .unwrap();
+    slack.save(&e, "poll", 0).await.unwrap();
+    slack.work_once().await.unwrap();
+    let deletes = calls_of(&calls, "chat.delete");
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0]["ts"], "1793296801.000001");
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Without `chat:write.customize` (an older install), a Zapper request keeps
+/// Slack's own loading status, as before.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_zapper_without_the_customize_scope_keeps_the_loading_status() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$1")
+        .bind(
+            BOT_SCOPES
+                .iter()
+                .filter(|scope| **scope != "chat:write.customize")
+                .copied()
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    let e = zapper_request(&slack).await;
+    assert!(!e.persona_progress);
+    assert!(calls_of(&calls, "chat.postMessage").is_empty());
+    assert!(
+        calls_of(&calls, "assistant.threads.setStatus")
+            .iter()
+            .any(|b| b["status"] == super::worker::WORKING)
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+#[test]
+fn persona_loading_lines_read_as_sentences_and_cycle() {
+    use super::worker::{STARTING, WORKING, persona_line};
+    assert_eq!(persona_line(WORKING, 0), "Working on it…");
+    assert_eq!(persona_line(WORKING, 1), "Reading the thread…");
+    assert_eq!(persona_line(WORKING, 4), "Working on it…");
+    assert_eq!(persona_line(STARTING, 0), "Getting a computer ready…");
 }

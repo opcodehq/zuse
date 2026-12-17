@@ -28,6 +28,7 @@ Status counts come from each file's Invariants table:
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 15 | 6 | 5 | 4 (ROLL-2, 3, 10, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 16 | 1 | 2 (SLACK-17, 18) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 20 | 16 | 1 | 3 (SLACK-8, 17, 18) |
+| Slack delivery | [slack-delivery.md](slack-delivery.md) | 19 | 14 | 2 | 3 (SLACK-8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 3 | 4 (BASE-2 manual by design, 4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
@@ -41,6 +42,7 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
 | **Total (excluding reconnect)** | | **163** | **87** | **39** | **37** |
+| **Total (excluding reconnect)** | | **164** | **87** | **39** | **38** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
