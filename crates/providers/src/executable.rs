@@ -90,7 +90,7 @@ pub(crate) fn find_on_paths(exe: &str, extra: Vec<PathBuf>) -> Option<PathBuf> {
         exe,
         extra,
         &|key| std::env::var_os(key),
-        crate::shell_env::login_shell_path().map(OsString::from),
+        crate::shell_env::login_shell_path(),
         Platform::current(),
         |path| {
             if runnable(path) {

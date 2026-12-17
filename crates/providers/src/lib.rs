@@ -746,7 +746,7 @@ fn compose_path<'a>(
         paths.extend(std::env::split_paths(&path));
     }
     if let Some(shell_path) = shell_env::login_shell_path() {
-        paths.extend(std::env::split_paths(shell_path));
+        paths.extend(std::env::split_paths(&shell_path));
     }
     let mut seen = std::collections::HashSet::new();
     paths.retain(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()));
