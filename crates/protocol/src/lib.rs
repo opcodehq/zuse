@@ -8,6 +8,7 @@ pub mod attachment_mentions;
 pub mod automation;
 pub mod branch_graph;
 pub mod change_request_assessment;
+pub mod chat_bridges;
 pub mod chat_config;
 pub mod chat_mentions;
 pub mod chat_queue;

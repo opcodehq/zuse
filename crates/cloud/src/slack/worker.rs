@@ -713,7 +713,10 @@ impl Slack {
                         command_id: command.clone(),
                         session_id: session.into(),
                         payload: SessionCommandPayload::RespondInput {
-                            answers: super::questions::answers(&pending.questions, &e.text),
+                            answers: crate::zapper_chat::questions::answers(
+                                &pending.questions,
+                                &e.text,
+                            ),
                             request_id: pending.request_id,
                         },
                         based_on: None,
@@ -792,12 +795,12 @@ impl Slack {
         access: &Access,
         workspace: &str,
         session: &str,
-    ) -> Option<super::questions::Pending> {
+    ) -> Option<crate::zapper_chat::questions::Pending> {
         self.head(access, workspace, session)
             .await
             .ok()
             .flatten()
-            .and_then(|head| super::questions::pending(&head, None))
+            .and_then(|head| crate::zapper_chat::questions::pending(&head, None))
     }
     /// Answer the agent's question with a thread reply, as a task command.
     pub(super) async fn submit_answer(
@@ -806,30 +809,21 @@ impl Slack {
         access: &Access,
         session: &str,
         command: &str,
-        pending: super::questions::Pending,
+        pending: crate::zapper_chat::questions::Pending,
         reply: &str,
     ) -> Result<(), ApiError> {
-        let request = wire::Request {
-            command_id: command.into(),
-            session_id: session.into(),
-            wake: wire::WakePolicy::ExplicitResume,
-            action: wire::Action::Submit {
-                message_id: format!("{command}-message"),
-                payload: SessionCommandPayload::RespondInput {
-                    answers: super::questions::answers(&pending.questions, reply),
-                    request_id: pending.request_id,
-                },
-                attachments: vec![],
-                based_on: None,
-            },
-        };
-        self.app
-            .runtime
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .task_command_submit(workspace, access, request, now())
-            .await?;
-        Ok(())
+        crate::zapper_chat::answer_question(
+            &self.app,
+            access,
+            workspace,
+            session,
+            command,
+            &format!("{command}-message"),
+            pending,
+            reply,
+            now(),
+        )
+        .await
     }
     /// The newest saved projection of a chat, if its computer published one.
     pub(super) async fn head(
@@ -838,7 +832,7 @@ impl Slack {
         workspace: &str,
         session: &str,
     ) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
-        read_head(&self.app.store, access, workspace, session).await
+        crate::zapper_chat::read_head(&self.app.store, access, workspace, session).await
     }
     /// A thread reply delivered as the answer to the agent's question: no
     /// message of its own, the request's turn posts the result.
@@ -860,12 +854,12 @@ impl Slack {
         &self,
         e: &mut Event,
         token: &str,
-        pending: super::questions::Pending,
+        pending: crate::zapper_chat::questions::Pending,
     ) -> Result<(), ApiError> {
         if e.asked.as_deref() == Some(pending.request_id.as_str()) {
             return Ok(());
         }
-        let text = super::questions::prompt(&pending.questions);
+        let text = crate::zapper_chat::questions::prompt(&pending.questions);
         let mut body = super::formatting::reply(
             json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))}),
             &text,
@@ -889,12 +883,12 @@ impl Slack {
         message: &str,
     ) -> Result<(), ApiError> {
         if let Some(head) = self.head(access, workspace, session).await? {
-            if let Some((result, succeeded)) = turn_result(&head, message) {
+            if let Some((result, succeeded)) = crate::zapper_chat::turn_result(&head, message) {
                 e.result = Some(result);
                 e.succeeded = succeeded;
                 return self.save(e, "finish", 0).await;
             }
-            match super::questions::pending(&head, Some(message)) {
+            match crate::zapper_chat::questions::pending(&head, Some(message)) {
                 // Posting the question clears the loading status; it stays
                 // cleared until the question is answered.
                 Some(pending) => {
@@ -924,115 +918,12 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-/// A task command that will not produce the request's result.
-pub(super) fn task_failed(status: &Value) -> bool {
-    matches!(
-        status["executionState"].as_str(),
-        Some("failed" | "cancelled" | "outcome-unknown")
-    ) || matches!(
-        status["deliveryState"].as_str(),
-        Some("rejected" | "expired" | "cancelled")
-    )
-}
-pub(crate) async fn read_head(
-    store: &crate::store::Store,
-    access: &Access,
-    workspace: &str,
-    session: &str,
-) -> Result<Option<zuse_cloud_projection::Head>, ApiError> {
-    let query = crate::transcript::ReadQuery {
-        format: Some(zuse_cloud_projection::FORMAT.into()),
-        ..Default::default()
-    };
-    let read = store
-        .transcript_read(access, workspace, session, query, false)
-        .await?;
-    let checkpoint = &read["checkpoint"];
-    if checkpoint.is_null() {
-        return Ok(None);
-    }
-    let cursor = serde_json::from_value(checkpoint["metadata"]["cursor"].clone())
-        .map_err(|_| unavailable())?;
-    let key = zuse_cloud_projection::TranscriptKey::parse(
-        checkpoint["transcriptKey"]
-            .as_str()
-            .ok_or_else(unavailable)?,
-    )
-    .map_err(|_| unavailable())?;
-    let head: zuse_cloud_projection::Head = key
-        .open(
-            workspace,
-            session,
-            &cursor,
-            None,
-            checkpoint["ciphertext"].as_str().ok_or_else(unavailable)?,
-        )
-        .map_err(|_| unavailable())?;
-    if head.schema_version != 1
-        || head.payload_format != zuse_cloud_projection::FORMAT
-        || head.chat.id != session
-        || Some(head.runtime_generation) != checkpoint["metadata"]["runtimeGeneration"].as_i64()
-        || head.workspace_id != workspace
-        || head.session_id != session
-        || head.cursor != cursor
-    {
-        return Err(unavailable());
-    }
-    Ok(Some(head))
-}
+pub(super) use crate::zapper_chat::{ACCESS_CHANGED, TRY_AGAIN, refusal_text, task_failed};
 fn message_uuid(team: &str, id: &str) -> String {
     let digest = Sha256::digest(format!("slack:{team}:{id}").as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("16 bytes"))
         .into_uuid()
         .to_string()
-}
-pub(crate) fn turn_result(
-    head: &zuse_cloud_projection::Head,
-    message: &str,
-) -> Option<(String, bool)> {
-    let result = head.slack_results.get(message)?;
-    let suffix = match result.status {
-        zuse_protocol::DoneStatus::Completed => "",
-        zuse_protocol::DoneStatus::Errored => {
-            "\n\nThe agent reported an error. Open Zuse for details."
-        }
-        zuse_protocol::DoneStatus::Interrupted => "\n\nThe task was interrupted.",
-    };
-    Some((
-        zuse_protocol::slack::result_text(&result.text) + suffix,
-        matches!(result.status, zuse_protocol::DoneStatus::Completed),
-    ))
-}
-
-const ACCESS_CHANGED: &str = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
-const TRY_AGAIN: &str = "Zuse couldn't start this task. Try again in a moment.";
-/// What a chat user reads when a request is refused: what's wrong and what
-/// to do, never an internal code.
-pub(crate) fn refusal_text(code: &str) -> String {
-    use zuse_protocol::cloud_launch::{Purpose, Refusal};
-    if let Some(refusal) = Refusal::from_code(code) {
-        return refusal.message(Purpose::Slack);
-    }
-    match code {
-        crate::runtime::mailbox::SENDER_REVOKED
-        | "organization_access_denied"
-        | "organization_access_revoked"
-        | "organization_workspaces_disabled"
-        | "workspace_access_denied"
-        | "slack_workspace_access_denied"
-        | "discord_workspace_access_denied" => ACCESS_CHANGED,
-        zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED => {
-            "This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."
-        }
-        "slack_project_not_ready" => {
-            "Your Slack repository isn't ready. Choose one in Zuse → Settings → Cloud → Slack, then send this again."
-        }
-        "slack_request_too_large" | "slack_thread_context_too_large" => {
-            "This request is too long. Shorten it, or continue in Zuse."
-        }
-        _ => TRY_AGAIN,
-    }
-    .into()
 }
 /// The Slack reply for a request its computer never ran, by the mailbox
 /// command's final state and category; `None` while it may still run.

@@ -5,7 +5,6 @@ mod formatting;
 mod http;
 mod links;
 mod mentions;
-pub(crate) mod questions;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -21,13 +20,11 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{get, post},
 };
-pub(crate) use links::{avatar, render_avatar};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
-pub(crate) use worker::{read_head, refusal_text, turn_result};
 pub(crate) use zappers::queue_worker_reply;
 use zuse_protocol::slack::ConnectRequest;
 
@@ -215,7 +212,10 @@ impl Slack {
             )
             .route("/v1/cloud/slack/inbox", get(links::inbox))
             .route("/v1/cloud/slack/inbox/ack", post(links::ack))
-            .route("/slack/avatars/{mascot}/{file}", get(links::avatar))
+            .route(
+                "/slack/avatars/{mascot}/{file}",
+                get(crate::zapper_chat::avatars::avatar),
+            )
             .layer(DefaultBodyLimit::max(256 * 1024))
             .with_state(self)
     }

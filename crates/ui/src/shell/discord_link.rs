@@ -4,7 +4,7 @@
 //! server then lets people tag the Zapper there by name. A Zapper can instead
 //! have its own bot. Discord only lets a person create one, so that part sends
 //! them there and takes the token back.
-use super::slack_link::{SubmenuHost, Trigger, ZAPPER_MENU_ROW_DISCORD};
+use super::submenu::{SubmenuHost, Trigger, ZAPPER_MENU_ROW_DISCORD};
 use super::*;
 use std::collections::HashMap;
 use zuse_viewport::input::{Submitted, TextInput};
@@ -191,9 +191,10 @@ impl Shell {
     }
     fn load_discord(&mut self, zapper: String, cx: &mut Context<Self>) {
         let id = zapper.clone();
-        let load = self.spawn_link_rpc(
+        let load = self.spawn_zapper_link_rpc(
             methods::DISCORD_ZAPPER,
             serde_json::json!({}),
+            "Discord settings are unavailable. Try again.".into(),
             cx,
             move |this, result, _| {
                 // An answer asked for before a change would undo it on screen.
@@ -229,9 +230,10 @@ impl Shell {
             return;
         };
         let connecting = params["action"] == "connect";
-        let task = self.spawn_link_rpc(
+        let task = self.spawn_zapper_link_rpc(
             methods::DISCORD_ZAPPER_CHANGE,
             params,
+            "Discord settings are unavailable. Try again.".into(),
             cx,
             move |this, result, cx| {
                 this.discord_links.change = None;
@@ -315,7 +317,7 @@ impl Shell {
                 status: status.map(Into::into),
                 open,
                 width: WIDTH,
-                pin_on_click: true,
+                on_pin: Some(|this, _, cx| this.focus_discord_token(cx)),
             },
             submenu,
             theme,
@@ -363,9 +365,19 @@ impl Shell {
             );
         let view = match view {
             Loadable::Idle | Loadable::Loading => {
-                return self.measure_discord(card.child(note("Loading…".into())), cx);
+                return self.measure_submenu_bounds(
+                    SubmenuHost::Zapper,
+                    card.child(note("Loading…".into())),
+                    cx,
+                );
             }
-            Loadable::Error(error) => return self.measure_discord(card.child(note(error)), cx),
+            Loadable::Error(error) => {
+                return self.measure_submenu_bounds(
+                    SubmenuHost::Zapper,
+                    card.child(note(error)),
+                    cx,
+                );
+            }
             Loadable::Ready(view) => view,
         };
         let connected = view.bot.is_some();
@@ -469,7 +481,7 @@ impl Shell {
                         cx.notify();
                     },
                 ));
-                return self.measure_discord(card.child(own), cx);
+                return self.measure_submenu_bounds(SubmenuHost::Zapper, card.child(own), cx);
             }
         }
         let problem = view.bot.as_ref().and_then(Bot::problem);
@@ -574,24 +586,7 @@ impl Shell {
                 )),
             );
         }
-        self.measure_discord(card, cx)
-    }
-    /// Record where the card is, so presses inside it do not close the menu.
-    fn measure_discord(&self, card: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
-        let entity = cx.entity().downgrade();
-        card.child(
-            gpui::canvas(
-                move |bounds, _, cx| {
-                    let _ = entity.update(cx, |this, _| {
-                        this.submenu(SubmenuHost::Zapper).bounds = Some(bounds);
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .into_any_element()
+        self.measure_submenu_bounds(SubmenuHost::Zapper, card, cx)
     }
 }
 

@@ -69,7 +69,7 @@ pub(super) struct ZapperUi {
     pub(super) menu: popover::Popup<(String, String, Point<Pixels>)>,
     /// The menu row (Slack or Discord) whose submenu is open.
     pub(super) open_submenu: Option<u8>,
-    pub(super) submenu: super::slack_link::Submenu,
+    pub(super) submenu: super::submenu::Submenu,
     /// The Zapper waiting on "Delete Zapper?" confirmation.
     pub(super) delete_confirm: Option<String>,
     pub(super) automations: super::automations::zapper::ZapperAutomations,
@@ -1147,7 +1147,7 @@ impl Shell {
                                 cx.notify();
                             });
                         }));
-                    use super::slack_link::{
+                    use super::submenu::{
                         SubmenuHost, ZAPPER_MENU_ROW_DISCORD, ZAPPER_MENU_ROW_SLACK,
                     };
                     self.slack_links.set_computer(&computer);

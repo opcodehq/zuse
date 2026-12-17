@@ -4626,7 +4626,7 @@ fn start_failure_state(not_started: bool, message: &str) -> crate::execution_pro
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
-    if !message.starts_with("cloud-slack-") && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
+    if !zuse_protocol::chat_bridges::ZapperRequest::is_message_id(message) && !message.starts_with("zapper-report-") && !doc.read_entries().ok().is_some_and(|entries| {
         entries.iter().any(|entry| {
             entry.id == message
                 && entry

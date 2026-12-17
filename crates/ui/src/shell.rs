@@ -126,6 +126,7 @@ mod sidebar_pins;
 mod sidebar_sections;
 mod slack_link;
 pub(crate) mod spaces;
+mod submenu;
 mod summary_pull_request;
 mod thread_search;
 mod usage_dashboard;
@@ -2700,7 +2701,7 @@ pub struct Shell {
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
-    chat_submenu: slack_link::Submenu,
+    chat_submenu: submenu::Submenu,
     /// Slack links of chats and Zappers, fetched as their menus open.
     slack_links: slack_link::SlackLinks,
     discord_links: discord_link::DiscordLinks,
@@ -13661,7 +13662,7 @@ impl Shell {
                     let copy = self.render_chat_copy_trigger(on, &chat_id, copy_open, &theme, cx);
                     self.slack_links.set_computer(&on.key);
                     let slack = self.render_slack_trigger(
-                        slack_link::SubmenuHost::Chat,
+                        submenu::SubmenuHost::Chat,
                         &chat_id,
                         slack_open,
                         &theme,

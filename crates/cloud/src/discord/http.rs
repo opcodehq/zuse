@@ -174,7 +174,7 @@ impl Discord {
                     let avatar = zapper.config.avatar.clone().unwrap_or_else(|| {
                         zuse_protocol::presentation::zapper_mascots::default_avatar(&zapper.id)
                     });
-                    crate::slack::render_avatar(&avatar)
+                    crate::zapper_chat::avatars::render_avatar(&avatar)
                         .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)))
                 }
             };

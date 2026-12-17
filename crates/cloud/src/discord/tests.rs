@@ -135,6 +135,10 @@ impl Fixture {
         let api_origin = format!("http://{}", listener.local_addr().unwrap());
         let mock = Router::new().fallback(rest).with_state(calls.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let http = reqwest::Client::new();
+        let transport: Arc<dyn transport::DiscordTransport> = Arc::new(
+            transport::HttpTransport::new(http.clone(), api_origin.clone()),
+        );
         let discord = Discord {
             app: AppState {
                 store: crate::store::Store::from_pool(pool.clone()).with_transcripts(
@@ -149,8 +153,9 @@ impl Fixture {
             },
             pool: pool.clone(),
             master: Arc::new(master),
-            http: reqwest::Client::new(),
+            http,
             api_origin,
+            transport,
             gateway_origin: "ws://127.0.0.1:1".into(),
             shared: None,
             holder: "here".into(),
@@ -538,7 +543,7 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
         .bind(format!("{}-message", command_id(BOT, "1001"))).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES('ws-alice','ws-bob','coordinator','scout','worker','Worker',2)").execute(&f.pool).await.unwrap();
     for _ in 0..2 {
-        queue_worker_reply(
+        crate::runtime::zapper_threads::queue_worker_replies(
             &f.pool,
             &f.discord.master,
             "ws-alice",
@@ -562,7 +567,7 @@ async fn a_worker_report_is_answered_where_its_work_was_asked_for() {
         .execute(&f.pool)
         .await
         .unwrap();
-    queue_worker_reply(
+    crate::runtime::zapper_threads::queue_worker_replies(
         &f.pool,
         &f.discord.master,
         "ws-alice",

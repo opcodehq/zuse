@@ -11,6 +11,7 @@ mod oauth;
 mod shared;
 #[cfg(test)]
 mod tests;
+mod transport;
 mod worker;
 use crate::{
     access::{Access, AccessKind},
@@ -46,6 +47,7 @@ pub struct Discord {
     master: Arc<MasterKey>,
     http: reqwest::Client,
     api_origin: String,
+    transport: Arc<dyn transport::DiscordTransport>,
     gateway_origin: String,
     shared: Option<Arc<shared::Config>>,
     /// This process, as a holder of gateway leases.
@@ -75,20 +77,26 @@ impl Discord {
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,
         )
         .map_err(|_| anyhow::anyhow!("Invalid Discord encryption key"))?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!(
+                "DiscordBot (https://zuse.sh, ",
+                env!("CARGO_PKG_VERSION"),
+                ")"
+            ))
+            .build()?;
+        let api_origin = "https://discord.com/api/v10".to_owned();
+        let transport: Arc<dyn transport::DiscordTransport> = Arc::new(
+            transport::HttpTransport::new(http.clone(), api_origin.clone()),
+        );
         Ok(Self {
             app,
             pool,
             master: Arc::new(master),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!(
-                    "DiscordBot (https://zuse.sh, ",
-                    env!("CARGO_PKG_VERSION"),
-                    ")"
-                ))
-                .build()?,
-            api_origin: "https://discord.com/api/v10".into(),
+            http,
+            api_origin,
+            transport,
             gateway_origin: "wss://gateway.discord.gg".into(),
             shared,
             holder: uuid::Uuid::new_v4().to_string(),
@@ -105,7 +113,7 @@ impl Discord {
             .route("/discord/oauth/callback", get(oauth::callback))
             .route(
                 "/discord/avatars/{mascot}/{file}",
-                get(crate::slack::avatar),
+                get(crate::zapper_chat::avatars::avatar),
             )
             .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(self)
@@ -131,16 +139,7 @@ impl Discord {
         workspace: &str,
         zapper: &str,
     ) -> Result<zuse_protocol::zappers::Zapper, ApiError> {
-        self.app
-            .runtime
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .workspace_zappers(workspace, access)
-            .await?
-            .into_iter()
-            .find(|s| s.zapper.id == zapper)
-            .map(|s| s.zapper)
-            .ok_or_else(|| ApiError::not_found("cloud_zapper_not_found"))
+        crate::zapper_chat::cloud_zapper(&self.app, access, workspace, zapper).await
     }
     fn seal<T: Serialize>(&self, context: &str, value: &T) -> Result<String, ApiError> {
         seal(&self.master, context, value)
@@ -161,32 +160,7 @@ impl Discord {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, Refusal> {
-        let mut request = self
-            .http
-            .request(method, format!("{}{path}", self.api_origin));
-        if !token.is_empty() {
-            request = request.header("authorization", format!("Bot {token}"));
-        }
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await.map_err(|_| Refusal::default())?;
-        let status = response.status();
-        let bytes = crate::auth::bounded_body(response)
-            .await
-            .map_err(|_| Refusal::default())?;
-        let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        if status.is_success() {
-            return Ok(value);
-        }
-        Err(Refusal {
-            status: status.as_u16(),
-            code: value["code"].as_i64().unwrap_or(0),
-            retry_ms: (status.as_u16() == 429).then(|| {
-                let seconds = value["retry_after"].as_f64().unwrap_or(60.0);
-                (seconds.clamp(1.0, 3600.0) * 1000.0) as i64
-            }),
-        })
+        self.transport.request(token, method, path, body).await
     }
 }
 
@@ -322,7 +296,8 @@ fn open<T: for<'de> Deserialize<'de>>(
 /// on already released runtimes answer Discord too.
 fn command_id(bot: &str, event: &str) -> String {
     format!(
-        "cloud-slack-discord-{}",
+        "{}discord-{}",
+        zuse_protocol::chat_bridges::ZapperRequest::RECEIPT_PREFIX,
         &hash(&format!("{bot}:{event}"))[..40]
     )
 }

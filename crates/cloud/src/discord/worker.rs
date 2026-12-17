@@ -3,9 +3,9 @@
 use super::*;
 use sqlx::Row;
 use zuse_protocol::{
+    chat_bridges::{Service, ZapperRequest},
     cloud_task_commands as wire,
     session_commands::SessionCommandPayload,
-    slack::{Service, ZapperRequest},
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -147,7 +147,7 @@ impl Discord {
             // Asking again would be refused the same way: say so instead.
             Err(Stop::Zuse(error)) if error.status.is_client_error() && !event.notice => {
                 tracing::warn!(code = error.code, "Discord request refused");
-                let text = crate::slack::refusal_text(error.code);
+                let text = crate::zapper_chat::refusal_text(error.code);
                 self.notice(&link.bot, &mut event, &text).await?;
             }
             Err(Stop::Zuse(error)) => {
@@ -302,19 +302,17 @@ impl Discord {
                 )
                 .await?);
         }
-        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         // Check billing and team-computer sender admission before creating a
         // Discord thread or queuing work, so refused requests leave no trace.
         if matches!(phase, "queued" | "enqueue") && !e.id.starts_with("report-") {
-            match runtime
-                .admit_slack_sender(&access, Some(&link.workspace), now())
+            match crate::zapper_chat::admit_sender(&self.app, &access, Some(&link.workspace), now())
                 .await
             {
                 Ok(()) => {}
                 Err(error) if error.status.is_client_error() => {
                     e.succeeded = false;
                     return Ok(self
-                        .notice(&link.bot, e, &crate::slack::refusal_text(error.code))
+                        .notice(&link.bot, e, &crate::zapper_chat::refusal_text(error.code))
                         .await?);
                 }
                 Err(error) => return Err(error.into()),
@@ -344,57 +342,44 @@ impl Discord {
             // If the Zapper is currently waiting on a question in this chat,
             // deliver this thread reply as the answer instead of queuing a new turn.
             if !e.id.starts_with("report-")
-                && let Some(head) =
-                    crate::slack::read_head(&self.app.store, &access, &link.workspace, &session)
-                        .await?
-                && let Some(pending) = crate::slack::questions::pending(&head, None)
+                && let Some(head) = crate::zapper_chat::read_head(
+                    &self.app.store,
+                    &access,
+                    &link.workspace,
+                    &session,
+                )
+                .await?
+                && let Some(pending) = crate::zapper_chat::questions::pending(&head, None)
             {
                 let reply = e.raw_text.as_deref().unwrap_or(&e.text);
-                let request = wire::Request {
-                    command_id: command.to_owned(),
-                    session_id: session,
-                    wake: wire::WakePolicy::PreserveSleep,
-                    action: wire::Action::Submit {
-                        message_id: message.to_owned(),
-                        payload: SessionCommandPayload::RespondInput {
-                            answers: crate::slack::questions::answers(&pending.questions, reply),
-                            request_id: pending.request_id,
-                        },
-                        attachments: vec![],
-                        based_on: None,
-                    },
-                };
-                runtime
-                    .task_command_submit(&link.workspace, &access, request, now())
-                    .await?;
+                crate::zapper_chat::answer_question(
+                    &self.app,
+                    &access,
+                    &link.workspace,
+                    &session,
+                    command,
+                    message,
+                    pending,
+                    reply,
+                    now(),
+                )
+                .await?;
                 e.succeeded = true;
                 self.finish_reactions(link, e).await;
                 return Ok(self.save(&link.bot, e, "done", 0).await?);
             }
-            let request = wire::Request {
-                command_id: command.to_owned(),
-                session_id: session,
-                wake: wire::WakePolicy::ExplicitResume,
-                action: wire::Action::Queue {
-                    queue_id: command.to_owned(),
-                    message_id: message.to_owned(),
-                    input: wire::Input {
-                        run_selection: None,
-                        text: e.text.clone(),
-                        attachments: vec![],
-                        computer_files: vec![],
-                        file_refs: vec![],
-                        skill_refs: vec![],
-                        annotations: vec![],
-                        as_goal: false,
-                        source: None,
-                    },
-                    hold_for_turn_end: false,
-                },
-            };
-            runtime
-                .task_command_submit(&link.workspace, &access, request, now())
-                .await?;
+            crate::zapper_chat::queue_turn(
+                &self.app,
+                &access,
+                &link.workspace,
+                &session,
+                command,
+                message,
+                e.text.clone(),
+                None,
+                now(),
+            )
+            .await?;
             if !e.acknowledged && e.progress_message.is_none() {
                 let (posted, as_persona) = self
                     .post(link, e, "On it. I'll post the answer here.", "progress")
@@ -404,16 +389,11 @@ impl Discord {
             }
             return Ok(self.save(&link.bot, e, "poll", 3000).await?);
         }
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         let status = runtime
             .task_command_status(&link.workspace, &access, command)
             .await?;
-        if matches!(
-            status["executionState"].as_str(),
-            Some("failed" | "cancelled" | "outcome-unknown")
-        ) || matches!(
-            status["deliveryState"].as_str(),
-            Some("rejected" | "expired" | "cancelled")
-        ) {
+        if crate::zapper_chat::task_failed(&status) {
             e.succeeded = false;
             return Ok(self
                 .notice(
@@ -424,17 +404,18 @@ impl Discord {
                 .await?);
         }
         if let Some(head) =
-            crate::slack::read_head(&self.app.store, &access, &link.workspace, &session).await?
+            crate::zapper_chat::read_head(&self.app.store, &access, &link.workspace, &session)
+                .await?
         {
-            if let Some((result, succeeded)) = crate::slack::turn_result(&head, message) {
+            if let Some((result, succeeded)) = crate::zapper_chat::turn_result(&head, message) {
                 e.result = Some(result);
                 e.succeeded = succeeded;
                 return Ok(self.save(&link.bot, e, "finish", 0).await?);
             }
-            if let Some(pending) = crate::slack::questions::pending(&head, Some(message))
+            if let Some(pending) = crate::zapper_chat::questions::pending(&head, Some(message))
                 && e.asked.as_deref() != Some(pending.request_id.as_str())
             {
-                let text = crate::slack::questions::prompt(&pending.questions);
+                let text = crate::zapper_chat::questions::prompt(&pending.questions);
                 self.post(link, e, &text, &format!("ask:{}", pending.request_id))
                     .await?;
                 e.asked = Some(pending.request_id);
@@ -757,10 +738,7 @@ fn split(text: &str, limit: usize) -> Vec<String> {
 pub(crate) async fn queue_worker_reply(
     pool: &PgPool,
     master: &MasterKey,
-    child: &str,
-    report: &str,
-    message: &str,
-    now: i64,
+    origin: &crate::runtime::zapper_threads::WorkerReportOrigin,
 ) -> Result<(), ApiError> {
     let ready: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_rust_discord_jobs') IS NOT NULL")
@@ -769,8 +747,12 @@ pub(crate) async fn queue_worker_reply(
     if !ready {
         return Ok(());
     }
-    let rows = sqlx::query("SELECT j.bot_id,j.event_id,j.conversation_id,j.payload,j.account_id,j.workspace_id,j.zapper_id,t.coordinator_chat FROM zuse_rust_zapper_threads t JOIN LATERAL (SELECT message_id FROM zuse_rust_task_command_execution WHERE workspace_id=t.parent_workspace AND session_id=t.coordinator_chat AND message_id IS NOT NULL AND created_at<=t.created_at ORDER BY created_at DESC LIMIT 1) origin ON true JOIN zuse_rust_discord_jobs j ON j.result_message=origin.message_id JOIN zuse_rust_discord_bots b ON b.bot_id=j.bot_id AND COALESCE(j.workspace_id,b.workspace_id)=t.parent_workspace AND COALESCE(j.zapper_id,b.zapper_id)=t.zapper_id WHERE t.child_workspace=$1")
-        .bind(child).fetch_all(pool).await?;
+    let rows = sqlx::query("SELECT j.bot_id,j.event_id,j.conversation_id,j.payload,j.account_id,j.workspace_id,j.zapper_id FROM zuse_rust_discord_jobs j JOIN zuse_rust_discord_bots b ON b.bot_id=j.bot_id AND COALESCE(j.workspace_id,b.workspace_id)=$1 AND COALESCE(j.zapper_id,b.zapper_id)=$2 WHERE j.result_message=$3")
+        .bind(&origin.parent_workspace)
+        .bind(&origin.zapper_id)
+        .bind(&origin.origin_message)
+        .fetch_all(pool)
+        .await?;
     for row in rows {
         let bot: String = row.get("bot_id");
         let mut event: Event = open(
@@ -778,8 +760,11 @@ pub(crate) async fn queue_worker_reply(
             &job_context(&bot, &row.get::<String, _>("event_id")),
             &row.get::<String, _>("payload"),
         )?;
-        event.id = format!("report-{}", &hash(&format!("{child}:{report}"))[..40]);
-        event.session = Some(row.get("coordinator_chat"));
+        event.id = format!(
+            "report-{}",
+            &hash(&format!("{}:{}", origin.child_workspace, origin.report_id))[..40]
+        );
+        event.session = Some(origin.coordinator_chat.clone());
         event.progress_message = None;
         event.result = None;
         event.notice = false;
@@ -789,8 +774,8 @@ pub(crate) async fn queue_worker_reply(
         event.asked = None;
         event.raw_text = None;
         sqlx::query("INSERT INTO zuse_rust_discord_jobs(bot_id,event_id,conversation_id,result_message,payload,phase,next_at,created_at,account_id,workspace_id,zapper_id) VALUES($1,$2,$3,$4,$5,'poll',$6,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
-            .bind(&bot).bind(&event.id).bind(row.get::<String, _>("conversation_id")).bind(message)
-            .bind(seal(master, &job_context(&bot, &event.id), &event)?).bind(now)
+            .bind(&bot).bind(&event.id).bind(row.get::<String, _>("conversation_id")).bind(&origin.reply_message)
+            .bind(seal(master, &job_context(&bot, &event.id), &event)?).bind(origin.now)
             .bind(row.get::<Option<String>, _>("account_id")).bind(row.get::<Option<String>, _>("workspace_id")).bind(row.get::<Option<String>, _>("zapper_id")).execute(pool).await?;
     }
     Ok(())
