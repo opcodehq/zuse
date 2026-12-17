@@ -321,7 +321,9 @@ impl RuntimeControl {
     ) -> Result<Value, ApiError> {
         validation::request(request)?;
         if !options.slack && validation::carries_source(request) {
-            return Err(ApiError::bad_request("cloud_task_message_source_not_allowed"));
+            return Err(ApiError::bad_request(
+                "cloud_task_message_source_not_allowed",
+            ));
         }
         self.authorize_task_command_row(row, access, true)?;
         let id = required(row, "workspace_id")?;

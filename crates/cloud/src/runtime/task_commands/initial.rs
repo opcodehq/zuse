@@ -29,6 +29,44 @@ impl RuntimeControl {
         self.command_admission_creation = enabled;
         self
     }
+    /// The command admission version a new chat of `owner` may launch with:
+    /// what the desktop reads as the launch context's
+    /// `commandAdmissionVersion`.
+    pub(crate) async fn launch_command_admission_version(
+        &self,
+        owner: &str,
+    ) -> Result<Option<u32>, ApiError> {
+        Ok(
+            (self.creation_enabled_for(owner) && self.task_command_creation_available().await?)
+                .then_some(zuse_protocol::cloud_task_commands::VERSION),
+        )
+    }
+    /// Whether a new chat for `access` on `provider` takes its messages
+    /// through the server ([`zuse_protocol::cloud_task_commands::MODE`]): the
+    /// launch context allows it and the provider's computers run it, the same
+    /// decision the desktop makes before it creates a chat.
+    pub(crate) async fn launches_server_admitted(
+        &self,
+        store: &crate::store::Store,
+        access: &Access,
+        provider: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        if self
+            .launch_command_admission_version(&access.owner_id)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let capabilities = store
+            .computer_capabilities_for_actor(&access.owner_id, &access.actor.account_id, now)
+            .await?;
+        Ok(capabilities.providers.iter().any(|p| {
+            p.id.as_str() == provider
+                && p.command_admission_version == Some(zuse_protocol::cloud_task_commands::VERSION)
+        }))
+    }
     pub(crate) async fn task_command_creation_available(&self) -> Result<bool, ApiError> {
         if !self.command_admission_creation || !self.admission_batch_available().await? {
             return Ok(false);

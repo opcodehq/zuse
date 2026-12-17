@@ -464,6 +464,14 @@ impl Slack {
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
                 let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":e.text,"initialMessageDelivery":"mailbox-v1"});
+                // A Slack chat launches like a desktop chat: through the
+                // server whenever the desktop would, so it starts the same way
+                // and the app can send it follow-ups. Its request is queued
+                // after creation, like every follow-up, so its result is
+                // tracked and it carries the thread's Slack label and context.
+                let mut server_admitted = runtime
+                    .launches_server_admitted(&self.app.store, &access, "boxd", now())
+                    .await?;
                 if let Some(offers) = self.launch_offers(&access).await? {
                     // The member's Slack settings are a preference; the
                     // Launch choice comes from their offers like every
@@ -478,21 +486,19 @@ impl Slack {
                     request["reasoning"] = json!(choice.reasoning);
                     match choice.connection_id() {
                         Some(connection) => request["agentConnectionId"] = json!(connection),
-                        // Credits are admitted only through server-admitted
-                        // delivery. The request is queued after creation,
-                        // like every follow-up, so its result is tracked and
-                        // it carries the thread's attribution and context.
-                        None => {
-                            request["initialMessageDelivery"] =
-                                json!(zuse_protocol::cloud_task_commands::MODE);
-                            if let Some(request) = request.as_object_mut() {
-                                request.remove("firstMessage");
-                            }
-                        }
+                        // Credits are admitted only through the server.
+                        None => server_admitted = true,
                     }
                 } else {
                     request["agent"] = json!(member.settings.agent);
                     request["model"] = json!(member.settings.model);
+                }
+                if server_admitted {
+                    request["initialMessageDelivery"] =
+                        json!(zuse_protocol::cloud_task_commands::MODE);
+                    if let Some(request) = request.as_object_mut() {
+                        request.remove("firstMessage");
+                    }
                 }
                 let sealed = self.seal(&context, &request)?;
                 sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,creation_request) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&access.owner_id).bind(&access.actor.account_id).bind(sealed).execute(&self.pool).await?;
