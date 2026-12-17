@@ -17,7 +17,7 @@ faq:
   - q: "Is OpenCode free?"
     a: "Yes. The OpenCode CLI and desktop app are free and MIT-licensed. You only pay for model usage through your own API keys, a connected subscription like ChatGPT or GitHub Copilot, OpenCode Console pay-as-you-go credits, or an optional OpenCode Go plan starting at $10 a month. OpenCode also offers rotating free models for a limited time."
   - q: "Does OpenCode run in the cloud when my laptop is closed?"
-    a: "OpenCode runs on your computer or on a remote server you manage, such as over SSH or in a container. It does not include hosted cloud computers that keep working after you close your laptop. Zuse Cloud provides hosted Linux computers on paid plans starting at $20 a month after a $1 first week."
+    a: "Local OpenCode runs on your computer or on a remote server you manage, such as over SSH or in a container. OpenCode Console also offers early-access hosted agents in isolated sandboxes (such as through its Slack integration). Zuse Cloud provides dedicated Linux computers on paid plans starting at $20 a month after a $1 first week."
   - q: "Can Zuse run OpenCode in Zuse Cloud?"
     a: "Not yet. Zuse Cloud currently signs in with Codex, Claude or Grok accounts on GitHub repositories. OpenCode runs locally in Zuse on your own computer."
   - q: "What is the licence difference between OpenCode and Zuse?"
@@ -63,7 +63,7 @@ That is why the two overlap on the surface. Both have desktop apps, both support
 		{ name: "Connects directly to 75+ model providers", cells: ["yes", "no"] },
 		{ name: "Runs Claude Code, Codex, Cursor and OpenCode", cells: ["no", "yes"] },
 		{ name: "Switch between different agents in one chat", cells: ["no", "yes"] },
-		{ name: "Hosted cloud computers", cells: ["no", { state: "yes", note: "Paid plan" }] },
+		{ name: "Hosted cloud computers", cells: [{ state: "part", note: "Console sandboxes" }, { state: "yes", note: "Paid plan" }] },
 		{ name: "Permissive MIT licence", cells: ["yes", "no"] },
 	]}
 />
@@ -114,7 +114,7 @@ Where you like to work often decides this on its own.
 
 **OpenCode** starts in the terminal. Running `opencode` opens a full-screen terminal UI (TUI) that works in any local shell or over SSH on a remote Linux server. It also ships a desktop app for macOS, Windows and Linux with multi-tab sessions, a diff viewer and a built-in sandbox browser so the agent can view web apps and take screenshots. You can bridge a terminal session to a browser with `opencode pair`, or connect OpenCode to ACP-compatible editors with `opencode acp`.
 
-**Zuse** is built around its native desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux (x64 and ARM64). It has no interactive terminal UI, though it ships a headless `zuse-cli` for remote machines without a display and a web app at `code.zuse.sh`. Zuse also has an [iPhone and iPad app](https://docs.zuse.sh/mobile) on the App Store with end-to-end encrypted connections to your computer or cloud chats.
+**Zuse** is built around its native desktop app for macOS (Apple silicon and Intel), Windows x64 and Linux (x64 and ARM64). It has no interactive terminal UI, though it ships a headless `zuse-cli` for remote machines without a display and a web app at `code.zuse.sh`. Zuse also has an [iPhone and iPad app](https://docs.zuse.sh/mobile) on the App Store with end-to-end encrypted connections to your paired computers.
 
 Zuse has three platform caveats to check first:
 
@@ -142,7 +142,7 @@ It is still a new session under the hood: the second agent doesn't see the first
 
 Both tools give you ways to control what an agent can run and to inspect its **diff** (the list of lines added and removed) before you merge.
 
-**OpenCode** ships with two built-in agent roles: **Build** (full access for editing and running commands) and **Plan** (read-only by default, asking before running shell commands). You can write ordered permission rules (`allow`, `deny` or `ask`) in `opencode.json` for shell commands, file reads and edits. Teams using OpenCode Console can enforce stricter workspace-wide `policies` that cannot be overridden. In the OpenCode desktop app, you can review diffs and leave line comments.
+**OpenCode** ships with two built-in agent roles: **Build** (full access for editing and running commands) and **Plan** (which restricts file edits by default so you can inspect a repo before changing it). OpenCode's [permission defaults](https://opencode.ai/docs/permissions/#defaults) still allow shell actions unless you add an explicit `ask` or `deny` rule in `opencode.json`. You can write ordered permission rules for shell commands, file reads and edits, and teams using OpenCode Console can enforce stricter workspace-wide `policies` that cannot be overridden. In the OpenCode desktop app, you can review diffs and leave line comments.
 
 **Zuse** gives every chat three access modes: Plan mode, **Ask for approval** and **Full access**. Its **Diff** panel lets you inspect uncommitted changes, the whole branch or just the agent's latest turn, and comment on lines to send feedback straight back to the agent.
 
@@ -152,7 +152,7 @@ When you are ready to ship, Zuse commits, pushes and opens a GitHub pull request
 
 Local agents pause the moment your laptop goes to sleep.
 
-**OpenCode** runs wherever you install it. If you want it to run unattended, you can run it on your own Linux box, a remote server over SSH, or inside a container you manage. OpenCode does not sell hosted cloud computers that check out your repo for you.
+**OpenCode** runs locally wherever you install it, so unattended local runs usually live on a Linux box, a remote server over SSH, or a container you manage. Separately, OpenCode Console offers early-access hosted agents in isolated development sandboxes, such as its [Slack integration](https://opencode.ai/console/integrations/slack).
 
 **Zuse** includes [Zuse Cloud](https://docs.zuse.sh/how-to/cloud-start-chat) on paid plans. Each cloud chat gets a fresh, isolated Linux computer (Standard with 4 vCPU and 16 GB of RAM, or Large with 8 vCPU and 32 GB) backed by your GitHub repository. You can close your laptop, check progress from your phone or browser, and even start a cloud chat from Slack.
 
@@ -172,7 +172,7 @@ Both apps cost $0 to run on your own computer today, though their licences and p
 | Source licence | MIT ([GitHub](https://github.com/anomalyco/opencode)) | AGPL-3.0 ([GitHub](https://github.com/opcodehq/zuse)) |
 | Local app | $0 | $0 during beta |
 | Model usage | BYO keys, Console credits or Go ($10 to $40/mo) | BYO agent subscriptions or keys only |
-| Cloud computers | Bring your own server | $1 first week, then $20/mo (160 vCPU-hours) |
+| Cloud execution | Own server, or Console sandboxes | $1 first week, then $20/mo (160 vCPU-hours) |
 | Higher cloud tiers | N/A | Cloud Max $50/mo (400 vCPU-hours), up to 4x |
 
 A **vCPU-hour** in Zuse Cloud is one virtual CPU allocated for one awake hour. Zuse's $20 Cloud plan includes 160 vCPU-hours a month, which equals 40 awake hours on a Standard machine (4 vCPU / 16 GB) or 20 hours on a Large machine (8 vCPU / 32 GB). Extra time costs $0.125 per vCPU-hour ($0.50 an hour on Standard, $1 on Large), protected by a $25 default monthly cap you can adjust. See [Zuse's pricing](/pricing) and [Cloud billing docs](https://docs.zuse.sh/how-to/cloud-plans-billing).
@@ -206,6 +206,6 @@ Because both tools work on ordinary Git repositories, you can test them on the s
 
 2. **Install Zuse** from the [install guide](https://docs.zuse.sh/start/install) and open the same repository.
 3. **Check Settings → Providers & accounts.** Zuse detects OpenCode along with any other agents you have installed, such as Claude Code or Codex.
-4. **Open two Worktree chats** side by side: one with OpenCode and one with another agent. Give both the same bug fix, read both diffs in the **Diff** panel, and keep the branch you prefer.
+4. **Open two Worktree chats** side by side. If you have a second agent installed and signed in (such as Claude Code or Codex), run one chat with OpenCode and one with that agent; otherwise open two OpenCode Worktree chats with different models. Give both the same bug fix, read both diffs in the **Diff** panel, and keep the branch you prefer.
 
 If you stay in one terminal and love OpenCode's speed, stick with OpenCode. If you find yourself juggling multiple agents, worktrees and pull requests, Zuse gives them one home without making you leave OpenCode behind.
