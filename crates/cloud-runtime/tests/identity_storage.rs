@@ -179,3 +179,154 @@ fn durable_identity_keeps_keys_and_rejects_other_workspace_and_storage_owners() 
         );
     }
 }
+/// A new computer's first start, across the two programs a base ships: the
+/// supervisor (`infra/cloud/runtime-supervisor.py`) launches the runtime, and
+/// the runtime enrolls a fresh store in the data directory the supervisor has
+/// just written to. The runtime accepts only the supervision files it knows
+/// (`storage/boot.rs`). On 2026-12-16 the supervisor in #1026 put a relaunch
+/// marker into `.runtime-supervision`, and every first start on a base with it
+/// failed with `runtime_storage_boot_artifact_invalid` (caught on staging).
+/// This drives the real supervisor through a fresh launch and enrolls the
+/// result with the real `Storage::prepare`, so a change on either side that
+/// breaks first start fails here.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fresh_supervisor_launch_leaves_a_data_directory_the_runtime_enrolls() {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let supervisor = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../infra/cloud/runtime-supervisor.py");
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    for name in ["data", "status", "recovery"] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path(name))
+            .unwrap();
+    }
+    std::fs::create_dir(path("repo")).unwrap();
+    let script = |name: &str, body: &str| {
+        let file = path(name);
+        std::fs::write(&file, body).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        file
+    };
+    // Stands in for launch-rust-runtime: stays up like a runtime, and records
+    // its pid in HOME (the data directory's parent), not in the data directory.
+    let launcher = script(
+        "launch",
+        "#!/bin/sh\necho $$ > \"$HOME/runtime.pid\"\nexec sleep 60\n",
+    );
+    let binary = script("runtime", "#!/bin/sh\nexit 0\n");
+    let recovery = script("recovery-launch", "#!/bin/sh\nexec sleep 60\n");
+
+    struct Stop(Child, std::path::PathBuf);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            if let Ok(pid) = std::fs::read_to_string(&self.1) {
+                let _ = Command::new("kill").args(["-9", pid.trim()]).status();
+            }
+        }
+    }
+    let _serve = Stop(
+        Command::new("python3")
+            .arg(&supervisor)
+            .arg("--data-dir")
+            .arg(path("data"))
+            .arg("--workspace-root")
+            .arg(path("repo"))
+            .arg("--status-dir")
+            .arg(path("status"))
+            .arg("--launcher")
+            .arg(&launcher)
+            .arg("--binary")
+            .arg(&binary)
+            .arg("--recovery-root")
+            .arg(path("recovery"))
+            .arg("--recovery-launcher")
+            .arg(&recovery)
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        path("runtime.pid"),
+    );
+    let rpc = |request: serde_json::Value| -> Option<serde_json::Value> {
+        let mut client = Command::new("python3")
+            .arg(&supervisor)
+            .arg("--data-dir")
+            .arg(path("data"))
+            .arg("rpc")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        client
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = client.wait_with_output().unwrap();
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&output.stdout).ok()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rpc(json!({"version":1,"action":"ping"})).is_none() {
+        assert!(Instant::now() < deadline, "the supervisor never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // The server's first launch of a new computer: a boot token, not retained.
+    let token = path("status").join("rust-boot-op-first");
+    std::fs::write(&token, "fixture-boot-token").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let accepted = rpc(json!({
+        "version":1,"action":"launch","operationId":"op-first","workspaceId":"task",
+        "generation":2,"storageIncarnationId":"disk","apiUrl":"http://127.0.0.1",
+        "retained":false,"bootTokenFile":token.to_str().unwrap()
+    }));
+    assert_eq!(
+        accepted.as_ref().map(|reply| reply["status"].clone()),
+        Some(json!("accepted")),
+        "the supervisor refused a first launch"
+    );
+    // The reply comes after the supervisor has written everything for this
+    // launch; wait for the stand-in runtime only so cleanup can stop it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path("runtime.pid").exists() {
+        assert!(Instant::now() < deadline, "the runtime was never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let data = path("data");
+    let _lock = DataLock::acquire(&data, None).unwrap();
+    let boot: CloudRuntimeBootstrap = serde_json::from_value(json!({
+        "workspaceId":"task","zuseAccountId":"owner","chatId":"session",
+        "initialSessionId":"session","runtimeCredential":"runtime-synthetic",
+        "runtimeGeneration":2,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9999999999999i64,
+        "gatewayUrl":"ws://127.0.0.1/v1/cloud/workspaces/task/gateway",
+        "gatewayProtocol":"zuse-workspace-rust-v1","sealedTranscriptKey":"ciphertext",
+        "runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"}
+    }))
+    .unwrap();
+    let database = data.join("orgs/task/owner/docs.sqlite3");
+    if let Err(error) = Storage::prepare(&data, &database, &boot, "disk", "enrollment-first") {
+        let entries: Vec<String> = std::fs::read_dir(&data)
+            .unwrap()
+            .chain(std::fs::read_dir(data.join(".runtime-supervision")).unwrap())
+            .map(|entry| entry.unwrap().path().display().to_string())
+            .collect();
+        panic!("a new computer's first start was refused: {error:#}; entries: {entries:?}");
+    }
+}

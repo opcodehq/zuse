@@ -413,6 +413,7 @@ async fn slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let page = response.headers().clone();
     let cookie = response.headers()["set-cookie"]
         .to_str()
         .unwrap()
@@ -429,7 +430,15 @@ async fn slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped
     .unwrap();
     assert!(html.contains("user-bob"));
     assert!(html.contains("Choose Slack workspace"));
-    for origin in ["https://evil.example", "https://api-rust.zuse.sh"] {
+    // Send the Origin a browser would send for this page's own form POST
+    // (Fetch: a `no-referrer` page posts `Origin: null`), not a hand-picked
+    // one. With `no-referrer` every real Connect failed with
+    // `slack_oauth_origin_mismatch` while this test still passed (#1008).
+    let browser_origin = match page.get("referrer-policy").and_then(|v| v.to_str().ok()) {
+        Some("no-referrer") => "null",
+        _ => "https://api-rust.zuse.sh",
+    };
+    for origin in ["https://evil.example", browser_origin] {
         let response = app
             .clone()
             .oneshot(
@@ -450,6 +459,26 @@ async fn slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped
                 StatusCode::SEE_OTHER
             }
         );
+        if response.status() == StatusCode::SEE_OTHER {
+            // Browsers apply the page's CSP `form-action` to every redirect
+            // after the submit; without Slack's origin there the POST was
+            // blocked on its way to Slack (#1008).
+            let target = reqwest::Url::parse(response.headers()["location"].to_str().unwrap())
+                .unwrap()
+                .origin()
+                .ascii_serialization();
+            let csp = page["content-security-policy"].to_str().unwrap();
+            let form_action = csp
+                .split(';')
+                .map(str::trim)
+                .find_map(|directive| directive.strip_prefix("form-action"))
+                .expect("the connect page limits form targets");
+            let sources: Vec<&str> = form_action.split_whitespace().collect();
+            assert!(
+                sources.contains(&"'self'") && sources.contains(&target.as_str()),
+                "form-action {form_action:?} must allow this page and {target}"
+            );
+        }
     }
     let callback = format!("/slack/oauth/callback?state={state}&code=test-code");
     let response = app

@@ -1,0 +1,173 @@
+# Slack delivery
+
+A Slack @mention or thread reply must reach the right cloud chat or Zapper, run as the right member, come back in the same thread, and carry its Slack label; every hop in that chain has broken at least once.
+
+## Symptom (what the user saw)
+
+- Connect Slack in Settings opened the browser page, and the next click answered
+  `{"error":"slack_oauth_origin_mismatch"}`. After that was fixed, the same
+  click was blocked by the browser before it reached Slack.
+- The browser said "One more step · Confirm in Zuse", but the Slack panel in
+  the app still showed only Connect Slack until the member pressed refresh.
+- The Slack panel offered no repository at all ("Prepare or rebuild a cloud
+  repository with Slack support"), so Connect stayed disabled, and the agent
+  list showed only one agent.
+- After reactions shipped, existing installs silently lacked the new scope.
+  The only way out was Disconnect, Connect, Confirm. Reinstalling from Slack's
+  own app page showed a raw JSON error.
+- Replying in a task's Slack thread without @-mentioning Zuse did nothing.
+  Agent questions were never posted, so the thread spun until a 24-hour
+  timeout. Zapper mentions were delivered twice. Credit tasks ran but Slack
+  got an error post and never the result.
+- In a team workspace, every Slack mention failed with "The task could not be
+  delivered (rejected). Open Zuse to inspect it before retrying." Messages
+  typed in the desktop app into the same team computers worked.
+- A Slack-started chat showed the owner's Slack message as a plain user
+  bubble, without the "<author> in #channel · Slack" label.
+
+## Occurrences
+
+Dates are merge times (UTC) from `gh pr view`. "Found" rows are incidents that
+had no merged fix when this file was written (2026-12-17).
+
+| Date | PR/commit | What broke | Fix attempt |
+| --- | --- | --- | --- |
+| 2026-11-19 | #247 | Slack card shown in Cloud settings while Slack was not enabled on the server | Hid the card until enabled. #911 later unhid the panel |
+| 2026-12-14 | #911 (720647c69) | Team workspace Slack tasks introduced the nested Slack actor `{"kind":"slack","member":{...}}`. The runtime side (`cloud-runtime/src/mailbox/sender.rs`) was updated; the server's lease-time org re-check in `crates/cloud/src/runtime/mailbox.rs` (`command_lease`, ~line 271) and the author lookup in `crates/cloud/src/routes.rs` (`attach_command_authors`, ~2558/2570) still read `actor["subject"]` at the top level | Not caught: Slack PG tests stop at the `enqueue` phase, and the lease-revocation test (`departure_tests.rs`) only enqueues app-sent commands |
+| 2026-12-14 | #917 | New path: Slack channel to cloud Zapper through server-admitted task commands. The task-command input (`zuse_protocol::cloud_task_commands::Input`) has no message source, so the author and channel go only into the prompt text | Shipped as designed; the label gap surfaced later (see 2026-12-17) |
+| 2026-12-16 | #994 | Owner could not connect Slack: repository list was always empty because every Slack path kept only projects with `state == "ready"` while managed-base projects stay `connected`; agent list used the static legacy catalog | One shared predicate `zuse_protocol::slack::project_ready`; agents from the member's Launch offers. Staging had no Slack app (`ZUSE_SLACK_ENABLED` unset), so the real OAuth connect was not run |
+| 2026-12-16 | #1008 (931c873a6, then 8f143d8e1) | Connect page sent `Referrer-Policy: no-referrer`, so browsers posted `Origin: null` and `/slack/oauth/authorize` always answered `slack_oauth_origin_mismatch`. The second commit fixed CSP `form-action 'self'`, which blocked the 303 redirect to `https://slack.com` | `strict-origin` referrer policy; `content_security_policy_redirecting_to("https://slack.com")`. The existing OAuth test passed the whole time because it sent a hand-picked `Origin` header |
+| 2026-12-16 | #1012 | Panel never re-read the server after Connect opened the browser, so the pending Confirm only showed after a manual refresh | Poll every 3 s (up to 10 min) until a new pending confirmation arrives. Verified by owner on staging, not by a test |
+| 2026-12-16 | #1021 | Plain thread replies ignored; agent questions never posted; Zapper mention queued twice (`app_mention` and `message`); credit tasks created with an untracked first message, then enqueue hit `server_command_admission_required` and posted an error while the task ran | Plain replies from the task's member continue it; questions posted once and answered with `RespondInput`; only the `app_mention` copy is taken; every request is a tracked `cloud-slack-` task command. Added `reactions:write`, which existing installs lacked |
+| 2026-12-16 | #1028 (d43c59079) | Existing installs lacked `reactions:write`; Slack's "Reinstall" landed on a JSON 400/401 | Record `granted_scopes` (migration 0108), `needsReconnect` and `missingScopes`, a Reconnect button, reinstall page that points to Settings |
+| 2026-12-16 | #1027 (1b6027bb7, 17ebddf09) | Multi-Zapper channel routing was written as migration 0108, colliding with #1028's 0108 that staging had already applied | Renumbered to `0109_slack_channel_zappers.sql` before merge |
+| 2026-12-17 | found on prod, no merged fix | Nested-actor org-access rejection from #911: every Slack `messages.send` to an organization computer is marked `state=rejected`, `category=organization-access-revoked`, `ever_leased=false` on its first lease, because `envelope["actor"]["subject"]` is absent for `{"kind":"slack","member":{...}}`. Personal computers skip the check, so personal Slack tasks kept working | In progress on local branch `swarajbachu/slack-sender-org-access` (not yet pushed at 03:45Z): one `CommandActor`/`command_principal` resolver in `crates/protocol/src/cloud_commands.rs`, used by `enqueue_command`, `command_lease`, `attach_command_authors`, `zapper_calls.rs` and others |
+| 2026-12-17 | found on prod, no merged fix | Missing Slack label: owner's Slack message rendered as a plain user bubble. Two code facts on main: (1) the task-command path used for server-command chats and Zappers (`slack/worker.rs` ~585, `slack/zappers.rs` ~484) builds `wire::Input` with no `source`, so the runtime never receives `MessageSource::Slack`; (2) `attach_command_authors` cannot resolve a nested Slack actor | (2) is in the same in-progress branch. (1) needs a source carried through task commands; not started |
+| 2026-12-17 | found on prod, unconfirmed | Desktop follow-ups to a Slack-started chat refused twice with `server_command_admission_update_required` (03:28:02Z) | Under investigation on the same branch (`create_slack_workspace` in `crates/cloud/src/runtime/creation.rs`) |
+
+#921 is not a Slack change (marketing rebrand); it is listed here only because
+it was suspected.
+
+## Root causes
+
+1. **Identity has two shapes and no owner.** #911 wrapped the member inside a
+   Slack actor. Each reader parsed the raw JSON on its own: the runtime learned
+   the nested shape, three server readers did not. Nothing forces a new actor
+   kind through one resolver, so adding a kind silently breaks every reader
+   that was not updated.
+2. **Tests stop at the seam.** The Slack PG suite asserts the job reached
+   `enqueue`; the lease suite only enqueues app-sent commands. The bug lived in
+   the hop between them (enqueue as Slack, then lease on an org computer), and
+   only on team workspaces, which the Slack happy-path tests do not use.
+3. **Tests modelled the request, not the browser.** The OAuth test chose its
+   own `Origin` header, so headers that make a browser send `Origin: null` or
+   block the redirect could never fail it.
+4. **Two input paths, one label.** Mailbox `messages.send` carries a
+   structured `source`; server-admitted task commands carry only text. Every
+   feature that moved Slack onto task commands (#917 Zappers, #1021 credit
+   chats) dropped the label without any test noticing.
+5. **Slack could not be exercised on staging.** Staging ran without a Slack
+   app until mid-December, the release gate stops before Slack's sign-in, and
+   the real flow needs a human to type a mention. Several fixes were merged
+   with "owner verifies on staging" or "live Slack not verified".
+6. **Scope and schema drift.** Adding a bot scope without a reconnect path
+   stranded every existing install (#1021 then #1028). Parallel Slack PRs
+   picked the same migration number (#1027 and #1028).
+
+## Fixes that worked / fixes that didn't
+
+Worked:
+- #1008 changed the two headers at the source and kept the exact origin check.
+  Loosening the origin check would have been the wrong fix.
+- #994 replaced four copies of the readiness filter with one predicate used by
+  desktop, web, connect and worker. The bug could not recur in only one path.
+- #1028 made required scopes a single list (`BOT_SCOPES`) that both the OAuth
+  request and the reconnect check read, and recorded granted scopes so the app
+  can tell the member what to do.
+- #1021 made every Slack request a tracked task command, so a credit task's
+  result is always picked up.
+
+Didn't, or only partly:
+- #911 updated one reader of the actor shape (runtime) and not the others. A
+  per-reader patch for the nested actor (adding `["member"]` lookups in
+  `command_lease` only) would repeat that mistake; the in-progress fix uses one
+  resolver and deletes the ad-hoc reads, per the architecture-over-patches rule.
+- #1012 fixed the Confirm panel with polling but proved it only by eye; no
+  regression test exists.
+- #1021 and #917 moved Slack onto task commands with the author and channel
+  only in prompt text. That keeps the agent informed but loses the label.
+- The OAuth test in `slack/tests.rs` passed through both #1008 bugs. It now
+  derives the Origin from the page's own policy (see SLACK-1).
+
+## Invariants
+
+| ID | Invariant | Enforced by | Status |
+| --- | --- | --- | --- |
+| SLACK-1 | The Connect page's own form POST passes the authorize origin check as a browser sends it, and the page's CSP `form-action` allows the redirect target (Slack) | `crates/cloud/src/slack/tests.rs` `slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped` (Origin derived from the page's `referrer-policy`; CSP `form-action` checked against the 303 `Location` origin) | ADDED |
+| SLACK-2 | The connect CSP lists the provider origin and changes nothing else | `crates/browser-page/src/lib.rs` `redirecting_policy_lists_the_provider_for_form_posts` | TESTED |
+| SLACK-3 | A foreign Origin or another browser's cookie cannot authorize or finish a Slack sign-in; a sign-in is single use | `crates/cloud/src/slack/tests.rs` `slack_oauth_is_browser_bound_single_use_and_disconnect_is_member_scoped` | TESTED |
+| SLACK-4 | A Slack message from an active team member to an organization computer is leased and delivered, not revoked; the same message from a member who left the team is rejected with `organization-access-revoked` | MISSING. Location: `crates/cloud/src/github/native/departure_tests.rs` (next to `departure_closes_gateway_and_rejects_queued_author`, same fixture). Setup: org computer `task` with `rustCommandMailboxEnabled`, members `actor-one` (member) and `actor-two` (admin). Action: `command_enqueue_slack("task", &admin, envelope("slack-admin"))` and the same for `&member`; mark `actor-one` departed; `command_lease`. Assert: lease contains `slack-admin`; `command_status` of the member's Slack command is `rejected` / `organization-access-revoked`. Catches the #911 nested-actor rejection. Being written on `swarajbachu/slack-sender-org-access`; not added here to avoid a conflicting copy | MISSING |
+| SLACK-5 | Every reader of a command envelope's `actor` resolves the member through one resolver that accepts both shapes (`{subject,...}` and `{"kind":"slack","member":{...}}`) and refuses unknown kinds or fields | MISSING on main. In-progress branch adds `CommandActor::parse` and `every_actor_kind_resolves_to_its_member` in `crates/protocol/src/cloud_commands.rs`. Runtime side is covered by `crates/cloud-runtime/src/mailbox.rs` `slack_identity_retains_organization_member_authority` | MISSING |
+| SLACK-6 | The runtime binds the Slack member into the execution identity on org computers and rejects billing members, other orgs and nested Slack-in-Slack | `crates/cloud-runtime/src/mailbox.rs` `slack_identity_retains_organization_member_authority` | TESTED |
+| SLACK-7 | Team Slack access is re-checked per message: owner, admin, developer and member can run, billing and inactive members cannot, and the install's workspace must match | `crates/cloud/src/slack/tests.rs` `linked_member_uses_the_selected_tenant_and_rechecks_membership`; `a_teammate_messages_a_team_zapper_from_slack_and_an_outsider_is_refused` | TESTED |
+| SLACK-8 | A Slack-originated message shows its Slack label (author, channel) in the chat on both the mailbox path and the task-command path (server-command chats, Zappers) | MISSING. Location: `crates/cloud/src/slack/tests.rs`, extending `chats_that_take_server_commands_get_slack_requests_as_task_commands`. Setup: server-command chat. Action: Slack mention, `work_once` until enqueued. Assert: the submitted task command's input carries `MessageSource::Slack { author: Some("Ada Lovelace"), channel: Some("engineering"), .. }` (as `slack_signed_retries_restart_create_one_run_and_preserve_source` asserts for the mailbox path). Needs a production change first: `cloud_task_commands::Input` has no source field | MISSING |
+| SLACK-9 | Signed retries and duplicate deliveries create exactly one chat and one command; the mailbox payload keeps the Slack source | `crates/cloud/src/slack/tests.rs` `slack_signed_retries_restart_create_one_run_and_preserve_source` | TESTED |
+| SLACK-10 | Bad signatures and unknown Slack users never start runs | `crates/cloud/src/slack/tests.rs` `slack_bad_signatures_and_unknown_members_never_start_runs` | TESTED |
+| SLACK-11 | Plain thread replies continue a task only for the member who started it | `crates/cloud/src/slack/tests.rs` `unmentioned_replies_continue_a_task_thread_only_for_its_member` | TESTED |
+| SLACK-12 | An agent question is posted once in the thread and the next reply answers it | `crates/cloud/src/slack/tests.rs` `an_agent_question_is_asked_in_the_thread_and_the_reply_answers_it` | TESTED |
+| SLACK-13 | Requests to chats that take server commands become tracked task commands | `crates/cloud/src/slack/tests.rs` `chats_that_take_server_commands_get_slack_requests_as_task_commands` | TESTED |
+| SLACK-14 | Missing scopes are computed from the one required list; reconnect keeps the link and settings without a new Confirm; a new user still confirms | `crates/cloud/src/slack/tests.rs` `missing_scopes_compare_against_the_one_required_list`, `reconnect_records_scopes_and_keeps_the_link_without_a_confirmation`, `a_new_slack_user_still_waits_for_confirmation_and_repeats_do_not_pile_up`; `crates/viewport/src/slack_settings.rs` `reconnect_finishes_when_the_listed_link_has_current_permissions` | TESTED |
+| SLACK-15 | Managed-base projects (state `connected`) are offered as Slack repositories | `crates/protocol/src/slack.rs` `managed_projects_are_ready_while_their_state_stays_connected`; release gate flow 4 `crates/ui/src/shell/release_gate/settings_flows.rs` `slack_panel` (skips when staging has Slack off) | TESTED |
+| SLACK-16 | Shared channels route by Zapper name or number and keep follow-ups with the thread's Zapper; mentions are not queued twice | `crates/cloud/src/slack/tests.rs` `shared_channel_menu_names_numbers_and_thread_affinity`, `cloud_channel_routes_mentions_and_owned_replies_without_a_desktop_inbox`; the mention copy is dropped in `a_zapper_reads_its_channel_and_unasked_posts_stop_until_someone_answers` and `unmentioned_replies_continue_a_task_thread_only_for_its_member` | TESTED |
+| SLACK-17 | After Connect opens the browser, the panel shows the pending Confirm without a manual refresh | MISSING by unit test (timer-driven UI, which `testing.md` keeps out of unit tests). Covered only by the real-app check in the checklist below | MISSING |
+| SLACK-18 | A rejected Slack delivery tells the member what to do in plain words, never an internal code like "(rejected)" | MISSING. Location: `crates/cloud/src/slack/worker.rs` ~520 builds the text from the raw state. Requested on the in-progress branch; add a test that maps `organization-access-revoked` and a transient failure to two different plain sentences | MISSING |
+
+## Before you touch Slack, read this
+
+1. Read `internal-docs/slack-app.md` and this file.
+2. If you add or change a field on a command envelope's `actor`, or a new
+   actor kind: route every reader through the one resolver (SLACK-5). Grep
+   `crates/cloud/src` and `crates/cloud-runtime/src` for `["actor"]`,
+   `actor["subject"]` and `"membershipId"` and leave no ad-hoc read.
+3. If you add a new way for Slack text to reach an agent (a new command kind,
+   task commands, Zapper relay), make it carry the Slack source and add the
+   SLACK-8 assertion for that path.
+4. Test the seam on a team workspace, not only personal: Slack ingress, then
+   enqueue, then `command_lease` on an organization computer (SLACK-4).
+   Personal computers skip the org re-check and hide this class.
+5. Browser pages: test the headers the browser acts on (referrer policy, CSP
+   `form-action`, cookies), not a request you built by hand (SLACK-1).
+6. Scopes: add to `BOT_SCOPES` and `apps/cloud/slack-manifest.example.yaml`
+   together, and confirm that existing installs see Needs updated permissions
+   and a working Reconnect.
+7. Migrations: check `crates/cloud/migrations` on origin/main and on open Slack
+   branches before picking a number, and register it in
+   `infra/cloud/database.py`.
+8. Before merging and again after the prod rollout, run the AGENTS.md Slack
+   flow in real Slack against staging (then prod), on a team workspace and a
+   personal one, with screenshots under `.context/screens/`:
+   - @mention Zuse in a channel;
+   - get a threaded reply with the result;
+   - reply in the thread without mentioning Zuse;
+   - get an answer in the thread.
+   Also open the chat in the desktop app: the Slack message carries its Slack
+   label, and a follow-up typed in the desktop is accepted.
+9. If you touched Connect or Reconnect, connect from Settings → Cloud → Slack
+   in the real app: the browser page reaches Slack, the Confirm appears in the
+   panel without refresh, and the row shows Connected.
+10. A scripted replay of a signed event to `/slack/events` is useful, but
+    report it as a replay and **not verified**. Only a real mention counts.
+
+## Related
+
+- [cloud-zapper-parity.md](cloud-zapper-parity.md)
+- [version-skew.md](version-skew.md)
+- [machine-cost.md](machine-cost.md)
+- [updates.md](updates.md)
+- [base-runtime-rollouts.md](base-runtime-rollouts.md)
+- [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md)
+- [wrong-merge-base.md](wrong-merge-base.md)
+- [startup-speed.md](startup-speed.md)
+- [verification-gaps.md](verification-gaps.md)
+- [reconnect.md](reconnect.md)
+- [../slack-app.md](../slack-app.md)
