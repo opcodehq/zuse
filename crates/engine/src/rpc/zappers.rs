@@ -1389,8 +1389,12 @@ mod tests {
             serde_json::json!([])
         );
         let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"save","automation":{"name":"Morning","prompt":"Look","enabled":true,"triggers":[{"_tag":"schedule","cron":"0 9 * * *","timezone":"UTC"}]}})).await.unwrap();
+        // Zappers run with full access: what one creates is on.
+        assert_eq!(made["config"]["enabled"], true);
+        assert_eq!(made["needsApproval"], false);
+        // Once off, only the owner turns it back on.
+        let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"setEnabled","id":made["id"],"expectedRevision":made["revision"],"enabled":false})).await.unwrap();
         assert_eq!(made["config"]["enabled"], false);
-        assert_eq!(made["needsApproval"], true);
         let on = serde_json::json!({"zapperId":"release","action":"setEnabled","id":made["id"],"expectedRevision":made["revision"],"enabled":true});
         assert!(ask(ZAPPER_AUTOMATIONS, on.clone()).await.is_err());
         // Nor by going round its own method, or for another Zapper.

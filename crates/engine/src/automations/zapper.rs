@@ -1,5 +1,6 @@
 //! Automations that belong to a Zapper, and runs handed to one. A run is done
 //! when the coordinator finished the turn it woke, not when it was handed over.
+use super::cloud::CLOUD_AUTOMATIONS_CONNECTING;
 use super::*;
 use crate::zappers::Zappers;
 use zuse_protocol::slack::{ZapperSlackAction, ZapperSlackMessages, ts_millis};
@@ -91,8 +92,8 @@ impl Automations {
     }
 
     /// One automation operation for a Zapper. `by_zapper` is the Zapper
-    /// itself asking: it manages only what it owns, and whatever it writes
-    /// stays off until the owner turns it on.
+    /// itself asking: it manages only what it owns. What it creates is on;
+    /// it can pause its own but never turn one on that is off.
     pub async fn for_zapper(
         &self,
         zapper: &str,
@@ -169,14 +170,29 @@ impl Automations {
                 config.only_when_new = draft.only_when_new;
                 config.enabled = draft.enabled;
                 let mut needs_approval = false;
+                // Why what the Zapper just saved is off although it asked for
+                // it on: a cloud server that won't run it yet.
+                let mut cannot_run = None;
                 if by_zapper {
-                    let same = old.as_ref().is_some_and(|old| {
-                        old.config.prompt == config.prompt
-                            && old.config.triggers == config.triggers
-                            && old.config.only_when_new == config.only_when_new
-                    });
-                    config.enabled = same && old.as_ref().is_some_and(|old| old.config.enabled);
-                    needs_approval = !same || old.as_ref().is_some_and(|old| old.needs_approval);
+                    // Zappers run with full access: what one creates is on at
+                    // once, and the owner can turn it off on its page. An edit
+                    // keeps the state it had, so one the owner turned off (or
+                    // an older one still waiting for approval) stays that way.
+                    config.enabled = old.as_ref().is_none_or(|old| old.config.enabled);
+                    needs_approval = old.as_ref().is_some_and(|old| old.needs_approval);
+                    if config.enabled
+                        && !self.cloud_ready()
+                        && config
+                            .triggers
+                            .iter()
+                            .any(|t| !matches!(t, AutomationTrigger::Manual {}))
+                    {
+                        config.enabled = false;
+                        cannot_run = Some(
+                            self.cloud_unavailable()
+                                .unwrap_or(CLOUD_AUTOMATIONS_CONNECTING),
+                        );
+                    }
                 }
                 let saved = self
                     .save_as(
@@ -191,7 +207,7 @@ impl Automations {
                 let mut saved = to_json(&saved)?;
                 // Tell whoever saved it (the Zapper relays this to its owner)
                 // that it can't run here, instead of a quiet "saved, off".
-                if let Some(reason) = self.cloud_unavailable() {
+                if let Some(reason) = cannot_run.or_else(|| self.cloud_unavailable()) {
                     saved["cannotRun"] = reason.into();
                 }
                 Ok(saved)

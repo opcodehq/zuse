@@ -1507,7 +1507,7 @@ impl Tools {
         });
         all.push(ToolDef {
             name: "zapper_automation",
-            description: "Your own automations: prompts that wake you on a schedule or an event. list returns them with revisions and the last run. save creates one, or replaces one with id and expectedRevision; whatever you write stays off until the owner turns it on, on your page. pause turns one off, delete removes it, run starts an enabled one now, runs lists recent runs.",
+            description: "Your own automations: prompts that wake you on a schedule or an event. list returns them with revisions and the last run. save creates one, on at once, or replaces one with id and expectedRevision, keeping it on or off as it was; tell the owner it is on and that they can turn it off on your page. If the result has cannotRun, it was saved off: tell the owner that reason. pause turns one off, delete removes it, run starts an enabled one now, runs lists recent runs.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["zapperId","action"],
