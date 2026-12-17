@@ -1,0 +1,81 @@
+# Inference relay: replies dropped for being slow, and charged anyway
+
+A credit-model reply travels upstream → server relay
+(`crates/cloud/src/inference/mod.rs`) → gateway (`crates/cloud/src/gateway.rs`,
+`inference::relay::serve`) → the computer's runtime socket
+(`crates/rpc/src/cloud.rs`, `crates/rpc/src/cloud_inference.rs`) → the
+loopback adapter (`crates/cloud-runtime/src/inference_relay.rs`) → the native
+harness. Every hop used to treat a slow next hop as a gone one.
+
+## Symptom (what the user saw)
+
+- A cloud turn on a credit model failed after a few seconds with "Model
+  request failed (managed_inference_stream_interrupted)". The server had read
+  the whole reply from upstream and charged the full usage. (2026-12-17,
+  staging: a new cloud Zapper's introduction, `workspace_99c1ccb0`, 8.8 s into
+  the stream, while the new computer was staging a harness bundle and
+  uploading transcripts on the same socket.)
+- Nothing on screen explained it, and the next message of a Zapper never came
+  (silent turn failures, recorded on `swarajbachu/zapper-threads-start-on-cloud`).
+
+## Occurrences
+
+| Date | PR/commit | What broke | Fix attempt |
+|---|---|---|---|
+| 2026-12-17 | `swarajbachu/relay-never-drops-billed-stream` (cause found by the #1047 investigation) | The server relay forwarded chunks through an 8-slot channel with a 1 s send timeout. When the consumer fell behind for one second, forwarding stopped for good while the relay kept reading upstream to the end and charged the verified usage: the user paid for a reply they never received, and the turn errored. Behind it, the gateway gave each reply frame 10 s on the runtime socket, and the computer kept 8 frames per request with `try_send`, so a briefly busy computer lost its reply at either hop too. | Backpressure on every hop: the relay waits for its consumer (`CONSUMER_IDLE`, 120 s), the gateway waits on the socket for the same limit, the computer buffers 512 frames (about 8 MiB). A consumer that is really gone (disconnected, or idle past the limit) cancels upstream; without terminal usage the request reconciles and its hold is released, so undelivered output is never charged. |
+
+## Root causes
+
+1. **A timeout was used as a liveness check.** "Did not take a chunk within
+   1 s" was read as "consumer gone", but a slow consumer is the normal case on
+   a computer that is starting up or on a busy socket.
+2. **Forwarding and billing were decoupled the wrong way round.** The relay
+   kept reading upstream after it stopped forwarding, to collect usage. That
+   charged for output nobody received and paid upstream for generation that
+   was already lost.
+3. **Each hop bounded its buffer on its own.** The server, gateway and
+   computer each picked a small bound and dropped on overflow, so the weakest
+   hop decided.
+
+## Fixes that worked / fixes that didn't
+
+Worked (this change, to be verified on staging):
+
+- Backpressure end to end, with one generous idle limit for a truly dead
+  consumer, and cancellation of upstream when the consumer is gone.
+
+Didn't:
+
+- "Continue reading upstream after a disconnect or backpressure, to account
+  for it" (the earlier policy in `internal-docs/managed-inference.md`). It
+  turned a slow consumer into a failed, charged turn.
+
+## Invariants
+
+| ID | Invariant | Enforced by | Status |
+|---|---|---|---|
+| INF-1 | A consumer that only reads slowly still receives the whole reply, and the verified usage is charged only after that. | `crates/cloud/src/inference/tests.rs` `a_slow_consumer_still_gets_the_whole_stream` | ADDED |
+| INF-2 | A consumer that disconnects cancels upstream, and nothing is charged for output it did not receive. | `crates/cloud/src/inference/tests.rs` `a_dropped_consumer_stops_upstream_and_is_not_charged` | ADDED |
+| INF-3 | A consumer idle past the limit counts as gone: upstream is cancelled, the reply ends in an error, nothing is charged. | `crates/cloud/src/inference/tests.rs` `a_consumer_idle_past_the_limit_cancels_upstream` | ADDED |
+| INF-4 | The computer buffers every frame of a long reply for a consumer that is only slow. | `crates/rpc/src/cloud_inference.rs` `a_slow_consumer_finds_every_reply_frame_buffered` | ADDED |
+| INF-5 | The gateway's inference reply send waits for the runtime socket rather than dropping a frame after a short timeout. | MISSING. Spec: in `crates/cloud/src/gateway.rs` tests, attach a runtime peer whose socket channel is full for 15 s, serve an inference reply, and assert the reply still arrives complete once the socket drains. | MISSING |
+
+## Before you touch the inference relay, the gateway or the runtime socket, read this
+
+- Never drop a reply because the next hop is slow. Wait, with one generous
+  idle limit for a dead consumer.
+- When the consumer is gone, cancel upstream; do not keep generating to
+  collect usage. Charges come only from terminal usage the consumer received.
+- A cancelled request has no authoritative usage: it reconciles and releases.
+  Never convert an estimate into a charge.
+- Known trade-off: a computer that drops the stream just before the terminal
+  frame gets that reply free. The admission spend limits still count the full
+  estimate of a request in reconciliation until its hold expires, which bounds
+  repeated use.
+
+## Related
+
+- silent-turn-failures.md (on `swarajbachu/zapper-threads-start-on-cloud`): the interrupted turn was
+  also invisible to the user.
+- `internal-docs/managed-inference.md`: billing rules for verified and missing
+  usage.

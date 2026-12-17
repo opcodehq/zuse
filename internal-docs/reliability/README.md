@@ -45,6 +45,9 @@ Status counts come from each file's Invariants table:
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **143** | **79** | **17** | **47** |
 | **Total (excluding reconnect)** | | **138** | **86** | **14** | **38** |
+| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 5 | 0 | 4 | 1 (INF-5) |
+| Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
+| **Total (excluding reconnect)** | | **143** | **79** | **17** | **47** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

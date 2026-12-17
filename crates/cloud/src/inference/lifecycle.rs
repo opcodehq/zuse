@@ -123,6 +123,10 @@ pub(super) const ADMISSIONS_PER_MINUTE: i64 = 60;
 
 /// The longest silence tolerated between upstream bytes.
 pub(super) const READ_IDLE: Duration = Duration::from_secs(120);
+/// The longest the relay waits for its consumer to take a chunk. Generous:
+/// a computer busy starting up or a slow socket must still get the whole
+/// reply. Past it the consumer counts as gone and upstream is cancelled.
+pub(crate) const CONSUMER_IDLE: Duration = Duration::from_secs(120);
 /// The longest a single upstream generation may stream.
 pub(super) const STREAM_DEADLINE: Duration = Duration::from_secs(15 * 60);
 /// Maintenance leaves a request alone until it can no longer be streaming.

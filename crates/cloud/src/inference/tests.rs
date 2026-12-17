@@ -292,32 +292,6 @@ async fn upstream_rejection_releases_hold_without_leaking_body() {
     assert_eq!(*ledger.outcomes.lock().unwrap(), vec![None]);
     task.abort();
 }
-#[tokio::test]
-async fn disconnect_still_accounts_for_completed_generation() {
-    let (inference, _, task) = fixture(StatusCode::OK, SUCCESS).await;
-    let ledger = Arc::new(FakeLedger::default());
-    let response = inference
-        .execute(
-            ledger.clone(),
-            "account".into(),
-            "one".into(),
-            "chat".into(),
-            body(),
-            None,
-        )
-        .await
-        .unwrap();
-    drop(response);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while ledger.outcomes.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
-    task.abort();
-}
 #[test]
 fn fragmented_sse_and_crlf_preserve_usage() {
     let mut accounting = stream::Accounting::default();
@@ -825,19 +799,47 @@ async fn client_streams_close_before_slow_settlement_or_reconciliation() {
     }
 }
 
-#[tokio::test]
-async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing() {
-    let router = Router::new().route("/responses", post(|| async {
-        let stream = futures::stream::unfold(0, |n| async move {
-            if n > 32 { return None; }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            let event = if n == 32 {
-                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
-            } else { "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n" };
-            Some((Ok::<_,std::io::Error>(axum::body::Bytes::from_static(event.as_bytes())), n+1))
-        });
-        ([("content-type", "text/event-stream")], Body::from_stream(stream))
-    }));
+/// An upstream that streams `events` text deltas, one every `pace`, then a
+/// completed frame with usage, counting the frames it produced. Dropping the
+/// relay's upstream request stops it.
+async fn paced_upstream(
+    events: usize,
+    pace: Duration,
+) -> (
+    Inference,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let produced = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = produced.clone();
+    let router = Router::new().route(
+        "/responses",
+        post(move || {
+            let counter = counter.clone();
+            async move {
+                let stream = futures::stream::unfold(0, move |n| {
+                    let counter = counter.clone();
+                    async move {
+                        if n > events {
+                            return None;
+                        }
+                        tokio::time::sleep(pace).await;
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let event = if n == events {
+                            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+                        } else {
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"
+                        };
+                        Some((
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(event.as_bytes())),
+                            n + 1,
+                        ))
+                    }
+                });
+                ([("content-type", "text/event-stream")], Body::from_stream(stream))
+            }
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -850,25 +852,136 @@ async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing()
     )
     .unwrap();
     inference.endpoint = format!("http://{address}/responses");
+    (inference, produced, server)
+}
+
+async fn settled(ledger: &FakeLedger) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !ledger
+            .states
+            .lock()
+            .unwrap()
+            .contains(&"reconciliation".into())
+            && ledger.outcomes.lock().unwrap().is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// INF-1: a consumer that reads slowly (here it takes nothing for two
+/// seconds, twice the old drop timeout) still receives the whole reply, and
+/// only then is the verified usage charged.
+#[tokio::test]
+async fn a_slow_consumer_still_gets_the_whole_stream() {
+    let (inference, _, server) = paced_upstream(32, Duration::from_millis(5)).await;
     let ledger = Arc::new(FakeLedger::default());
     let response = Arc::new(inference)
         .execute(
             ledger.clone(),
             "account".into(),
-            "backpressure".into(),
+            "slow".into(),
             "chat".into(),
             body(),
             None,
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Nothing is charged before the consumer has taken the reply.
+    assert!(ledger.outcomes.lock().unwrap().is_empty());
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(text.matches("response.output_text.delta").count(), 32);
+    assert!(text.contains("response.completed"));
+    assert!(!text.contains("event: error"), "{text}");
+    settled(&ledger).await;
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    server.abort();
+}
+
+/// INF-2: a consumer that disconnects mid-reply cancels upstream, and the
+/// request is never charged: without terminal usage it reconciles and its
+/// hold is released, as for any unverified work.
+#[tokio::test]
+async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
+    let (inference, produced, server) = paced_upstream(400, Duration::from_millis(5)).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "dropped".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let mut body = response.into_body().into_data_stream();
+    assert!(body.next().await.unwrap().is_ok());
+    drop(body);
+    settled(&ledger).await;
+    let stopped_at = produced.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        produced.load(Ordering::SeqCst),
+        stopped_at,
+        "upstream kept generating for a consumer that was gone"
+    );
+    assert!(
+        stopped_at < 400,
+        "upstream ran to the end ({stopped_at} frames)"
+    );
+    assert!(
+        ledger.outcomes.lock().unwrap().is_empty(),
+        "charged for undelivered output"
+    );
+    assert!(
+        ledger
+            .states
+            .lock()
+            .unwrap()
+            .contains(&"reconciliation".into())
+    );
+    server.abort();
+}
+
+/// INF-3: a consumer that holds the reply open but never reads is gone after
+/// the idle limit: upstream is cancelled, the reply ends in an error rather
+/// than a clean end, and nothing is charged.
+#[tokio::test]
+async fn a_consumer_idle_past_the_limit_cancels_upstream() {
+    let (mut inference, produced, server) = paced_upstream(400, Duration::from_millis(5)).await;
+    inference.consumer_idle = Duration::from_millis(300);
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "idle".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    settled(&ledger).await;
+    let stopped_at = produced.load(Ordering::SeqCst);
+    assert!(
+        stopped_at < 400,
+        "upstream ran to the end ({stopped_at} frames)"
+    );
+    assert!(ledger.outcomes.lock().unwrap().is_empty());
     assert!(
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .is_err()
     );
-    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
     server.abort();
 }
 
