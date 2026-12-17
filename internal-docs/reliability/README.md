@@ -25,8 +25,8 @@ Status counts come from each file's Invariants table:
 | Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 20 | 13 | 4 | 3 (ZAP-9, 16, 17) |
 | Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 19 | 13 | 3 | 3 (ZAP-9, 16, 19) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
-| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 2 | 4 (COST-02, 06, 15, 16) |
-| Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 2 | 3 (UPD-10, 11, 15) |
+| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
+| Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 10 | 6 | 1 | 3 (ROLL-2, 3, 10) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 18 | 12 | 1 | 5 (SLACK-4, 5, 8, 17, 18) |
 | Agent work killing the runtime | [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md) | 12 | 10 | 0 | 2 (KILL-11, 12), and KILL-7 unit half |
@@ -50,6 +50,11 @@ Open work that will flip rows from Missing to Tested when it merges:
 - `swarajbachu/waiting-is-not-working`: a chat waiting for input no longer counts as active (COST-02, UPD-10, UPD-11).
 - `swarajbachu/zapper-kickoff-on-start` and `swarajbachu/deleted-zapper-closes-everywhere`: the cloud Zapper becomes the local Zapper UI over a relayed engine (ZAP-9, ZAP-16, ZAP-17).
 - `swarajbachu/zapper-kickoff-on-start`: the cloud Zapper becomes the local Zapper UI over a relayed engine (ZAP-9).
+| **Total (excluding reconnect)** | | **138** | **79** | **16** | **43** |
+
+Open work that will flip rows from Missing to Tested when it merges:
+
+- `swarajbachu/zapper-kickoff-on-start` and `swarajbachu/deleted-zapper-closes-everywhere`: the cloud Zapper becomes the local Zapper UI over a relayed engine (ZAP-9, ZAP-17).
 - `swarajbachu/slack-sender-org-access`: one resolver and one admission for every command sender, and release of a computer whose first Slack request is refused (SLACK-4, SLACK-5, SENDER-1 to SENDER-5).
 
 When one of these lands, update the Status column in the same PR.
