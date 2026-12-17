@@ -12,6 +12,9 @@ use crate::state::{AppState, Indicator};
 
 pub(crate) mod cloud;
 
+/// The working line of a new Zapper's coordinator before its first reply.
+pub(crate) const ZAPPER_STARTING: &str = "Starting your Zapper…";
+
 /// A chat's turn activity.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TurnActivity {
@@ -71,7 +74,34 @@ pub(crate) enum Line {
 impl TurnActivity {
     /// A chat on an engine, from its session row and the send in flight.
     pub(crate) fn local(state: &AppState, chat: &str, now: DateTime<Utc>) -> Self {
-        Local::read(state, chat, now).activity()
+        Local::read(state, chat, now)
+            .activity()
+            .zapper_starting(state, chat)
+    }
+
+    /// A new Zapper speaks first: its coordinator reads as working, with
+    /// [`ZAPPER_STARTING`], from the moment it is created until its first
+    /// reply, on this computer or another (a cloud computer still starting
+    /// included), never as an empty chat. Only the line changes: nothing
+    /// runs yet that the composer could stop. A turn already running, or one
+    /// waiting on the user, keeps its own line.
+    fn zapper_starting(mut self, state: &AppState, chat: &str) -> Self {
+        let quiet = self.turn == Turn::Idle && self.line == Line::None;
+        let new_zapper = state
+            .coordinator_for_chat(chat)
+            .is_some_and(|zapper| zapper.coordinator_chat_id == chat);
+        let replied = state.selected_chat.as_deref() != Some(chat)
+            || state
+                .transcript
+                .iter()
+                .any(|entry| entry.role == zuse_model::MessageRole::Assistant);
+        if quiet && new_zapper && !replied {
+            self.line = Line::Working {
+                since: None,
+                notice: Some(ZAPPER_STARTING.into()),
+            };
+        }
+        self
     }
 
     /// The composer offers Stop and queues new messages instead of starting

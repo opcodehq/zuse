@@ -112,7 +112,11 @@ impl Shell {
             )];
         }
         self.agent_usage.machine = None;
-        let state = self.state.read(cx);
+        // The conversation in front is counted on its own computer's engine,
+        // this one's or another's (a Zapper's cloud computer included).
+        let account = self.state.read(cx).cloud_account.clone();
+        let viewer_id = self.state.read(cx).cloud_user_id().map(str::to_owned);
+        let state = self.conversation_state(cx).read(cx);
         let Some(engine) = state.engine().cloned() else {
             return Vec::new();
         };
@@ -123,13 +127,12 @@ impl Shell {
                 .collect();
             json!({
                 "threadId":chat.thread_id(),"targetDeviceId":chat.device_id,
-                "viewer":state.cloud_user_id(),
-                "organization":state.cloud_account.as_ref().and_then(|account| account["orgId"].as_str()),
+                "viewer":viewer_id,
+                "organization":account.as_ref().and_then(|account| account["orgId"].as_str()),
                 "activity":activity,
             })
         });
-        let viewer = state
-            .cloud_account
+        let viewer = account
             .as_ref()
             .map(|account| json!([account["user"]["id"], account["orgId"]]));
         let zapper = self.selected_zapper(cx);

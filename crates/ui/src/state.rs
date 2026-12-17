@@ -2581,9 +2581,9 @@ impl AppState {
     /// the Zapper whose coordinator it is, or the Zapper one of whose
     /// threads it executes ([`Self::zapper_thread_owner`]; that thread's
     /// logical chat id read as `session`). `row` is the computer's listed
-    /// row, when the app has it. A cloud conversation's own state carries it
-    /// (`carry_zapper`), so the Zapper surface reads the conversation in
-    /// front the same way wherever the Zapper runs.
+    /// row, when the app has it. That computer's state starts out knowing
+    /// it (`Shell::cloud_zapper_computer`), so the Zapper surface reads the
+    /// conversation in front the same way wherever the Zapper runs.
     pub(crate) fn cloud_zapper_for_session(
         &self,
         workspace: &str,
@@ -2633,16 +2633,6 @@ impl AppState {
         Some(zapper)
     }
 
-    /// Carry the Zapper this (cloud conversation's) state belongs to, if any.
-    /// Returns whether that changed.
-    pub(crate) fn carry_zapper(&mut self, zapper: Option<zuse_protocol::zappers::Zapper>) -> bool {
-        let zappers: Vec<_> = zapper.into_iter().collect();
-        if self.zappers == zappers {
-            return false;
-        }
-        self.zappers = zappers;
-        true
-    }
 
     /// A cloud Zapper and its computer are gone.
     pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
@@ -7640,10 +7630,11 @@ mod tests {
 
         let mut carried = AppState::new();
         carried.selected_chat = Some(coordinator.clone());
-        assert!(carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator, None)));
+        let carry = |found: Option<zuse_protocol::zappers::Zapper>| found.into_iter().collect();
+        assert!(carried.apply_zappers(carry(state.cloud_zapper_for_session("w1", &coordinator, None))));
         assert!(carried.selected_chat_is_zapper_coordinator());
-        assert!(!carried.carry_zapper(state.cloud_zapper_for_session("w1", &coordinator, None)));
-        assert!(carried.carry_zapper(None));
+        assert!(!carried.apply_zappers(carry(state.cloud_zapper_for_session("w1", &coordinator, None))));
+        assert!(carried.apply_zappers(Vec::new()));
         assert!(!carried.selected_chat_is_zapper_coordinator());
     }
 
