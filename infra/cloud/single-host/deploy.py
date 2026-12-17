@@ -90,6 +90,9 @@ def initialize(root, production, staging, image):
             "ZUSE_CLOUD_CREATE_ACCOUNTS=\n"
             "# Enable only with the computers migration and certified authority image.\n"
             "ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS=\n"
+            "# true runs scheduled/event automations: API routes + automation-worker.\n"
+            "# Needs migration 0062_automations.sql and an HTTPS API_ISSUER.\n"
+            "ZUSE_AUTOMATIONS_ENABLED=false\n"
         ))
         private_write(directory / "worker.env", "# Provider keys are never supplied to API/auth containers.\n"
                       + "".join(f"{key}=\n" for key in PROVIDER_KEYS) + "ZUSE_CLOUD_WORKER_POLL_MS=1000\n")
@@ -129,6 +132,15 @@ def entitled(runtime):
 
 def authority_enabled(runtime):
     return entitled(runtime) or bool(runtime.get("ZUSE_CLOUD_AUTH_WRITE_ACCOUNTS", "").strip())
+
+
+def automations_enabled(runtime):
+    """ZUSE_AUTOMATIONS_ENABLED in runtime.env turns on the API's automation routes and the worker."""
+    value = runtime.get("ZUSE_AUTOMATIONS_ENABLED", "").strip()
+    if value not in ("", "true", "false"):
+        # The binaries accept only the exact string "true"; "1" would silently stay off.
+        raise ValueError("ZUSE_AUTOMATIONS_ENABLED must be true or false")
+    return value == "true"
 
 
 def github_api(root, name, runtime):
@@ -226,6 +238,9 @@ def compose(root, name):
         command += ["--file", str(HERE / "account-events.yaml")]
     if name != "edge" and authority_enabled(runtime):
         command += ["--profile", "authority"]
+    if name != "edge" and automations_enabled(runtime):
+        # Without this worker nothing scheduled ever fires.
+        command += ["--profile", "automations"]
     if name != "edge" and entitled(runtime):
         # Paid usage must be settled and exported wherever every account may allocate.
         command += ["--profile", "billing"]

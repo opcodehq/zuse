@@ -188,7 +188,13 @@ impl Automations {
                         needs_approval,
                     )
                     .await?;
-                to_json(&saved)
+                let mut saved = to_json(&saved)?;
+                // Tell whoever saved it (the Zapper relays this to its owner)
+                // that it can't run here, instead of a quiet "saved, off".
+                if let Some(reason) = self.cloud_unavailable() {
+                    saved["cannotRun"] = reason.into();
+                }
+                Ok(saved)
             }
             Action::SetEnabled {
                 id,

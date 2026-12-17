@@ -665,6 +665,66 @@ mod owned {
         assert!(f.service.list(None).is_empty());
     }
 
+    /// 2026-12-17: hosted servers ran no automation worker and had
+    /// automations off, a cloud Zapper's automation saved "off, pending
+    /// approval" and nobody was told it could never run.
+    #[tokio::test]
+    async fn a_cloud_server_with_automations_off_says_so_where_they_are_saved() {
+        let f = fixture(vec![]);
+        f.service.set_hosted("root");
+        // Still connecting: no claim either way.
+        let made = f
+            .service
+            .for_zapper(
+                "release",
+                true,
+                ZapperAutomationAction::Save {
+                    id: None,
+                    expected_revision: None,
+                    automation: draft(false),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(made.get("cannotRun").is_none());
+        assert!(f.service.capabilities().get("cloudUnavailable").is_none());
+
+        // The server refused registration with `automations_disabled`.
+        f.service.set_server_disabled();
+        let renamed = ZapperAutomationDraft {
+            name: "Mornings".into(),
+            ..draft(false)
+        };
+        let made: Automation = serde_json::from_value(made).unwrap();
+        let saved = f
+            .service
+            .for_zapper(
+                "release",
+                true,
+                ZapperAutomationAction::Save {
+                    id: Some(made.id.clone()),
+                    expected_revision: Some(made.revision),
+                    automation: renamed,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved["cannotRun"], crate::automations::cloud::CLOUD_AUTOMATIONS_DISABLED);
+        assert_eq!(
+            f.service.capabilities()["cloudUnavailable"],
+            crate::automations::cloud::CLOUD_AUTOMATIONS_DISABLED
+        );
+        // The owner switching it on gets the reason, not a vague "not ready".
+        let saved: Automation = serde_json::from_value(saved).unwrap();
+        let refused = f.set(false, &saved, true).await.unwrap_err();
+        assert_eq!(refused, crate::automations::cloud::CLOUD_AUTOMATIONS_DISABLED);
+
+        // Once the server accepts registration, the notice goes away.
+        f.service.set_hooks(vec![], false, false);
+        assert!(f.service.capabilities().get("cloudUnavailable").is_none());
+        assert!(f.set(false, &saved, true).await.unwrap().config.enabled);
+    }
+
     #[tokio::test]
     async fn a_zapper_only_manages_what_it_owns() {
         let f = fixture(vec![]);

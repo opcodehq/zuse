@@ -38,6 +38,7 @@ Status counts come from each file's Invariants table:
 | Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 5 | 0 | 4 | 1 (INF-5) |
+| Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
@@ -46,6 +47,9 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **165** | **89** | **39** | **37** |
 | **Total (excluding reconnect)** | | **166** | **89** | **39** | **38** |
 | **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
+| **Total (excluding reconnect)** | | **168** | **89** | **40** | **39** |
+| **Total (excluding reconnect)** | | **169** | **89** | **40** | **40** |
+| **Total (excluding reconnect)** | | **167** | **87** | **41** | **39** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
