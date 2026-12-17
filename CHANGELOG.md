@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-17
+
+The first stable release since 0.27.19. It includes every change from the 0.28.0 previews.
+
+### Added
+
+- Team workspaces. Invite people with a role, share chats to view or edit, and share one plan, model keys, plugins, secrets, skills and automations. Messages in a shared chat run as the person who sent them.
+- Zappers, under Settings → Experimental. Run one on this computer or on Cloud, where the Zapper and each of its threads get their own computer. In a team workspace a Zapper is shared with the whole team. Zappers set up their own automations and remember context.
+- Zappers in Slack. Connect Slack, mention @Zuse or a Zapper by name in a channel, and keep a task going by replying in its thread. Mention @zuse on a GitHub issue to start a cloud chat there.
+- Use Zuse from a browser without installing the desktop app: sign up, set up a workspace and a computer, and start cloud chats on the web.
+- Run nearly 200 models on Zuse credits from your plan's allowance, at provider prices, beside your own subscriptions.
+- New Cloud plans in vCPU-hours: Cloud $20 includes 160, Max $50 includes 400, Max 2x $100 includes 800 and Max 4x $200 includes 1,600. Large computers are available on every plan. Current subscribers keep their allowance until renewal.
+- Computers as environments: one chat list across your computers and a Run on picker in the composer. An offline computer's chats stay readable, and messages to it go out when it's back.
+- Cloud previews: private live links to apps running on a cloud computer, and published sites and files that stay up after it sleeps.
+- Use Zuse from other apps over MCP.
+- Settings → Bedtime locks the desktop app every night at a time you choose.
+- Settings → Pull requests sets branch naming, drafts, auto-fix and Zuse Review, which now ships inside the app.
+- Switch workspaces on iPhone, iPad and Android.
+- Attach any file type, choose Persistent (24h) reasoning when the model supports it, and bring in your chats from Pi.
+
+### Changed
+
+- Hand off to Cloud moves the same chat, and follow-ups and Steer messages reach a running cloud turn.
+- Cloud computers update their runtime and agents in the background while you keep messaging. Server updates and short drops no longer show a Reconnecting banner.
+- Local agents use this computer's own logins, whichever account or workspace you're signed into.
+- Every workspace gets onboarding with a Get started checklist, a base computer and a setup chat.
+- Agent questions use one card on the composer, with numbered options and Back next to Continue.
+- The model picker is a compact list with real brand marks and an account rail.
+- Zuse opens straight away, and the desktop uses less battery and does less background work.
+
+### Fixed
+
+- A cloud Zapper opens in the same view as a local one. It starts on its own with "Starting your Zapper…", its question cards stay up while you type, and its background agents panel and usage show.
+- Cloud Zappers start their worker threads, read their replies and send them follow-ups. A Zapper waits for a worker's reply instead of taking an answered question as the end of its work.
+- Deleting a Zapper closes its conversations everywhere. Deleted or archived chats end without a Reconnect banner.
+- Model names stay the same through a chat, instead of switching to the model's raw id.
+- A computer waiting for your answer goes to sleep as usual, keeps the question while it sleeps, and still installs its updates.
+- Mentioning Zuse in Slack works on team computers. When a request can't run, the thread says why in plain words instead of "(rejected)", and no computer is left running.
+- Team chats no longer reconnect over and over.
+- A slow reply from a credit model is no longer cut off, and you're never charged for a reply that was interrupted.
+- New cloud chats start faster, especially on credit models.
+- When a ChatGPT sign-in stops working, Zuse renews it once. If that doesn't work, it says "Reconnect ChatGPT in Settings" instead of failing silently.
+- A message that can't start shows an error with Retry, instead of looking like it's working forever.
+- "Waiting for computer…" no longer shows under a failed run.
+- Older and newer versions of the app and a cloud computer keep working together.
+
 ## 0.28.0-preview.11 - 2026-12-17
 
 ### Added

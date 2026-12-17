@@ -1,4 +1,31 @@
 {
+	"0.28.0": {
+		"summary": "Teams, Zappers and Zuse on the web",
+		"scene": "zapper-ready",
+		"tint": "teal",
+		"highlights": [
+			{
+				"icon": "sparkle",
+				"title": "Team workspaces",
+				"body": "Invite your team, share chats, one plan, keys and plugins, and keep one chat list across your computers."
+			},
+			{
+				"icon": "bot",
+				"title": "Zappers on Cloud and in Slack",
+				"body": "A Zapper starts on its own computer, asks its first question and runs its threads. Your team reaches it from Slack."
+			},
+			{
+				"icon": "globe",
+				"title": "Zuse in your browser",
+				"body": "Sign up and chat on the web, with credit models and new Cloud plans in vCPU-hours."
+			},
+			{
+				"icon": "cloud",
+				"title": "Steadier cloud",
+				"body": "Faster starts, no reconnect loops, and slow replies arrive in full."
+			}
+		]
+	},
 	"0.28.0-preview.11": {
 		"summary": "Zappers in Slack, threads in view",
 		"scene": "slack-zappers",
@@ -245,33 +272,6 @@
 		]
 	},
 	"0.28.0-preview.1": {
-		"summary": "Team workspaces",
-		"scene": "team-workspaces",
-		"tint": "slate",
-		"highlights": [
-			{
-				"icon": "sparkle",
-				"title": "Team workspaces",
-				"body": "Invite your team with roles, share chats to view or edit, use one pool of hours, and share setup, keys and plugins."
-			},
-			{
-				"icon": "monitor",
-				"title": "Computers as environments",
-				"body": "One chat list across your computers and a Run on picker in the composer. An offline computer's chats stay readable."
-			},
-			{
-				"icon": "cloud",
-				"title": "Hand off in place",
-				"body": "The same chat moves to Cloud and carries on there, marked by a Moved to Cloud divider."
-			},
-			{
-				"icon": "globe",
-				"title": "Cloud previews",
-				"body": "Private live links to apps running on a cloud computer, and published sites and files that stay up after it sleeps."
-			}
-		]
-	},
-	"0.28.0": {
 		"summary": "Team workspaces",
 		"scene": "team-workspaces",
 		"tint": "slate",
