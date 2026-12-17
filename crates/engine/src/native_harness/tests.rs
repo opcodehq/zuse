@@ -1352,3 +1352,84 @@ async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
     );
     assert!(!root.path().join("profile/harness").exists());
 }
+
+/// Lists `model` only on a fresh read: a list read before the computer's
+/// sign-ins were in place, or with a connection whose fetch failed.
+struct StaleUntilRefreshed {
+    model: Option<&'static str>,
+    forced: std::sync::atomic::AtomicUsize,
+}
+#[async_trait]
+impl Models for StaleUntilRefreshed {
+    async fn inventory(&self, force: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        let mut ids = vec!["supergrok/other"];
+        if force {
+            self.forced.fetch_add(1, Ordering::SeqCst);
+            ids.extend(self.model);
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
+                id: id.into(),
+                label: id.into(),
+                context_window_tokens: Some(100000),
+                auto_compact_token_limit: None,
+                effective_context_window_percent: None,
+            })
+            .collect())
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+}
+
+/// RUN-2: a model missing from the cached inventory is read fresh once
+/// before the turn is refused (2026-12-17: every new computer's first turn
+/// failed "This model is unavailable" from the list it read at boot).
+#[tokio::test]
+async fn a_model_missing_from_the_cached_inventory_is_read_again_once() {
+    let root = tempfile::tempdir().unwrap();
+    let models = Arc::new(StaleUntilRefreshed {
+        model: Some("chatgpt/fixture"),
+        forced: Default::default(),
+    });
+    let harness = NativeHarness {
+        models: models.clone(),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let options = harness
+        .options(&request(root.path()), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(options.model, "chatgpt/fixture");
+    assert_eq!(models.forced.load(Ordering::SeqCst), 1);
+}
+
+/// RUN-1/RUN-2: a model still missing after the fresh read refuses the turn
+/// as not started (nothing reached the model), so the engine ends it failed
+/// and the message can be sent again, instead of an unknown outcome.
+#[tokio::test]
+async fn a_model_that_stays_missing_refuses_the_turn_as_not_started() {
+    let root = tempfile::tempdir().unwrap();
+    let models = Arc::new(StaleUntilRefreshed {
+        model: None,
+        forced: Default::default(),
+    });
+    let harness = NativeHarness {
+        models: models.clone(),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let (controls, _, _) = run_controls();
+    let error = match harness.run(request(root.path()), controls).await {
+        Ok(_) => panic!("a missing model must not start a turn"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(&error, HarnessError::NotStarted(message) if message.contains("This model is unavailable")),
+        "{error:?}"
+    );
+    assert_eq!(models.forced.load(Ordering::SeqCst), 1, "read again exactly once");
+}

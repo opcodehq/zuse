@@ -41,6 +41,23 @@ pub enum HarnessError {
     Discovery(#[from] CatalogFailure),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// The harness refused before sending anything to the agent or model
+    /// (no model could be resolved, nothing was spawned). Nothing ran, so
+    /// the turn ends failed, not with an unknown outcome, and a resend is
+    /// safe.
+    #[error("{0}")]
+    NotStarted(String),
+}
+
+impl HarnessError {
+    /// The same error, marked as raised before anything ran.
+    pub fn not_started(self) -> Self {
+        match self {
+            Self::NotStarted(_) => self,
+            Self::Protocol(message) => Self::NotStarted(message),
+            other => Self::NotStarted(other.to_string()),
+        }
+    }
 }
 
 /// Host identity retained across retries of the same durable user message.

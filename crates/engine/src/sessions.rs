@@ -4606,6 +4606,23 @@ fn sync_segment<'a>(
     Ok(())
 }
 
+/// How a run that failed to start ends. A harness that says nothing ran
+/// ([`zuse_providers::HarnessError::NotStarted`]) ends the turn failed, so
+/// the conversation's queue moves on and the message can be sent again.
+/// Any other start error may follow a driver that crossed turn/start (a lost
+/// response), so its outcome stays unknown: never infer no effects.
+fn start_failure_state(not_started: bool, message: &str) -> crate::execution_progress::State {
+    use crate::execution_progress::{FailureClass, State};
+    let class = FailureClass::classify(message);
+    if !not_started {
+        return State::OutcomeUnknown(class);
+    }
+    State::Failed(match class {
+        FailureClass::Unknown => FailureClass::NotStarted,
+        class => class,
+    })
+}
+
 fn record_slack_result(doc: &SessionDoc, message: &str, parts: &[MessagePart], status: DoneStatus) {
     // Server-admitted Slack queue messages carry attribution in their text.
     // Their completion receipts survive projection paging and computer sleeps.
@@ -4932,8 +4949,11 @@ async fn drive_run(
             stream
         }
         Err(err) => {
+            // The harness says nothing ran: the turn ends failed, not unknown,
+            // so the conversation moves on and the message can be sent again.
+            let not_started = matches!(err, zuse_providers::HarnessError::NotStarted(_));
             let message = err.to_string();
-            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
+            tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, not_started, "run failed to start");
             // The journal alone is live-only: without an entry the transcript
             // shows "Run failed" with no reason (an OpenCode server that never
             // booted looked exactly like that).
@@ -4968,15 +4988,11 @@ async fn drive_run(
                 },
             );
             if !resume_state.idle {
-                // A driver may have crossed turn/start before returning an
-                // error (for example a lost response). Never infer no effects.
                 inner.observe_execution(
                     &chat_id,
                     &resume_state.user_message_id,
                     None,
-                    crate::execution_progress::State::OutcomeUnknown(
-                        crate::execution_progress::FailureClass::classify(&message),
-                    ),
+                    start_failure_state(not_started, &message),
                 );
             }
             // A Slack thread waits for this message's receipt; without one it
@@ -4987,9 +5003,13 @@ async fn drive_run(
                 &resume_state.user_message_id,
                 &[MessagePart::Text {
                     id: "t0".into(),
-                    text: format!(
-                        "The agent could not start ({message}). It may have partly run; check the task in Zuse before retrying."
-                    ),
+                    text: if not_started {
+                        format!("The agent could not start ({message}). Nothing ran; send the message again.")
+                    } else {
+                        format!(
+                            "The agent could not start ({message}). It may have partly run; check the task in Zuse before retrying."
+                        )
+                    },
                 }],
                 DoneStatus::Errored,
             );

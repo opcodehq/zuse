@@ -161,6 +161,7 @@ impl Secrets {
             }
             HarnessError::Protocol(message) => HarnessError::Protocol(self.mask(&message)),
             HarnessError::Install(message) => HarnessError::Install(self.mask(&message)),
+            HarnessError::NotStarted(message) => HarnessError::NotStarted(self.mask(&message)),
             HarnessError::Discovery(mut failure) => {
                 failure.message = self.mask(&failure.message);
                 HarnessError::Discovery(failure)

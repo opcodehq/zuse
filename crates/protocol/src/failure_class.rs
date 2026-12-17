@@ -29,6 +29,9 @@ pub enum FailureClass {
     Timeout,
     /// The turn reported no progress for the liveness window and was ended.
     Stalled,
+    /// The agent refused the turn before anything ran (no model could be
+    /// resolved, nothing was spawned). Sending it again is safe.
+    NotStarted,
     Unknown,
 }
 
@@ -40,7 +43,7 @@ pub struct Wording {
 }
 
 impl FailureClass {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ModelCapacity,
         Self::CliModelUnsupported,
         Self::AuthFailed,
@@ -49,6 +52,7 @@ impl FailureClass {
         Self::Network,
         Self::Timeout,
         Self::Stalled,
+        Self::NotStarted,
         Self::Unknown,
     ];
 
@@ -63,6 +67,7 @@ impl FailureClass {
             Self::Network => "network",
             Self::Timeout => "timeout",
             Self::Stalled => "stalled",
+            Self::NotStarted => "not_started",
             Self::Unknown => "unknown",
         }
     }
@@ -210,6 +215,10 @@ impl FailureClass {
                 "Agent stopped responding",
                 "It made no progress for a long time, so the turn was ended and your queue moved on. Retry to send it again.",
             ),
+            Self::NotStarted => (
+                "Agent didn't start",
+                "Nothing ran on the computer. Retry to send your message again.",
+            ),
             Self::Unknown => return None,
         };
         Some(Wording { title, next })
@@ -222,7 +231,7 @@ mod tests {
 
     /// The strings the cloud runtime reports, the server stores and maps,
     /// and older apps read from `failureClass`.
-    const WIRE: [(&str, FailureClass); 9] = [
+    const WIRE: [(&str, FailureClass); 10] = [
         ("model_capacity", ModelCapacity),
         ("cli_model_unsupported", CliModelUnsupported),
         ("auth_failed", AuthFailed),
@@ -231,6 +240,7 @@ mod tests {
         ("network", Network),
         ("timeout", Timeout),
         ("stalled", Stalled),
+        ("not_started", NotStarted),
         ("unknown", Unknown),
     ];
 

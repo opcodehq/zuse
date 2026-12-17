@@ -73,6 +73,20 @@ const CREDITS_UNREACHABLE: &str =
 fn failure(error: impl std::fmt::Display) -> HarnessError {
     HarnessError::Protocol(error.to_string())
 }
+/// How many models each source contributed (`chatgpt=12 managed=4`): enough
+/// to tell a missing connection from a missing model, without listing ids.
+fn summary(inventory: &[HarnessModel]) -> String {
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for model in inventory {
+        let source = model.id.split_once('/').map_or("", |(source, _)| source);
+        *counts.entry(source).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(source, count)| format!("{source}={count}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 const REASONING: &[ReasoningLevel] = &[
     ReasoningLevel::Low,
     ReasoningLevel::Medium,
@@ -112,11 +126,31 @@ impl NativeHarness {
         {
             return Err(failure(crate::harness_models::CLOUD_INFERENCE_REQUIRED));
         }
-        let inventory = self
+        let mut inventory = self
             .models
             .inventory(false, cancel)
             .await
             .map_err(failure)?;
+        // A list read before this computer's sign-ins were in place, or one
+        // with a connection whose fetch failed, can lack a model the user
+        // just picked. Read it fresh once before refusing the turn.
+        if let Some(id) = request.model.as_deref()
+            && !inventory.iter().any(|model| model.id == id)
+        {
+            let stale = summary(&inventory);
+            inventory = self
+                .models
+                .inventory(true, cancel)
+                .await
+                .map_err(failure)?;
+            tracing::warn!(
+                model = id,
+                found = inventory.iter().any(|model| model.id == id),
+                before = %stale,
+                after = %summary(&inventory),
+                "Model missing from the cached inventory; read it again"
+            );
+        }
         let selected = match &request.model {
             Some(id) => inventory.iter().find(|model| &model.id == id),
             // Credits are spent only on a model the user picked.

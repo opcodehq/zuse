@@ -440,20 +440,28 @@ impl HarnessModels {
                 models.sort_by(|a, b| a.id.cmp(&b.id));
                 return Ok(models);
             }
-            let inventories = join_all(
-                candidates
-                    .into_iter()
-                    .map(|connection| self.transport.models(connection)),
-            )
+            let inventories = join_all(candidates.into_iter().map(|connection| async move {
+                (connection, self.transport.models(connection).await)
+            }))
             .await;
             let mut result = BTreeMap::new();
             let mut succeeded = false;
-            for inventory in inventories {
-                if let Ok(models) = inventory {
-                    succeeded = true;
-                    for model in models {
-                        result.entry(model.id.clone()).or_insert(model);
+            for (connection, inventory) in inventories {
+                match inventory {
+                    Ok(models) => {
+                        succeeded = true;
+                        for model in models {
+                            result.entry(model.id.clone()).or_insert(model);
+                        }
                     }
+                    // Another connection's models still list, so this one's
+                    // are simply absent: say so, or a turn on one of them
+                    // fails as "model unavailable" with nothing to go on.
+                    Err(error) => tracing::warn!(
+                        provider = connection.provider.as_str(),
+                        ?error,
+                        "Model inventory unavailable for a connection"
+                    ),
                 }
             }
             if !succeeded && local.is_empty() && self.transport.api.models().is_empty() {
