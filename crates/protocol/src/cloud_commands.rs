@@ -41,6 +41,12 @@ pub struct CloudSessionCommand {
     /// Never read from the encrypted payload.
     #[serde(skip)]
     pub author: Option<crate::slack::MessageSource>,
+    /// The Slack label of a request that came in through Slack. The computer
+    /// uses it only when the server-attached actor is the Slack ingress
+    /// marker ([`crate::cloud_task_commands::SLACK_SESSION_SOURCE_CAPABILITY`]);
+    /// a client-sealed command can't make a message look like it came from Slack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::slack::MessageSource>,
 }
 /// The workspace member a command acts for: the identity the server attaches
 /// to a command on an organization computer, re-checked before delivery and

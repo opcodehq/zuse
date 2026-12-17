@@ -670,6 +670,7 @@ impl Slack {
                         based_on: None,
                         expires_at: None,
                         author: None,
+                        source: None,
                     }),
                 ),
                 None => (

@@ -1025,6 +1025,7 @@ impl RuntimeControl {
             based_on,
             expires_at: None,
             author: None,
+            source: None,
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,

@@ -40,6 +40,12 @@ pub struct BackgroundWork {
 pub const QUEUE_PAUSED: &str = "cloud_task_queue_paused";
 pub const QUEUE_REVIEW_REQUIRED: &str = "cloud_task_unknown_outcome_review_required";
 pub const QUEUE_COMPUTER_ASLEEP: &str = "cloud_task_queue_computer_asleep";
+/// The computer takes a Slack request as a session command: the server
+/// attaches the Slack actor (`{"kind":"slack","member":…}`) to a run or steer,
+/// and the run carries its Slack label in [`crate::cloud_commands::CloudSessionCommand::source`].
+/// Without it the server sends the request as the member, with the Slack
+/// thread named in the text only.
+pub const SLACK_SESSION_SOURCE_CAPABILITY: &str = "rust-slack-session-source-v1";
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
