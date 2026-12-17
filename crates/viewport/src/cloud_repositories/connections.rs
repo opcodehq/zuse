@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(allowed_summary(&groups, &["gpt-5.5".into()]), "GPT-5.5");
         assert_eq!(
             allowed_summary(&groups, &["gpt-5.5".into(), "custom".into()]),
-            "GPT-5.5, custom"
+            "GPT-5.5, Custom"
         );
         assert_eq!(
             allowed_summary(
