@@ -846,7 +846,12 @@ impl Shell {
                     }
                     count += rows.pinned.0;
                     height += rows.pinned.1;
-                    lists.push(list);
+                    lists.push(
+                        div()
+                            .id(format!("{}:{}", group.key, parts[*computer].0))
+                            .child(list)
+                            .into_any_element(),
+                    );
                 }
                 if !lists.is_empty() {
                     let section = self.render_pinned_section(lists, count, height, theme, cx);
