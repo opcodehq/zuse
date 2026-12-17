@@ -18,17 +18,23 @@ pinned Antigravity archive.
 | [Devin](https://cli.devin.ai/) | macOS, when brew resolves: `brew install --cask devin-cli`; otherwise `curl -fsSL https://cli.devin.ai/install.sh \| bash` | `irm https://static.devin.ai/cli/setup.ps1 \| iex` |
 | Antigravity | Existing verified 1.1.1 archive in `acp::antigravity_archive`; no shell command | Same archive path on supported architectures |
 
-Unix shell commands run through `sh -c`, with PATH augmented from the user's login
-shell and npm toolchain. Native Windows `irm` commands run through
-`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`.
-Windows npm commands use the resolved npm launcher (normally `npm.cmd`).
+Unix shell commands download the script with `curl -fsSL` to a temporary file
+before executing it with `sh`/`bash` (so download failures are surfaced rather
+than silently succeeding through a pipe), with PATH augmented from the user's
+login shell, npm toolchain, and standard local/Homebrew bin directories. Native
+Windows `irm` commands run through
+`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command` with
+`-ErrorAction Stop` on `irm`. Windows npm commands invoke the resolved
+`npm-cli.js` through its sibling `node.exe`.
 
-If shell prerequisites are absent, these documented npm alternatives are used
-when npm resolves: `npm install -g @openai/codex`,
+If the primary installer fails (other than cancellation or timeout) or its
+prerequisites are absent, Zuse falls back to the documented alternative when
+available: `npm install -g @openai/codex`,
 `npm install -g @opencode/cli`,
-`npm install -g --ignore-scripts @earendil-works/pi-coding-agent`, and
-`npm install -g @xai-official/grok`. Codex also falls back to npm on Windows when
-PowerShell is unavailable. Grok's npm route is documented in its
+`npm install -g --ignore-scripts @earendil-works/pi-coding-agent`,
+`npm install -g @xai-official/grok`, and Devin's shell installer on macOS when
+Homebrew fails or is absent. Codex also falls back to npm on Windows when
+PowerShell fails or is unavailable. Grok's npm route is documented in its
 [enterprise guide](https://docs.x.ai/build/enterprise); its
 [published package metadata](https://registry.npmjs.org/@xai-official/grok/latest)
 includes Windows binaries. No action is offered when none of the documented
@@ -43,8 +49,10 @@ automatic elevation: an installer that needs sudo or an interactive prompt may
 fail. Cancelling does not undo files an installer already wrote.
 
 After installation, executable version caches for the agent are invalidated and
-the normal installed probe runs again. A missing binary produces PATH guidance;
-the running app's login-shell snapshot is not refreshed. Authentication remains a
+the normal installed probe runs again; if the CLI is not yet found, Zuse
+refreshes its login-shell PATH snapshot once so newly added profile entries take
+effect immediately without restarting the app. A still-missing binary produces
+PATH guidance along with any redacted installer output. Authentication remains a
 separate step. Hermes may additionally require its documented ACP Python extra
 for agent sessions; the Install action checks CLI detection only.
 
