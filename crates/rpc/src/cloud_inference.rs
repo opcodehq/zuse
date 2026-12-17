@@ -20,6 +20,11 @@ fn attached() -> &'static tokio::sync::watch::Sender<u64> {
     static ATTACHED: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
     ATTACHED.get_or_init(|| tokio::sync::watch::channel(0).0)
 }
+/// Reply frames buffered for one request while its consumer catches up. The
+/// socket reader cannot wait on one consumer, so this is the computer's slack:
+/// about 8 MiB at the gateway's 16 KiB frames, far above any one reply, so a
+/// consumer that is only slow never loses its stream.
+pub(crate) const REPLY_FRAMES: usize = 512;
 /// How long a request waits for the runtime socket to attach or reattach.
 const ATTACH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 pub(crate) struct Connection {
@@ -76,7 +81,7 @@ pub async fn request(
             _ => return Err(RpcError::Closed),
         }
     };
-    let (replies, rx) = mpsc::channel(8);
+    let (replies, rx) = mpsc::channel(REPLY_FRAMES);
     tx.try_send(Pending { request, replies })
         .map_err(|_| RpcError::Closed)?;
     Ok(rx)
@@ -121,6 +126,35 @@ mod tests {
         assert!(request("relay-test", message()).await.is_err());
         let (_new, mut requests) = connect("relay-test");
         assert!(requests.try_recv().is_err());
+    }
+
+    /// INF-4: the socket reader never waits on one consumer, so a consumer
+    /// that is only slow must find every reply frame buffered when it reads.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_consumer_finds_every_reply_frame_buffered() {
+        let (_socket, mut requests) = connect("slow-consumer");
+        let mut replies = request("slow-consumer", message()).await.unwrap();
+        let pending = requests.recv().await.unwrap();
+        // A long reply arrives while the consumer reads nothing.
+        for n in 0..REPLY_FRAMES {
+            pending
+                .replies
+                .try_send(InferenceReply {
+                    id: "request".into(),
+                    status: None,
+                    data: vec![0; 16 * 1024],
+                    done: n + 1 == REPLY_FRAMES,
+                })
+                .expect("a reply frame was dropped for a slow consumer");
+        }
+        let mut received = 0;
+        while let Some(reply) = replies.recv().await {
+            received += 1;
+            if reply.done {
+                break;
+            }
+        }
+        assert_eq!(received, REPLY_FRAMES);
     }
 
     #[tokio::test(start_paused = true)]

@@ -155,12 +155,18 @@ The reservation can exceed the final charge. The server charges rounded-up
 integer micros from upstream terminal usage. It never accepts client-reported
 usage or charges above the reservation without reconciliation.
 
-Wire tool schemas and streamed response bytes are forwarded unchanged. On client
-disconnect or sustained backpressure, the gateway continues reading the bounded
-upstream request to collect terminal usage. Generation can therefore continue
-and remain billable after Stop; it does not execute another agent tool.
-Immediate upstream cancellation with authoritative final usage needs upstream
-support and live acceptance before it can replace this policy.
+Wire tool schemas and streamed response bytes are forwarded unchanged, with
+backpressure: upstream is read only as fast as the consumer takes chunks, so a
+slow consumer (a computer busy starting up, a busy runtime socket) still gets
+the whole reply. Nothing on the path drops a reply for being slow: the gateway
+waits on the runtime socket and the relay waits on its consumer for up to two
+minutes (`CONSUMER_IDLE`), and the computer buffers about 8 MiB of reply frames
+per request. A consumer that disconnects, or takes nothing for `CONSUMER_IDLE`,
+is gone: the gateway cancels upstream at once and the request has no terminal
+usage, so it enters reconciliation and its hold is released. A reply the
+consumer never received is never charged. Stop works the same way. There is no
+authoritative partial usage, so a cancelled request charges nothing rather than
+an estimate.
 
 Known charges and releases are durable before settlement. A 60-second maintenance
 pass retries outcomes once a request can no longer be streaming (16 minutes)

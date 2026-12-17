@@ -18,6 +18,7 @@ use axum::{
 pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
+pub(crate) use lifecycle::CONSUMER_IDLE;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -45,6 +46,9 @@ pub struct Inference {
     endpoint: String,
     http: reqwest::Client,
     slots: Arc<Semaphore>,
+    /// How long the relay waits for its consumer to take the next chunk
+    /// before it counts the consumer as gone ([`lifecycle::CONSUMER_IDLE`]).
+    consumer_idle: Duration,
 }
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
@@ -99,6 +103,7 @@ impl Inference {
                 .read_timeout(lifecycle::READ_IDLE)
                 .build()?,
             slots: Arc::new(Semaphore::new(32)),
+            consumer_idle: lifecycle::CONSUMER_IDLE,
         })
     }
     pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
@@ -192,7 +197,7 @@ impl Inference {
         let response_id = id.clone();
         let request = AdmittedRequest { owner, id, model };
         // Own dispatch after durable admission even if the caller disconnects. A bounded
-        // deadline completes accounting without depending on the response consumer.
+        // deadline ends the stream; a consumer that is gone cancels it (see `run`).
         let forwarding_failed = Arc::new(AtomicBool::new(false));
         let failed = forwarding_failed.clone();
         tokio::spawn(async move {
@@ -312,21 +317,22 @@ impl Inference {
         ledger.streaming(owner, id).await?;
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
-        let mut forwarding = true;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let end = accounting.push(&chunk)?;
             let chunk = chunk.slice(..end);
-            // Continue reading usage after disconnect or backpressure. Never leave the
-            // upstream stream waiting on an absent UI consumer.
-            if forwarding {
-                match tokio::time::timeout(Duration::from_secs(1), sender.send(Ok(chunk))).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) => forwarding = false,
-                    Err(_) => {
-                        forwarding = false;
-                        forwarding_failed.store(true, Ordering::Release);
-                    }
+            // Backpressure, never a drop: upstream is read only as fast as the
+            // consumer takes chunks, so a slow consumer still gets the whole
+            // reply. A consumer that is gone (disconnected, or idle past
+            // `consumer_idle`) cancels upstream by dropping its stream here.
+            // Nothing it was not sent is charged: without terminal usage the
+            // request reconciles and its hold is released.
+            match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                Err(_) => {
+                    forwarding_failed.store(true, Ordering::Release);
+                    return Err(ApiError::unavailable("inference_consumer_idle"));
                 }
             }
             if accounting.terminal {

@@ -695,7 +695,9 @@ impl SessionRoom {
                                         async move {
                                             let text = json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":reply}).to_string();
                                             let Ok(budget) = bytes.acquire_many_owned(text.len() as u32).await else {return false};
-                                            matches!(tokio::time::timeout(FORWARD_WAIT, sender.send(Buffered {message:Message::Text(text.into()), _budget:budget})).await, Ok(Ok(())))
+                                            // A busy socket slows the reply (backpressure); only a
+                                            // closed or long-stuck one ends it.
+                                            matches!(tokio::time::timeout(crate::inference::CONSUMER_IDLE, sender.send(Buffered {message:Message::Text(text.into()), _budget:budget})).await, Ok(Ok(())))
                                         }
                                     }).await;
                                 });
