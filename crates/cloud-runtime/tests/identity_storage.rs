@@ -229,7 +229,10 @@ fn a_fresh_supervisor_launch_leaves_a_data_directory_the_runtime_enrolls() {
             let _ = self.0.kill();
             let _ = self.0.wait();
             if let Ok(pid) = std::fs::read_to_string(&self.1) {
-                let _ = Command::new("kill").args(["-9", pid.trim()]).status();
+                let _ = Command::new("kill")
+                    .args(["-9", pid.trim()])
+                    .stderr(std::process::Stdio::null())
+                    .status();
             }
         }
     }
