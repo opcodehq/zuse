@@ -1720,7 +1720,10 @@ fn slack_only_config(config: &a::AutomationConfig) -> bool {
 
 /// A saved agent as text, for a session-bound automation's locked field.
 fn saved_model_label(agent: &zuse_protocol::ChatConfig) -> String {
-    let model = agent.model.as_deref().unwrap_or("Agent default");
+    let model = agent
+        .model
+        .as_deref()
+        .map_or_else(|| "Agent default".to_owned(), crate::pickers::model_name);
     match agent.reasoning {
         Some(level) => format!("{model} · {}", crate::pickers::reasoning_label(level)),
         None => model.to_owned(),

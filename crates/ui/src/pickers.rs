@@ -40,28 +40,12 @@ pub(crate) use creation_sources::CreationIssueTitle;
 use crate::roll_text::{roll_text, rolling};
 use std::collections::{HashMap, HashSet};
 
-thread_local! {
-    /// Labels of every model a catalog has shown in this app, by id. A picker
-    /// whose own catalog hasn't arrived yet (a cloud chat just opened) names
-    /// its model as the catalog will, instead of showing the raw id first.
-    /// Pickers live on the UI thread, so one table per thread is one per app
-    /// (and keeps tests, which each run on their own thread, independent).
-    static KNOWN_MODEL_LABELS: std::cell::RefCell<HashMap<String, String>> =
-        Default::default();
-}
-
-pub(crate) fn remember_model_labels<'a>(models: impl IntoIterator<Item = &'a Model>) {
-    KNOWN_MODEL_LABELS.with_borrow_mut(|known| {
-        for model in models {
-            if !model.label.trim().is_empty() {
-                known.insert(model.id.clone(), model.label.clone());
-            }
-        }
-    });
-}
-
-pub(crate) fn known_model_label(id: &str) -> Option<String> {
-    KNOWN_MODEL_LABELS.with_borrow(|known| known.get(id).cloned())
+/// What a model is called on every surface: its catalog row's label when
+/// readable, else the label any catalog showed for it, else a humanised id
+/// (see [`zuse_protocol::model_names`]). Never the raw id, and never blank
+/// while a catalog refreshes.
+pub(crate) fn model_name(id: &str) -> String {
+    zuse_protocol::model_names::name(id, None)
 }
 use std::path::PathBuf;
 use std::time::Duration;
@@ -792,10 +776,7 @@ pub(crate) fn agent_brand_icon(
     model: Option<&str>,
 ) -> (&'static str, Option<gpui::Hsla>) {
     match model.filter(|_| harness == HarnessId::Zuse) {
-        Some(model) => {
-            let label = known_model_label(model).unwrap_or_default();
-            maker_brand_icon(ModelMaker::of(model, &label))
-        }
+        Some(model) => maker_brand_icon(ModelMaker::of(model, &model_name(model))),
         None => harness_brand_icon(harness),
     }
 }
@@ -2279,9 +2260,12 @@ impl Pickers {
     fn apply_model_catalog(
         &mut self,
         harness: HarnessId,
-        loaded: Loadable<Vec<Model>>,
+        mut loaded: Loadable<Vec<Model>>,
         cx: &mut Context<Self>,
     ) {
+        if let Loadable::Ready(models) = &mut loaded {
+            zuse_protocol::model_names::name_rows(models);
+        }
         if let Loadable::Error(error) = &loaded {
             if self.model_refresh_errors.get(&harness) == Some(error)
                 && matches!(
@@ -2311,7 +2295,6 @@ impl Pickers {
         let previous = self.highlighted_model(cx);
         self.model_menu.hover.cancel();
         if let Loadable::Ready(models) = &loaded {
-            remember_model_labels(models.iter());
             let fresh = self
                 .defaults
                 .remember_labels(models.iter().map(|m| (m.id.as_str(), m.label.as_str())));

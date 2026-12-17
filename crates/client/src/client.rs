@@ -1182,7 +1182,7 @@ impl Client {
                     }
                     _ => match cache.models(device_id, harness) {
                         Some(list) => {
-                            catalog::learn_labels(harness, &list);
+                            catalog::learn_labels(&list);
                             list
                         }
                         None => catalog::fallback_models(harness),

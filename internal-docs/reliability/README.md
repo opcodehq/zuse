@@ -41,6 +41,9 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **141** | **79** | **16** | **46** |
 | **Total (excluding reconnect)** | | **143** | **79** | **16** | **48** |
 | **Total (excluding reconnect)** | | **140** | **79** | **15** | **46** |
+| Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
+| Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
+| **Total (excluding reconnect)** | | **143** | **79** | **17** | **47** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

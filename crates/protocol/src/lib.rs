@@ -42,6 +42,7 @@ pub mod machine_setup;
 pub mod managed_connection;
 pub mod methods;
 pub mod model_maker;
+pub mod model_names;
 pub mod motion;
 pub mod permission;
 pub mod plugin_mentions;

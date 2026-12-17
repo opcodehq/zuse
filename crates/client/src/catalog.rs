@@ -513,46 +513,33 @@ pub fn normalize_models(harness: &str, models: Vec<ModelInfo>) -> Vec<ModelInfo>
         .collect()
 }
 
-/// Labels learned from hosts' live model catalogs, keyed by (harness, id):
-/// harnesses without a curated list (Codex, Cursor…) still get the host's
-/// human label instead of the raw model id.
-static LEARNED_LABELS: std::sync::LazyLock<
-    std::sync::RwLock<std::collections::HashMap<(String, String), String>>,
-> = std::sync::LazyLock::new(Default::default);
-
-pub(crate) fn learn_labels(harness: &str, models: &[ModelInfo]) {
-    let Ok(mut map) = LEARNED_LABELS.write() else {
-        return;
-    };
+/// Teach the shared model-name resolver a host's live catalog
+/// ([`zuse_protocol::model_names`]): harnesses without a curated list
+/// (Codex, Cursor…) still get the host's human label.
+pub(crate) fn learn_labels(models: &[ModelInfo]) {
     for m in models {
-        if !m.label.trim().is_empty() && m.label != m.id {
-            map.insert((harness.to_owned(), m.id.clone()), m.label.clone());
+        zuse_protocol::model_names::remember(&m.id, &m.label);
+        if let Some(base) = stripped_1m(&m.id) {
+            zuse_protocol::model_names::remember(base, &m.label);
         }
     }
 }
 
-fn learned_label(harness: &str, model_id: &str) -> Option<String> {
-    let map = LEARNED_LABELS.read().ok()?;
-    map.get(&(harness.to_owned(), model_id.to_owned()))
-        .or_else(|| {
-            stripped_1m(model_id).and_then(|base| map.get(&(harness.to_owned(), base.to_owned())))
-        })
-        .cloned()
-}
-
-/// Human label for a chat's model id (chip / row subtitle).
+/// Human label for a chat's model id (chip / row subtitle), from the same
+/// resolver every desktop surface uses: the bundled catalog's label, else
+/// a learned one, else the curated one, else the id humanised.
 pub fn model_label(harness: &str, model_id: &str) -> String {
     let catalog = fallback_models(harness);
-    if let Some(found) = catalog
+    let base = stripped_1m(model_id);
+    let row = catalog
         .iter()
         .find(|m| m.id == model_id)
-        .or_else(|| stripped_1m(model_id).and_then(|base| catalog.iter().find(|m| m.id == base)))
-    {
-        return found.label.clone();
-    }
-    learned_label(harness, model_id)
-        .or_else(|| curated_label(model_id, &curated_catalog(harness)))
-        .unwrap_or_else(|| model_id.to_owned())
+        .or_else(|| base.and_then(|base| catalog.iter().find(|m| m.id == base)))
+        .map(|m| m.label.clone())
+        .or_else(|| zuse_protocol::model_names::known(model_id))
+        .or_else(|| base.and_then(zuse_protocol::model_names::known))
+        .or_else(|| curated_label(model_id, &curated_catalog(harness)));
+    zuse_protocol::model_names::name(model_id, row.as_deref())
 }
 
 /// Last-known live catalogs on disk (`{data_dir}/catalogs/{device}.json`):
@@ -640,14 +627,14 @@ impl DiskCatalog {
             let Ok(catalog) = serde_json::from_slice::<DeviceCatalog>(&bytes) else {
                 continue;
             };
-            for (harness, models) in &catalog.models {
-                learn_labels(harness, models);
+            for models in catalog.models.values() {
+                learn_labels(models);
             }
         }
     }
 
     pub(crate) fn put_models(&self, device_id: &str, harness: &str, list: &[ModelInfo]) {
-        learn_labels(harness, list);
+        learn_labels(list);
         let mut catalog = self.load(device_id);
         catalog.models.insert(harness.to_owned(), list.to_vec());
         self.store(device_id, &catalog);

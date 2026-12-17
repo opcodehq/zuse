@@ -91,10 +91,9 @@ pub struct ComposerDefaults {
     /// against that model's catalog row, so it stays safe to send before the
     /// catalog reloads (the Claude harness appends `[1m]` to any model id).
     pub model_options_by_model: HashMap<HarnessId, HashMap<String, ModelOptions>>,
-    /// Every model label ever seen (id → label), fed from catalog loads.
-    /// The chip's fallback while a harness's list is still loading — a
-    /// session whose configured model differs from the remembered pick
-    /// would otherwise flash the raw id on switch.
+    /// Every readable model label ever seen (id → label), fed from local
+    /// and cloud catalog loads. It is the on-disk copy of
+    /// [`zuse_protocol::model_names`]' memory, so names survive a restart.
     pub model_labels: HashMap<String, String>,
     /// Last device picked for new sessions (the composer's device selector).
     pub device: Option<String>,
@@ -122,7 +121,7 @@ impl ComposerDefaults {
     pub fn load(data_dir: &Path) -> Self {
         match std::fs::read_to_string(Self::path(data_dir)) {
             Ok(text) => match serde_json::from_str::<ComposerDefaults>(&text) {
-                Ok(defaults) => defaults,
+                Ok(defaults) => defaults.teach_labels(),
                 Err(err) => {
                     tracing::warn!(error = %err, "composer-defaults corrupt; using defaults");
                     Self::default()
@@ -139,6 +138,7 @@ impl ComposerDefaults {
         match std::fs::read_to_string(Self::path(data_dir)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             text => serde_json::from_str(&text?)
+                .map(Self::teach_labels)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
         }
     }
@@ -259,9 +259,13 @@ impl ComposerDefaults {
         }
     }
 
-    /// The cached display label for a model id, if ever seen.
-    pub fn label_for(&self, id: &str) -> Option<&str> {
-        self.model_labels.get(id).map(String::as_str)
+    /// Names saved by earlier runs answer [`zuse_protocol::model_names`]
+    /// before any catalog of this run arrives.
+    fn teach_labels(self) -> Self {
+        for (id, label) in &self.model_labels {
+            zuse_protocol::model_names::remember(id, label);
+        }
+        self
     }
 
     /// Move what is remembered under other names for a model to its
@@ -334,6 +338,10 @@ impl ComposerDefaults {
     ) -> bool {
         let mut changed = false;
         for (id, label) in models {
+            zuse_protocol::model_names::remember(id, label);
+            if label.trim().is_empty() || label == id {
+                continue;
+            }
             if self.model_labels.get(id).map(String::as_str) != Some(label) {
                 self.model_labels.insert(id.to_string(), label.to_string());
                 changed = true;

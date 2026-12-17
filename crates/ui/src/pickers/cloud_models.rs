@@ -101,6 +101,11 @@ impl Pickers {
                     }
                     catalog.providers.retain(|agent| !agent.models.is_empty());
                 }
+                // Rows are named once, here: a refresh whose rows only carry
+                // their ids keeps the names earlier catalogs gave them.
+                for agent in &mut catalog.providers {
+                    zuse_protocol::model_names::name_rows(&mut agent.models);
+                }
                 let changed = self.cloud.model_error.take().is_some() || self.cloud.model_waiting;
                 self.cloud.model_waiting = false;
                 if self.cloud.catalog.as_ref() == Some(&catalog) {
@@ -110,12 +115,18 @@ impl Pickers {
                     return;
                 }
                 self.model_menu.hover.cancel();
-                super::remember_model_labels(
+                // Cloud names are saved like local ones, so a restarted app
+                // names a cloud chat's model before its catalog arrives.
+                let fresh = self.defaults.remember_labels(
                     catalog
                         .providers
                         .iter()
-                        .flat_map(|provider| provider.models.iter()),
+                        .flat_map(|provider| provider.models.iter())
+                        .map(|model| (model.id.as_str(), model.label.as_str())),
                 );
+                if fresh {
+                    self.save_defaults();
+                }
                 self.cloud.models = catalog
                     .providers
                     .iter()
@@ -219,5 +230,133 @@ impl Pickers {
         self.cloud.refresh();
         self.ensure_cloud(cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod model_name_tests {
+    use super::super::ModelName;
+    use super::*;
+    use serde_json::json;
+
+    fn bound_picker(cx: &mut gpui::TestAppContext, model: &str) -> Entity<Pickers> {
+        let (send, _receive) = tokio::sync::mpsc::channel(1);
+        let (_replies, replies) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        let running = ChatConfig {
+            harness: HarnessId::Zuse,
+            model: Some(model.into()),
+            reasoning: Some(ReasoningLevel::Medium),
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            plan: false,
+        };
+        picker.update(cx, |picker, cx| {
+            picker.bind_cloud_task(
+                crate::state::CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "computer".into(),
+                    initial_session: "chat".into(),
+                },
+                "boxd".into(),
+                None,
+                Default::default(),
+                Some(running),
+                cx,
+            );
+        });
+        picker
+    }
+
+    fn catalog(rows: serde_json::Value) -> Value {
+        json!({"providers":[{"id":"zuse","name":"Zuse","defaultModel":"","models":rows}]})
+    }
+
+    fn chip(picker: &Entity<Pickers>, cx: &mut gpui::TestAppContext) -> ModelName {
+        picker.update(cx, |picker, cx| picker.selection(cx).name())
+    }
+
+    #[gpui::test]
+    fn a_catalog_refresh_never_changes_the_chip(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let id = "chatgpt/gpt-chip-refresh";
+        let picker = bound_picker(cx, id);
+        let named = ModelName::Named("GPT Chip Refresh".into());
+        picker.update(cx, |picker, cx| {
+            picker.receive_cloud_models(
+                catalog(json!([{"id":id,"label":"GPT Chip Refresh","reasoningLevels":["low","medium"]}])),
+                cx,
+            );
+        });
+        assert_eq!(chip(&picker, cx), named);
+        // The catalog is cleared while the context reloads (the spinner).
+        picker.update(cx, |picker, _| {
+            picker.cloud.catalog = None;
+            picker.cloud.models.clear();
+            picker.cloud.harnesses = Loadable::Idle;
+        });
+        assert_eq!(chip(&picker, cx), named);
+        // The refreshed catalog's row carries only its id.
+        picker.update(cx, |picker, cx| {
+            picker.receive_cloud_models(catalog(json!([{"id":id,"label":id}])), cx);
+        });
+        assert_eq!(chip(&picker, cx), named);
+        // The refreshed catalog no longer lists the model at all.
+        picker.update(cx, |picker, cx| {
+            picker.receive_cloud_models(
+                catalog(json!([{"id":"chatgpt/gpt-other-chip","label":"Other"}])),
+                cx,
+            );
+        });
+        assert_eq!(chip(&picker, cx), named);
+    }
+
+    #[gpui::test]
+    fn a_prefixed_id_takes_its_agents_name(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        // Only the agent's own unprefixed id was ever named.
+        zuse_protocol::model_names::remember("gpt-chip-prefixed", "GPT Chip Prefixed");
+        let picker = bound_picker(cx, "chatgpt/gpt-chip-prefixed");
+        assert_eq!(
+            chip(&picker, cx),
+            ModelName::Named("GPT Chip Prefixed".into())
+        );
+        picker.update(cx, |picker, cx| {
+            picker.receive_cloud_models(
+                catalog(json!([{"id":"chatgpt/gpt-chip-prefixed","label":"gpt-chip-prefixed"}])),
+                cx,
+            );
+            let row = &picker.cloud.catalog.as_ref().unwrap().providers[0].models[0];
+            assert_eq!(
+                row.label, "GPT Chip Prefixed",
+                "the picker row reads the same"
+            );
+        });
+        assert_eq!(
+            chip(&picker, cx),
+            ModelName::Named("GPT Chip Prefixed".into())
+        );
+    }
+
+    #[gpui::test]
+    fn a_missing_model_still_reads_as_a_name(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let picker = bound_picker(cx, "chatgpt/gpt-7.7-unseen-chip");
+        assert_eq!(
+            chip(&picker, cx),
+            ModelName::Named("GPT-7.7 Unseen Chip".into())
+        );
+        assert_eq!(
+            super::super::model_name("chatgpt/gpt-7.7-unseen-chip"),
+            "GPT-7.7 Unseen Chip"
+        );
     }
 }
