@@ -321,8 +321,9 @@ impl Slack {
         if is_zapper {
             if phase == "queued" {
                 e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
+                e.text = self.readable(token, &e.team, &e.text).await;
             }
-            return self.process_zapper(e, &access, token, phase).await;
+            return self.process_zapper(e, &access, token, &bot, phase).await;
         }
         if phase == "queued" {
             self.acknowledge(e, token).await;
@@ -351,6 +352,8 @@ impl Slack {
         }
         if phase == "queued" {
             e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
+            // People and the agent read names, never Slack ids.
+            e.text = self.readable(token, &e.team, &e.text).await;
             if e.text.is_empty() {
                 e.result=Some("Mention Zuse with a task, or send a direct message. Mention Zuse in the same thread to continue.".into());
                 return self.save(e, "finish", 0).await;
@@ -415,10 +418,11 @@ impl Slack {
                     return self.save(e, "finish", 0).await;
                 }
                 if let Some(text) = message["text"].as_str() {
-                    e.context.push(format!(
-                        "{}: {text}",
-                        message["user"].as_str().unwrap_or("Slack member")
-                    ));
+                    let line = match message["user"].as_str() {
+                        Some(user) => format!("<@{user}>: {text}"),
+                        None => format!("Slack member: {text}"),
+                    };
+                    e.context.push(self.readable(token, &e.team, &line).await);
                 }
             }
             if e.context.iter().map(String::len).sum::<usize>() > 40_000 || e.context.len() > 200 {

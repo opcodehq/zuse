@@ -111,7 +111,8 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
 }
 /// A plain reply in a Slack thread, without a mention. In channels a mention
 /// arrives as its own `app_mention` event and in direct messages [`event`]
-/// already takes it, so only unmentioned replies come through here.
+/// already takes it, so only unmentioned replies come through here. A reply
+/// that mentions someone else is for them, not Zuse.
 pub(super) fn followup(body: &Value, bot: &str) -> Option<Event> {
     let ev = &body["event"];
     if ev["type"] != "message"
@@ -125,6 +126,10 @@ pub(super) fn followup(body: &Value, bot: &str) -> Option<Event> {
         || ev["text"]
             .as_str()
             .is_some_and(|text| text.contains(&format!("<@{bot}>")))
+        // A reply to someone else is between people, not a request.
+        || ev["text"]
+            .as_str()
+            .is_some_and(|text| super::mentions::addressed_to_others(text, bot))
     {
         return None;
     }

@@ -161,7 +161,14 @@ pub struct ZapperRequest<'a> {
     pub channel_name: Option<&'a str>,
     pub thread: &'a str,
     pub text: &'a str,
+    /// Replies people sent each other in the thread since the Zapper last
+    /// took a request there, one per line: context, not a request. Not part
+    /// of the message people see.
+    pub between_people: Option<&'a str>,
 }
+/// Heads [`ZapperRequest::between_people`] in a request's prompt.
+pub const BETWEEN_PEOPLE: &str =
+    "Earlier in this thread, between people (not addressed to you, context only):";
 impl<'a> ZapperRequest<'a> {
     /// Message ids the Slack worker gives its requests.
     pub fn is_message_id(id: &str) -> bool {
@@ -172,8 +179,13 @@ impl<'a> ZapperRequest<'a> {
             .channel_name
             .map(|name| format!(", #{name}"))
             .unwrap_or_default();
+        let between = self
+            .between_people
+            .filter(|lines| !lines.trim().is_empty())
+            .map(|lines| format!("\n\n{BETWEEN_PEOPLE}\n{lines}"))
+            .unwrap_or_default();
         format!(
-            "{} in Slack (team {}, channel {}{name}, thread {}):\n\n{}",
+            "{} in Slack (team {}, channel {}{name}, thread {}):\n\n{}{between}",
             self.author, self.team, self.channel, self.thread, self.text
         )
     }
@@ -186,6 +198,10 @@ impl<'a> ZapperRequest<'a> {
             Some((id, name)) => (id, Some(name)),
             None => (channel, None),
         };
+        let (text, between_people) = match text.split_once(&format!("\n\n{BETWEEN_PEOPLE}\n")) {
+            Some((text, lines)) => (text, Some(lines)),
+            None => (text, None),
+        };
         Some(Self {
             author,
             team,
@@ -193,6 +209,7 @@ impl<'a> ZapperRequest<'a> {
             channel_name,
             thread,
             text,
+            between_people,
         })
     }
 }
@@ -498,15 +515,18 @@ mod zapper_request_tests {
     #[test]
     fn a_slack_request_round_trips_with_and_without_a_channel_name() {
         for channel_name in [Some("web"), None] {
-            let request = ZapperRequest {
-                author: "Ada Park",
-                team: "T1",
-                channel: "C1",
-                channel_name,
-                thread: "1788900120.114209",
-                text: "is it up?\n\nasking for Sam",
-            };
-            assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
+            for between_people in [None, Some("@Sam: @Ada is it up?\n@Ada: @Sam checking")] {
+                let request = ZapperRequest {
+                    author: "Ada Park",
+                    team: "T1",
+                    channel: "C1",
+                    channel_name,
+                    thread: "1788900120.114209",
+                    text: "is it up?\n\nasking for Sam",
+                    between_people,
+                };
+                assert_eq!(ZapperRequest::parse(&request.prompt()), Some(request));
+            }
         }
         assert_eq!(
             ZapperRequest::parse("Ada in Slack (team T1, channel C1, thread 1.2):\n\nhi")

@@ -215,6 +215,11 @@ impl Slack {
                 return None;
             }
             let reply = links::linked_reply(body, bot)?;
+            // A reply to someone else in the thread is between people: the
+            // Zapper reads it with its next request there, not as one.
+            if reply.between_people {
+                return None;
+            }
             let mut mention = body.clone();
             mention["event"]["type"] = json!("app_mention");
             if let Some(event) = mention["event"].as_object_mut() {
@@ -242,6 +247,52 @@ impl Slack {
             return Ok(Some(event));
         }
         Ok(None)
+    }
+    /// What people said to each other in this thread since the Zapper last
+    /// took a request in it: the replies that mention someone and not Zuse,
+    /// which never reached it. One line each, with readable names. Best
+    /// effort and bounded; empty when Slack can't be read.
+    async fn between_people(&self, e: &Event, token: &str, bot: &str) -> String {
+        if e.thread == e.ts {
+            return String::new();
+        }
+        let since: Option<String> = sqlx::query_scalar("SELECT max(message_ts) FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4 AND message_ts<$5")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).bind(&e.ts)
+            .fetch_one(&self.pool).await.ok().flatten();
+        let query = json!({"channel":e.channel,"ts":e.thread,"oldest":since.as_deref().unwrap_or(&e.thread),"latest":e.ts,"inclusive":false,"limit":BETWEEN_LIMIT});
+        let Ok(page) = self.api(token, "conversations.replies", query).await else {
+            return String::new();
+        };
+        let mut lines: Vec<String> = vec![];
+        for message in page["messages"].as_array().into_iter().flatten() {
+            let (Some(user), Some(text)) = (message["user"].as_str(), message["text"].as_str())
+            else {
+                continue;
+            };
+            if user == bot
+                || message["bot_id"].as_str().is_some_and(|id| !id.is_empty())
+                || message["ts"] == e.ts
+                || !super::mentions::addressed_to_others(text, bot)
+            {
+                continue;
+            }
+            lines.push(
+                self.readable(token, &e.team, &format!("<@{user}>: {text}"))
+                    .await,
+            );
+        }
+        // The most recent ones, within a small budget.
+        let mut kept: Vec<String> = vec![];
+        let mut size = 0;
+        for line in lines.into_iter().rev().take(BETWEEN_LIMIT) {
+            size += line.len();
+            if size > BETWEEN_BYTES {
+                break;
+            }
+            kept.push(line);
+        }
+        kept.reverse();
+        kept.join("\n")
     }
     async fn channel_routes(&self, e: &Event) -> Result<Vec<Route>, ApiError> {
         let rows = sqlx::query("SELECT z.workspace_id,z.zapper_id,z.route_number FROM zuse_rust_slack_zappers z JOIN zuse_rust_slack_installs i USING(team_id) WHERE z.team_id=$1 AND z.channel_id=$2 AND z.account_id=i.scope_owner ORDER BY z.route_number")
@@ -330,6 +381,7 @@ impl Slack {
         e: &mut Event,
         access: &Access,
         token: &str,
+        bot: &str,
         phase: &str,
     ) -> Result<(), ApiError> {
         use zuse_protocol::cloud_task_commands as wire;
@@ -444,6 +496,7 @@ impl Slack {
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| e.user.clone());
+            let between = self.between_people(e, token, bot).await;
             let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4")
                 .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&zapper_id).fetch_optional(&self.pool).await?;
             e.text = zuse_protocol::slack::ZapperRequest {
@@ -454,6 +507,7 @@ impl Slack {
                 channel_name: channel_name.as_deref().filter(|name| *name != e.channel),
                 thread: &e.thread,
                 text: &e.text,
+                between_people: Some(&between),
             }
             .prompt();
             e.session = Some(zapper.coordinator_chat_id);
@@ -681,3 +735,8 @@ pub(crate) async fn queue_worker_reply(
     }
     Ok(())
 }
+
+/// At most this many between-people replies ride with a request…
+const BETWEEN_LIMIT: usize = 20;
+/// …within this many bytes.
+const BETWEEN_BYTES: usize = 8_000;
