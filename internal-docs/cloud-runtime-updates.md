@@ -188,6 +188,25 @@ phase 1:
    computer…". This is the only blocking path, about 1.2-2.8 s, and it is rare
    by design.
 
+### What counts as busy
+
+One definition, in the engine (`sessions.rs` `is_working`): a turn is busy
+while it *works* (streams, runs tools). A turn waiting for the user's answer is
+not work, however long it waits (2026-12-16: an unanswered Zapper question
+kept a computer awake and every update at 0 bytes for 15 hours).
+
+| Decision | Waits for |
+|---|---|
+| Idle sleep (server SQL, runtime activity beat, command heartbeats) | working turns only |
+| Background download and staging | working turns only, at most `BACKGROUND_GATE_MAX` (30 min); staging never interrupts a turn |
+| CLI bundle adoption | a working turn of the *same* agent only; other agents' turns and waiting turns run from their own retained bundle |
+| In-place runtime swap (exec) | every turn in flight, waiting ones included: exec would lose the question |
+
+A computer sleeps with a pending question: memory sleep keeps the waiting turn
+(`settle_retained_turns` skips it), and an answer is a waking send that resumes
+the same turn. A staged runtime then swaps at the next moment with no turn in
+flight, or after the next cold start.
+
 This is a refinement of "update on wake": if the swap happens on wake, every
 update costs the user a cold agent. A swap at sleep costs them nothing. The
 trade-off is that a computer runs one more session on its old runtime.
