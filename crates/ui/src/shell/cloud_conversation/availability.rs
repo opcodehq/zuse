@@ -442,7 +442,10 @@ impl Machine {
     /// computer. Terminal, so a later status, Reconnect or wake changes
     /// nothing.
     fn end(&mut self, ended: Ended) {
-        if self.ended.is_some_and(|known| known != Ended::Archived || ended == Ended::Archived) {
+        if self
+            .ended
+            .is_some_and(|known| known != Ended::Archived || ended == Ended::Archived)
+        {
             return;
         }
         self.ended = Some(ended);
@@ -622,7 +625,10 @@ impl Machine {
     }
 
     fn watch(&mut self, interactive: bool) {
-        if self.ended.is_some() || !self.owner() || interactive && (self.facts.operation || !self.facts.controls) {
+        if self.ended.is_some()
+            || !self.owner()
+            || interactive && (self.facts.operation || !self.facts.controls)
+        {
             return;
         }
         self.watching = true;
@@ -945,10 +951,19 @@ mod tests {
         let mut connected = ready;
         connected.link = Link::Connected;
         for (stop, ended) in [
-            (json!({"state":"blocked","epoch":2,"reason":"deleted","message":DELETED_MESSAGE}), Ended::Deleted),
-            (json!({"state":"blocked","epoch":2,"reason":"archived","message":ARCHIVED_MESSAGE}), Ended::Archived),
+            (
+                json!({"state":"blocked","epoch":2,"reason":"deleted","message":DELETED_MESSAGE}),
+                Ended::Deleted,
+            ),
+            (
+                json!({"state":"blocked","epoch":2,"reason":"archived","message":ARCHIVED_MESSAGE}),
+                Ended::Archived,
+            ),
             // A controller from before the `deleted` reason.
-            (json!({"state":"blocked","epoch":2,"message":ARCHIVED_MESSAGE}), Ended::Archived),
+            (
+                json!({"state":"blocked","epoch":2,"message":ARCHIVED_MESSAGE}),
+                Ended::Archived,
+            ),
         ] {
             let mut machine = owner();
             environment(&mut machine, "ready", ready);
@@ -957,7 +972,12 @@ mod tests {
             // controller reconnects, which reads the row as gone.
             let mut down = ready;
             down.link = Link::Down;
-            status(&mut machine, json!({"state":"reconnecting","fault":"cloud"}), down, start);
+            status(
+                &mut machine,
+                json!({"state":"reconnecting","fault":"cloud"}),
+                down,
+                start,
+            );
             let commands = status(&mut machine, stop.clone(), down, start);
             assert_eq!(commands, vec![Command::Detach], "{stop}");
             assert_eq!(machine.ended(), Some(ended), "{stop}");
@@ -982,10 +1002,18 @@ mod tests {
             }
             // A later ready status (a stale stream) changes nothing.
             assert_eq!(
-                status(&mut machine, json!({"state":"ready","epoch":3}), ready, start),
+                status(
+                    &mut machine,
+                    json!({"state":"ready","epoch":3}),
+                    ready,
+                    start
+                ),
                 vec![]
             );
-            assert_eq!(machine.notice(ready, start + Duration::from_secs(600)), Some(Notice::Ended(ended)));
+            assert_eq!(
+                machine.notice(ready, start + Duration::from_secs(600)),
+                Some(Notice::Ended(ended))
+            );
         }
         // The row alone (read on the computer menu's delete) ends it too.
         let mut machine = owner();
@@ -993,7 +1021,9 @@ mod tests {
         assert_eq!(machine.handle(Event::Row, deleting, start), vec![]);
         assert_eq!(machine.ended(), Some(Ended::Deleted));
         assert_eq!(
-            machine.notice(deleting, start).map(|notice| notice.offers_reconnect()),
+            machine
+                .notice(deleting, start)
+                .map(|notice| notice.offers_reconnect()),
             Some(false)
         );
     }

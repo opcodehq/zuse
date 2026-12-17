@@ -2631,9 +2631,19 @@ impl AppState {
     /// A cloud Zapper and its computer are gone, and with them every
     /// conversation on its computer and on its threads' computers.
     pub(crate) fn forget_cloud_zapper(&mut self, id: &str) {
-        let mut ended: Vec<String> = self.cloud_zapper_workspaces.get(id).cloned().into_iter().collect();
+        let mut ended: Vec<String> = self
+            .cloud_zapper_workspaces
+            .get(id)
+            .cloned()
+            .into_iter()
+            .collect();
         if let Some(snapshot) = self.cloud_zapper_snapshots.get(id) {
-            ended.extend(snapshot.threads.values().map(|thread| thread.workspace_id.clone()));
+            ended.extend(
+                snapshot
+                    .threads
+                    .values()
+                    .map(|thread| thread.workspace_id.clone()),
+            );
         }
         for workspace in ended {
             self.ended.end_workspace(&workspace, Ended::ZapperDeleted);
@@ -2681,7 +2691,9 @@ impl AppState {
     pub(crate) fn conversation_gone(&self, conversation: Conversation<'_>) -> Option<Ended> {
         match conversation {
             Conversation::Cloud(workspace) => self.ended.workspace(workspace),
-            Conversation::Chat(chat) => self.zapper_conversation_gone(chat).then_some(Ended::ZapperDeleted),
+            Conversation::Chat(chat) => self
+                .zapper_conversation_gone(chat)
+                .then_some(Ended::ZapperDeleted),
         }
     }
 

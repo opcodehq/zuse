@@ -150,11 +150,15 @@ mod tests {
     fn a_deleted_or_archived_stop_ends_the_conversation() {
         use zuse_engine::cloud::environment::{ARCHIVED_MESSAGE, DELETED_MESSAGE};
         assert_eq!(
-            Ended::of_status(&json!({"state":"blocked","reason":"deleted","message":DELETED_MESSAGE})),
+            Ended::of_status(
+                &json!({"state":"blocked","reason":"deleted","message":DELETED_MESSAGE})
+            ),
             Some(Ended::Deleted)
         );
         assert_eq!(
-            Ended::of_status(&json!({"state":"blocked","reason":"archived","message":ARCHIVED_MESSAGE})),
+            Ended::of_status(
+                &json!({"state":"blocked","reason":"archived","message":ARCHIVED_MESSAGE})
+            ),
             Some(Ended::Archived)
         );
         assert_eq!(
@@ -171,7 +175,9 @@ mod tests {
             assert_eq!(Ended::of_status(&other), None, "{other}");
         }
         assert_eq!(
-            Ended::of_lifecycle(super::super::Lifecycle::of_row(&json!({"state":"deleting"}))),
+            Ended::of_lifecycle(super::super::Lifecycle::of_row(
+                &json!({"state":"deleting"})
+            )),
             Some(Ended::Deleted)
         );
         assert_eq!(

@@ -142,9 +142,9 @@ mod cloud_info;
 mod cloud_sidebar;
 mod cloud_start;
 mod cloud_tabs;
-mod ended_conversations;
 mod conversation_strip;
 mod desktop_panel;
+mod ended_conversations;
 mod front_conversation;
 #[cfg(all(test, feature = "release-gate"))]
 mod release_gate;

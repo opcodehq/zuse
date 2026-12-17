@@ -1259,7 +1259,8 @@ impl Shell {
         }
         self.zapper_ui.retry = Some(command.clone());
         let command_id = command.command_id.clone();
-        let deleting = matches!(command.action, ZapperAction::Delete).then(|| command.zapper_id.clone());
+        let deleting =
+            matches!(command.action, ZapperAction::Delete).then(|| command.zapper_id.clone());
         let mut params = serde_json::to_value(command).unwrap();
         if matches!(after, ZapperAfter::Created) {
             params["introduce"] = true.into();

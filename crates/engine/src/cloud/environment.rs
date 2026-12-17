@@ -1442,9 +1442,9 @@ mod tests {
         let auth = local_auth(&origin, data.path());
         let account = auth.user_id().unwrap();
         let api = Arc::new(CloudApi::new(&origin).unwrap());
-        let environment = api
-            .environments
-            .open(api.clone(), auth, account, "computer".into(), false);
+        let environment =
+            api.environments
+                .open(api.clone(), auth, account, "computer".into(), false);
         let mut status = environment.status.clone();
         tokio::time::timeout(Duration::from_secs(20), async {
             while status.borrow_and_update().reason.is_none() {

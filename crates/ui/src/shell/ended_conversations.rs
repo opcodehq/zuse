@@ -32,7 +32,9 @@ impl Shell {
         let state = self.state.clone();
         self.with_chat(cx, |chat, cx| chat.forget_ended_cloud_tabs(&state, cx));
         let gone = |id: &str, state: &AppState| match RowId::parse(id).workspace() {
-            Some(workspace) => state.conversation_gone(Conversation::Cloud(workspace)).is_some(),
+            Some(workspace) => state
+                .conversation_gone(Conversation::Cloud(workspace))
+                .is_some(),
             None => state.conversation_gone(Conversation::Chat(id)).is_some(),
         };
         let state = self.state.read(cx);
@@ -55,7 +57,10 @@ impl Shell {
         // Only this computer's own chats: another computer's Zappers are
         // its own to list.
         let front = self.front_chat(cx)?;
-        if !matches!(self.front_source(cx), crate::computers::ChatSource::Local(_)) {
+        if !matches!(
+            self.front_source(cx),
+            crate::computers::ChatSource::Local(_)
+        ) {
             return None;
         }
         let ended = state.conversation_gone(Conversation::Chat(&front.chat))?;
@@ -72,7 +77,11 @@ impl Shell {
 impl ChatSurface {
     /// Cloud tabs kept behind the one in front whose computer ended go,
     /// with the tab each one last had in front.
-    pub(super) fn forget_ended_cloud_tabs(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+    pub(super) fn forget_ended_cloud_tabs(
+        &mut self,
+        state: &Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) {
         let gone = |workspace: &str, cx: &App| {
             state
                 .read(cx)
@@ -228,10 +237,15 @@ mod tests {
             .update(cx, |shell, _, cx| {
                 let left = open_workspaces(shell, cx);
                 assert!(
-                    !left.iter().any(|w| w == "zapper-computer" || w == "thread-computer"),
+                    !left
+                        .iter()
+                        .any(|w| w == "zapper-computer" || w == "thread-computer"),
                     "every tab of the deleted Zapper closed: {left:?}"
                 );
-                assert!(shell.chat(cx).front.cloud().is_none(), "nothing of it in front");
+                assert!(
+                    shell.chat(cx).front.cloud().is_none(),
+                    "nothing of it in front"
+                );
                 assert!(shell.state.read(cx).zapper_deleted("seo"));
                 // Its conversation never opens again (a stale link or row).
                 open(shell, "zapper-computer", "zapper-seo-0", cx);

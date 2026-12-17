@@ -851,7 +851,9 @@ impl CloudConversation {
     /// Why this conversation ended, if it has.
     pub(super) fn ended(&self, cx: &App) -> Option<crate::state::Ended> {
         let zapper = !self.state.read(cx).zappers.is_empty();
-        self.availability.ended().map(|ended| ended.for_zapper(zapper))
+        self.availability
+            .ended()
+            .map(|ended| ended.for_zapper(zapper))
     }
     fn run(&mut self, command: availability::Command, cx: &mut Context<Self>) {
         use availability::Command;

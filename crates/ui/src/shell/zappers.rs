@@ -1354,7 +1354,8 @@ impl Shell {
     /// release what they held, and the panel starts bare for the next one.
     pub(super) fn release_deleted_zapper_panel(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let deleted = |id: &Option<String>| id.as_deref().is_some_and(|id| state.zapper_deleted(id));
+        let deleted =
+            |id: &Option<String>| id.as_deref().is_some_and(|id| state.zapper_deleted(id));
         let tabs = deleted(&self.zapper_ui.tabs_zapper);
         let page = deleted(&self.zapper_ui.page.as_ref().map(|page| page.id.clone()));
         let confirm = deleted(&self.zapper_ui.delete_confirm);
