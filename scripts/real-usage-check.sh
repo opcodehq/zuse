@@ -23,7 +23,7 @@
 # only rebuilds what changed. Every cargo call goes through ZUSE_CARGO_SLOT
 # (default /run/vercel/share/cargo-slot.sh when present, the shared build
 # slots); the flows themselves run outside the slot. ZUSE_GATE_ATTEMPTS
-# defaults to 1 here.
+# defaults to 1 here, CARGO_BUILD_JOBS to 4.
 #
 # Results per flow: passed; expected failure (a known bug with the PR or
 # branch meant to fix it, listed below); FAILED; skipped or infra, which mean
@@ -65,6 +65,9 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ZUSE_CHECK_ROOT/real-usage-check-ta
 slot=${ZUSE_CARGO_SLOT:-}
 [ -n "$slot" ] || { [ -x /run/vercel/share/cargo-slot.sh ] && slot=/run/vercel/share/cargo-slot.sh; }
 export ZUSE_GATE_ATTEMPTS=${ZUSE_GATE_ATTEMPTS:-1}
+# Other builds share the machine; a full-width link of the desktop ran out
+# of memory beside them.
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 
 # A first desktop test build needs about 8 GB, a rebuild into an existing
 # target directory far less; never fill the disk.
@@ -146,8 +149,12 @@ unexpected=0
 for flow in $flows; do
   line=$(grep -E "^\| $flow \| " "$log" | tail -n 1)
   result=$(printf '%s' "$line" | awk -F' \\| ' '{print $3}' | sed 's/ |$//')
-  [ -n "$result" ] || result="no result (the gate stopped early; see the log above)"
   known=${expected[$flow]:-}
+  if [ -z "$result" ]; then
+    unexpected=1
+    echo "| $flow | NOT RUN: the gate stopped before this flow (see the log above) |"
+    continue
+  fi
   case $result in
     passed*)
       [ -n "$known" ] && result="$result. Listed as a known failure ($known): it passes now, drop it from scripts/real-usage-check.sh" ;;
