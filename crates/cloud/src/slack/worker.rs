@@ -188,10 +188,17 @@ impl Slack {
         }
     }
     /// Best effort: a missing status never holds back the task.
+    ///
+    /// A request routed to a Zapper shows the status under the Zapper's own
+    /// name and icon, as its replies do, when the install may customize them
+    /// (`chat:write.customize`); otherwise under the app's.
     async fn set_status(&self, e: &mut Event, token: &str, status: &str) {
         let mut body = json!({"channel_id":e.channel,"thread_ts":e.thread,"status":status});
         if !status.is_empty() {
             body["loading_messages"] = json!(LOADING_MESSAGES);
+        }
+        if e.customize {
+            self.persona_fields(e.persona.as_ref(), &mut body);
         }
         let _ = self.call(token, "assistant.threads.setStatus", body).await;
         e.status_at = Some(now());
@@ -245,7 +252,7 @@ impl Slack {
         Ok(())
     }
     async fn process(&self, e: &mut Event, phase: &str, expired: bool) -> Result<(), ApiError> {
-        let install=sqlx::query("SELECT credentials,bot_user_id,generation FROM zuse_rust_slack_installs WHERE team_id=$1").bind(&e.team).fetch_optional(&self.pool).await?;
+        let install=sqlx::query("SELECT credentials,bot_user_id,generation,granted_scopes FROM zuse_rust_slack_installs WHERE team_id=$1").bind(&e.team).fetch_optional(&self.pool).await?;
         let Some(install) = install else {
             return self.save(e, "done", 0).await;
         };
@@ -257,6 +264,12 @@ impl Slack {
             &install.get::<String, _>("credentials"),
         )?;
         let token = credentials["token"].as_str().ok_or_else(unavailable)?;
+        e.customize = !missing_scopes(
+            install
+                .get::<Option<String>, _>("granted_scopes")
+                .as_deref(),
+        )
+        .contains(&"chat:write.customize");
         let bot: String = install.get("bot_user_id");
         if e.user == bot {
             return self.save(e, "done", 0).await;

@@ -541,6 +541,11 @@ struct Event {
     /// The agent's question already posted in the thread, by input request.
     #[serde(default)]
     asked: Option<String>,
+    /// The install granted `chat:write.customize`, so posts and the loading
+    /// status may carry a Zapper's name and icon. Read from the install on
+    /// every pass, never stored.
+    #[serde(skip)]
+    customize: bool,
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()

@@ -253,6 +253,9 @@ async fn due(slack: &Slack) {
 async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
     let (admin, pool, schema, mut slack, calls) = fixture().await;
     link(&slack).await;
+    // Plain Zuse's status stays under the app's name even when the install
+    // may customize it.
+    grant_all_scopes(&slack).await;
     ingress(&slack, MENTION).await;
     ingress(&slack, MENTION).await;
     let mut duplicate: Value = serde_json::from_str(MENTION).unwrap();
@@ -391,6 +394,13 @@ async fn slack_signed_retries_restart_create_one_run_and_preserve_source() {
                 .any(|(method, body)| method == "assistant.threads.setStatus"
                     && body["thread_ts"] == "1793296800.000100"
                     && !body["status"].as_str().unwrap().is_empty())
+        );
+        assert!(
+            calls
+                .iter()
+                .filter(|(method, _)| method == "assistant.threads.setStatus")
+                .all(|(_, body)| body.get("username").is_none() && body.get("icon_url").is_none()),
+            "plain Zuse never overrides its name or icon"
         );
     }
     drop(slack);
@@ -2500,5 +2510,110 @@ async fn a_reply_to_someone_else_in_a_zapper_thread_is_context_not_a_request() {
     assert!(super::http::followup(&task, "U_ZUSE").is_none());
     task["event"]["text"] = json!("nice");
     assert!(super::http::followup(&task, "U_ZUSE").is_some());
+    finish(admin, pool, schema).await;
+}
+async fn grant_all_scopes(slack: &Slack) {
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$1")
+        .bind(BOT_SCOPES.join(","))
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+}
+
+/// A mention of the Zapper linked to #tasks, run through its first pass;
+/// the setStatus bodies it sent.
+async fn zapper_request_statuses(
+    slack: &Slack,
+    calls: &std::sync::Mutex<Vec<(String, Value)>>,
+) -> Vec<Value> {
+    publish_zapper(slack).await;
+    sqlx::query("INSERT INTO zuse_rust_slack_zappers(team_id,channel_id,channel_name,account_id,workspace_id,zapper_id) VALUES('T_WORKSPACE','C_TASKS','tasks','user-bob','ws-bob','team-bot')")
+        .execute(&slack.pool)
+        .await
+        .unwrap();
+    let mut mention: Value = serde_json::from_str(MENTION).unwrap();
+    mention["event"]["channel"] = json!("C_TASKS");
+    ingress(slack, &mention.to_string()).await;
+    slack.work_once().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
+            .fetch_one(&slack.pool)
+            .await
+            .unwrap(),
+        "enqueue"
+    );
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "assistant.threads.setStatus")
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+/// A request routed to a Zapper keeps Slack's own loading status, shown
+/// under the Zapper's name and icon like its replies.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_zapper_requests_loading_status_carries_its_name_and_icon() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    grant_all_scopes(&slack).await;
+    let statuses = zapper_request_statuses(&slack, &calls).await;
+    let working = statuses
+        .iter()
+        .find(|b| b["status"] == super::worker::WORKING)
+        .expect("the loading status is set");
+    assert_eq!(working["username"], "Team Bot");
+    assert!(
+        working["icon_url"]
+            .as_str()
+            .unwrap()
+            .contains("/slack/avatars/")
+    );
+    assert!(working["loading_messages"].is_array());
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, _)| method != "chat.postMessage"),
+        "no progress message of its own"
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// Without `chat:write.customize` (an older install), a Zapper's loading
+/// status stays under the app's name and icon.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_zapper_without_the_customize_scope_shows_the_apps_status() {
+    let (admin, pool, schema, slack, calls) = fixture().await;
+    link(&slack).await;
+    sqlx::query("UPDATE zuse_rust_slack_installs SET granted_scopes=$1")
+        .bind(
+            BOT_SCOPES
+                .iter()
+                .filter(|scope| **scope != "chat:write.customize")
+                .copied()
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    let statuses = zapper_request_statuses(&slack, &calls).await;
+    assert!(
+        statuses
+            .iter()
+            .any(|b| b["status"] == super::worker::WORKING)
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|b| b.get("username").is_none() && b.get("icon_url").is_none())
+    );
+    drop(slack);
     finish(admin, pool, schema).await;
 }

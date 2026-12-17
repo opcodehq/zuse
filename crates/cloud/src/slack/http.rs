@@ -107,6 +107,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         status_at: None,
         succeeded: false,
         asked: None,
+        customize: false,
     })
 }
 /// A plain reply in a Slack thread, without a mention. In channels a mention
