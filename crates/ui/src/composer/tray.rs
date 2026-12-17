@@ -3977,6 +3977,86 @@ mod tests {
         );
     }
 
+    /// INCIDENT (2026-12-17, Zapper 0c664883): a cloud turn ended errored on
+    /// its computer ("Model request failed (managed_inference_stream_interrupted)")
+    /// while the desktop showed neither a reply nor an error. A cloud chat
+    /// whose turn ends errored shows that error above the composer, with
+    /// Retry, whatever an older read of its command row still says.
+    #[gpui::test]
+    fn a_cloud_turn_that_ends_errored_shows_its_error_with_retry(cx: &mut gpui::TestAppContext) {
+        const FAILED: &str = "Model request failed (managed_inference_stream_interrupted)";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, _requests) = tokio::sync::mpsc::channel(16);
+        let (replies_tx, replies) = tokio::sync::mpsc::channel(16);
+        let send = crate::composer::computers::answering_primary_claims(send, replies_tx);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let state = cx.new(|_| {
+            let mut state = crate::state::AppState::new();
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
+            state.selected_chat = Some("session".into());
+            state
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            c.set_cloud_task(
+                crate::state::CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "task".into(),
+                    initial_session: "session".into(),
+                },
+                serde_json::json!({"agent":"zuse","model":"managed/aion-3.0-mini","runtimeMode":"full-access"}),
+                cx,
+            );
+        });
+        // The turn as the computer's engine writes it: the user's message,
+        // then the reply segment finished with the error part.
+        let mut reply = entry("reply", MessageRole::Assistant, vec![error(FAILED)]);
+        reply.status = Some(zuse_doc::MessageStatus::Complete);
+        state.update(cx, |state, _| {
+            state.apply_transcript(vec![
+                entry(
+                    "turn-message",
+                    MessageRole::User,
+                    vec![text("Introduce yourself")],
+                ),
+                reply,
+            ]);
+            let now = chrono::Utc::now();
+            state.apply_sessions(vec![
+                serde_json::from_value(serde_json::json!({
+                    "chatId": "session", "deviceId": "runtime", "status": "errored",
+                    "startedAt": now, "updatedAt": now,
+                }))
+                .unwrap(),
+            ]);
+        });
+        // Without a command row (a Zapper's own first turn) and with a
+        // stale running one (an end event the server never got).
+        for rows in [
+            serde_json::json!([]),
+            serde_json::json!([{"commandId":"turn","messageId":"turn-message",
+                "text":"Introduce yourself","executionState":"running","createdAt":1}]),
+        ] {
+            composer.update(cx, |c, cx| {
+                c.apply_cloud_admissions(&rows, cx);
+                assert!(!c.run_live(cx), "the errored turn is over: {rows}");
+                let (_, error) = c.provider_rows(&Theme::default(), cx);
+                let error = error.expect("the turn's error is on screen");
+                assert_eq!(error.id().as_ref(), "tray-provider-error");
+                assert!(error.full_text().contains(FAILED), "{}", error.full_text());
+                assert_eq!(error.actions.len(), 3, "Retry, Copy details and Dismiss");
+            });
+        }
+        composer.update(cx, |c, _| c.cloud.task = None);
+    }
+
     fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
