@@ -75,9 +75,9 @@ pub enum AgentAccess {
 }
 
 /// Whether this start runs its agent and first turn alongside the GitHub
-/// checkout instead of after it. It is the one start every entry point takes
-/// (desktop, web, Zapper, Zapper thread, Slack): only what the server sealed
-/// into the launch decides it, never which model, payer or caller asked.
+/// checkout instead of after it. Only what the server sealed into the launch
+/// decides it (server-admitted delivery, an initial task, the fast-start flag
+/// and brokered access), never which model or payer was picked.
 pub fn starts_alongside_checkout(
     canonical_task: bool,
     initial_task: bool,

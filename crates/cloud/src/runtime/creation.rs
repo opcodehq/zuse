@@ -163,13 +163,14 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The one way a new computer starts, whatever asked for it: the desktop or
-/// web app, a Zapper, a Zapper's thread, Slack or an automation. A managed
+/// The one start decision every entry point shares: the desktop or web app,
+/// a Zapper, a Zapper's thread, Slack and automations all reach it. A managed
 /// computer whose agent access the server brokers starts its agent alongside
 /// the GitHub checkout instead of after it. Zuse credits are brokered access
 /// too (the inference grant), so a credit model starts the same way as a
-/// subscription one; the request's source, model or payer never selects a
-/// slower path.
+/// subscription one; the model or payer never selects a slower path. (The
+/// computer still needs server-admitted delivery to use it; see the runtime's
+/// `preparation::starts_alongside_checkout`.)
 pub(super) fn starts_alongside_checkout(managed: bool, brokered: bool, enabled: bool) -> bool {
     managed && brokered && enabled
 }
