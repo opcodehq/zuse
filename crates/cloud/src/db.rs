@@ -310,7 +310,9 @@ impl ProcessDb {
     /// The pool chat bridge workers hold their lock transactions on. Falls
     /// back to the shared pool where none is reserved (tests, other roles).
     pub fn worker_lock_pool(&self) -> PgPool {
-        self.worker_locks.clone().unwrap_or_else(|| self.pool.clone())
+        self.worker_locks
+            .clone()
+            .unwrap_or_else(|| self.pool.clone())
     }
     pub fn url(&self) -> &str {
         &self.url
@@ -417,7 +419,9 @@ mod tests {
 
     fn budget(role: Role, env: &[(&str, &str)]) -> Budget {
         Budget::from_lookup(role, |name| {
-            env.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned())
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
         })
         .unwrap()
     }
@@ -427,7 +431,10 @@ mod tests {
         let plain = budget(Role::Serve, &[]);
         let both = budget(
             Role::Serve,
-            &[("ZUSE_SLACK_ENABLED", "true"), ("ZUSE_DISCORD_ENABLED", "true")],
+            &[
+                ("ZUSE_SLACK_ENABLED", "true"),
+                ("ZUSE_DISCORD_ENABLED", "true"),
+            ],
         );
         assert_eq!(plain.worker_locks, 0);
         assert_eq!(both.worker_locks, 2);
