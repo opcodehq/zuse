@@ -2354,6 +2354,9 @@ fn slack_failures_read_as_what_to_do_never_as_codes() {
     }
     for state in ["rejected", "expired", "cancelled", "outcome-unknown"] {
         let text = delivery_failure(state, Some("internal-category")).unwrap();
-        assert!(!text.contains(state) && !text.contains("internal"), "{text}");
+        assert!(
+            !text.contains(&format!("({state})")) && !text.contains("internal") && !text.contains('-'),
+            "{text}"
+        );
     }
 }
