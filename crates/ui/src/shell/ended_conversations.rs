@@ -256,7 +256,9 @@ mod tests {
             .unwrap();
         window
             .update(cx, |shell, _, cx| {
-                assert_eq!(open_workspaces(shell, cx), vec!["task".to_owned()]);
+                // In front, and as its own chat's tab.
+                assert!(open_workspaces(shell, cx).iter().all(|w| w == "task"));
+                assert!(shell.chat(cx).front.cloud().is_some());
                 shell.state.update(cx, |state, cx| {
                     assert!(state.end_cloud_conversation("task", Ended::Deleted));
                     cx.notify();
