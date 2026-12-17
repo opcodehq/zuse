@@ -86,7 +86,7 @@ impl Discord {
     }
     /// Run one due step. Returns whether there was one.
     pub(super) async fn work_once(&self) -> Result<bool, ApiError> {
-        let mut lock = self.pool.begin().await?;
+        let mut lock = self.locks.begin().await?;
         let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':zuse-discord-worker',0))")
             .fetch_one(&mut *lock).await?;
         if !acquired {

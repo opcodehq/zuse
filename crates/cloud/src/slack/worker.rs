@@ -30,7 +30,7 @@ impl Slack {
         if self.retry_after.load(std::sync::atomic::Ordering::Relaxed) > now() {
             return Ok(false);
         }
-        let mut lock = self.pool.begin().await?;
+        let mut lock = self.locks.begin().await?;
         let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':zuse-slack-worker',0))")
             .fetch_one(&mut *lock)
             .await?;

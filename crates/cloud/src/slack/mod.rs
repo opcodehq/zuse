@@ -104,6 +104,9 @@ impl Config {
 pub struct Slack {
     app: AppState,
     pool: PgPool,
+    /// Holds the worker's advisory-lock transaction, so a delivery step never
+    /// keeps a shared connection busy (see `crate::db`).
+    locks: PgPool,
     master: Arc<MasterKey>,
     config: Arc<Config>,
     http: reqwest::Client,
@@ -111,7 +114,12 @@ pub struct Slack {
     retry_after: Arc<std::sync::atomic::AtomicI64>,
 }
 impl Slack {
-    pub async fn connect(app: AppState, config: Config, pool: PgPool) -> anyhow::Result<Self> {
+    pub async fn connect(
+        app: AppState,
+        config: Config,
+        pool: PgPool,
+        locks: PgPool,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             app.store.transcripts_enabled(),
             "Slack result delivery requires encrypted transcript storage"
@@ -172,6 +180,7 @@ impl Slack {
         Ok(Self {
             app,
             pool,
+            locks,
             master: Arc::new(master),
             config: Arc::new(config),
             http: reqwest::Client::builder()

@@ -152,6 +152,7 @@ impl Fixture {
                 gateway: Arc::new(crate::gateway::Hub::default()),
             },
             pool: pool.clone(),
+            locks: pool.clone(),
             master: Arc::new(master),
             http,
             api_origin,
@@ -921,7 +922,7 @@ async fn connecting_takes_a_browser_and_a_confirmation() {
         to.starts_with("https://discord.com/oauth2/authorize?"),
         "{to}"
     );
-    assert!(to.contains("scope=bot+identify") && to.contains("permissions=310043020288"));
+    assert!(to.contains("scope=bot+identify") && to.contains("permissions=310043020352"));
     let response = f
         .browse(
             Request::get(format!(

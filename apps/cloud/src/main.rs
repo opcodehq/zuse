@@ -2280,15 +2280,15 @@ async fn main() -> Result<()> {
             };
             let mut app = app;
             let slack_worker = if let Some(slack_config) = zuse_cloud::slack::Config::from_env()? {
-                // The Slack worker queries the pool while its advisory-lock
-                // transaction holds one shared connection.
-                anyhow::ensure!(
-                    db.budget.shared_connections() >= 2,
-                    "Slack requires at least two shared database connections; raise ZUSE_CLOUD_DB_MAX_CONNECTIONS"
-                );
-                let slack =
-                    zuse_cloud::slack::Slack::connect(state.clone(), slack_config, db.pool.clone())
-                        .await?;
+                // Its advisory-lock transaction lives on the worker lock pool,
+                // never on a shared connection.
+                let slack = zuse_cloud::slack::Slack::connect(
+                    state.clone(),
+                    slack_config,
+                    db.pool.clone(),
+                    db.worker_lock_pool(),
+                )
+                .await?;
                 let worker = slack.start_worker();
                 app = app.merge(slack.router());
                 Some(worker)
@@ -2296,12 +2296,14 @@ async fn main() -> Result<()> {
                 None
             };
             let discord_worker = if zuse_cloud::discord::enabled() {
-                // Its worker holds a connection for its lock, as Slack's does.
-                anyhow::ensure!(
-                    db.budget.shared_connections() >= 2,
-                    "Discord requires at least two shared database connections; raise ZUSE_CLOUD_DB_MAX_CONNECTIONS"
-                );
-                let discord = zuse_cloud::discord::Discord::connect(state, db.pool.clone()).await?;
+                // Its advisory-lock transaction lives on the worker lock pool,
+                // as Slack's does.
+                let discord = zuse_cloud::discord::Discord::connect(
+                    state,
+                    db.pool.clone(),
+                    db.worker_lock_pool(),
+                )
+                .await?;
                 let worker = discord.start();
                 app = app.merge(discord.router());
                 Some(worker)

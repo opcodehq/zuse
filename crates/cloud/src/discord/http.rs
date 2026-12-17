@@ -12,9 +12,10 @@ use sqlx::Row;
 /// `GATEWAY_MESSAGE_CONTENT` and its variant for bots in under 100 servers.
 const MESSAGE_CONTENT_FLAGS: i64 = (1 << 18) | (1 << 19);
 const MESSAGE_CONTENT_LIMITED: i64 = 1 << 19;
-/// View channels, send messages, read history, open public threads and write
-/// in threads.
-pub(super) const PERMISSIONS: u64 = (1 << 10) | (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38);
+/// Add reactions (the 👀/✅/⚠️ status marks), view channels, send messages,
+/// read history, open public threads and write in threads.
+pub(super) const PERMISSIONS: u64 =
+    (1 << 6) | (1 << 10) | (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38);
 pub(super) const CODE_PREFIX: &str = "ZUSE-";
 const CODE_TTL_MS: i64 = 10 * 60 * 1000;
 
