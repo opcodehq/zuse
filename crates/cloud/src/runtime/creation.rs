@@ -264,8 +264,14 @@ impl RuntimeControl {
             .ok()
             .and_then(|(created, _)| created["workspace"]["workspaceId"].as_str())
             .unwrap_or("");
-        tracing::info!(workspace, phase="create-admission", duration_ms=started.elapsed().as_millis() as u64,
-            succeeded=result.is_ok(), created=result.as_ref().is_ok_and(|(_, created)| *created), "Cloud startup phase");
+        tracing::info!(
+            workspace,
+            phase = "create-admission",
+            duration_ms = started.elapsed().as_millis() as u64,
+            succeeded = result.is_ok(),
+            created = result.as_ref().is_ok_and(|(_, created)| *created),
+            "Cloud startup phase"
+        );
         result
     }
 

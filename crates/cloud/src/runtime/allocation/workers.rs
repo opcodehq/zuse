@@ -172,7 +172,11 @@ mod tests {
             at
         };
         for ready in (0..=1_000).step_by(50) {
-            assert!(seen(ready) - ready <= 250, "ready at {ready} ms, seen at {}", seen(ready));
+            assert!(
+                seen(ready) - ready <= 250,
+                "ready at {ready} ms, seen at {}",
+                seen(ready)
+            );
         }
         assert!(seen(2_000) - 2_000 <= 500);
         assert_eq!(readiness_poll_delay_ms(0), 250);

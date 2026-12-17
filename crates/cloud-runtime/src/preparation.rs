@@ -121,7 +121,13 @@ mod tests {
             assert!(!starts_alongside_checkout(true, true, false, access, false));
             assert!(!starts_alongside_checkout(true, true, true, access, true));
         }
-        assert!(!starts_alongside_checkout(true, true, true, AgentAccess::Unbrokered, false));
+        assert!(!starts_alongside_checkout(
+            true,
+            true,
+            true,
+            AgentAccess::Unbrokered,
+            false
+        ));
     }
 
     /// The agent is ready while the checkout is still running: a checkout
