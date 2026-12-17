@@ -60,12 +60,16 @@ pub struct ThreadMessage {
 
 impl ThreadTranscript {
     /// The reply of turn `turn` (its assistant message), once the transcript
-    /// has it. An empty string is a turn that wrote nothing.
+    /// has it finished. An empty string is a turn that wrote nothing. A
+    /// message still streaming is not a reply yet: a turn that paused for a
+    /// question keeps the same message id, and its text arrives after the
+    /// turn's report does.
     pub fn reply(&self, turn: &str) -> Option<&str> {
         self.messages
             .iter()
             .rev()
             .find(|m| m.id == turn && m.role == "assistant")
+            .filter(|m| m.status.as_str() != Some("streaming"))
             .map(|m| m.text.as_str())
     }
     /// The question the thread is waiting on, if any.
@@ -948,6 +952,30 @@ mod tests {
                 .take_remote_report(&zapper, &stranger, "Status: completed")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_reply_still_streaming_is_not_the_turns_result() {
+        let transcript = |status: serde_json::Value, text: &str| -> ThreadTranscript {
+            serde_json::from_value(serde_json::json!({
+                "available": true,
+                "messages": [{"id": "t", "role": "assistant", "status": status, "text": text}],
+            }))
+            .unwrap()
+        };
+        // A turn that paused for a question keeps its message id; its text
+        // lands after the report, so a streaming message must not count.
+        assert_eq!(transcript("streaming".into(), "").reply("t"), None);
+        assert_eq!(
+            transcript("complete".into(), "[workspace]").reply("t"),
+            Some("[workspace]")
+        );
+        assert_eq!(transcript("aborted".into(), "").reply("t"), Some(""));
+        // A server that sends no status keeps working.
+        assert_eq!(
+            transcript(serde_json::Value::Null, "done").reply("t"),
+            Some("done")
         );
     }
 
