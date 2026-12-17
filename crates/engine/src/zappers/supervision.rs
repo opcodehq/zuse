@@ -1,6 +1,6 @@
 //! Model-free reconciliation and durable delivery. Unknown execution keeps its slot.
-use super::*;
 use super::turn_issuer;
+use super::*;
 use crate::chat_runtime::{Admission, Delivery, Wake};
 use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use sha2::{Digest, Sha256};
@@ -664,7 +664,8 @@ fn reconcile_with_pending(
                 // One wake that can't go out (an archived coordinator, a
                 // refused admission) waits for the next pass; it never
                 // stops the rest of this one.
-                match chats.deliver_from(&chat, delivery(id, notice, None), turn_issuer(&zapper.id)) {
+                match chats.deliver_from(&chat, delivery(id, notice, None), turn_issuer(&zapper.id))
+                {
                     Ok(Admission::Done(_)) => mark_woken(zappers, &chat, &pending, &turn)?,
                     Ok(Admission::Admit(entry)) => wakes.push(ComputerWake {
                         zapper: zapper.id.clone(),
@@ -889,9 +890,15 @@ pub(super) async fn admit_wakes(zappers: &Zappers, docs: &DocHost, wakes: Vec<Co
     for wake in wakes {
         // A wake admitted before its updates were marked (a crash, or an
         // admission whose reply was lost) is not admitted twice.
-        let admitted = match docs.open_local(&wake.chat).and_then(|handle| handle.doc().read_commands().map_err(Into::into)) {
+        let admitted = match docs
+            .open_local(&wake.chat)
+            .and_then(|handle| handle.doc().read_commands().map_err(Into::into))
+        {
             Ok(commands) if commands.iter().any(|command| command.id == wake.entry.id) => Ok(()),
-            _ => docs.admit_computer_command(&wake.chat, wake.entry.clone()).await,
+            _ => {
+                docs.admit_computer_command(&wake.chat, wake.entry.clone())
+                    .await
+            }
         };
         if let Err(error) = admitted {
             tracing::warn!(zapper = %wake.zapper, %error, "Zapper wake deferred");
@@ -924,7 +931,10 @@ fn mark_woken(
         .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
     let tx = db.transaction()?;
     for (id, event) in pending {
-        tx.execute("INSERT OR IGNORE INTO zapper_notifications VALUES(?1)", [id])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+            [id],
+        )?;
         if event.kind == "automation" {
             tx.execute(
                 "INSERT OR REPLACE INTO zapper_event_turns VALUES(?1,?2,?3)",
@@ -1026,10 +1036,7 @@ mod hosted_tests {
 
     /// An engine with Zappers `ids`, each with one automation update
     /// waiting to wake its coordinator.
-    async fn zappers_with_updates(
-        dir: &std::path::Path,
-        ids: &[&str],
-    ) -> crate::EngineCore {
+    async fn zappers_with_updates(dir: &std::path::Path, ids: &[&str]) -> crate::EngineCore {
         let core = crate::EngineCore::assemble_with_profile(
             crate::EngineProfile::local(&dir.join("engine")).unwrap(),
             Arc::new(crate::HarnessRegistry::new()),
@@ -1043,7 +1050,11 @@ mod hosted_tests {
             zapper.worker_device_id = core.device_id.clone();
             zapper.repositories = vec![];
             core.zappers
-                .command(command(id, &format!("create-{id}"), ZapperAction::Create { config: zapper }))
+                .command(command(
+                    id,
+                    &format!("create-{id}"),
+                    ZapperAction::Create { config: zapper },
+                ))
                 .unwrap();
         }
         core
@@ -1081,7 +1092,12 @@ mod hosted_tests {
         core.workspace.set_chat_archived(&alpha, true).unwrap();
         for id in ["alpha", "beta", "gamma"] {
             core.zappers
-                .deliver_automation(id, &format!("zapper:{id}"), &format!("automation-{id}"), "Look")
+                .deliver_automation(
+                    id,
+                    &format!("zapper:{id}"),
+                    &format!("automation-{id}"),
+                    "Look",
+                )
                 .unwrap();
         }
         pass(&core).expect("a refused wake does not fail the pass");
