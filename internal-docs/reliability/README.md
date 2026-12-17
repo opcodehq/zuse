@@ -33,11 +33,11 @@ Status counts come from each file's Invariants table:
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 3 | 0 | 5 (VER-4, 5, 6, 7, 8) |
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 5 | 1 | 0 |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
-| Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 2 | 0 | 2 | 0 |
+| Silent turn failures: a turn that never starts reads as "working" forever | [silent-turn-failures.md](silent-turn-failures.md) | 4 | 0 | 2 | 2 (SILENT-3, 4) |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 5 | 0 | 4 | 1 (INF-5) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **163** | **87** | **38** | **38** |
+| **Total (excluding reconnect)** | | **165** | **87** | **38** | **40** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
