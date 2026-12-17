@@ -873,43 +873,37 @@ pub fn plans_row<T: 'static>(
                 )
             }
         };
-        let price = if cloud_trial {
-            Price {
-                was: Some(monthly_price.clone()),
-                amount: "$1".into(),
-                unit: "first 7 days",
-                note: format!("then {monthly_price}/mo"),
-            }
+        let (amount, unit, note) = if cloud_trial {
+            ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
         } else {
-            Price {
-                was: None,
-                amount: monthly_price.clone(),
-                unit: "/mo",
-                note: "billed monthly".into(),
-            }
+            (monthly_price, "/mo", "billed monthly".to_string())
         };
         cards = cards.child(compact_card(
             if is_current {
                 Some("Current")
-            } else if cloud_trial {
-                Some("$1 first week")
             } else if recommended {
                 Some("Recommended")
             } else {
                 None
             },
             offer.name.clone(),
-            price,
+            amount,
+            unit,
+            note,
             format!("{} / mo", vcpu_hours(offer.included_machine_minutes)),
+            // The minutes are the line above, in hours; the rest, short.
+            plan_features(offer)
+                .into_iter()
+                .skip(1)
+                .map(|line| {
+                    if line.starts_with("Pay as you go") {
+                        "Pay as you go, capped".into()
+                    } else {
+                        line.replace("Computers up to", "Up to")
+                    }
+                })
+                .collect(),
             control,
-            cloud_trial.then(|| {
-                format!(
-                    "{} this week",
-                    vcpu_hours(catalog.trial_machine_minutes)
-                )
-            }),
-            None,
-            plan_features(offer),
         ));
     }
     let url = catalog.enterprise_contact_url.clone();
@@ -917,13 +911,15 @@ pub fn plans_row<T: 'static>(
     cards.child(compact_card(
         None,
         "Enterprise".into(),
-        Price {
-            was: None,
-            amount: "Custom".into(),
-            unit: "",
-            note: "for your team".into(),
-        },
-        "Machine minutes for your team".into(),
+        "Custom".into(),
+        "",
+        "for your team".into(),
+        "Machine minutes to fit".into(),
+        vec![
+            "Larger computers".into(),
+            "Invoicing".into(),
+            "Support".into(),
+        ],
         compact_button("cloud-plan-enterprise", "Contact us", valid, false).on_click(cx.listener(
             move |_, _, _, cx| {
                 if valid {
@@ -931,9 +927,6 @@ pub fn plans_row<T: 'static>(
                 }
             },
         )),
-        None,
-        Some("Everything in Cloud Max, plus"),
-        vec![ENTERPRISE_COPY.into(), "Larger computers on request".into()],
     ))
 }
 /// The full-width button in a compact plan.
@@ -956,59 +949,37 @@ fn compact_button(
     .w_full()
     .h(px(26.))
 }
-/// One plan in [`plans_row`]: [`plan_card`]'s content at a smaller size.
+/// One plan in [`plans_row`]: name, price, allowance, what it includes,
+/// and its button at the bottom so every card's button lines up.
 #[allow(clippy::too_many_arguments)]
 fn compact_card(
     tag: Option<&'static str>,
     name: String,
-    price: Price,
+    amount: String,
+    unit: &'static str,
+    note: String,
     usage: String,
-    control: Stateful<Div>,
-    today: Option<String>,
-    intro: Option<&'static str>,
     features: Vec<String>,
+    control: Stateful<Div>,
 ) -> Div {
-    let small = |text: String, color: u32| {
+    let line = |text: String, color: u32| {
         div()
-            .text_size(px(11.))
-            .line_height(px(15.))
+            .text_size(px(12.))
+            .line_height(px(17.))
             .text_color(palette::rgb(color))
             .child(text)
     };
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .pt(px(10.))
-        .border_t_1()
-        .border_color(palette::rgb(BORDER));
-    if let Some(intro) = intro {
-        list = list.child(small(intro.into(), MUTED));
-    }
-    for line in features {
-        list = list.child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(6.))
-                .child(
-                    crate::assets::icon(feature_glyph(&line))
-                        .mt(px(2.))
-                        .flex_none()
-                        .size(px(11.))
-                        .text_color(palette::rgb(MUTED)),
-                )
-                .child(small(line, TEXT).flex_1().min_w_0()),
-        );
+    let mut list = div().flex().flex_col().gap(px(6.));
+    for feature in features {
+        list = list.child(line(feature, MUTED));
     }
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(10.))
-        .p(px(12.))
-        .rounded(px(s::CARD_RADIUS))
+        .p(px(16.))
+        .rounded(px(12.))
         .bg(s::card_bg())
         .child(
             div()
@@ -1018,7 +989,7 @@ fn compact_card(
                 .gap(px(6.))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette::rgb(TEXT))
                         .truncate()
@@ -1028,51 +999,31 @@ fn compact_card(
                     v.child(
                         div()
                             .flex_none()
-                            .text_size(px(10.))
-                            .text_color(lime())
+                            .text_size(px(11.))
+                            .text_color(palette::rgb(MUTED))
                             .child(tag),
                     )
                 }),
         )
         .child(
             div()
+                .pt(px(12.))
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(20.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette::rgb(TEXT))
-                                .child(price.amount),
-                        )
-                        .child(small(price.unit.into(), MUTED))
-                        .when_some(price.was, |v, was| {
-                            v.child(small(was, MUTED).line_through())
-                        }),
-                )
-                .child(small(price.note, MUTED))
-                .child(div().pt(px(4.)).child(small(usage, TEXT))),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
+                .items_baseline()
                 .gap(px(4.))
-                .child(control)
                 .child(
-                    // Every card keeps this line so the features align.
                     div()
-                        .h(px(15.))
-                        .flex()
-                        .justify_center()
-                        .when_some(today, |v, t| v.child(small(t, MUTED))),
-                ),
+                        .text_size(px(24.))
+                        .line_height(px(28.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette::rgb(TEXT))
+                        .child(amount),
+                )
+                .child(line(unit.into(), MUTED)),
         )
-        .child(list)
+        .child(line(note, MUTED))
+        .child(div().pt(px(14.)).child(line(usage, TEXT)))
+        .child(div().pt(px(8.)).child(list))
+        .child(div().flex_1().min_h(px(16.)))
+        .child(control)
 }
