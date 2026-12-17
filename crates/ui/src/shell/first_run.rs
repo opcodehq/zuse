@@ -314,8 +314,13 @@ impl ChatSurface {
                         })),
                 )
                 .child(
-                    secondary_action_button("onboarding-add-space", "Add a project", theme, ink_strong)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
+                    secondary_action_button(
+                        "onboarding-add-space",
+                        "Add a project",
+                        theme,
+                        ink_strong,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
                 )
         } else {
             div()
@@ -351,14 +356,19 @@ impl ChatSurface {
                 .gap(px(6.));
             for (i, prompt) in FIRST_GENERAL_PROMPTS.iter().enumerate() {
                 chips = chips.child(
-                    starter_prompt_chip(("onboarding-starter-prompt", i), prompt, theme, ink_strong)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.source()
-                                .update(cx, |state, cx| state.select_space(None, cx));
-                            this.chat
-                                .composer()
-                                .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
-                        })),
+                    starter_prompt_chip(
+                        ("onboarding-starter-prompt", i),
+                        prompt,
+                        theme,
+                        ink_strong,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.source()
+                            .update(cx, |state, cx| state.select_space(None, cx));
+                        this.chat
+                            .composer()
+                            .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
+                    })),
                 );
             }
             div()

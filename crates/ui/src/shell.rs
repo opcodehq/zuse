@@ -14349,7 +14349,14 @@ impl ChatSurface {
                 .pickers()
                 .read(cx)
                 .no_agents_available(cx);
-            self.render_no_spaces_canvas(&theme_owned, no_agents, ink_strong, ink_muted, ink_hover, cx)
+            self.render_no_spaces_canvas(
+                &theme_owned,
+                no_agents,
+                ink_strong,
+                ink_muted,
+                ink_hover,
+                cx,
+            )
         } else {
             let state = self.source().read(cx);
             let setup_chat = state
