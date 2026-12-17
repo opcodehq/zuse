@@ -70,7 +70,9 @@ pub(crate) fn command_mode(row: &Value) -> bool {
         && row["request_config"]["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
 }
 fn authorized_actor(access: &Access) -> Option<Value> {
-    access.membership.as_ref().map(|m|json!({"subject":access.actor.account_id,"membershipId":m.id,"organizationId":m.organization_id,"role":m.role.slug}))
+    access
+        .command_principal()
+        .map(|principal| zuse_protocol::cloud_commands::CommandActor::Member(principal).to_value())
 }
 
 mod selection;

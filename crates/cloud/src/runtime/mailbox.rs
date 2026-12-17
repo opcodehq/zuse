@@ -3,12 +3,15 @@ use super::*;
 use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_commands::{
-    self as wire, CommandEnvelope, LeasePage, LeaseRequest, RuntimeAcknowledgment, RuntimeLease,
+    self as wire, CommandActor, CommandEnvelope, LeasePage, LeaseRequest, RuntimeAcknowledgment,
+    RuntimeLease,
 };
 
 pub const MIGRATION: &str = include_str!("../../migrations/0003_command_mailbox.sql");
 mod maintenance;
 
+/// Rejection category, and refusal code, for a sender who lost access.
+pub(crate) const SENDER_REVOKED: &str = "organization-access-revoked";
 const TERMINAL: &str = "('applied','rejected','expired','cancelled','outcome-unknown')";
 
 impl RuntimeControl {
@@ -77,15 +80,13 @@ impl RuntimeControl {
             return Err(ApiError::conflict("cloud_command_fence_stale"));
         }
         // Derive identity from fresh authorization; ingress markers are server owned.
-        let member = access.membership.as_ref().map(|member|json!({"subject":access.actor.account_id,"membershipId":member.id,"organizationId":member.organization_id,"role":member.role.slug}));
+        let member = access.command_principal();
         command.actor = if slack {
-            Some(match member {
-                Some(member) => json!({"kind":"slack","member":member}),
-                None => json!({"kind":"slack"}),
-            })
+            Some(CommandActor::Slack { member })
         } else {
-            member
-        };
+            member.map(CommandActor::Member)
+        }
+        .map(|actor| actor.to_value());
         mailbox(&mut tx, id).await?;
         if let Some(existing) = sqlx::query("SELECT command_id,fingerprint,state,workspace_sequence,revision,accepted_at FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2")
             .bind(id).bind(&command.command_id).fetch_optional(&mut *tx).await? {
@@ -236,6 +237,97 @@ impl RuntimeControl {
                 .await?;
         Ok(revision.unwrap_or(0))
     }
+    /// Whether `sender` may still send commands to an organization computer
+    /// owned by `owner` (and, given its row, to that chat). The one sender
+    /// check: Slack runs it before it creates or messages a computer, and the
+    /// lease runs it again before the computer receives the command, so the
+    /// two can't disagree. `Forbidden` means the sender lost access.
+    pub(crate) async fn admit_command_sender(
+        &self,
+        owner: &str,
+        chat: Option<&Value>,
+        sender: &wire::CommandPrincipal,
+    ) -> Result<(), ApiError> {
+        let access = self.scope_actor(owner, &sender.subject).await?;
+        let current = access.command_principal();
+        if current.is_none_or(|current| {
+            current.membership_id != sender.membership_id
+                || current.organization_id != sender.organization_id
+        }) || !access
+            .workspace_role()
+            .is_some_and(zuse_protocol::workspace_account::WorkspaceRole::can_run)
+        {
+            return Err(ApiError::forbidden(SENDER_REVOKED));
+        }
+        if let Some(row) = chat {
+            crate::access::WorkspaceChat::from_row(row)?
+                .authorize_at(&access, crate::access::ChatOperation::Write, None)?
+                .ok_or_else(|| ApiError::forbidden(SENDER_REVOKED))?;
+        }
+        Ok(())
+    }
+    /// Everything delivery checks about a Slack sender before Slack creates
+    /// a computer or queues a message on one: the workspace plan the
+    /// computer needs to take work, and [`Self::admit_command_sender`].
+    /// `workspace` is the thread's existing computer, if any.
+    pub(crate) async fn admit_slack_sender(
+        &self,
+        access: &Access,
+        workspace: Option<&str>,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.require_workspace_plan(&access.owner_id, now).await?;
+        let Some(sender) = access.command_principal() else {
+            return Ok(());
+        };
+        let chat: Option<Value> = match workspace {
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+                )
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+            }
+            None => None,
+        };
+        self.admit_command_sender(&access.owner_id, chat.as_ref(), &sender)
+            .await
+    }
+    /// Release a computer whose only work so far, a Slack request, was just
+    /// refused: nothing ever reached it, so nothing on it would ever run. It
+    /// sleeps through the ordinary lifecycle like the idle backstop, instead
+    /// of staying up, billed, until that fires an hour later. Returns whether
+    /// it did; a computer that ever took a command is left alone.
+    async fn release_refused_launch_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let id = required(row, "workspace_id")?;
+        let used: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND (ever_leased OR state NOT IN {TERMINAL}))"))
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+        if used || row["desired_state"] != "ready" {
+            return Ok(false);
+        }
+        let released = super::lifecycle::backstop::force_sleep_tx(
+            tx,
+            row,
+            generation,
+            now,
+            "rustRefusedLaunch",
+        )
+        .await?
+        .is_some();
+        if released {
+            tracing::warn!(workspace = %id, "Cloud computer released: its first Slack request was refused");
+        }
+        Ok(released)
+    }
     #[tracing::instrument(name="cloud_runtime_request", skip_all, fields(workspace=%id, operation="command_lease"))]
     pub async fn command_lease(
         &self,
@@ -267,20 +359,21 @@ impl RuntimeControl {
         let mut revoked_commands = Vec::new();
         if organization {
             let queued:Vec<(String,Value)>=sqlx::query_as("SELECT command_id,envelope FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND state IN ('accepted','waiting-for-runtime') ORDER BY workspace_sequence LIMIT 64").bind(id).fetch_all(&self.pool).await?;
+            let owner = required(&early, "account_id")?;
             for (command, envelope) in queued {
-                let Some(actor) = envelope["actor"]["subject"].as_str() else {
-                    revoked_commands.push(command);
+                // Every actor kind (an app member, or Slack acting for one)
+                // resolves to the member whose access is re-checked here.
+                let Some(sender) = wire::command_principal(envelope.get("actor")) else {
+                    revoked_commands.push((command, envelope));
                     continue;
                 };
-                match self.scope_access(id, Some(actor), true).await {
-                    Ok(Some((access, _)))
-                        if access.membership.as_ref().is_some_and(|member| {
-                            envelope["actor"]["membershipId"] == member.id
-                                && envelope["actor"]["organizationId"] == member.organization_id
-                        }) => {}
-                    Ok(_) => revoked_commands.push(command),
+                match self
+                    .admit_command_sender(owner, Some(&early), &sender)
+                    .await
+                {
+                    Ok(()) => {}
                     Err(error) if error.status == axum::http::StatusCode::FORBIDDEN => {
-                        revoked_commands.push(command)
+                        revoked_commands.push((command, envelope))
                     }
                     Err(error) => return Err(error),
                 }
@@ -335,18 +428,33 @@ impl RuntimeControl {
             return Err(ApiError::conflict("runtime-storage-replaced"));
         }
         mailbox(&mut tx, id).await?;
-        for command in revoked_commands {
-            let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2 AND state IN ('accepted','waiting-for-runtime') AND NOT ever_leased)").bind(id).bind(&command).fetch_one(&mut *tx).await?;
+        let mut refused_slack = false;
+        for (command, envelope) in &revoked_commands {
+            let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND command_id=$2 AND state IN ('accepted','waiting-for-runtime') AND NOT ever_leased)").bind(id).bind(command).fetch_one(&mut *tx).await?;
             if pending {
                 change(
                     &mut tx,
                     id,
-                    &command,
-                    "state='rejected',category='organization-access-revoked'",
+                    command,
+                    &format!("state='rejected',category='{SENDER_REVOKED}'"),
                     now,
                 )
                 .await?;
+                refused_slack |= CommandActor::parse(envelope.get("actor"))
+                    .is_some_and(|actor| actor.is_slack());
             }
+        }
+        // A computer Slack started for a request that was then refused must
+        // not stay up with nothing to do: release it now.
+        if refused_slack
+            && self
+                .release_refused_launch_tx(&mut tx, &row, generation, now)
+                .await?
+        {
+            tx.commit().await?;
+            super::lifecycle::wakeup::send();
+            let _ = self.mailbox_changes.send(Arc::from(id));
+            return Err(ApiError::conflict("cloud_workspace_runtime_not_ready"));
         }
 
         let fence_required = maintenance::run(

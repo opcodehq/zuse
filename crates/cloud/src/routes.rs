@@ -2551,29 +2551,74 @@ async fn attach_command_authors(
     let Some(directory) = state.store.workspace_directory.as_deref() else {
         return;
     };
-    let users: Vec<String> = page
-        .leases
-        .iter()
-        .filter(|lease| lease.command.author.is_none())
-        .filter_map(|lease| lease.command.actor.as_ref()?["subject"].as_str())
-        .map(str::to_owned)
-        .collect();
+    let users = unnamed_command_senders(page);
     if users.is_empty() {
         return;
     }
     let profiles = chat_sharing::cached_profiles(directory, users).await;
+    name_command_senders(page, |subject| {
+        profiles.get(subject).map(|profile| profile.author())
+    });
+}
+/// The member behind a command, whatever way it came in: a Slack message on a
+/// team computer is named by its linked member like an app message.
+fn command_sender(lease: &zuse_protocol::cloud_commands::RuntimeLease) -> Option<String> {
+    zuse_protocol::cloud_commands::command_principal(lease.command.actor.as_ref())
+        .map(|principal| principal.subject)
+}
+fn unnamed_command_senders(page: &zuse_protocol::cloud_commands::LeasePage) -> Vec<String> {
+    page.leases
+        .iter()
+        .filter(|lease| lease.command.author.is_none())
+        .filter_map(command_sender)
+        .collect()
+}
+fn name_command_senders(
+    page: &mut zuse_protocol::cloud_commands::LeasePage,
+    author_of: impl Fn(&str) -> Option<Value>,
+) {
     for lease in &mut page.leases {
-        let subject = lease
-            .command
-            .actor
-            .as_ref()
-            .and_then(|actor| actor["subject"].as_str());
         if lease.command.author.is_none()
-            && let Some(profile) = subject.and_then(|subject| profiles.get(subject))
+            && let Some(author) = command_sender(lease).and_then(|subject| author_of(&subject))
         {
-            lease.command.author = Some(profile.author());
+            lease.command.author = Some(author);
         }
     }
+}
+#[cfg(test)]
+#[test]
+fn slack_and_app_senders_are_named_by_their_member() {
+    let lease = |actor: Value| -> zuse_protocol::cloud_commands::RuntimeLease {
+        serde_json::from_value(json!({"command":{"protocolVersion":3,"workspaceId":"ws","sessionId":"s","commandId":"c","kind":"messages.send","fingerprint":"f","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":0,"iv":"","ciphertext":"","dependencies":[],"actor":actor},"workspaceSequence":1,"leaseToken":"t","leaseDeadline":1,"runtimeGeneration":1,"providerSandboxId":"m","storageIncarnationId":"d"})).unwrap()
+    };
+    let member =
+        json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+    let mut page: zuse_protocol::cloud_commands::LeasePage = serde_json::from_value(
+        json!({"leases":[],"nonterminalCount":0,"mailboxRevision":0,"fenceRequired":false}),
+    )
+    .unwrap();
+    page.leases = vec![
+        lease(json!({"kind":"slack","member":member})),
+        lease(member),
+        lease(json!({"kind":"slack"})),
+    ];
+    assert_eq!(unnamed_command_senders(&page), ["alice", "alice"]);
+    name_command_senders(&mut page, |subject| {
+        (subject == "alice").then(|| json!({"name":"Alice Doe"}))
+    });
+    let names: Vec<_> = page
+        .leases
+        .iter()
+        .map(|lease| lease.command.author.clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some(json!({"name":"Alice Doe"})),
+            Some(json!({"name":"Alice Doe"})),
+            None
+        ]
+    );
 }
 
 async fn command_lease(

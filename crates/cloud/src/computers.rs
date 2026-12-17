@@ -133,7 +133,9 @@ impl ComputerControl {
         now: i64,
     ) -> Result<EnvironmentVersion, ApiError> {
         access.require_environment_editor()?;
-        let actor=access.membership.as_ref().map(|m|serde_json::json!({"subject":access.actor.account_id,"membershipId":m.id,"organizationId":m.organization_id,"role":m.role.slug}));
+        let actor = access
+            .command_principal()
+            .map(|principal| serde_json::json!(principal));
         self.save_environment_as(
             &access.owner_id,
             &access.actor.account_id,

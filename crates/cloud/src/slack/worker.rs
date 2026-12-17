@@ -99,17 +99,7 @@ impl Slack {
                 let retry_at = (now() + delay).max(retry_after);
                 sqlx::query("UPDATE zuse_rust_slack_jobs SET next_at=GREATEST(next_at,$3) WHERE team_id=$1 AND event_id=$2").bind(&team).bind(&id).bind(retry_at).execute(&self.pool).await?;
             } else if error.status.is_client_error() {
-                event.result = Some(
-                    match zuse_protocol::cloud_launch::Refusal::from_code(error.code) {
-                        Some(refusal) => {
-                            refusal.message(zuse_protocol::cloud_launch::Purpose::Slack)
-                        }
-                        None => format!(
-                            "This task could not continue ({}). Check your Zuse connection and repository, then send a new request.",
-                            error.code
-                        ),
-                    },
-                );
+                event.result = Some(refusal_text(error.code));
                 self.save(&event, "finish", 0).await?;
             }
         }
@@ -206,6 +196,35 @@ impl Slack {
         let _ = self.call(token, "assistant.threads.setStatus", body).await;
         e.status_at = Some(now());
     }
+    /// Refuse a request before anything was created for it: say why and what
+    /// to do in its thread, mark it ⚠️, and end it.
+    pub(super) async fn refuse(
+        &self,
+        e: &mut Event,
+        token: &str,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        e.succeeded = false;
+        self.progress(e, token, text).await?;
+        let _ = self
+            .call(
+                token,
+                "reactions.add",
+                json!({"channel":e.channel,"timestamp":e.ts,"name":FAILED}),
+            )
+            .await;
+        if e.acknowledged {
+            let _ = self
+                .call(
+                    token,
+                    "reactions.remove",
+                    json!({"channel":e.channel,"timestamp":e.ts,"name":RECEIVED}),
+                )
+                .await;
+            self.set_status(e, token, "").await;
+        }
+        self.save(e, "done", 0).await
+    }
     /// Post the result and swap 👀 for ✅, or ⚠️ when it did not succeed.
     pub(super) async fn deliver(
         &self,
@@ -277,6 +296,28 @@ impl Slack {
             }
             Err(error) => return Err(error),
         };
+        // Check the sender exactly as delivery will before anything is
+        // created or queued, so a refused request never leaves a computer.
+        if matches!(phase, "queued" | "context" | "dispatch" | "enqueue") {
+            let workspace: Option<String> = if is_zapper {
+                None
+            } else {
+                sqlx::query_scalar("SELECT workspace_id FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3")
+                    .bind(&e.team).bind(&e.channel).bind(&e.thread)
+                    .fetch_optional(&self.pool).await?.flatten()
+            };
+            let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+            match runtime
+                .admit_slack_sender(&access, workspace.as_deref(), now())
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.status.is_client_error() => {
+                    return self.refuse(e, token, &refusal_text(error.code)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         if is_zapper {
             if phase == "queued" {
                 e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
@@ -512,14 +553,11 @@ impl Slack {
         let status = runtime
             .command_status(&workspace, &access, &command, false, now())
             .await?;
-        if matches!(
-            status["state"].as_str(),
-            Some("rejected" | "expired" | "cancelled" | "outcome-unknown")
+        if let Some(failure) = delivery_failure(
+            status["state"].as_str().unwrap_or(""),
+            status["category"].as_str(),
         ) {
-            e.result = Some(format!(
-                "The task could not be delivered ({}). Open Zuse to inspect it before retrying.",
-                status["state"].as_str().unwrap_or("unknown")
-            ));
+            e.result = Some(failure.into());
             return self.save(e, "finish", 0).await;
         }
         self.poll_result(
@@ -905,4 +943,47 @@ fn turn_result(head: &zuse_cloud_projection::Head, message: &str) -> Option<(Str
         zuse_protocol::slack::result_text(&result.text) + suffix,
         matches!(result.status, zuse_protocol::DoneStatus::Completed),
     ))
+}
+
+const ACCESS_CHANGED: &str = "Your Zuse access to this workspace changed, so this request didn't run. Ask a workspace admin to restore it, then send it again.";
+const TRY_AGAIN: &str = "Zuse couldn't start this task. Try again in a moment.";
+/// What a Slack user reads when a request is refused: what's wrong and what
+/// to do, never an internal code.
+pub(super) fn refusal_text(code: &str) -> String {
+    use zuse_protocol::cloud_launch::{Purpose, Refusal};
+    if let Some(refusal) = Refusal::from_code(code) {
+        return refusal.message(Purpose::Slack);
+    }
+    match code {
+        crate::runtime::mailbox::SENDER_REVOKED
+        | "organization_access_denied"
+        | "organization_access_revoked"
+        | "organization_workspaces_disabled"
+        | "workspace_access_denied"
+        | "slack_workspace_access_denied" => ACCESS_CHANGED,
+        zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED => {
+            "This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."
+        }
+        "slack_project_not_ready" => {
+            "Your Slack repository isn't ready. Choose one in Zuse → Settings → Cloud → Slack, then send this again."
+        }
+        "slack_request_too_large" | "slack_thread_context_too_large" => {
+            "This request is too long. Shorten it, or continue in Zuse."
+        }
+        _ => TRY_AGAIN,
+    }
+    .into()
+}
+/// The Slack reply for a request its computer never ran, by the mailbox
+/// command's final state and category; `None` while it may still run.
+pub(super) fn delivery_failure(state: &str, category: Option<&str>) -> Option<&'static str> {
+    Some(match (state, category) {
+        (_, Some(crate::runtime::mailbox::SENDER_REVOKED)) => ACCESS_CHANGED,
+        ("cancelled", _) => "This request was cancelled in Zuse.",
+        ("outcome-unknown", _) => {
+            "Zuse lost track of this task. Check it in Zuse before sending it again."
+        }
+        ("rejected" | "expired", _) => TRY_AGAIN,
+        _ => return None,
+    })
 }

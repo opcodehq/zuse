@@ -516,6 +516,18 @@ impl Access {
         }
         Ok(())
     }
+    /// The member this caller acts as on an organization computer, as the
+    /// server attaches it to commands and records; `None` in a personal account.
+    pub fn command_principal(&self) -> Option<zuse_protocol::cloud_commands::CommandPrincipal> {
+        self.membership
+            .as_ref()
+            .map(|member| zuse_protocol::cloud_commands::CommandPrincipal {
+                subject: self.actor.account_id.clone(),
+                membership_id: member.id.clone(),
+                organization_id: member.organization_id.clone(),
+                role: member.role.slug.clone(),
+            })
+    }
     /// The caller's active membership role in this workspace; `None` in a
     /// personal account.
     pub fn workspace_role(&self) -> Option<WorkspaceRole> {
