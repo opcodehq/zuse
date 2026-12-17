@@ -1739,6 +1739,24 @@ impl Pickers {
         {
             config.plan = false;
             config.sandbox = SandboxLevel::Auto;
+            // Until its computer lists the coordinator's chat (a cloud
+            // Zapper's still connecting), it runs on the Zapper's model,
+            // never on this composer's last pick.
+            let state = self.state.read(cx);
+            let listed = state
+                .selected_chat_row()
+                .is_some_and(|chat| chat.config.is_some());
+            if !listed
+                && let Some(zapper) = state
+                    .selected_chat
+                    .as_deref()
+                    .and_then(|chat| state.coordinator_for_chat(chat))
+                && let Ok(harness) =
+                    HarnessId::try_from(zapper.config.coordinator_model.harness.clone())
+            {
+                config.harness = Some(harness);
+                config.model = zapper.config.coordinator_model.model.clone();
+            }
         }
         config
     }
