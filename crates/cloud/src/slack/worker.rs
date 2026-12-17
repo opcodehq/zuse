@@ -150,12 +150,6 @@ impl Slack {
     /// Mark the request as received: 👀 on the message and Slack's own
     /// loading status in its thread. Without the reaction scope (an install
     /// from before it), interim progress stays as thread messages.
-    ///
-    /// A request to a Zapper with a persona gets its loading line as a
-    /// message from that persona instead, because Slack's status always shows
-    /// the app's own name and icon. That message is posted by the first
-    /// [`Self::set_status`], once the request is known to start a turn, so a
-    /// reply that only answers a question never leaves one behind.
     pub(super) async fn acknowledge(&self, e: &mut Event, token: &str) {
         if e.acknowledged {
             return;
@@ -167,10 +161,7 @@ impl Slack {
             Err(_) => false,
         };
         if e.acknowledged {
-            e.persona_progress = persona_progress(e);
-            if !e.persona_progress {
-                self.set_status(e, token, WORKING).await;
-            }
+            self.set_status(e, token, WORKING).await;
         }
     }
     /// Interim progress: the thread's loading status once acknowledged,
@@ -182,10 +173,7 @@ impl Slack {
         status: &str,
         text: &str,
     ) -> Result<(), ApiError> {
-        if e.persona_progress && e.progress_ts.is_some() {
-            // The persona loading line is already showing.
-            Ok(())
-        } else if e.acknowledged {
+        if e.acknowledged {
             self.set_status(e, token, status).await;
             Ok(())
         } else {
@@ -195,40 +183,22 @@ impl Slack {
     /// Slack drops a loading status after a couple of minutes; long tasks
     /// set it again while they run.
     pub(super) async fn keep_status(&self, e: &mut Event, token: &str) {
-        if e.persona_progress {
-            // No loading line yet (a question took it): post one now. Else
-            // move it on to the next line now and then.
-            if e.progress_ts.is_none()
-                || e.status_at.is_none_or(|at| now() - at > PERSONA_ROTATE_MS)
-            {
-                e.progress_step = match e.progress_ts {
-                    Some(_) => e.progress_step.wrapping_add(1),
-                    None => 0,
-                };
-                self.set_status(e, token, WORKING).await;
-            }
-            return;
-        }
         if e.acknowledged && e.status_at.is_none_or(|at| now() - at > STATUS_REFRESH_MS) {
             self.set_status(e, token, WORKING).await;
         }
     }
     /// Best effort: a missing status never holds back the task.
     ///
-    /// With a persona loading line, a status is that message's text, and
-    /// clearing it is left to the reply that replaces the message.
-    pub(super) async fn set_status(&self, e: &mut Event, token: &str, status: &str) {
-        if e.persona_progress {
-            if !status.is_empty() {
-                let line = format!("_{}_", persona_line(status, e.progress_step));
-                let _ = self.progress(e, token, &line).await;
-            }
-            e.status_at = Some(now());
-            return;
-        }
+    /// A request routed to a Zapper shows the status under the Zapper's own
+    /// name and icon, as its replies do, when the install may customize them
+    /// (`chat:write.customize`); otherwise under the app's.
+    async fn set_status(&self, e: &mut Event, token: &str, status: &str) {
         let mut body = json!({"channel_id":e.channel,"thread_ts":e.thread,"status":status});
         if !status.is_empty() {
             body["loading_messages"] = json!(LOADING_MESSAGES);
+        }
+        if e.customize {
+            self.persona_fields(e.persona.as_ref(), &mut body);
         }
         let _ = self.call(token, "assistant.threads.setStatus", body).await;
         e.status_at = Some(now());
@@ -921,25 +891,9 @@ impl Slack {
             let mut received = message;
             received["name"] = json!(RECEIVED);
             let _ = self.call(token, "reactions.remove", received).await;
-            // The asking request's own poll posts the persona loading line
-            // again under this answer.
-            if !e.persona_progress {
-                self.set_status(e, token, WORKING).await;
-            }
+            self.set_status(e, token, WORKING).await;
         }
         self.save(e, "done", 0).await
-    }
-    /// Remove the persona loading line of a request that ends without a
-    /// reply of its own, so no stale "working" message stays in the thread.
-    pub(super) async fn drop_progress(&self, e: &mut Event, token: &str) {
-        if !e.persona_progress {
-            return;
-        }
-        if let Some(ts) = e.progress_ts.take() {
-            let _ = self
-                .call(token, "chat.delete", json!({"channel":e.channel,"ts":ts}))
-                .await;
-        }
     }
     /// Post the agent's question in the thread once, so it can be answered there.
     async fn ask(
@@ -952,14 +906,6 @@ impl Slack {
             return Ok(());
         }
         let text = super::questions::prompt(&pending.questions);
-        // The persona loading line becomes the question: one message, and
-        // the next loading line goes under the answer.
-        if e.persona_progress && e.progress_ts.is_some() {
-            self.progress(e, token, &text).await?;
-            e.asked = Some(pending.request_id);
-            e.replacement_for = e.progress_ts.take();
-            return Ok(());
-        }
         let mut body = super::formatting::reply(
             json!({"channel":e.channel,"thread_ts":e.thread,"client_msg_id":message_uuid(&e.team,&format!("{}:ask:{}",e.id,pending.request_id))}),
             &text,
@@ -1018,35 +964,6 @@ const LOADING_MESSAGES: [&str; 4] = [
     "Checking the result…",
 ];
 const STATUS_REFRESH_MS: i64 = 90_000;
-/// How long each persona loading line shows before the next.
-const PERSONA_ROTATE_MS: i64 = 20_000;
-/// The persona loading lines, in turn, after the persona's name.
-const PERSONA_LOADING: [&str; 4] = [
-    "Working on it…",
-    "Reading the thread…",
-    "Working through the request…",
-    "Checking the result…",
-];
-/// Whether this request's loading line is a message from its Zapper's
-/// persona: only for a Zapper with a persona, and only when the install may
-/// post under another name and icon (`chat:write.customize`). Otherwise the
-/// app's own assistant status stays.
-pub(super) fn persona_progress(e: &Event) -> bool {
-    e.acknowledged && e.persona.is_some() && e.customize
-}
-/// A persona loading line for `status`: the working status cycles through
-/// [`PERSONA_LOADING`]; any other reads as its own sentence.
-pub(super) fn persona_line(status: &str, step: u32) -> String {
-    if status == WORKING {
-        return PERSONA_LOADING[step as usize % PERSONA_LOADING.len()].to_owned();
-    }
-    let status = status.strip_prefix("is ").unwrap_or(status);
-    let mut chars = status.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
 /// A task command that will not produce the request's result.
 pub(super) fn task_failed(status: &Value) -> bool {
     matches!(

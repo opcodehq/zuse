@@ -541,15 +541,8 @@ struct Event {
     /// The agent's question already posted in the thread, by input request.
     #[serde(default)]
     asked: Option<String>,
-    /// The request's loading line is a thread message posted as the Zapper's
-    /// persona (`progress_ts`), not Slack's assistant status, which can only
-    /// show the app's own name and icon. The reply replaces that message.
-    #[serde(default)]
-    persona_progress: bool,
-    /// Which persona loading line is showing.
-    #[serde(default)]
-    progress_step: u32,
-    /// The install granted `chat:write.customize`; read from the install on
+    /// The install granted `chat:write.customize`, so posts and the loading
+    /// status may carry a Zapper's name and icon. Read from the install on
     /// every pass, never stored.
     #[serde(skip)]
     customize: bool,
