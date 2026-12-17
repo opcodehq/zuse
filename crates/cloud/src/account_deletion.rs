@@ -542,6 +542,8 @@ impl AccountDeletions {
         account: &str,
         now: i64,
     ) -> Result<bool, ApiError> {
+        crate::boundless::delete_or_guard(state.store.boundless.as_deref(), &self.pool, account)
+            .await?;
         if let Some(billing) = &state.store.billing {
             billing.cancel_account(account, now).await?;
             return Ok(true);

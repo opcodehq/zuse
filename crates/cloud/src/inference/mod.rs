@@ -32,6 +32,10 @@ use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
 pub const MIGRATION: &str = include_str!("../../migrations/0095_managed_inference.sql");
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
+pub const DEFAULT_ENDPOINT: &str = "https://api.experientiallabs.ai/v1/responses";
+pub const KEY_ENV: &str = "ZUSE_INFERENCE_KEY";
+pub const ENDPOINT_ENV: &str = "ZUSE_INFERENCE_ENDPOINT";
+pub const URL_ENV: &str = "ZUSE_INFERENCE_URL";
 
 struct AdmittedRequest {
     owner: String,
@@ -39,8 +43,43 @@ struct AdmittedRequest {
     model: Model,
 }
 
-pub struct Inference {
+/// Seam for resolving the upstream bearer credential for a managed inference request.
+/// Two production adapters satisfy this seam: `StaticCredentials` (Stage 1 team key)
+/// and `BoundlessCredentials` (Stage 2 per-workspace Boundless add-on with optional fallback).
+#[async_trait::async_trait]
+pub trait UpstreamCredentials: Send + Sync {
+    async fn bearer(&self, owner: &str) -> Result<Zeroizing<String>, ApiError>;
+    fn default_endpoint(&self) -> &str;
+}
+
+pub struct StaticCredentials {
     key: Zeroizing<String>,
+    endpoint: String,
+}
+
+impl StaticCredentials {
+    pub fn new(key: String, endpoint: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(!key.trim().is_empty(), "Invalid inference settings");
+        Ok(Self {
+            key: Zeroizing::new(key.trim().to_owned()),
+            endpoint,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl UpstreamCredentials for StaticCredentials {
+    async fn bearer(&self, _owner: &str) -> Result<Zeroizing<String>, ApiError> {
+        Ok(self.key.clone())
+    }
+
+    fn default_endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
+pub struct Inference {
+    credentials: Arc<dyn UpstreamCredentials>,
     models: Vec<Model>,
     accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
@@ -53,11 +92,38 @@ pub struct Inference {
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let Some(key) = std::env::var("EXPLABS_API_KEY")
+        Self::from_env_with_credentials(None)
+    }
+
+    /// Configure managed inference from env using an optional upstream credential
+    /// adapter, falling back to `ZUSE_INFERENCE_KEY` / `EXPLABS_API_KEY`.
+    pub fn from_env_with_credentials(
+        adapter: Option<Arc<dyn UpstreamCredentials>>,
+    ) -> anyhow::Result<Option<Self>> {
+        let credentials: Arc<dyn UpstreamCredentials> = match adapter {
+            Some(credentials) => credentials,
+            None => {
+                let Some(key) = team_key_from_env() else {
+                    return Ok(None);
+                };
+                Arc::new(StaticCredentials::new(
+                    key.to_string(),
+                    DEFAULT_ENDPOINT.to_owned(),
+                )?)
+            }
+        };
+        let endpoint = match std::env::var(ENDPOINT_ENV)
             .ok()
-            .filter(|k| !k.is_empty())
-        else {
-            return Ok(None);
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| (ENDPOINT_ENV, v))
+            .or_else(|| {
+                std::env::var(URL_ENV)
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| (URL_ENV, v))
+            }) {
+            Some((name, raw)) => crate::boundless::validate_origin_url(&raw, name)?,
+            None => credentials.default_endpoint().to_owned(),
         };
         let raw = std::env::var("ZUSE_INFERENCE_MODELS").map_err(|_| {
             anyhow::anyhow!("ZUSE_INFERENCE_MODELS is required when inference is enabled")
@@ -76,15 +142,27 @@ impl Inference {
             Err(std::env::VarError::NotPresent) => None,
             Err(error) => return Err(error.into()),
         };
-        Self::new(key, models, accounts).map(Some)
+        Self::with_credentials(credentials, models, accounts, endpoint).map(Some)
     }
+
+    #[cfg(test)]
     pub(crate) fn new(
         key: String,
         models: Vec<Model>,
         accounts: Option<std::collections::BTreeSet<String>>,
     ) -> anyhow::Result<Self> {
+        let credentials = Arc::new(StaticCredentials::new(key, DEFAULT_ENDPOINT.into())?);
+        Self::with_credentials(credentials, models, accounts, DEFAULT_ENDPOINT.into())
+    }
+
+    pub fn with_credentials(
+        credentials: Arc<dyn UpstreamCredentials>,
+        models: Vec<Model>,
+        accounts: Option<std::collections::BTreeSet<String>>,
+        endpoint: String,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            !key.is_empty() && !models.is_empty() && models.len() <= 512,
+            !models.is_empty() && models.len() <= 512,
             "Invalid inference settings"
         );
         let mut ids = std::collections::HashSet::new();
@@ -93,10 +171,10 @@ impl Inference {
             anyhow::ensure!(ids.insert(&model.id), "Duplicate inference model");
         }
         Ok(Self {
-            key: Zeroizing::new(key),
+            credentials,
             models,
             accounts,
-            endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
+            endpoint,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
@@ -105,6 +183,10 @@ impl Inference {
             slots: Arc::new(Semaphore::new(32)),
             consumer_idle: lifecycle::CONSUMER_IDLE,
         })
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
     }
     pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
         if self
@@ -177,10 +259,15 @@ impl Inference {
         workload: Option<&InferenceGrant>,
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
+        let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
+        if let Some(object) = body.as_object_mut() {
+            // Stamp the billing owner server-side for upstream abuse/usage attribution.
+            object.insert("user".into(), json!(&owner));
+        }
+        let bearer = self.credentials.bearer(&owner).await?;
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "inference_capacity_exceeded")
         })?;
-        let (body, model, estimate) = catalog::prepare(body, &self.models)?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| ApiError::bad_request("invalid_inference_request"))?;
         ledger
@@ -203,7 +290,7 @@ impl Inference {
         tokio::spawn(async move {
             let result = tokio::time::timeout(
                 lifecycle::STREAM_DEADLINE,
-                self.run(ledger.clone(), &request, bytes, &sender, &failed),
+                self.run(ledger.clone(), &request, bytes, bearer, &sender, &failed),
             )
             .await
             .unwrap_or_else(|_| Err(ApiError::unavailable("inference_stream_deadline")));
@@ -269,6 +356,7 @@ impl Inference {
         ledger: Arc<dyn Ledger>,
         request: &AdmittedRequest,
         body: Vec<u8>,
+        bearer: Zeroizing<String>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
         forwarding_failed: &AtomicBool,
     ) -> Result<Option<VerifiedUsage>, ApiError> {
@@ -276,7 +364,7 @@ impl Inference {
         let response = self
             .http
             .post(&self.endpoint)
-            .bearer_auth(self.key.as_str())
+            .bearer_auth(bearer.as_str())
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
@@ -356,92 +444,21 @@ impl Inference {
     }
 }
 
-/// Whether `owner` pays for a plan: a paid entitlement and its current
-/// period on a known plan other than a trial, billed through a payment
-/// provider or comped by hand, whatever the offer that bought it. Team
-/// workspace admission uses this. Credit models use [`credit_eligible`],
-/// which also admits trials.
-pub(crate) async fn paid_subscription(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::PlanId;
-    let plans: Vec<&str> = PlanId::ALL
-        .into_iter()
-        .filter(|plan| *plan != PlanId::CloudTrial)
-        .map(PlanId::as_str)
-        .collect();
-    plan_period(connection, owner, now, &plans).await
+pub fn team_key_from_env() -> Option<Zeroizing<String>> {
+    std::env::var(KEY_ENV)
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EXPLABS_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+        })
+        .map(|k| Zeroizing::new(k.trim().to_owned()))
 }
 
-/// Whether `owner` may use credit models: any current plan period with an
-/// allowance, trials included. Usage then stops where the plan stops (a
-/// trial at its allowance, a paid plan at its overage cap). Periods without
-/// a known plan (original provider-cost terms, or `legacy` terms whose
-/// allowance is in other units) do not qualify, so credit models are offered
-/// exactly where plan-allowance billing can charge them.
-pub(crate) async fn credit_eligible(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<bool, ApiError> {
-    use zuse_protocol::cloud_billing::plans::PlanId;
-    let plans: Vec<&str> = PlanId::ALL.into_iter().map(PlanId::as_str).collect();
-    plan_period(connection, owner, now, &plans).await
-}
-
-/// A current entitlement joined to its current period on one of `plans`.
-/// An entitlement bought under a negotiated agreement stops counting when
-/// that agreement ends.
-async fn plan_period(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-    plans: &[&str],
-) -> Result<bool, ApiError> {
-    let agreements: bool =
-        sqlx::query_scalar("SELECT to_regclass('zuse_brokeboy_workspace_agreements') IS NOT NULL")
-            .fetch_one(&mut *connection)
-            .await?;
-    let ended_agreement = if agreements {
-        " AND NOT EXISTS(SELECT 1 FROM (SELECT plan_id,ends_at FROM zuse_brokeboy_workspace_agreements
-             WHERE account_id=$1 AND effective_at<=$2 ORDER BY effective_at DESC LIMIT 1) a
-             WHERE a.plan_id=e.offer_id AND a.ends_at IS NOT NULL AND a.ends_at<=$2)"
-    } else {
-        ""
-    };
-    Ok(sqlx::query_scalar(&format!(
-        "SELECT EXISTS(
-           SELECT 1 FROM api_entitlements e
-           JOIN api_cloud_billing_periods p
-             ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
-            AND p.billing_provider=e.provider
-           WHERE e.account_id=$1 AND e.kind='cloud-workspace'
-             AND e.status IN ('active','ended') AND e.period_start<=$2 AND e.paid_through>$2
-             AND p.period_start<=$2 AND p.period_end>$2 AND p.plan_id=ANY($3){ended_agreement}
-        )"
-    ))
-    .bind(owner)
-    .bind(now)
-    .bind(plans)
-    .fetch_one(connection)
-    .await?)
-}
-
-pub(crate) async fn require_credit_eligible(
-    connection: &mut sqlx::PgConnection,
-    owner: &str,
-    now: i64,
-) -> Result<(), ApiError> {
-    if credit_eligible(connection, owner, now).await? {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(
-            "managed_inference_subscription_required",
-        ))
-    }
-}
+#[cfg(test)]
+pub(crate) use crate::billing::workspace_plan::paid_subscription;
+pub(crate) use crate::billing::workspace_plan::{credit_eligible, require_credit_eligible};
 
 async fn workspace_allowed_models(
     connection: &mut sqlx::PgConnection,

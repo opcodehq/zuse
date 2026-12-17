@@ -1268,3 +1268,119 @@ async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn upstream_credentials_seam_routes_per_owner_and_blocks_before_admit() {
+    struct PerOwnerCredentials;
+    #[async_trait::async_trait]
+    impl UpstreamCredentials for PerOwnerCredentials {
+        async fn bearer(&self, owner: &str) -> Result<Zeroizing<String>, ApiError> {
+            match owner {
+                "organization:acme" => Ok(Zeroizing::new("sk-acme".into())),
+                "organization:suspended" => {
+                    Err(ApiError::forbidden("boundless_account_suspended"))
+                }
+                _ => Ok(Zeroizing::new("sk-team-fallback".into())),
+            }
+        }
+        fn default_endpoint(&self) -> &str {
+            DEFAULT_ENDPOINT
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let capture = seen.clone();
+    let router = axum::Router::new().route(
+        "/responses",
+        axum::routing::post(move |headers: HeaderMap, Json(payload): Json<Value>| {
+            let capture = capture.clone();
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let user = payload["user"].as_str().unwrap_or_default().to_owned();
+                capture.lock().unwrap().push((auth, user));
+                (
+                    [("content-type", "text/event-stream")],
+                    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let inference = Arc::new(
+        Inference::with_credentials(
+            Arc::new(PerOwnerCredentials),
+            vec![model()],
+            None,
+            format!("http://{address}/responses"),
+        )
+        .unwrap(),
+    );
+    let ledger = Arc::new(FakeLedger::default());
+
+    // Suspended owner fails at the credential seam before ledger admission.
+    let err = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "organization:suspended".into(),
+            "req-1".into(),
+            "chat-1".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "boundless_account_suspended");
+    assert!(ledger.ids.lock().unwrap().is_empty());
+
+    // Paid add-on owner receives its own key and server-stamped `user` field.
+    let response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "organization:acme".into(),
+            "req-2".into(),
+            "chat-1".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    // Fallback owner receives team key and its own `user` field.
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "user:trial".into(),
+            "req-3".into(),
+            "chat-2".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("Bearer sk-acme".into(), "organization:acme".into()),
+            ("Bearer sk-team-fallback".into(), "user:trial".into()),
+        ]
+    );
+    server.abort();
+}
