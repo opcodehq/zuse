@@ -29,11 +29,7 @@ struct MockState {
 
 fn check_auth(headers: &HeaderMap, state: &MockState) -> Result<(), axum::response::Response> {
     if let Some((status, body, retry_after)) = &state.force_response {
-        let mut resp = (
-            *status,
-            body.clone().unwrap_or_default(),
-        )
-            .into_response();
+        let mut resp = (*status, body.clone().unwrap_or_default()).into_response();
         if let Some(secs) = retry_after {
             resp.headers_mut()
                 .insert("retry-after", secs.to_string().parse().unwrap());
@@ -357,15 +353,27 @@ async fn provisioning_client_full_lifecycle() {
     // 4. Mint (with models filter), list, and revoke key.
     let allowed = vec!["deepseek/deepseek-v4.1-flash-1214".to_owned()];
     let k1 = client
-        .mint_key(&u1.id, Some("zuse-relay"), None, Some(&allowed), Some("key-1"))
+        .mint_key(
+            &u1.id,
+            Some("zuse-relay"),
+            None,
+            Some(&allowed),
+            Some("key-1"),
+        )
         .await
         .unwrap();
     assert!(k1.key.as_str().starts_with("sk-boundless-secret-"));
-    assert_eq!(state.lock().unwrap().last_key_models.as_deref(), Some(allowed.as_slice()));
+    assert_eq!(
+        state.lock().unwrap().last_key_models.as_deref(),
+        Some(allowed.as_slice())
+    );
     let keys = client.list_keys(&u1.id).await.unwrap();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].id, k1.id);
-    client.revoke_key(&u1.id, &k1.id, Some("rev-1")).await.unwrap();
+    client
+        .revoke_key(&u1.id, &k1.id, Some("rev-1"))
+        .await
+        .unwrap();
     assert!(client.list_keys(&u1.id).await.unwrap().is_empty());
 
     // 5. Usage report (per-user with group_by=key, plus team-wide usage).
@@ -514,7 +522,10 @@ fn url_and_plan_map_validation() {
     );
 
     let parsed = parse_plan_map(r#"{"boundless-max-v1":"max","boundless-pro-v1":"pro"}"#).unwrap();
-    assert_eq!(parsed.get("boundless-max-v1").map(String::as_str), Some("max"));
+    assert_eq!(
+        parsed.get("boundless-max-v1").map(String::as_str),
+        Some("max")
+    );
     assert!(parse_plan_map(r#"{"boundless-max-v1":""}"#).is_err());
 }
 

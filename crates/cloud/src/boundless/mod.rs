@@ -53,8 +53,7 @@ pub fn parse_plan_map(raw: &str) -> anyhow::Result<BTreeMap<String, String>> {
 
 /// Validate an HTTP(S) base URL: HTTPS required, except loopback HTTP for tests.
 pub(crate) fn validate_origin_url(raw: &str, name: &str) -> anyhow::Result<String> {
-    let url = reqwest::Url::parse(raw.trim())
-        .map_err(|_| anyhow::anyhow!("Invalid {name} URL"))?;
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| anyhow::anyhow!("Invalid {name} URL"))?;
     let loopback = url.host_str().is_some_and(|host| {
         host == "localhost"
             || host
@@ -204,7 +203,10 @@ impl BoundlessError {
                 ApiError::bad_request("boundless_invalid_request")
             }
             Self::RateLimited { retry_after_secs } => {
-                tracing::warn!(?retry_after_secs, "Boundless provisioning rate limited (429)");
+                tracing::warn!(
+                    ?retry_after_secs,
+                    "Boundless provisioning rate limited (429)"
+                );
                 ApiError::new(StatusCode::TOO_MANY_REQUESTS, "boundless_rate_limited")
             }
             Self::Unavailable(reason) => {
@@ -319,8 +321,14 @@ impl ProvisioningBackend for BoundlessClient {
         cancel_at_period_end: bool,
         idempotency_key: Option<&str>,
     ) -> Result<Subscription, BoundlessError> {
-        BoundlessClient::set_subscription(self, user_id, plan, cancel_at_period_end, idempotency_key)
-            .await
+        BoundlessClient::set_subscription(
+            self,
+            user_id,
+            plan,
+            cancel_at_period_end,
+            idempotency_key,
+        )
+        .await
     }
     async fn cancel_subscription(
         &self,
@@ -370,12 +378,8 @@ pub(crate) async fn schema_present(
     table: &str,
 ) -> Result<bool, ApiError> {
     let query = match table {
-        "zuse_boundless_accounts" => {
-            "SELECT to_regclass('zuse_boundless_accounts') IS NOT NULL"
-        }
-        "zuse_boundless_sync_jobs" => {
-            "SELECT to_regclass('zuse_boundless_sync_jobs') IS NOT NULL"
-        }
+        "zuse_boundless_accounts" => "SELECT to_regclass('zuse_boundless_accounts') IS NOT NULL",
+        "zuse_boundless_sync_jobs" => "SELECT to_regclass('zuse_boundless_sync_jobs') IS NOT NULL",
         _ => return Ok(false),
     };
     Ok(crate::db::schema::present_in(connection, query).await?)
@@ -441,7 +445,9 @@ impl BoundlessClient {
         format!("{}{}", self.base_url, path)
     }
 
-    async fn check_response(response: reqwest::Response) -> Result<reqwest::Response, BoundlessError> {
+    async fn check_response(
+        response: reqwest::Response,
+    ) -> Result<reqwest::Response, BoundlessError> {
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -531,8 +537,7 @@ impl BoundlessClient {
         } else {
             return Err(BoundlessError::Unavailable("invalid_json".into()));
         };
-        serde_json::from_value(list)
-            .map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
+        serde_json::from_value(list).map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
     }
 
     /// `GET /v1/provisioning/users/{id}`
@@ -696,8 +701,7 @@ impl BoundlessClient {
         } else {
             return Err(BoundlessError::Unavailable("invalid_json".into()));
         };
-        serde_json::from_value(list)
-            .map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
+        serde_json::from_value(list).map_err(|_| BoundlessError::Unavailable("invalid_json".into()))
     }
 
     /// `DELETE /v1/provisioning/users/{id}/keys/{key_id}` — revokes immediately.

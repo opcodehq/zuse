@@ -405,7 +405,10 @@ impl BoundlessControl {
             return Ok(());
         }
         self.backend
-            .delete_user(&user_id, Some(&format!("delete-user:{account_id}:{user_id}")))
+            .delete_user(
+                &user_id,
+                Some(&format!("delete-user:{account_id}:{user_id}")),
+            )
             .await
             .map_err(BoundlessError::into_api_error)?;
         let now = now_ms();

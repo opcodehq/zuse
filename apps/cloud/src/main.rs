@@ -2117,9 +2117,8 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
-            let boundless =
-                zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
-                    .map(std::sync::Arc::new);
+            let boundless = zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
+                .map(std::sync::Arc::new);
             let credentials = if let Some(boundless) = &boundless {
                 store = store.with_boundless(boundless.clone());
                 boundless.clone().spawn_sync_loop();
