@@ -41,7 +41,7 @@ pub(super) struct Screen {
 }
 
 impl Screen {
-    fn brief(&self) -> String {
+    pub(super) fn brief(&self) -> String {
         format!(
             "{} conversation {:?} (Zapper {}), {} entries, {} agent messages, line {}, question {:?}, strip {:?}, live {:?}",
             self.host,
@@ -86,9 +86,10 @@ impl Gate<'_> {
             } else {
                 "this computer"
             };
-            let zapper = surface.front_is_zapper_coordinator(cx);
             let state = shell.conversation_state(cx);
             let state = state.read(cx);
+            // The one test for the Zapper surface (`front_is_zapper_coordinator`).
+            let zapper = state.selected_chat_is_zapper_coordinator();
             let chat = state.selected_chat.clone();
             let line = match &cloud {
                 Some(view) => view.read(cx).turn_activity(cx).line,
