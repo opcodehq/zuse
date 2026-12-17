@@ -169,7 +169,7 @@ fn offer_name(offer: Option<&str>) -> Option<&'static str> {
 }
 
 /// The Plan step's width: up to three plan cards per row.
-const PLAN_WIDTH: f32 = 760.;
+const PLAN_WIDTH: f32 = 920.;
 
 pub struct Onboarding {
     flow: Flow,
@@ -458,7 +458,7 @@ impl Onboarding {
         self.flow.use_locally(&facts);
         self.sync(cx);
     }
-    /// "Keep using Zuse on this computer for now": no plan, no cloud.
+    /// "Keep using this computer": no plan, no cloud.
     pub(crate) fn keep_local(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = &self.repositories {
             panel.update(cx, |p, cx| p.cancel_plan_checkout(cx));
@@ -1208,20 +1208,6 @@ impl Onboarding {
                 p.plan_checkout().clone(),
             )
         };
-        let keep_local = look::secondary(
-            "onboarding-keep-local",
-            if self.desktop {
-                "Keep using Zuse on this computer for now"
-            } else {
-                "Not now"
-            },
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.keep_local(cx)));
-        let local_note = look::note(if self.desktop {
-            "Agents on this computer stay free. You can choose a plan any time in Settings → Billing."
-        } else {
-            "You can choose a plan any time in Settings → Billing."
-        });
         match &checkout {
             PlanCheckout::Active => {
                 return body.child(look::card(vec![
@@ -1319,20 +1305,11 @@ impl Onboarding {
             catalog.as_ref(),
             matches!(checkout, PlanCheckout::Opening { .. }),
         );
-        let cards = plans::plans_group(&data, cx, |this: &mut Self, action, _, cx| {
+        body.child(plans::plans_row(&data, cx, |this: &mut Self, action, _, cx| {
             if let Action::Checkout(offer) = action {
                 this.check_out(offer, cx)
             }
-        });
-        body.child(cards).child(
-            column()
-                .w_full()
-                .items_center()
-                .gap(px(10.))
-                .pt(px(4.))
-                .child(div().w(px(look::FORM_WIDTH)).max_w_full().child(keep_local))
-                .child(local_note),
-        )
+        }))
     }
 
     /// "This is your base computer": the build with every connected
@@ -1726,8 +1703,8 @@ impl Onboarding {
         let facts = self.facts(cx);
         let step = self.flow.current();
         let back = self.flow.can_go_back(&facts);
-        // Sign-in's skip is the "without an account" button, the plan's is
-        // "Keep using Zuse on this computer".
+        // Sign-in's skip is the "without an account" button; the plan's
+        // keeps Zuse on this computer.
         let linked = step == Step::LinkGithub
             && self
                 .repositories
@@ -1736,7 +1713,10 @@ impl Onboarding {
         // Once linked there's nothing to skip; reaching none of the
         // repositories, "Continue anyway" goes on without them.
         let anyway = linked && self.link_reaches_nothing(cx);
-        let skip = step.skippable() && !matches!(step, Step::SignIn | Step::Plan) && !linked;
+        let skip = step.skippable()
+            && step != Step::SignIn
+            && (step != Step::Plan || self.choosing_plan(cx))
+            && !linked;
         (back || skip || anyway).then(|| {
             row()
                 .w_full()
@@ -1760,13 +1740,20 @@ impl Onboarding {
                     v.child(
                         look::link(
                             "onboarding-skip",
-                            if step == Step::BaseComputer {
-                                "Skip the setup chat"
-                            } else {
-                                "Skip"
+                            match step {
+                                Step::BaseComputer => "Skip the setup chat",
+                                Step::Plan if self.desktop => "Keep using this computer",
+                                Step::Plan => "Not now",
+                                _ => "Skip",
                             },
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if step == Step::Plan {
+                                this.keep_local(cx)
+                            } else {
+                                this.skip(cx)
+                            }
+                        })),
                     )
                 })
         })

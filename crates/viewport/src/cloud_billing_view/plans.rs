@@ -815,3 +815,171 @@ mod split_tests {
         );
     }
 }
+
+/// Onboarding's plan picker: every plan as a small card in one row, with
+/// what all plans share said once underneath. Billing keeps the full cards.
+pub fn plans_row<T: 'static>(
+    data: &Data<'_>,
+    cx: &mut Context<T>,
+    act: impl Fn(&mut T, Action, &mut Window, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    let catalog = catalog(data.catalog);
+    let current = plan_id(data.summary);
+    let subscribed = data.subscribed == Some(true);
+    let trial = catalog.trial_available && data.subscribed == Some(false);
+    let busy = data.pending.subscription;
+    let offers: Vec<&PlanOffer> = catalog
+        .plans
+        .iter()
+        .filter(|o| {
+            plans::CLOUD_OFFERS.contains(&o.offer_id.as_str())
+                && PlanId::for_offer(&o.offer_id, false) == Some(o.plan_id)
+        })
+        .collect();
+    let mut cards = div().flex().w_full().gap(px(8.));
+    for offer in &offers {
+        let cloud_trial = trial && offer.plan_id == PlanId::Cloud;
+        let monthly_price = dollars(offer.price_micros);
+        let hours = vcpu_hours(offer.included_machine_minutes);
+        let (amount, unit, note) = if cloud_trial {
+            ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
+        } else {
+            (monthly_price, "/mo", hours)
+        };
+        let control = match plan_control(offer, current, subscribed) {
+            PlanControl::Current(label) => compact_button(
+                SharedString::from(format!("cloud-plan-current-{}", offer.offer_id)),
+                label,
+                false,
+                false,
+            ),
+            PlanControl::Checkout {
+                offer: offer_id, ..
+            } => {
+                let (label, offer_id) = if cloud_trial {
+                    ("Start for $1", plans::CLOUD_TRIAL_OFFER)
+                } else {
+                    ("Choose", offer_id)
+                };
+                let disabled = busy || !offer.available || data.subscribed.is_none();
+                compact_button(
+                    SharedString::from(format!("cloud-plan-{offer_id}")),
+                    label,
+                    !disabled,
+                    !subscribed && offer.plan_id == PlanId::Cloud,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !disabled {
+                        act(this, Action::Checkout(offer_id), window, cx)
+                    }
+                }))
+            }
+        };
+        cards = cards.child(compact_card(
+            offer.name.clone(),
+            amount,
+            unit,
+            note,
+            control,
+        ));
+    }
+    let url = catalog.enterprise_contact_url.clone();
+    let valid = url.starts_with("https://") || url.starts_with("mailto:");
+    cards = cards.child(compact_card(
+        "Enterprise".into(),
+        "Custom".into(),
+        "",
+        "For your team".into(),
+        compact_button("cloud-plan-enterprise", "Contact us", valid, false).on_click(cx.listener(
+            move |_, _, _, cx| {
+                if valid {
+                    cx.open_url(&url)
+                }
+            },
+        )),
+    ));
+    // Everything but the minutes is the same on every plan.
+    let shared: Vec<String> = offers
+        .first()
+        .map(|o| plan_features(o).into_iter().skip(1).collect())
+        .unwrap_or_default();
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(10.))
+        .child(cards)
+        .when(!shared.is_empty(), |v| {
+            v.child(s::description_text(shared.join(" · ")))
+        })
+}
+/// The full-width button under a compact plan.
+fn compact_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    primary: bool,
+) -> Stateful<Div> {
+    let button = crate::styling::solid_action(id, label, enabled, primary)
+        .tab_index(if enabled { 0 } else { -1 });
+    // The others are a quiet fill that reads in both themes.
+    if primary {
+        button
+    } else {
+        button
+            .bg(Hsla::from(palette::rgb(TEXT)).opacity(0.08))
+            .text_color(palette::rgb(TEXT))
+    }
+    .w_full()
+        .h(px(26.))
+        .text_size(px(12.))
+}
+/// One plan in [`plans_row`]: name, price, allowance and its button.
+fn compact_card(
+    name: String,
+    amount: String,
+    unit: &'static str,
+    note: String,
+    control: Stateful<Div>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .p(px(12.))
+        .rounded(px(s::CARD_RADIUS))
+        .bg(s::card_bg())
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(palette::rgb(MUTED))
+                .truncate()
+                .child(name),
+        )
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette::rgb(TEXT))
+                        .child(amount),
+                )
+                .child(s::description_text(unit)),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(palette::rgb(MUTED))
+                .truncate()
+                .child(note),
+        )
+        .child(div().pt(px(10.)).child(control))
+}
