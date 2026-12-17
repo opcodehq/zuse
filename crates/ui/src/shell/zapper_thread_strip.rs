@@ -115,6 +115,35 @@ impl ChatSurface {
         )
     }
 
+    /// The threads the strip above the composer lists right now, as
+    /// `(thread chat, mark)`: what the release gate reads as "a thread
+    /// appeared", from the same entries the strip paints.
+    #[cfg(test)]
+    pub(super) fn gate_thread_strip(&self, cx: &App) -> Vec<(String, ThreadMark)> {
+        if !self.local_state.read(cx).zappers_enabled(cx) {
+            return Vec::new();
+        }
+        let conversation = self.conversation_state(cx);
+        let chats = conversation.read(cx);
+        let Some(zapper) = chats
+            .selected_chat
+            .as_deref()
+            .and_then(|chat| chats.coordinator_for_chat(chat))
+        else {
+            return Vec::new();
+        };
+        zapper_thread_entries(
+            zapper,
+            chats,
+            self.local_state.read(cx),
+            |chat| chats.chat_is_archived(chat),
+            cx,
+        )
+        .into_iter()
+        .map(|entry| (entry.chat_id, entry.mark))
+        .collect()
+    }
+
     /// The Zapper's threads above its composer, while its coordinator is in
     /// front: each with its state (a spinner while it works) and name; a
     /// click opens the thread, dressed as the Zapper's.
