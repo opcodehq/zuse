@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use zeroize::Zeroizing;
 
-pub const MIGRATION: &str = include_str!("../../migrations/0110_boundless_provisioning.sql");
+pub const MIGRATION: &str = include_str!("../../migrations/0111_boundless_provisioning.sql");
 
 pub const DEFAULT_API_URL: &str = "https://api.inference.boundless.network";
 pub const PROVISIONING_KEY_ENV: &str = "BOUNDLESS_PROVISIONING_KEY";
