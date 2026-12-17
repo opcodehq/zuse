@@ -1369,6 +1369,52 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
     })
 }
 
+/// `read_chat` on a worker thread running on its own cloud computer: its
+/// visible messages (no reasoning or tool output), paged like a local chat.
+fn read_cloud_thread(thread: Value, args: &ReadChatArgs) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        args.tool_part_id.is_none(),
+        "this thread runs on its own cloud computer; its tool output is not readable here"
+    );
+    let messages = thread["messages"].as_array().cloned().unwrap_or_default();
+    if let Some(message_id) = &args.message_id {
+        let message = messages
+            .iter()
+            .find(|m| m["id"].as_str() == Some(message_id.as_str()))
+            .context("message_id not found in this chat; browse read_chat for saved ids")?;
+        let text = message["text"].as_str().unwrap_or_default();
+        let mut page = content_page(
+            text,
+            args.content_offset,
+            args.content_limit.unwrap_or(8000).clamp(4, 8000),
+        )?;
+        page["messageId"] = json!(message_id);
+        return Ok(page);
+    }
+    let total = messages.len();
+    let limit = args.limit.unwrap_or(40).clamp(1, 500);
+    let end = total.saturating_sub(args.offset);
+    let start = end.saturating_sub(limit);
+    let window = &messages[start..end];
+    if args.message_ids_only {
+        let ids: Vec<_> = window.iter().map(|m| m["id"].clone()).collect();
+        return bounded_content_reply(json!({"messageIds":ids,
+            "olderRemaining":start,"newerSkipped":total-end,"total":total}));
+    }
+    Ok(json!({
+        "chatId": thread["chatId"],
+        "title": thread["title"],
+        "cloudComputer": thread["cloudComputer"],
+        "total": total,
+        "returned": window.len(),
+        "olderRemaining": start,
+        "newerSkipped": total - end,
+        "olderNotShown": thread["truncated"],
+        "pendingInput": thread["pendingInput"],
+        "messages": window,
+    }))
+}
+
 fn last_pending_input(messages: &[RenderedMessage]) -> Option<Value> {
     messages.iter().rev().find_map(|m| m.pending_input.clone())
 }
@@ -2158,6 +2204,15 @@ impl Tools {
     }
 
     async fn get_chat(&self, args: ChatArgs) -> anyhow::Result<Value> {
+        if let Some(mut thread) = self.cloud_thread(&args.chat).await? {
+            let messages = thread["messages"].as_array().cloned().unwrap_or_default();
+            thread["messageCount"] = json!(messages.len());
+            thread["lastMessage"] = messages.last().cloned().unwrap_or(Value::Null);
+            if let Some(object) = thread.as_object_mut() {
+                object.remove("messages");
+            }
+            return Ok(thread);
+        }
         let chat = self.zuse.resolve_chat(&args.chat).await?;
         let (spaces, sessions, entries) = tokio::try_join!(
             self.zuse.spaces(),
@@ -2410,7 +2465,35 @@ impl Tools {
         Ok(result)
     }
 
+    /// A coordinator's worker that runs on its own cloud computer, read
+    /// through the engine's one thread resolver. `Ok(None)` when `key` names
+    /// no such thread; a local chat then answers.
+    async fn cloud_thread(&self, key: &str) -> anyhow::Result<Option<Value>> {
+        if !self.zuse.is_coordinator() {
+            return Ok(None);
+        }
+        let read = self
+            .zuse
+            .control(
+                zuse_protocol::control::ZAPPER_THREAD,
+                json!({ "chatId": key }),
+            )
+            .await;
+        match read {
+            Ok(Value::Null) => Ok(None),
+            Ok(thread) => Ok(Some(thread)),
+            // A chat here still answers when the thread can't be read.
+            Err(error) => match self.zuse.resolve_chat(key).await {
+                Ok(_) => Ok(None),
+                Err(_) => Err(error),
+            },
+        }
+    }
+
     async fn read_chat(&self, args: ReadChatArgs) -> anyhow::Result<Value> {
+        if let Some(thread) = self.cloud_thread(&args.chat).await? {
+            return read_cloud_thread(thread, &args);
+        }
         let chat = self.zuse.resolve_chat(&args.chat).await?;
         let entries = self
             .zuse
@@ -3090,6 +3173,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn read_chat_on_a_cloud_thread_returns_its_transcript() {
+        let thread = json!({
+            "chatId": "zapper-worker-1", "title": "Count crates",
+            "cloudComputer": "workspace-child", "truncated": false,
+            "pendingInput": null,
+            "messages": [
+                {"id": "user-1", "role": "user", "text": "Count the crates"},
+                {"id": "assistant-1", "role": "assistant", "text": "There are 47 crates."},
+            ],
+        });
+        let args = |value: Value| serde_json::from_value::<ReadChatArgs>(value).unwrap();
+        let read =
+            read_cloud_thread(thread.clone(), &args(json!({"chat": "zapper-worker-1"}))).unwrap();
+        assert_eq!(read["chatId"], "zapper-worker-1");
+        assert_eq!(read["total"], 2);
+        assert_eq!(read["messages"][1]["text"], "There are 47 crates.");
+        let ids = read_cloud_thread(
+            thread.clone(),
+            &args(json!({"chat": "zapper-worker-1", "message_ids_only": true, "limit": 1})),
+        )
+        .unwrap();
+        assert_eq!(ids["messageIds"], json!(["assistant-1"]));
+        assert_eq!(ids["olderRemaining"], 1);
+        let page = read_cloud_thread(
+            thread.clone(),
+            &args(
+                json!({"chat": "zapper-worker-1", "message_id": "assistant-1", "content_limit": 9}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(page["content"], "There are");
+        assert!(
+            read_cloud_thread(
+                thread,
+                &args(json!({"chat": "zapper-worker-1", "message_id": "assistant-1", "tool_part_id": "t"})),
+            )
+            .is_err()
+        );
+    }
     use crate::zuse::Origin;
     use async_trait::async_trait;
     use futures::StreamExt;

@@ -80,7 +80,7 @@ pub(super) async fn handle(
             return Ok(response);
         }
         Action::ArchiveThread { request_id } => {
-            if !control.is_zapper_thread(&id, target).await? {
+            if control.zapper_thread_of(&id, target).await?.is_none() {
                 return Err(ApiError::forbidden(
                     "cloud_orchestration_archive_target_invalid",
                 ));

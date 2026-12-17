@@ -1498,7 +1498,9 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
             .is_err()
     );
     // A fast worker can finish before the request handler saves its link.
-    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,state text,error_code text,updated_at bigint); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','completed',NULL,1)")
+    // Turns run on their conversation's execution lane; an answer to the
+    // thread's question rides the control lane.
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,session_id text,state text,error_code text,updated_at bigint); CREATE TABLE zuse_rust_mailbox_commands(workspace_id text,command_id text,lane text); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','worker','completed',NULL,1),('ws-alice','fast-answer','worker','completed',NULL,1),('ws-alice','turn-1','worker','running',NULL,1),('ws-alice','answer-1','worker','running',NULL,1); INSERT INTO zuse_rust_mailbox_commands VALUES('ws-alice','fast-turn','task-execution:worker'),('ws-alice','fast-answer','task-control:worker'),('ws-alice','turn-1','task-execution:worker'),('ws-alice','answer-1','task-control:worker')")
         .execute(&f.control.pool).await.unwrap();
     f.control
         .link_zapper_thread(
@@ -1510,18 +1512,23 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         )
         .await
         .unwrap();
-    // Only the Zapper's own computer may wake this thread.
+    // The one resolver: the thread's computer and its coordinator. Only
+    // the Zapper's own computer may wake this thread.
+    let resolved = f
+        .control
+        .zapper_thread_of("ws-bob", "ws-alice")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.coordinator_chat, "zapper-release-0");
+    assert_eq!(resolved.worker_chat, "zapper-worker-1");
+    assert_eq!(resolved.initial_delivery, "delegate-1");
     assert!(
         f.control
-            .is_zapper_thread("ws-bob", "ws-alice")
+            .zapper_thread_of("ws-alice", "ws-bob")
             .await
             .unwrap()
-    );
-    assert!(
-        !f.control
-            .is_zapper_thread("ws-alice", "ws-bob")
-            .await
-            .unwrap()
+            .is_none()
     );
     // Running turns report nothing; a turn that waits for input and then
     // ends reports both; a repeat reports once.
@@ -1529,6 +1536,9 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     queue(ExecutionState::WaitingInput, "turn-1").await;
     queue(ExecutionState::Completed, "turn-1").await;
     queue(ExecutionState::Completed, "turn-1").await;
+    // The owner answering the thread's question finishes no turn.
+    queue(ExecutionState::Completed, "answer-1").await;
+    queue(ExecutionState::OutcomeUnknown, "answer-1").await;
     let reports: Vec<String> = sqlx::query_scalar(
         "SELECT command_id FROM zuse_rust_zapper_thread_reports ORDER BY command_id",
     )

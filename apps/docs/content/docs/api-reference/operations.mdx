@@ -42,6 +42,7 @@ A Zapper is a persistent coordinator. It owns a purpose, repository scope, versi
 | `ZapperEvents` | Call | `zapperId` | `ZapperEvent[]`: `id`, `zapperId`, `workerChatId`, `kind`, `summary`, `acknowledged` |
 | `ZapperIssue` | Call | `zapperId`, `issueId` | One `ZapperIssue` in full, including its activity |
 | `AckZapperEvents` | Call | `zapperId`, `eventIds` | Marks events acknowledged |
+| `ZapperThread` | Call | `zapperId`, `chatId` | A thread running on its own cloud computer: its visible messages, `pendingInput` and `status`; `null` for any other chat |
 
 ## Devices, environments, and chats
 
