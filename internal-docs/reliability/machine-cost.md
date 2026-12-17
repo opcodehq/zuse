@@ -159,6 +159,7 @@ pointing at a localhost database. CI's `cloud.yml` sets it and runs
 
 ## Related
 
+- [command-sender-identity.md](command-sender-identity.md): a computer Slack started for a refused request stayed up (SENDER-4).
 - [cloud-zapper-parity.md](cloud-zapper-parity.md): Zapper calls and questions decide what counts as work.
 - [base-runtime-rollouts.md](base-runtime-rollouts.md) and [updates.md](updates.md): update attempts and release changes hold or block sleep.
 - [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md): a killed runtime leaves turns live with no run.

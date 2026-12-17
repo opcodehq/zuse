@@ -160,6 +160,7 @@ Didn't, or only partly:
 
 ## Related
 
+- [command-sender-identity.md](command-sender-identity.md): the nested-actor rejection and the stuck computer it left, as its own class.
 - [cloud-zapper-parity.md](cloud-zapper-parity.md)
 - [version-skew.md](version-skew.md)
 - [machine-cost.md](machine-cost.md)

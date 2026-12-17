@@ -31,14 +31,16 @@ Status counts come from each file's Invariants table:
 | Things merged to the wrong base | [wrong-merge-base.md](wrong-merge-base.md) | 7 | 0 | 4 | 3 (BASE-4, 5, 6) |
 | Startup speed regressions (investigation ongoing) | [startup-speed.md](startup-speed.md) | 9 | 5 | 0 | 4 (START-4, 5, 6, 9) |
 | Verification gaps: scripts reported as "verified" | [verification-gaps.md](verification-gaps.md) | 8 | 2 | 0 | 6 (VER-2, 4, 5, 6, 7, 8) |
+| Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 6 | 0 | 0 | 6 (SENDER-1 to 5 in flight, SENDER-6) |
+| Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **128** | **79** | **12** | **37** |
+| **Total (excluding reconnect)** | | **138** | **79** | **13** | **46** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
 - `swarajbachu/waiting-is-not-working`: a chat waiting for input no longer counts as active (COST-02, UPD-10, UPD-11).
 - `swarajbachu/zapper-kickoff-on-start` and `swarajbachu/deleted-zapper-closes-everywhere`: the cloud Zapper becomes the local Zapper UI over a relayed engine (ZAP-9, ZAP-17).
-- `swarajbachu/slack-sender-org-access`: one resolver for every command actor shape (SLACK-4, SLACK-5).
+- `swarajbachu/slack-sender-org-access`: one resolver and one admission for every command sender, and release of a computer whose first Slack request is refused (SLACK-4, SLACK-5, SENDER-1 to SENDER-5).
 
 When one of these lands, update the Status column in the same PR.
 
@@ -87,7 +89,16 @@ of them needs a written reason in its PR.
 10. **Merges land on main.** Check the base before merging a stacked PR, merge
     stacks as a stack, and never merge while a helper may still push
     ([wrong-merge-base.md](wrong-merge-base.md)).
-11. **Fix the class, not the symptom.** When a second bug shares a root with the
+11. **Commit and push early; keep state in files.** A session restart stops
+    every helper, build and waiter at once. Work that is uncommitted, or only
+    described in chat, is at risk until it is pushed. Run
+    `scripts/unsaved_work.sh` before ending a session and after a restart, and
+    wrap every cargo call in the shared build lock
+    ([lost-in-flight-work.md](lost-in-flight-work.md)).
+12. **Refusal cleans up after itself.** Check admission before creating
+    computers or chats. When work is refused after something was created for
+    it, release what was created ([command-sender-identity.md](command-sender-identity.md)).
+13. **Fix the class, not the symptom.** When a second bug shares a root with the
     first, stop patching. Write one redesign PR (one type, one resolver, old
     paths deleted) with a test that would have caught both.
 
