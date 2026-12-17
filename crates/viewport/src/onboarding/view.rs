@@ -1305,11 +1305,15 @@ impl Onboarding {
             catalog.as_ref(),
             matches!(checkout, PlanCheckout::Opening { .. }),
         );
-        body.child(plans::plans_row(&data, cx, |this: &mut Self, action, _, cx| {
-            if let Action::Checkout(offer) = action {
-                this.check_out(offer, cx)
-            }
-        }))
+        body.child(plans::plans_row(
+            &data,
+            cx,
+            |this: &mut Self, action, _, cx| {
+                if let Action::Checkout(offer) = action {
+                    this.check_out(offer, cx)
+                }
+            },
+        ))
     }
 
     /// "This is your base computer": the build with every connected
@@ -1897,7 +1901,12 @@ impl Onboarding {
             )
             .when_some(
                 self.back_and_skip(cx)
-                    .filter(|_| !(step == Step::Plan && self.plan_checkout(cx).watching())),
+                    // Waiting has its own row; while checkout opens, keeping this
+                    // computer stays available.
+                    .filter(|_| {
+                        !(step == Step::Plan
+                            && matches!(self.plan_checkout(cx), PlanCheckout::Waiting { .. }))
+                    }),
                 |v, row| v.child(div().pt(px(20.)).child(row)),
             )
     }

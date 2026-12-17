@@ -43,8 +43,14 @@ impl Shell {
                 self.pull_settings(cx);
                 // Repositories picked during onboarding: list them now rather
                 // than waiting for the next cloud event.
-                self.state
-                    .update(cx, |state, cx| state.retry_cloud_sidebar(cx));
+                // Only with a cloud feed to clear the reload; otherwise it
+                // would stay loading and hold back the checklist.
+                if zuse_viewport::cloud_gate::enabled()
+                    && self.state.read(cx).cloud_sidebar_identity().is_some()
+                {
+                    self.state
+                        .update(cx, |state, cx| state.retry_cloud_sidebar(cx));
+                }
                 self.enroll_setup_checklist(cx);
                 let pickers = self.chat(cx).composer().read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {

@@ -872,7 +872,11 @@ pub fn plans_row<T: 'static>(
             }
         };
         let (amount, unit, note) = if cloud_trial {
-            ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
+            (
+                "$1".to_string(),
+                "first week",
+                format!("then {monthly_price}/mo"),
+            )
         } else {
             (monthly_price, "/mo", "billed monthly".to_string())
         };
@@ -936,8 +940,11 @@ fn compact_button(
     enabled: bool,
     primary: bool,
 ) -> Stateful<Div> {
-    let button = crate::styling::solid_action(id, label, enabled, primary)
-        .tab_index(if enabled { 0 } else { -1 });
+    let button = crate::styling::solid_action(id, label, enabled, primary).tab_index(if enabled {
+        0
+    } else {
+        -1
+    });
     // The others are a quiet fill that reads in both themes.
     if primary {
         button
