@@ -133,6 +133,28 @@ fn latest_message_answered(transcript: &[zuse_model::SessionMessageEntry]) -> bo
     })
 }
 
+/// The latest message has its outcome on screen: a reply, or the error its
+/// run ended with. A run that failed is not waiting for its computer, so no
+/// "Waiting for computer…" shows under its error.
+fn latest_message_settled(transcript: &[zuse_model::SessionMessageEntry]) -> bool {
+    if latest_message_answered(transcript) {
+        return true;
+    }
+    let Some(last_user) = transcript
+        .iter()
+        .rposition(|entry| entry.role == zuse_model::MessageRole::User)
+    else {
+        return false;
+    };
+    transcript[last_user + 1..].iter().any(|entry| {
+        entry.role == zuse_model::MessageRole::Assistant
+            && entry
+                .parts
+                .iter()
+                .any(|part| matches!(part, zuse_model::MessagePart::Error { message, .. } if !message.trim().is_empty()))
+    })
+}
+
 pub(super) struct CloudConversation {
     pub(super) target: CloudTarget,
     pub(super) state: Entity<AppState>,
@@ -630,7 +652,7 @@ impl CloudConversation {
     fn computer_starting(&self, cx: &App) -> bool {
         !self.availability(cx).sleeping()
             && self.computer_activity(cx).is_some_and(|stage| stage.busy)
-            && !latest_message_answered(&self.state.read(cx).transcript)
+            && !latest_message_settled(&self.state.read(cx).transcript)
     }
     /// What the agent's side reports for the newest message (see
     /// [`crate::turn_activity::cloud::agent`]).
@@ -2389,6 +2411,42 @@ impl Shell {
 mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
+
+    /// Owner screenshot, prod 2026-12-17 11:46Z: "Run failed" with Retry,
+    /// and "Waiting for computer…" still under it. A message whose run ended
+    /// with an error is settled; only a reply counts as the gate's answer.
+    #[test]
+    fn a_failed_run_settles_its_message_without_a_reply() {
+        let entry = |id: &str, role, parts| zuse_model::SessionMessageEntry {
+            id: id.into(),
+            role,
+            parts,
+            created_at: 0,
+            device_id: "runtime".into(),
+            status: Some(zuse_model::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let mut transcript = vec![entry(
+            "ask",
+            zuse_model::MessageRole::User,
+            vec![zuse_model::MessagePart::Text {
+                id: "t".into(),
+                text: "hello".into(),
+            }],
+        )];
+        assert!(!latest_message_settled(&transcript), "still waiting");
+        transcript.push(entry(
+            "failed",
+            zuse_model::MessageRole::Assistant,
+            vec![zuse_model::MessagePart::Error {
+                id: "e".into(),
+                message: "Model request failed (model_inventory_unavailable)".into(),
+            }],
+        ));
+        assert!(latest_message_settled(&transcript), "the error settles it");
+        assert!(!latest_message_answered(&transcript), "but is no reply");
+    }
     fn initialize(cx: &mut App) {
         gpui_base::init(cx);
         cx.set_global(Theme::default());

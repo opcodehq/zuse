@@ -1506,3 +1506,46 @@ async fn a_missing_model_names_why_it_is_missing() {
         "{error}"
     );
 }
+
+/// Every list failed, ChatGPT's because its sign-in was refused and could
+/// not be renewed (prod, 2026-12-17: no other connection, so the turn said
+/// only "model_inventory_unavailable").
+struct RefusedSignIn;
+#[async_trait]
+impl Models for RefusedSignIn {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Err(Error::Model {
+            code: "model_inventory_unavailable".into(),
+            status: None,
+        })
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn catalog_failure(&self, model: &str) -> Option<String> {
+        model
+            .starts_with("chatgpt/")
+            .then(|| "model_reauthorization_required, HTTP 401".into())
+    }
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_asks_for_a_reconnect_even_when_no_list_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let refused = NativeHarness {
+        models: Arc::new(RefusedSignIn),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let error = refused
+        .options(&request(root.path()), &CancellationToken::new())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("Your ChatGPT sign-in needs to be reconnected"),
+        "{error}"
+    );
+    assert!(error.contains("Reconnect ChatGPT in Settings"), "{error}");
+}

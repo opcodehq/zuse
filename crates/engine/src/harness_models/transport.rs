@@ -80,17 +80,34 @@ impl Transport {
             return Err(failure("model_inventory_unavailable", None));
         }
         let lifetime = self.accounts.lifetime(&connection.id);
-        let load = async {
+        let endpoint =
+            self.endpoints[usize::from(connection.provider == Provider::Supergrok)].as_str();
+        let fetch = || async {
             let access = self.accounts.access(&connection.id).await?;
             if access.credential.provider != connection.provider {
                 return Err(Error::AccountsUnavailable);
             }
-            discover(
-                &self.http,
-                &access,
-                self.endpoints[usize::from(connection.provider == Provider::Supergrok)].as_str(),
-            )
-            .await
+            discover(&self.http, &access, endpoint).await
+        };
+        let load = async {
+            match fetch().await {
+                // The provider refused the sign-in (a plan change can end
+                // it): renew it once, as a turn would, then read again. A
+                // sign-in that stays refused needs the person to reconnect.
+                Err(error) if refused(&error) => {
+                    tracing::warn!(
+                        provider = connection.provider.as_str(),
+                        ?error,
+                        "Model list refused the sign-in; renewing it once"
+                    );
+                    self.accounts.reauthorize(&connection.id).await?;
+                    match fetch().await {
+                        Err(error) if refused(&error) => Err(reauthorization_required()),
+                        result => result,
+                    }
+                }
+                result => result,
+            }
         };
         let result = tokio::select! {biased;_=lifetime.cancelled()=>Err(Error::Interrupted),result=load=>result};
         match result {
@@ -310,5 +327,21 @@ impl BrokerHost for Transport {
             name,
             switched: previous.is_some(),
         });
+    }
+}
+/// The provider answered that the credential is not (or no longer) valid.
+fn refused(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Model {
+            status: Some(401 | 403),
+            ..
+        }
+    )
+}
+pub(crate) fn reauthorization_required() -> Error {
+    Error::Model {
+        code: "model_reauthorization_required".into(),
+        status: Some(401),
     }
 }

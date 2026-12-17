@@ -62,6 +62,12 @@ pub trait Accounts: Send + Sync {
         CancellationToken::new()
     }
     async fn list(&self) -> Result<Vec<Connection>, Error>;
+    /// The provider refused this connection's credential: get a renewed one
+    /// (the server refreshes the sign-in, and marks the connection for
+    /// reconnect when it can't). `Ok` when a new credential is ready.
+    async fn reauthorize(&self, _id: &str) -> Result<(), Error> {
+        Err(Error::AccountsUnavailable)
+    }
     async fn credential(&self, _: &str) -> Result<Credential, Error> {
         Err(Error::AccountsUnavailable)
     }
@@ -154,6 +160,11 @@ fn account_error(error: zuse_model_accounts::Error) -> Error {
         zuse_model_accounts::Error::Unavailable => failure("model_account_unavailable", Some(503)),
         _ => Error::AccountsUnavailable,
     }
+}
+/// The provider keeps refusing a connection's sign-in: the person has to
+/// reconnect it.
+pub fn reauthorization_required() -> Error {
+    transport::reauthorization_required()
 }
 fn failure(code: &str, status: Option<u16>) -> Error {
     Error::Model {

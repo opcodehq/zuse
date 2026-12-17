@@ -91,6 +91,11 @@ fn missing_model(model: &str, inventory: &[HarnessModel], loading: Option<String
         _ => "",
     };
     if let Some(reason) = loading.filter(|_| !name.is_empty()) {
+        if reason.contains("model_reauthorization_required") {
+            return failure(format!(
+                "Your {name} sign-in needs to be reconnected. Reconnect {name} in Settings, then send the message again."
+            ));
+        }
         return failure(format!(
             "The {name} model list couldn't be loaded on this computer ({reason}). Send the message again in a moment."
         ));
@@ -146,6 +151,26 @@ impl NativeHarness {
             zappers: Some(zappers),
         })
     }
+    /// The model list, or, when no list could be read at all, why the
+    /// picked model's provider failed to list (its sign-in refused, its
+    /// list unreachable) rather than a bare inventory code.
+    async fn read_inventory(
+        &self,
+        force: bool,
+        request: &RunRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, HarnessError> {
+        match self.models.inventory(force, cancel).await {
+            Ok(inventory) => Ok(inventory),
+            Err(error) => Err(match request.model.as_deref() {
+                Some(model) => match self.models.catalog_failure(model) {
+                    Some(reason) => missing_model(model, &[], Some(reason)),
+                    None => failure(error),
+                },
+                None => failure(error),
+            }),
+        }
+    }
     async fn options(
         &self,
         request: &RunRequest,
@@ -159,11 +184,7 @@ impl NativeHarness {
         {
             return Err(failure(crate::harness_models::CLOUD_INFERENCE_REQUIRED));
         }
-        let mut inventory = self
-            .models
-            .inventory(false, cancel)
-            .await
-            .map_err(failure)?;
+        let mut inventory = self.read_inventory(false, request, cancel).await?;
         // A list read before this computer's sign-ins were in place, or one
         // with a connection whose fetch failed, can lack a model the user
         // just picked. Read it fresh once before refusing the turn.
@@ -171,7 +192,7 @@ impl NativeHarness {
             && !inventory.iter().any(|model| model.id == id)
         {
             let stale = summary(&inventory);
-            inventory = self.models.inventory(true, cancel).await.map_err(failure)?;
+            inventory = self.read_inventory(true, request, cancel).await?;
             tracing::warn!(
                 model = id,
                 found = inventory.iter().any(|model| model.id == id),

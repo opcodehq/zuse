@@ -142,6 +142,32 @@ impl zuse_engine::harness_models::Accounts for ProviderBrokers {
         }
         Ok(rows)
     }
+    /// The provider refused the credential: ask the server for a renewed
+    /// one (an Unauthorized grant refreshes the sign-in, and marks the
+    /// connection for reconnect when the refresh fails).
+    async fn reauthorize(&self, id: &str) -> Result<(), zuse_engine::harness_models::Error> {
+        let broker = self
+            .brokers
+            .iter()
+            .find(|b| b.provider.id() == id)
+            .ok_or(zuse_engine::harness_models::Error::AccountsUnavailable)?;
+        match broker.resolve_credential(true, None).await {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let reconnect = format!("{error:#}").contains("reconnect-required");
+                tracing::warn!(
+                    provider = id,
+                    reconnect,
+                    "Renewing a refused sign-in failed"
+                );
+                Err(if reconnect {
+                    zuse_engine::harness_models::reauthorization_required()
+                } else {
+                    zuse_engine::harness_models::Error::AccountsUnavailable
+                })
+            }
+        }
+    }
     async fn access(
         &self,
         id: &str,

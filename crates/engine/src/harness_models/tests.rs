@@ -532,3 +532,89 @@ async fn a_failed_provider_list_is_named_not_masked_by_another_provider() {
     models.shutdown().await;
     server.abort();
 }
+/// A sign-in the provider no longer accepts (2026-12-17: the ChatGPT plan
+/// changed and the stored login died): the list's 401 renews the sign-in
+/// once and reads again. When the renewal works the models list; when it
+/// can't, the failure says the sign-in needs reconnecting.
+struct Renewing {
+    renew_works: bool,
+    renewed: AtomicUsize,
+    token: Mutex<String>,
+}
+#[async_trait]
+impl Accounts for Renewing {
+    async fn list(&self) -> Result<Vec<Connection>, Error> {
+        Ok(vec![row("a", Provider::Chatgpt, true)])
+    }
+    async fn reauthorize(&self, _: &str) -> Result<(), Error> {
+        self.renewed.fetch_add(1, Ordering::SeqCst);
+        if !self.renew_works {
+            return Err(super::reauthorization_required());
+        }
+        *lock(&self.token) = "fresh".into();
+        Ok(())
+    }
+    async fn credential(&self, id: &str) -> Result<Credential, Error> {
+        Ok(Credential {
+            connection_id: id.into(),
+            provider: Provider::Chatgpt,
+            access_token: lock(&self.token).clone(),
+        })
+    }
+}
+#[tokio::test]
+async fn a_refused_sign_in_is_renewed_once_then_named_for_reconnect() {
+    use axum::response::IntoResponse;
+    let router = Router::new().route(
+        "/openai",
+        get(|headers: axum::http::HeaderMap| async move {
+            if headers
+                .get("authorization")
+                .is_some_and(|value| value == "Bearer fresh")
+            {
+                Json(json!({"models":[{"slug":"alpha","visibility":"list"}]})).into_response()
+            } else {
+                (axum::http::StatusCode::UNAUTHORIZED, "token expired").into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    for renew_works in [true, false] {
+        let source = Arc::new(Renewing {
+            renew_works,
+            renewed: AtomicUsize::new(0),
+            token: Mutex::new("dead".into()),
+        });
+        let models = HarnessModels::configured(
+            source.clone(),
+            Arc::new(MockWire::default()),
+            [
+                format!("http://{address}/openai"),
+                format!("http://{address}/xai"),
+            ],
+        )
+        .unwrap();
+        let listed = models.models(false, &CancellationToken::new()).await;
+        assert_eq!(source.renewed.load(Ordering::SeqCst), 1, "renewed once");
+        if renew_works {
+            let listed = listed.expect("the renewed sign-in lists");
+            assert!(listed.iter().any(|m| m.id == "chatgpt/alpha"));
+            assert_eq!(models.catalog_failure("chatgpt/alpha"), None);
+        } else {
+            assert!(listed.is_err(), "nothing listed");
+            let reason = models
+                .catalog_failure("chatgpt/alpha")
+                .expect("the refusal is kept");
+            assert!(
+                reason.contains("model_reauthorization_required"),
+                "{reason}"
+            );
+        }
+        models.shutdown().await;
+    }
+    server.abort();
+}
