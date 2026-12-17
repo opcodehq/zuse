@@ -66,10 +66,13 @@ slot=${ZUSE_CARGO_SLOT:-}
 [ -n "$slot" ] || { [ -x /run/vercel/share/cargo-slot.sh ] && slot=/run/vercel/share/cargo-slot.sh; }
 export ZUSE_GATE_ATTEMPTS=${ZUSE_GATE_ATTEMPTS:-1}
 
-# A full desktop test build needs several GB; never fill the disk.
-free_gb=$(df -Pk "$ZUSE_CHECK_ROOT" | awk 'NR==2 {print int($4/1048576)}')
-if [ "${free_gb:-0}" -lt 8 ]; then
-  echo "Only ${free_gb} GB free on $ZUSE_CHECK_ROOT; the desktop build needs about 8. Free space first." >&2
+# A first desktop test build needs about 8 GB, a rebuild into an existing
+# target directory far less; never fill the disk.
+need=8
+[ -d "$CARGO_TARGET_DIR" ] && need=3
+free_gb=$(df -Pk "$(dirname "$CARGO_TARGET_DIR")" | awk 'NR==2 {print int($4/1048576)}')
+if [ "${free_gb:-0}" -lt "$need" ]; then
+  echo "Only ${free_gb} GB free for $CARGO_TARGET_DIR; the desktop build needs about $need. Free space first." >&2
   exit 2
 fi
 
