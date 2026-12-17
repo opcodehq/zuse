@@ -5004,7 +5004,9 @@ async fn drive_run(
                 &[MessagePart::Text {
                     id: "t0".into(),
                     text: if not_started {
-                        format!("The agent could not start ({message}). Nothing ran; send the message again.")
+                        format!(
+                            "The agent could not start ({message}). Nothing ran; send the message again."
+                        )
                     } else {
                         format!(
                             "The agent could not start ({message}). It may have partly run; check the task in Zuse before retrying."

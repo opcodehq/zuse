@@ -1361,7 +1361,11 @@ struct StaleUntilRefreshed {
 }
 #[async_trait]
 impl Models for StaleUntilRefreshed {
-    async fn inventory(&self, force: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+    async fn inventory(
+        &self,
+        force: bool,
+        _: &CancellationToken,
+    ) -> Result<Vec<HarnessModel>, Error> {
         let mut ids = vec!["supergrok/other"];
         if force {
             self.forced.fetch_add(1, Ordering::SeqCst);
@@ -1431,7 +1435,11 @@ async fn a_model_that_stays_missing_refuses_the_turn_as_not_started() {
         matches!(&error, HarnessError::NotStarted(message) if message.contains("No ChatGPT sign-in")),
         "{error:?}"
     );
-    assert_eq!(models.forced.load(Ordering::SeqCst), 1, "read again exactly once");
+    assert_eq!(
+        models.forced.load(Ordering::SeqCst),
+        1,
+        "read again exactly once"
+    );
 }
 
 struct FailedList;
@@ -1475,10 +1483,16 @@ async fn a_missing_model_names_why_it_is_missing() {
         .err()
         .unwrap()
         .to_string();
-    assert!(error.contains("ChatGPT model list couldn't be loaded"), "{error}");
+    assert!(
+        error.contains("ChatGPT model list couldn't be loaded"),
+        "{error}"
+    );
     assert!(error.contains("HTTP 503"), "{error}");
     let signed_out = NativeHarness {
-        models: Arc::new(StaleUntilRefreshed { model: None, forced: Default::default() }),
+        models: Arc::new(StaleUntilRefreshed {
+            model: None,
+            forced: Default::default(),
+        }),
         ..harness(root.path(), ModelFixture::new(vec![]))
     };
     let error = signed_out
@@ -1487,5 +1501,8 @@ async fn a_missing_model_names_why_it_is_missing() {
         .err()
         .unwrap()
         .to_string();
-    assert!(error.contains("No ChatGPT sign-in reached this computer"), "{error}");
+    assert!(
+        error.contains("No ChatGPT sign-in reached this computer"),
+        "{error}"
+    );
 }

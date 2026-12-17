@@ -520,7 +520,9 @@ async fn a_failed_provider_list_is_named_not_masked_by_another_provider() {
     let listed = models.models(false, &cancel).await.unwrap();
     assert!(listed.iter().all(|m| !m.id.starts_with("chatgpt/")));
     assert!(listed.iter().any(|m| m.id == "supergrok/gamma"));
-    let reason = models.catalog_failure("chatgpt/alpha").expect("the failure is kept");
+    let reason = models
+        .catalog_failure("chatgpt/alpha")
+        .expect("the failure is kept");
     assert!(reason.contains("503"), "{reason}");
     assert_eq!(models.catalog_failure("supergrok/gamma"), None);
     failing.store(false, Ordering::SeqCst);

@@ -49,7 +49,10 @@ pub(in crate::runtime) fn settled_end(
         Some(FailureClass::Unknown) | None => FailureClass::NotStarted,
         Some(class) => class,
     };
-    (wire::ExecutionState::Failed, Some(class.as_str().to_owned()))
+    (
+        wire::ExecutionState::Failed,
+        Some(class.as_str().to_owned()),
+    )
 }
 impl RuntimeControl {
     pub async fn task_command_progress(
@@ -147,7 +150,10 @@ impl RuntimeControl {
             id,
             report.turn_id.is_some()
                 || existing["turn_id"].is_string()
-                || matches!(existing["state"].as_str(), Some("running" | "waiting-input")),
+                || matches!(
+                    existing["state"].as_str(),
+                    Some("running" | "waiting-input")
+                ),
             report.state,
             report.error_code.as_deref(),
         );
@@ -241,8 +247,13 @@ mod tests {
         use wire::ExecutionState::*;
         use zuse_protocol::failure_class::FailureClass;
         let launch = "launch:workspace_a";
-        let (state, code) =
-            settled_end(launch, "workspace_a", false, OutcomeUnknown, Some("unknown"));
+        let (state, code) = settled_end(
+            launch,
+            "workspace_a",
+            false,
+            OutcomeUnknown,
+            Some("unknown"),
+        );
         assert!(state == Failed);
         let class = FailureClass::from_error_code(code.as_deref()).unwrap();
         assert_eq!(class, FailureClass::NotStarted);
@@ -251,8 +262,13 @@ mod tests {
             "the app offers Retry only for a worded class"
         );
         // A known reason keeps its own wording.
-        let (state, code) =
-            settled_end(launch, "workspace_a", false, OutcomeUnknown, Some("auth_failed"));
+        let (state, code) = settled_end(
+            launch,
+            "workspace_a",
+            false,
+            OutcomeUnknown,
+            Some("auth_failed"),
+        );
         assert!(state == Failed);
         assert_eq!(code.as_deref(), Some("auth_failed"));
         // A turn that started may have acted: it stays unknown for review.

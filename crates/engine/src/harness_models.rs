@@ -479,11 +479,16 @@ impl HarnessModels {
                             "Model inventory unavailable for a connection"
                         );
                         let code = match &error {
-                            Error::Model { code, status: Some(status) } => format!("{code}, HTTP {status}"),
+                            Error::Model {
+                                code,
+                                status: Some(status),
+                            } => format!("{code}, HTTP {status}"),
                             Error::Model { code, status: None } => code.clone(),
                             other => other.to_string(),
                         };
-                        failures.entry(connection.provider.as_str()).or_insert(Some(code));
+                        failures
+                            .entry(connection.provider.as_str())
+                            .or_insert(Some(code));
                     }
                 }
             }

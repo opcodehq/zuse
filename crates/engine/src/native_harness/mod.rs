@@ -95,7 +95,11 @@ fn missing_model(model: &str, inventory: &[HarnessModel], loading: Option<String
             "The {name} model list couldn't be loaded on this computer ({reason}). Send the message again in a moment."
         ));
     }
-    if !name.is_empty() && !inventory.iter().any(|m| m.id.starts_with(&format!("{provider}/"))) {
+    if !name.is_empty()
+        && !inventory
+            .iter()
+            .any(|m| m.id.starts_with(&format!("{provider}/")))
+    {
         return failure(format!(
             "No {name} sign-in reached this computer, so its models can't run. Reconnect {name}, then send the message again."
         ));
@@ -167,11 +171,7 @@ impl NativeHarness {
             && !inventory.iter().any(|model| model.id == id)
         {
             let stale = summary(&inventory);
-            inventory = self
-                .models
-                .inventory(true, cancel)
-                .await
-                .map_err(failure)?;
+            inventory = self.models.inventory(true, cancel).await.map_err(failure)?;
             tracing::warn!(
                 model = id,
                 found = inventory.iter().any(|model| model.id == id),
