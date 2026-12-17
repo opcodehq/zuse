@@ -612,6 +612,7 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
             request,
             crate::runtime::task_commands::Submit {
                 queue_while_waiting: true,
+                slack: false,
             },
             now,
         )
@@ -1128,6 +1129,7 @@ async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
             run("run:direct-waiting", &[&direct]),
             crate::runtime::task_commands::Submit {
                 queue_while_waiting: true,
+                slack: false,
             },
             now + 2,
         )

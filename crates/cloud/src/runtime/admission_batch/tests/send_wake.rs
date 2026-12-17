@@ -89,6 +89,7 @@ async fn send(
     // The desktop shows server-queued messages, so it asks to queue while waiting.
     let queue = crate::runtime::task_commands::Submit {
         queue_while_waiting: true,
+        slack: false,
     };
     control
         .task_command_submit_with(id, access, request, queue, now)

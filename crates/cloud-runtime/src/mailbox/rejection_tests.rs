@@ -139,7 +139,7 @@ fn a_slack_run_keeps_its_slack_label_only_with_the_slack_marker() {
     let member =
         json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
     let sealed = |actor: Value| {
-        let plain = serde_json::to_vec(&json!({"commandId":"slack-run","sessionId":"session","source":{"kind":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"},"payload":{"kind":"run","messageId":"message","request":{"prompt":"Request from Slack:\n\nwhat is this repo about?","cwd":".","harness":"codex","model":"fixture","sandbox":"workspace-write"}}})).unwrap();
+        let plain = serde_json::to_vec(&json!({"commandId":"slack-run","sessionId":"session","source":{"_tag":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"},"payload":{"kind":"run","messageId":"message","request":{"prompt":"Request from Slack:\n\nwhat is this repo about?","cwd":".","harness":"codex","model":"fixture","sandbox":"workspace-write"}}})).unwrap();
         let mut envelope: CommandEnvelope = serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-run","kind":"zuse.session.run","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();
         (envelope.iv, envelope.ciphertext) = key.encrypt(&envelope, &plain).unwrap();
         envelope

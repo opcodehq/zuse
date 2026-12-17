@@ -25,6 +25,7 @@ pub(super) async fn exercise(
         skill_refs: vec!["skills/test.md".into()],
         annotations: vec!["Reviewed user context".into()],
         as_goal: false,
+        source: None,
     };
     let queued = request(
         "queue-action",

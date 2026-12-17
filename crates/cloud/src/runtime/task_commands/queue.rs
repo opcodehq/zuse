@@ -571,7 +571,7 @@ impl RuntimeControl {
                                 prompt: run.prompt,
                                 message_id: Some(message.into()),
                             };
-                        self.task_seal_submit_tx(
+                        self.task_seal_queued_tx(
                             tx,
                             workspace,
                             access,
@@ -581,13 +581,14 @@ impl RuntimeControl {
                             &payload,
                             &[],
                             Some(based_on),
+                            input.source.as_ref(),
                             now,
                         )
                         .await?
                     } else {
                         // The turn ended before the click arrived: send the row as
                         // the next run immediately, without an interrupt dependency.
-                        self.task_seal_submit_tx(
+                        self.task_seal_queued_tx(
                             tx,
                             workspace,
                             access,
@@ -597,6 +598,7 @@ impl RuntimeControl {
                             &run,
                             &input.attachments,
                             None,
+                            input.source.as_ref(),
                             now,
                         )
                         .await?
@@ -614,7 +616,7 @@ impl RuntimeControl {
                     )
                     .await?;
                     let accepted = self
-                        .task_seal_submit_tx(
+                        .task_seal_queued_tx(
                             tx,
                             workspace,
                             access,
@@ -624,6 +626,7 @@ impl RuntimeControl {
                             &run,
                             &input.attachments,
                             None,
+                            input.source.as_ref(),
                             now,
                         )
                         .await?;
@@ -669,6 +672,7 @@ impl chat_queue::scenarios::Fixture for PgQueue<'_, '_> {
             skill_refs: vec![],
             annotations: vec![],
             as_goal: false,
+            source: None,
         }
     }
     async fn claim(&mut self, id: &str) {

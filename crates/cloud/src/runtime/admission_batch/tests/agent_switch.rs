@@ -270,6 +270,7 @@ async fn queued_selection(
         skill_refs: vec![],
         annotations: vec![],
         as_goal: false,
+        source: None,
     };
     // Fixture supplies terminal facts, as the production progress matrix tests authenticated reports.
     sqlx::query(

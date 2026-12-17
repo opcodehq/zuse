@@ -24,6 +24,9 @@ pub struct Submit {
     /// its computer (runtime update, Update computer) is queued, not refused.
     /// See [`updates::QUEUE_WHILE_WAITING`].
     pub queue_while_waiting: bool,
+    /// The server took this message in through Slack: its input may carry
+    /// the Slack label. Clients may never set one.
+    pub slack: bool,
 }
 impl RuntimeControl {
     pub(super) async fn initialize_task_command_policy_tx(
@@ -317,6 +320,9 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         validation::request(request)?;
+        if !options.slack && validation::carries_source(request) {
+            return Err(ApiError::bad_request("cloud_task_message_source_not_allowed"));
+        }
         self.authorize_task_command_row(row, access, true)?;
         let id = required(row, "workspace_id")?;
         let owner = &access.owner_id;
@@ -646,6 +652,7 @@ impl RuntimeControl {
             skill_refs: vec![],
             annotations: vec![],
             as_goal: false,
+            source: None,
         };
         validation::input(&input)?;
         let queued = wire::Request {
@@ -706,7 +713,7 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<Value, ApiError> {
         self.task_seal_submit_inner_tx(
-            tx, row, access, command, session, message, payload, assets, based_on, now, true,
+            tx, row, access, command, session, message, payload, assets, based_on, now, true, None,
         )
         .await
     }
@@ -732,6 +739,33 @@ impl RuntimeControl {
             None,
             now,
             false,
+            None,
+        )
+        .await
+    }
+    /// [`Self::task_seal_submit_tx`] for a queued message, which keeps the
+    /// Slack label the server gave it at intake. A computer that reads Slack
+    /// session commands gets the Slack ingress actor and that label; an older
+    /// one gets the member, as any other message
+    /// ([`wire::SLACK_SESSION_SOURCE_CAPABILITY`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn task_seal_queued_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        access: &Access,
+        command: &str,
+        session: &str,
+        message: &str,
+        payload: &SessionCommandPayload,
+        assets: &[zuse_protocol::cloud_assets::Asset],
+        based_on: Option<zuse_protocol::session_commands::CommandBasedOn>,
+        source: Option<&zuse_protocol::slack::MessageSource>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        self.task_seal_submit_inner_tx(
+            tx, row, access, command, session, message, payload, assets, based_on, now, true,
+            source,
         )
         .await
     }
@@ -748,6 +782,7 @@ impl RuntimeControl {
         based_on: Option<zuse_protocol::session_commands::CommandBasedOn>,
         now: i64,
         pause_queue_on_interrupt: bool,
+        slack: Option<&zuse_protocol::slack::MessageSource>,
     ) -> Result<Value, ApiError> {
         // The stored presentation identity and actual guest user entry must
         // agree, including when a caller omitted an optional steer MID.
@@ -1018,6 +1053,20 @@ impl RuntimeControl {
             && crate::runtime::capabilities::RuntimeCapabilities::of(&mut **tx, row)
                 .await?
                 .has(zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY);
+        // A Slack request keeps its Slack label only on a computer that reads
+        // it; an older one would refuse the Slack actor on a run.
+        let slack = match (slack, payload) {
+            (
+                Some(source),
+                SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. },
+            ) if crate::runtime::capabilities::RuntimeCapabilities::of(&mut **tx, row)
+                .await?
+                .has(wire::SLACK_SESSION_SOURCE_CAPABILITY) =>
+            {
+                Some(source)
+            }
+            _ => None,
+        };
         let native = CloudSessionCommand {
             command_id: command.into(),
             session_id: session.into(),
@@ -1025,7 +1074,7 @@ impl RuntimeControl {
             based_on,
             expires_at: None,
             author: None,
-            source: None,
+            source: slack.cloned(),
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
@@ -1075,9 +1124,19 @@ impl RuntimeControl {
         if bytes.len() > 131_072 {
             return Err(ApiError::bad_request("cloud_task_command_too_large"));
         }
-        let envelope = self.seal_command(
+        let actor = match slack {
+            Some(_) => Some(
+                zuse_protocol::cloud_commands::CommandActor::Slack {
+                    member: access.command_principal(),
+                }
+                .to_value(),
+            ),
+            None => authorized_actor(access),
+        };
+        let envelope = self.seal_command_as(
             row,
             access,
+            actor,
             session,
             command,
             zuse_protocol::cloud_commands::session_command_kind(payload.kind()),
@@ -1181,6 +1240,30 @@ impl RuntimeControl {
         bytes: &[u8],
         now: i64,
     ) -> Result<CommandEnvelope, ApiError> {
+        self.seal_command_as(
+            row,
+            access,
+            authorized_actor(access),
+            session,
+            command,
+            kind,
+            bytes,
+            now,
+        )
+    }
+    /// [`Self::seal_command`] with the server-attached `actor` given.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) fn seal_command_as(
+        &self,
+        row: &Value,
+        access: &Access,
+        actor: Option<Value>,
+        session: &str,
+        command: &str,
+        kind: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<CommandEnvelope, ApiError> {
         let id = required(row, "workspace_id")?;
         let key = self
             .master
@@ -1206,7 +1289,7 @@ impl RuntimeControl {
             iv: String::new(),
             ciphertext: String::new(),
             dependencies: vec![],
-            actor: authorized_actor(access),
+            actor,
             author: None,
         };
         let (iv, ciphertext) = key

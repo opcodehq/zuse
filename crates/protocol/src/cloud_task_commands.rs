@@ -224,6 +224,11 @@ pub struct Input {
     pub annotations: Vec<String>,
     #[serde(default)]
     pub as_goal: bool,
+    /// Where the message came from, set only by the server for a request it
+    /// took in through Slack (the server refuses it from clients). The
+    /// computer shows it as the message's Slack label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::slack::MessageSource>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

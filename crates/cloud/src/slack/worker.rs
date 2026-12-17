@@ -636,12 +636,23 @@ impl Slack {
                         skill_refs: vec![],
                         annotations: vec![],
                         as_goal: false,
+                        // The Slack label, shown by computers that read it.
+                        source: Some(source.clone()),
                     },
                     hold_for_turn_end: false,
                 },
             };
             runtime
-                .task_command_submit(workspace, access, request, now())
+                .task_command_submit_with(
+                    workspace,
+                    access,
+                    request,
+                    crate::runtime::task_commands::Submit {
+                        slack: true,
+                        ..Default::default()
+                    },
+                    now(),
+                )
                 .await?;
             e.result_message = Some(message);
         } else {
