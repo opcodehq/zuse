@@ -2117,7 +2117,19 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
-            if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
+            let boundless =
+                zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
+                    .map(std::sync::Arc::new);
+            let credentials = if let Some(boundless) = &boundless {
+                store = store.with_boundless(boundless.clone());
+                boundless.clone().spawn_sync_loop();
+                Some(boundless.credentials_adapter(zuse_cloud::inference::team_key_from_env()))
+            } else {
+                None
+            };
+            if let Some(inference) =
+                zuse_cloud::inference::Inference::from_env_with_credentials(credentials)?
+            {
                 store = store.with_inference(inference, db.pool.clone());
                 if let Some(runtime) = &runtime {
                     runtime.configure_managed_inference(&store)?;

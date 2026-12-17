@@ -6,6 +6,7 @@ use sqlx::{PgPool, Row};
 pub struct Store {
     pub(crate) inference_writer: Option<PgPool>,
     pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
+    pub(crate) boundless: Option<std::sync::Arc<crate::boundless::BoundlessControl>>,
     pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) workspace_writer: Option<PgPool>,
     pub(crate) workspace_directory:
@@ -357,6 +358,7 @@ impl Store {
             billing: None,
             inference_writer: None,
             inference: None,
+            boundless: None,
             images: None,
             projects: None,
             github: None,
@@ -365,6 +367,14 @@ impl Store {
             project_templates: Default::default(),
             transcripts: None,
         }
+    }
+
+    pub fn with_boundless(
+        mut self,
+        boundless: std::sync::Arc<crate::boundless::BoundlessControl>,
+    ) -> Self {
+        self.boundless = Some(boundless);
+        self
     }
 
     pub async fn ready(&self) -> Result<(), ApiError> {

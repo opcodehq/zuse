@@ -52,6 +52,7 @@ impl ProviderCheckout {
             ("CLOUD_PRO_V1", plans::CLOUD_MAX_OFFER),
             ("CLOUD_MAX_2X_V1", plans::CLOUD_MAX_2X_OFFER),
             ("CLOUD_MAX_4X_V1", plans::CLOUD_MAX_4X_OFFER),
+            ("BOUNDLESS_MAX_V1", plans::BOUNDLESS_MAX_OFFER),
         ] {
             let value = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
@@ -256,10 +257,11 @@ impl BillingControl {
         key: Option<&str>,
     ) -> Result<CheckoutOutcome, ApiError> {
         let cloud = plans::CLOUD_OFFERS.contains(&offer) || offer == plans::CLOUD_TRIAL_OFFER;
-        if !cloud && offer != "persistent-standard-v1" {
+        let boundless = plans::BOUNDLESS_OFFERS.contains(&offer);
+        if !cloud && !boundless && offer != "persistent-standard-v1" {
             return Err(ApiError::bad_request("invalid_machine_offer"));
         }
-        if owner.starts_with("organization:") && !cloud {
+        if owner.starts_with("organization:") && !cloud && !boundless {
             return Err(ApiError::forbidden("workspace_scope_not_supported"));
         }
         if let Some(url) = self.native_checkout(owner, offer, now, key).await? {
@@ -277,7 +279,7 @@ impl BillingControl {
             .checkout
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("billing_approval_pending"))?;
-        if !cloud {
+        if !cloud && !boundless {
             return Err(ApiError::unavailable(
                 "billing_machine_processing_unavailable",
             ));
@@ -301,7 +303,12 @@ impl BillingControl {
                 return Err(ApiError::conflict("cloud_trial_unavailable"));
             }
         }
-        let existing=sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' FOR UPDATE").bind(owner).bind(&plans::CLOUD_OFFERS[..]).fetch_all(&mut *tx).await?;
+        let scope_offers: &[&str] = if boundless {
+            &plans::BOUNDLESS_OFFERS[..]
+        } else {
+            &plans::CLOUD_OFFERS[..]
+        };
+        let existing=sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' FOR UPDATE").bind(owner).bind(scope_offers).fetch_all(&mut *tx).await?;
         let mut subscribed = None;
         for row in existing {
             let id: Option<String> = row.try_get("provider_subscription_id")?;

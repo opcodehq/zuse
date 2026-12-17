@@ -4710,6 +4710,7 @@ mod http_compression_and_etag_tests {
             provider_connections: None,
             inference_writer: None,
             inference: None,
+            boundless: None,
             phones: None,
             images: None,
             github: None,

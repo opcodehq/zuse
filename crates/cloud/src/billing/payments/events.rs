@@ -121,6 +121,7 @@ impl EventConfig {
             ("CLOUD_PRO_V1", plans::CLOUD_MAX_OFFER),
             ("CLOUD_MAX_2X_V1", plans::CLOUD_MAX_2X_OFFER),
             ("CLOUD_MAX_4X_V1", plans::CLOUD_MAX_4X_OFFER),
+            ("BOUNDLESS_MAX_V1", plans::BOUNDLESS_MAX_OFFER),
         ] {
             let configured = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(id) = configured {
@@ -508,9 +509,29 @@ impl BillingControl {
         } else {
             None
         };
-        let written:Option<String>=sqlx::query_scalar("INSERT INTO api_entitlements(entitlement_id,account_id,kind,offer_id,provider,provider_subscription_id,status,period_start,paid_through,ended_at,credit_balance,created_at,updated_at) VALUES($1,$2,'cloud-workspace',$3,$4,$5,$6,$7,$8,$9,NULL,$10,$10) ON CONFLICT(entitlement_id) DO UPDATE SET kind=EXCLUDED.kind,offer_id=EXCLUDED.offer_id,status=EXCLUDED.status,period_start=EXCLUDED.period_start,paid_through=EXCLUDED.paid_through,ended_at=EXCLUDED.ended_at,updated_at=EXCLUDED.updated_at WHERE api_entitlements.account_id=EXCLUDED.account_id AND api_entitlements.provider=EXCLUDED.provider AND api_entitlements.provider_subscription_id=EXCLUDED.provider_subscription_id RETURNING entitlement_id").bind(&entitlement).bind(&sub.owner).bind(&sub.offer).bind(id).bind(&sub.id).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(ended).bind(now).fetch_optional(&mut **tx).await?;
+        let kind = if plans::BOUNDLESS_OFFERS.contains(&sub.offer.as_str()) {
+            plans::BOUNDLESS_ADDON_KIND
+        } else {
+            "cloud-workspace"
+        };
+        let written:Option<String>=sqlx::query_scalar("INSERT INTO api_entitlements(entitlement_id,account_id,kind,offer_id,provider,provider_subscription_id,status,period_start,paid_through,ended_at,credit_balance,created_at,updated_at) VALUES($1,$2,$11,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$10) ON CONFLICT(entitlement_id) DO UPDATE SET kind=EXCLUDED.kind,offer_id=EXCLUDED.offer_id,status=EXCLUDED.status,period_start=EXCLUDED.period_start,paid_through=EXCLUDED.paid_through,ended_at=EXCLUDED.ended_at,updated_at=EXCLUDED.updated_at WHERE api_entitlements.account_id=EXCLUDED.account_id AND api_entitlements.provider=EXCLUDED.provider AND api_entitlements.provider_subscription_id=EXCLUDED.provider_subscription_id RETURNING entitlement_id").bind(&entitlement).bind(&sub.owner).bind(&sub.offer).bind(id).bind(&sub.id).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(ended).bind(now).bind(kind).fetch_optional(&mut **tx).await?;
         if written.is_none() {
             return Err(ApiError::conflict("billing_subscription_owner_conflict"));
+        }
+        if kind == plans::BOUNDLESS_ADDON_KIND {
+            crate::boundless::sync::record_addon_change(
+                tx,
+                crate::boundless::sync::AddonSubscriptionChange {
+                    account_id: &sub.owner,
+                    offer: &sub.offer,
+                    subscription_id: &sub.id,
+                    status: &sub.status,
+                    period_start: sub.period_start,
+                    now,
+                },
+            )
+            .await?;
+            return Ok(json!({"ok":true,"duplicate":false,"provisioningQueued":false}));
         }
         let period_status = match sub.status.as_str() {
             "pending" | "grace" => "billing-hold",

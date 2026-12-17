@@ -363,6 +363,13 @@ pub mod plans {
         CLOUD_MAX_2X_OFFER,
         CLOUD_MAX_4X_OFFER,
     ];
+    /// Entitlement kind for separate Boundless inference add-on subscriptions.
+    pub const BOUNDLESS_ADDON_KIND: &str = "boundless-inference";
+    /// Separate $209/mo Boundless add-on offer sold at checkout.
+    pub const BOUNDLESS_MAX_OFFER: &str = "boundless-max-v1";
+    pub const BOUNDLESS_MAX_PRICE_MICROS: i64 = 209_000_000;
+    /// Every public offer whose subscription grants a Boundless add-on plan.
+    pub const BOUNDLESS_OFFERS: [&str; 1] = [BOUNDLESS_MAX_OFFER];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "kebab-case")]
