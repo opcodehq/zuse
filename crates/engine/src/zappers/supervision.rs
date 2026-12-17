@@ -1,6 +1,7 @@
 //! Model-free reconciliation and durable delivery. Unknown execution keeps its slot.
 use super::*;
-use crate::chat_runtime::{Delivery, Wake};
+use super::turn_issuer;
+use crate::chat_runtime::{Admission, Delivery, Wake};
 use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use sha2::{Digest, Sha256};
 use zuse_doc::SessionCommandPayload;
@@ -52,6 +53,7 @@ impl ZapperSupervisor {
                 // The pass takes the Zappers locks and may wait on the
                 // network, so it never runs on a runtime worker.
                 let (zappers, sessions, workspace, docs, chats) = (zappers.clone(), sessions.clone(), workspace.clone(), docs.clone(), chats.clone());
+                let (admit_zappers, admit_docs) = (zappers.clone(), docs.clone());
                 let pass = tokio::task::spawn_blocking(move || {
                     match zappers.attention_bindings() {
                         Ok(links) => workspace.sync_zapper_bindings(&links),
@@ -60,7 +62,7 @@ impl ZapperSupervisor {
                     reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings)
                 });
                 match pass.await {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(wakes)) => admit_wakes(&admit_zappers, &admit_docs, wakes).await,
                     Ok(Err(error)) => tracing::warn!(%error, "Zapper supervision needs reconciliation"),
                     Err(error) => tracing::warn!(%error, "Zapper supervision pass failed"),
                 }
@@ -295,7 +297,7 @@ fn reconcile(
     docs: &DocHost,
     chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
-) -> Result<()> {
+) -> Result<Vec<ComputerWake>> {
     reconcile_with_pending(
         zappers,
         sessions,
@@ -315,7 +317,8 @@ fn reconcile_with_pending(
     chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
-) -> Result<()> {
+) -> Result<Vec<ComputerWake>> {
+    let mut wakes = Vec::new();
     let admission = zappers.admission()?;
     let all = zappers.list()?;
     // Deliveries to a worker on another computer go over the network; they
@@ -657,26 +660,23 @@ fn reconcile_with_pending(
                     zappers.prune_turn_summaries(pending.clone())?;
                 }
                 let turn = id.clone();
-                chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
-                let mut db = zappers
-                    .inner
-                    .db
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-                let tx = db.transaction()?;
-                for (id, event) in &pending {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
-                        [id],
-                    )?;
-                    if event.kind == "automation" {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO zapper_event_turns VALUES(?1,?2,?3)",
-                            params![event.id, zapper.coordinator_chat_id, turn],
-                        )?;
+                let chat = zapper.coordinator_chat_id.clone();
+                // One wake that can't go out (an archived coordinator, a
+                // refused admission) waits for the next pass; it never
+                // stops the rest of this one.
+                match chats.deliver_from(&chat, delivery(id, notice, None), turn_issuer(&zapper.id)) {
+                    Ok(Admission::Done(_)) => mark_woken(zappers, &chat, &pending, &turn)?,
+                    Ok(Admission::Admit(entry)) => wakes.push(ComputerWake {
+                        zapper: zapper.id.clone(),
+                        chat,
+                        entry,
+                        pending,
+                        turn,
+                    }),
+                    Err(error) => {
+                        tracing::warn!(zapper = %zapper.id, %error, "Zapper wake deferred")
                     }
                 }
-                tx.commit()?;
             }
         }
     }
@@ -855,7 +855,7 @@ fn reconcile_with_pending(
     // meanwhile cancels the row, and a cancelled row is not sent.
     drop(admission);
     let Some(remote) = zappers.remote_threads() else {
-        return Ok(());
+        return Ok(wakes);
     };
     for (zapper, id, chat, action, stopping) in remote_sends {
         if !zappers.outbox_sending(&id)? {
@@ -867,6 +867,72 @@ fn reconcile_with_pending(
             settle_delivery(zappers, &zapper, &id, chat, stopping, sent)?;
         }
     }
+    Ok(wakes)
+}
+
+/// A coordinator wake on a computer that runs only admitted commands: the
+/// turn goes through [`DocHost::admit_computer_command`], as the Zapper's
+/// introduction does, after the pass releases its locks. Its updates count
+/// as delivered only once it is admitted.
+#[derive(Debug)]
+pub(super) struct ComputerWake {
+    zapper: String,
+    chat: String,
+    entry: zuse_doc::SessionCommandEntry,
+    pending: Vec<(String, ZapperEvent)>,
+    turn: String,
+}
+
+/// Admit each wake; one that fails is logged and tried again by a later
+/// pass, and never holds up the others.
+pub(super) async fn admit_wakes(zappers: &Zappers, docs: &DocHost, wakes: Vec<ComputerWake>) {
+    for wake in wakes {
+        // A wake admitted before its updates were marked (a crash, or an
+        // admission whose reply was lost) is not admitted twice.
+        let admitted = match docs.open_local(&wake.chat).and_then(|handle| handle.doc().read_commands().map_err(Into::into)) {
+            Ok(commands) if commands.iter().any(|command| command.id == wake.entry.id) => Ok(()),
+            _ => docs.admit_computer_command(&wake.chat, wake.entry.clone()).await,
+        };
+        if let Err(error) = admitted {
+            tracing::warn!(zapper = %wake.zapper, %error, "Zapper wake deferred");
+            continue;
+        }
+        let zappers = zappers.clone();
+        let marked = tokio::task::spawn_blocking(move || {
+            mark_woken(&zappers, &wake.chat, &wake.pending, &wake.turn)
+        })
+        .await;
+        match marked {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "Zapper wake not recorded"),
+            Err(error) => tracing::warn!(%error, "Zapper wake not recorded"),
+        }
+    }
+}
+
+/// The updates `pending` went out to `coordinator` in its turn `turn`.
+fn mark_woken(
+    zappers: &Zappers,
+    coordinator: &str,
+    pending: &[(String, ZapperEvent)],
+    turn: &str,
+) -> Result<()> {
+    let mut db = zappers
+        .inner
+        .db
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+    let tx = db.transaction()?;
+    for (id, event) in pending {
+        tx.execute("INSERT OR IGNORE INTO zapper_notifications VALUES(?1)", [id])?;
+        if event.kind == "automation" {
+            tx.execute(
+                "INSERT OR REPLACE INTO zapper_event_turns VALUES(?1,?2,?3)",
+                params![event.id, coordinator, turn],
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -955,6 +1021,109 @@ mod hosted_tests {
         let check_in = turn("automation-checkin-one").unwrap();
         assert_ne!(check_in, alert);
         assert!(core.zappers.check_in_turn(&check_in));
+        core.shutdown().await;
+    }
+
+    /// An engine with Zappers `ids`, each with one automation update
+    /// waiting to wake its coordinator.
+    async fn zappers_with_updates(
+        dir: &std::path::Path,
+        ids: &[&str],
+    ) -> crate::EngineCore {
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&dir.join("engine")).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            zuse_protocol::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        for id in ids {
+            let mut zapper = config();
+            zapper.home_device_id = core.device_id.clone();
+            zapper.worker_device_id = core.device_id.clone();
+            zapper.repositories = vec![];
+            core.zappers
+                .command(command(id, &format!("create-{id}"), ZapperAction::Create { config: zapper }))
+                .unwrap();
+        }
+        core
+    }
+
+    fn pass(core: &crate::EngineCore) -> Result<Vec<ComputerWake>> {
+        reconcile_with_pending(
+            &core.zappers,
+            &core.sessions,
+            &core.workspace,
+            &core.doc_host,
+            &core.chat_runtime,
+            &Default::default(),
+            |_, _| Ok(Default::default()),
+        )
+    }
+
+    fn woke(core: &crate::EngineCore, zapper: &str) -> bool {
+        core.zappers
+            .event_progress(zapper, &format!("automation-{zapper}"))
+            .unwrap()
+            .unwrap()
+            .turn
+            .is_some()
+    }
+
+    /// ZAP-19: one wake that can't go out never stops the pass; the other
+    /// Zappers' coordinators still wake, and it goes out once it can.
+    #[tokio::test]
+    async fn one_failed_wake_never_stops_the_supervision_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = zappers_with_updates(dir.path(), &["alpha", "beta", "gamma"]).await;
+        pass(&core).unwrap();
+        let alpha = core.zappers.get("alpha").unwrap().coordinator_chat_id;
+        core.workspace.set_chat_archived(&alpha, true).unwrap();
+        for id in ["alpha", "beta", "gamma"] {
+            core.zappers
+                .deliver_automation(id, &format!("zapper:{id}"), &format!("automation-{id}"), "Look")
+                .unwrap();
+        }
+        pass(&core).expect("a refused wake does not fail the pass");
+        assert!(!woke(&core, "alpha"), "its coordinator is archived");
+        assert!(woke(&core, "beta") && woke(&core, "gamma"));
+        core.workspace.set_chat_archived(&alpha, false).unwrap();
+        pass(&core).unwrap();
+        assert!(woke(&core, "alpha"), "the wake was kept for a later pass");
+        core.shutdown().await;
+    }
+
+    /// ZAP-18: on a computer that runs only admitted commands, a
+    /// coordinator wake takes the introduction's path: a `zapper:<id>` turn
+    /// admitted through `admit_computer_command`, never the local queue the
+    /// computer refuses. Its update counts as delivered only once admitted.
+    #[tokio::test]
+    async fn a_cloud_coordinator_wakes_through_the_introductions_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = zappers_with_updates(dir.path(), &["release"]).await;
+        pass(&core).unwrap();
+        core.doc_host.require_canonical_cloud_commands();
+        core.zappers
+            .deliver_automation("release", "zapper:release", "automation-release", "Look")
+            .unwrap();
+        let wakes = pass(&core).unwrap();
+        assert_eq!(wakes.len(), 1);
+        assert_eq!(wakes[0].entry.issued_by, turn_issuer("release"));
+        assert!(!woke(&core, "release"), "not delivered before admission");
+        let turn = wakes[0].entry.id.clone();
+        let coordinator = wakes[0].chat.clone();
+        admit_wakes(&core.zappers, &core.doc_host, wakes).await;
+        assert!(woke(&core, "release"));
+        let commands = core
+            .doc_host
+            .open_local(&coordinator)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        let admitted = commands.iter().find(|c| c.id == turn).expect("admitted");
+        assert_eq!(admitted.issued_by, "zapper:release");
+        assert!(pass(&core).unwrap().is_empty(), "woken once");
         core.shutdown().await;
     }
 

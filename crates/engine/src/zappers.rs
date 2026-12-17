@@ -32,6 +32,12 @@ pub use slack::RemoteSlack;
 pub(crate) use slack::{CHECK_IN_EVENT, EventProgress};
 pub use supervision::ZapperSupervisor;
 
+/// Who a turn a Zapper starts by itself (its introduction, its wakes) is
+/// issued by, for admission on a computer that runs only admitted commands.
+pub(crate) fn turn_issuer(zapper: &str) -> String {
+    format!("zapper:{zapper}")
+}
+
 #[derive(Clone)]
 pub struct Zappers {
     inner: Arc<Inner>,

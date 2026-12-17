@@ -601,19 +601,13 @@ impl EngineRpc {
             message_id: id.clone(),
         };
         if self.doc_host.canonical_cloud_commands() {
-            let now = crate::now_ms();
             return Ok(Some((
                 chat.clone(),
-                zuse_doc::SessionCommandEntry {
+                crate::doc_host::computer_turn(
                     id,
                     payload,
-                    issued_by: format!("zapper:{}", zapper.id),
-                    issued_at: now,
-                    based_on: None,
-                    expires_at: Some(now + zuse_doc::COMMAND_DEFAULT_TTL_MS),
-                    status: zuse_doc::SessionCommandStatus::Pending,
-                    resolution: None,
-                },
+                    crate::zappers::turn_issuer(&zapper.id),
+                ),
             )));
         }
         self.doc_host

@@ -21,7 +21,7 @@ use crate::sessions::SessionsEngine;
 use crate::{EngineError, execution_progress};
 
 mod delivery;
-pub use delivery::{Delivered, Delivery, Wake, key};
+pub use delivery::{Admission, Delivered, Delivery, Wake, key};
 
 #[derive(Clone)]
 pub struct ChatRuntime {
