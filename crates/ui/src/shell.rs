@@ -11850,7 +11850,13 @@ impl Shell {
             };
             let regular_spread = self.sidebar_fit.row_spread(spread_gaps);
             let pinned_group = show_pinned_section.then(|| {
-                self.render_pinned_section(on, pinned_items, pinned_body_height, theme, cx)
+                let list = Self::render_pinned_session_group(
+                    on.key.clone(),
+                    pinned_items,
+                    self.sidebar_transfer_extra_gap("pinned"),
+                    cx,
+                );
+                self.render_pinned_section(vec![list], pinned_count, pinned_body_height, theme, cx)
             });
             div()
                 .id("sidebar-active-sessions")

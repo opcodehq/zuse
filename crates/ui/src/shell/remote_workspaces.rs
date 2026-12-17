@@ -45,6 +45,8 @@ struct SharedComputerRows {
     elements: std::collections::HashMap<SharedPlace, AnyElement>,
     /// Each merged project's title and heading, as this computer draws it.
     headers: std::collections::HashMap<String, (String, AnyElement)>,
+    /// How many pinned rows its Pinned list holds, and their height.
+    pinned: (usize, f32),
     keep: std::collections::HashSet<RowId>,
     moving: Option<AnyElement>,
 }
@@ -766,16 +768,30 @@ impl Shell {
                 elements.insert(SharedPlace::Section(section.to_owned()), element);
             }
         }
-        if !pinned.is_empty() {
+        let pinned_count = pinned.len();
+        if pinned_count > 0 {
+            // Only the dragged row's own computer opens a gap for it.
+            let extra = self
+                .sidebar_session_transfer
+                .as_ref()
+                .or_else(|| {
+                    self.sidebar_session_return
+                        .as_ref()
+                        .map(|returning| &returning.transfer)
+                })
+                .filter(|drag| drag.payload.computer == on.key)
+                .map_or(0., |_| self.sidebar_transfer_extra_gap("pinned"));
+            pinned_height += extra + SIDEBAR_LIST_GAP * (pinned_count - 1) as f32;
             elements.insert(
                 SharedPlace::Pinned,
-                self.render_pinned_section(on, pinned, pinned_height, theme, cx),
+                Self::render_pinned_session_group(on.key.clone(), pinned, extra, cx),
             );
         }
         SharedComputerRows {
             parts,
             elements,
             headers,
+            pinned: (pinned_count, pinned_height),
             keep: rows.model.keep,
             moving,
         }
@@ -815,6 +831,39 @@ impl Shell {
             sidebar_model::merge_shared(&parts, &collapsed_groups, &expanded_groups, &keep);
         let mut elements = Vec::new();
         for group in groups {
+            // Pinned draws its own heading, once over every computer's pins.
+            if group.key == sidebar_model::PINNED_GROUP {
+                let mut lists = Vec::new();
+                let mut count = 0;
+                let mut height = spaces::SIDEBAR_DISCLOSURE_BODY_INSET;
+                for (computer, _) in &group.parts {
+                    let rows = &mut drawn[*computer].1;
+                    let Some(list) = rows.elements.remove(&SharedPlace::Pinned) else {
+                        continue;
+                    };
+                    if !lists.is_empty() {
+                        height += SIDEBAR_LIST_GAP;
+                    }
+                    count += rows.pinned.0;
+                    height += rows.pinned.1;
+                    lists.push(
+                        div()
+                            .id(format!("{}:{}", group.key, parts[*computer].0))
+                            .child(list)
+                            .into_any_element(),
+                    );
+                }
+                if !lists.is_empty() {
+                    let section = self.render_pinned_section(lists, count, height, theme, cx);
+                    elements.push(
+                        div()
+                            .pb(px(SIDEBAR_THREADS_GAP))
+                            .child(section)
+                            .into_any_element(),
+                    );
+                }
+                continue;
+            }
             let Some(owner) = parts.iter().position(|(key, _)| *key == group.computer) else {
                 continue;
             };
@@ -823,8 +872,6 @@ impl Shell {
                     Some((title, header)) => (title, Some(header)),
                     None => (group.key.clone(), None),
                 }
-            } else if group.key == "pinned" {
-                ("Pinned".to_owned(), None)
             } else {
                 (drawn[owner].0.clone(), None)
             };
