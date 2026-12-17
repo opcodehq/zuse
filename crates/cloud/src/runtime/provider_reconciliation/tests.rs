@@ -1246,3 +1246,91 @@ async fn the_cost_check_alerts_on_standby_and_on_drift_from_our_meter() {
         .await
         .unwrap();
 }
+
+/// REGRESSION (2026-12-02, #512): five production and four staging archived
+/// computers ran for one to three weeks because their archive backup gave up
+/// (job failed) while its recovery row stayed `uploading`. facts.sql counted
+/// that row as a backup in flight forever, so the pass classed the machine
+/// `expected` and never slept it. A backup only keeps an archived machine
+/// awake while its job is still pending or running.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn an_archived_computer_whose_backup_gave_up_is_slept() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    let archived = json!({"rustLifecycleOperation":{"id":"op","action":"pause","phase":"paused"}});
+    for (id, machine_id, job_state) in [
+        ("ws-gave-up", "vm-gave-up", "failed"),
+        ("ws-backing-up", "vm-backing-up", "running"),
+    ] {
+        workspace(
+            &pool,
+            id,
+            Some(machine_id),
+            "archived",
+            "archived",
+            NOW - 30 * HOUR,
+            "offline",
+            archived.clone(),
+        )
+        .await;
+        let operation = format!("archive-{id}");
+        sqlx::query("INSERT INTO zuse_rust_recovery_operations(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,binding,phase,expires_at,created_at,updated_at) VALUES($1,$2,1,$3,'retained-disk','{}'::jsonb,'uploading',9999999999999,$4,$4)")
+            .bind(&operation).bind(id).bind(machine_id).bind(NOW - 60_000)
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_jobs(job_id,idempotency_key,kind,resource_id,resource_generation,payload,state,due_at,attempts,max_attempts,created_at,updated_at) VALUES($1,$1,$2,$3,1,$4,$5,$6,12,12,$6,$6)")
+            .bind(format!("job-{id}"))
+            .bind(crate::runtime::recovery::JOB_KIND)
+            .bind(id)
+            .bind(json!({"operationId":operation}))
+            .bind(job_state)
+            .bind(NOW - 60_000)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    provider.set(vec![
+        machine("vm-gave-up", MachineState::Running),
+        machine("vm-backing-up", MachineState::Running),
+    ]);
+    let mut act = config(Mode::Sleep);
+    act.confirm_ms = 0;
+
+    // The backup that gave up no longer holds its machine; the live one does.
+    schedule_due(&pool, 0).await;
+    let summary = control
+        .provider_reconciliation_once(&registry, &act, NOW)
+        .await
+        .unwrap()
+        .expect("due");
+    assert_eq!(
+        (summary.expected, summary.should_sleep, summary.slept),
+        (1, 1, 1),
+        "{:?}",
+        summary.errors
+    );
+    assert_eq!(provider.slept(), vec!["vm-gave-up"]);
+
+    // Once the live backup's job gives up too, its machine sleeps as well.
+    sqlx::query("UPDATE zuse_rust_jobs SET state='failed' WHERE resource_id='ws-backing-up'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    schedule_due(&pool, 0).await;
+    control
+        .provider_reconciliation_once(&registry, &act, NOW + 60_000)
+        .await
+        .unwrap()
+        .expect("due");
+    let mut slept = provider.slept();
+    slept.sort();
+    assert_eq!(slept, vec!["vm-backing-up", "vm-gave-up"]);
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}

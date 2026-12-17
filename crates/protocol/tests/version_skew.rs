@@ -153,6 +153,80 @@ fn records_from_a_newer_peer_read_with_new_fields() {
     );
 }
 
+/// The other direction: a computer asleep for weeks wakes on an old runtime
+/// and reports to today's server before it can update. Each case is the
+/// exact JSON runtime 0.27.8 (`32bfcb0652bd`, still listed in
+/// `infra/cloud/runtime-compat.json`) writes: `null` for absent options and
+/// none of the fields added since. A field made required on one of these
+/// types fails here; on a live fleet it means old runtimes can't report an
+/// update result (the server never records the swap and offers it again
+/// forever), can't ask for CLI updates, or can't report a turn. Make the new
+/// field optional instead (`version-skew.md` rule 1).
+#[test]
+fn messages_an_older_runtime_writes_still_read() {
+    use zuse_protocol::{
+        cloud_harness_updates::{HarnessAttestation, HarnessPoll},
+        cloud_runtime_updates::{Outcome, RuntimeAttestation},
+        cloud_task_commands::ExecutionState,
+    };
+    let sha = "a".repeat(64);
+    let attestation: RuntimeAttestation = decode(json!({
+        "updateId": "update-1",
+        "outcome": "rolled-back",
+        "sha256": sha,
+        "version": "0.27.8+g32bfcb0652bd",
+        "capabilities": ["rust-rpc-v1", "rust-runtime-update-v1"],
+        "previousSha256": null,
+        "errorCode": "runtime_update_rolled_back"
+    }));
+    assert_eq!(attestation.outcome, Outcome::RolledBack);
+    assert_eq!(attestation.capabilities.len(), 2);
+
+    let poll: HarnessPoll = decode(json!({
+        "architecture": "x86_64",
+        "agents": [
+            {"agent": "codex", "adapters": ["codex-app-server-v1"], "current": null},
+            {"agent": "claude", "adapters": ["claude-stream-json-v1"],
+             "current": {"sha256": null, "version": "2.0.1", "stateFormat": "claude-v1"}}
+        ]
+    }));
+    assert_eq!(
+        poll.agents.len(),
+        2,
+        "every agent an old runtime reports is read"
+    );
+    assert!(poll.agents[0].current.is_none());
+    assert_eq!(poll.agents[1].current.as_ref().unwrap().version, "2.0.1");
+
+    let adopted: HarnessAttestation = decode(json!({
+        "updateId": "harness-1",
+        "outcome": "adopted",
+        "agent": "codex",
+        "sha256": sha,
+        "version": "0.177.3",
+        "previousSha256": null,
+        "errorCode": null
+    }));
+    assert_eq!(adopted.outcome, HarnessOutcome::Adopted);
+
+    let ack: RuntimeAcknowledgment = decode(json!({
+        "commandId": "c", "leaseToken": "l", "fingerprint": "f", "state": "applied"
+    }));
+    assert_eq!(ack.state, AcknowledgmentState::Applied);
+
+    let progress: Progress = decode(json!({
+        "commandId": "c",
+        "fingerprint": "f",
+        "storageIncarnationId": "s",
+        "revision": 3,
+        "state": "waiting-input",
+        "turnId": null,
+        "errorCode": null
+    }));
+    assert!(matches!(progress.state, ExecutionState::WaitingInput));
+    assert_eq!(progress.revision, 3);
+}
+
 /// Every enum value that crosses a process boundary and has a fallback: a
 /// value a newer peer added reads as that fallback instead of failing.
 #[test]

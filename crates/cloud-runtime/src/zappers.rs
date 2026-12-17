@@ -756,6 +756,67 @@ mod tests {
         assert_eq!(core.zappers.list().unwrap().len(), 1);
     }
 
+    /// Until its computer publishes the Zapper, the app shows and opens the
+    /// Zapper from its launch (`launch_placeholder`). The Zapper this
+    /// computer creates from that same launch must be the one the app
+    /// already shows: same id, same name, and the same coordinator
+    /// conversation. #1006: the placeholder named no coordinator, so opening
+    /// a new cloud Zapper read the computer's first chat and showed "You no
+    /// longer have access to this chat."
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_app_opens_the_coordinator_its_launch_creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            EngineCore::assemble_with_profile(
+                zuse_engine::EngineProfile::local(dir.path()).unwrap(),
+                Arc::new(zuse_engine::registry::HarnessRegistry::new()),
+                zuse_protocol::HarnessId::Mock,
+                None,
+            )
+            .unwrap(),
+        );
+        core.doc_host.disable_native_provider_import();
+        core.set_hosted_thread("session");
+        // What the server seals into the launch (`zapper-launch-<id>`), with
+        // the empty device ids a desktop sends for a cloud Zapper.
+        let launch = json!({
+            "commandId": "zapper-launch-seo",
+            "zapperId": "seo",
+            "action": {"type": "create", "config": {
+                "name": "seo agent",
+                "purpose": "",
+                "homeDeviceId": "",
+                "workerDeviceId": "",
+                "repositories": [],
+                "coordinatorModel": {"harness": "mock", "model": "fixture"},
+                "maxConcurrentWorkers": 4,
+                "maxFollowups": 3
+            }}
+        });
+        let shown = zuse_protocol::zappers::launch_placeholder(&launch)
+            .expect("a create launch stands in for its Zapper");
+        let created = create_launched(&core, &launch).await.unwrap();
+        assert_eq!(
+            (
+                created.id.as_str(),
+                created.config.name.as_str(),
+                created.coordinator_chat_id.as_str(),
+            ),
+            (
+                shown.id.as_str(),
+                shown.config.name.as_str(),
+                shown.coordinator_chat_id.as_str(),
+            ),
+            "the app opens the conversation this computer created"
+        );
+        assert!(!created.coordinator_chat_id.is_empty());
+        // The published Zapper replaces the placeholder in place: still one
+        // Zapper, and its coordinator is the conversation already open.
+        let listed = core.zappers.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].coordinator_chat_id, shown.coordinator_chat_id);
+    }
+
     /// A launched Zapper seeds its files on a slow Drive while the app polls
     /// the Zapper store, on a runtime with few workers. Polls must not wait
     /// behind the Drive calls: if every worker waits, nothing delivers the

@@ -22,6 +22,11 @@ on:
       ref:
         type: string
         required: true
+      # A release: staging or access being down fails the gate instead of
+      # passing it untested (0.28.0-preview.11 passed with no flow run).
+      release:
+        type: boolean
+        default: true
     secrets:
       DESKTOP_GATE_SSH_KEY:
         required: true
@@ -76,6 +81,9 @@ jobs:
       - name: Run the desktop flows against staging
         env:
           ZUSE_GATE_SSH_KEY: ${{ secrets.DESKTOP_GATE_SSH_KEY }}
+          # Called by release.yml or run on a v* tag: nothing tested = failed.
+          # A manual dispatch keeps infra problems non-blocking.
+          ZUSE_GATE_FOR_RELEASE: ${{ (inputs.release || startsWith(github.ref, 'refs/tags/v')) && '1' || '0' }}
           FLOWS: ${{ inputs.flows || '1 2 3 4 5' }}
         run: |
           # shellcheck disable=SC2086

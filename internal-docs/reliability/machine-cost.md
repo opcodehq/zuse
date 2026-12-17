@@ -1,0 +1,170 @@
+# Silent machine cost: cloud computers that never sleep
+
+A cloud computer stays awake, and bills us or the user, with nobody using it and nobody told.
+
+## Symptom (what the user saw)
+
+- Usually nothing. That is the whole problem: the app shows a quiet chat, while
+  the provider bills a running machine for hours, days or weeks.
+- When it is seen, it is seen through money. The owner's plan ran out
+  (`usage_hold` cap reached, then every send refused with 403). Usage showed
+  awake hours on chats nobody had touched. The provider bill was mostly
+  standby RAM.
+- Sometimes it shows the other way round. A chat stuck in "launching" for 7
+  days, a computer that could not be archived ("This computer is pausing,
+  archiving or waking") or a Zapper question left unanswered while the
+  computer stayed up for 15 hours.
+
+## Occurrences
+
+| Date | PR/commit | What broke | Fix attempt |
+|---|---|---|---|
+| 2026-11-12 to 18 | found 2026-11-18 | Two staging computers ran 24/7 for 5 days. Terminal `outcome-unknown` turns from a replaced generation still counted as live in `idle_candidates.sql`, `idle_deadline.sql` and `idle.rs BUSY`. A `credential_mismatch` renewal race looked like a dead runtime. | #240 (`6bc8684cb`): outcome-unknown counts as finished; quiesce timeout sleeps without a receipt; max-quiet-awake backstop (`awake.sql`, idle + 15 s + 1 h). |
+| 2026-11-18 | #241 (`32e27edf7`) | Nothing compared the provider's machine list with the database, so a machine the DB thought was asleep could run forever. | Provider reconciliation pass every 20 min, a 10 min confirmation window, a daily cost check and `zuse_rust_operator_alerts`. |
+| 2026-11-17 | #226 (`d46c07347`, on main 2026-11-18) | Archiving a chat left its computer running. | Archive sleeps now and deletes the machine after 7 days. |
+| 2026-11-20 | #284 (`1068b96ee`) | First production starts hung with no machine and no visible failure. Runtime updates stuck in `downloading`. | 10 min allocation start deadline that fails visibly with Retry/Delete; 30 min update deadline. |
+| 2026-11-18 to 25 | #368 (`92cef3ff6`) | A chat sat 7 days in lifecycle phase `launching` (paused row, resume op never finished, job failed); Archive and wake refused forever. | `settle_stale_lifecycle` sweep settles ops past the 10 min deadline to sleep. |
+| 2026-12-02 | #512 (`46558ec24`) | 5 prod and 4 staging archived computers ran for 1 to 3 weeks after a failed archive backup and burned the owner's plan. `facts.sql` treated an `uploading` recovery row as in flight forever, so reconciliation said "expected". Idle sleep and the backstop never look at `archived` rows. | Backup counts as in flight only while its job is pending/running and recent; failed capture parks the source; `cost:awake-quiet` alert after 6 h. Machines hibernated by hand (`/root/awake-audit-20261202/`). |
+| 2026-12-02 | #513 (`cd62d2adf`) | The user was billed for that machine time. | Settlement drops segments the lifecycle had asleep; `billing-credit` operator command. |
+| 2026-12-02 | #528 (`90bcd2c62`) | Turns stayed `running` 4.9 h and 17.8 h after their agent died and held computers awake as `live-turn`. | Runtime heartbeats only while the run is alive; server fails a silent turn as `stalled` after 20 min; engine stall watchdog. |
+| 2026-12-03 | #547 (`4003cbca3`) | Idle sleep used Boxd standby (RAM billed while asleep): about 73% of the Nov 19 to Dec 2 bill. | Hibernate on idle sleep by default (`ZUSE_CLOUD_BOXD_SLEEP_MODE`). |
+| 2026-12-07 | #652 (`e3590d60e`) | Prod `workspace_5a72faaa`: machine running with no runtime while allocation looped past attempt 400. | Enrolled runtime that never comes online in 10 min fails `cloud_runtime_start_overdue` and pauses the machine in the same transaction. |
+| 2026-12-07 to 08 | #695 (`a9491e0af`), #696 (`660dc5dc4`) | ~325 h of standby in the prod export; nothing ever moved standby to hibernation, and every check counted standby as asleep. See `internal-docs/cloud-standby-cost.md`. | Opt-in standby backstop in reconciliation; `cost:standby` and `cost:meter-drift` alerts; `Provider::completes_sleep` so standby is not a finished sleep in hibernate mode. |
+| 2026-12-09 | #738 (`3fecd0433`) | Sleeping archived computers were about a quarter of the Boxd bill (57 in prod). | Retention cut from 7 days to 1 day (migration 0070). |
+| 2026-12-10 | #781 (`00c731dfc`) | Opposite failure: the computer slept under 6 running background agents. | Background work reports with a 30 min stall bound and an 8 h maximum, so "awake for work" is still bounded. |
+| 2026-12-12 | #823 (`90aee0332`) | The app did not show a sleeping computer as sleeping and kept polling it. | Show Sleeping with Wake; stop polling a sleeping computer. |
+| 2026-12-16 | #979 (closed, not merged) | A relayed Zapper call had no execution row, so idle sleep could pause the computer under it. | Closed: it would have held the computer awake for any unanswered call until the backstop. #981 moved Zapper calls off the main runtime instead. |
+| 2026-12-16/17 | branch `swarajbachu/waiting-is-not-working` (fix in progress, no PR yet) | A Zapper question nobody answered kept its computer awake for 15 h. `waiting-input` counted as busy in `idle.rs BUSY`, `idle_candidates.sql`, `idle_deadline.sql`, `awake.sql` (`live-turn`, so even the backstop said Never), `keep_running.rs BUSY_COMPUTERS`, `reconciliation_pause.rs` and reconciliation `facts.sql` (`activeTurn`). The runtime also heartbeat `waiting-input` turns every minute, which kept writing to the command row. | Drop `waiting-input` from every busy predicate and from `heartbeat_due`; a repeated waiting report is not activity. The backstop matrix rows for waiting-input change from Never/Backstop to Normal. |
+
+## Root causes
+
+1. **"Busy" was defined in many places, each a little differently.** The
+   same set of states is spelled out in `idle.rs BUSY`, `idle_candidates.sql`,
+   `idle_deadline.sql`, `awake.sql`, `keep_running.rs`, `facts.sql` and the
+   runtime's `heartbeat_due`. Every incident so far was one of those lists
+   counting a state that does no work: `outcome-unknown` (Nov 18),
+   `uploading` with a failed job (Dec 2), `waiting-input` (Dec 16).
+2. **Unbounded "in flight".** A row in a non-terminal phase was trusted
+   forever, even after the job driving it had failed. That covers recovery
+   rows, lifecycle ops in `launching`, and allocation retries past attempt 400.
+3. **Only rows the DB calls awake get idle sleep.** Idle sleep and the
+   backstop select `ready`/`setup`/`pausing`. A machine the DB records as
+   `paused` or `archived` but that runs at the provider is visible only to
+   reconciliation.
+4. **The runtime's own reports keep the computer awake.** Heartbeats and
+   reports count as activity. A runtime that keeps reporting a turn with no
+   live run, or a question that is only waiting, holds idle sleep off by
+   itself.
+5. **"Asleep" was not one state.** Boxd standby is asleep to the app but
+   billed for RAM. Every completion check counted it as done.
+6. **Nobody looked.** Until #241 nothing compared provider truth with the
+   DB, and until #512 nothing alerted on an owned machine awake with no
+   recorded activity.
+
+## Fixes that worked / fixes that didn't
+
+Worked:
+- **Defenses that don't depend on the cause.** The max-quiet-awake backstop
+  (#240) and provider reconciliation (#241) caught classes the first fix
+  never anticipated. They are the reason later incidents were hours and not
+  weeks. They are only as good as their exceptions, though: every Dec 16
+  layer exempted `waiting-input`.
+- **A deadline on every in-progress state that ends in a visible failure**
+  (#284 start, #368 stale lifecycle ops, #652 runtime start overdue, #528
+  turn liveness, #240 quiesce timeout). Each one turned an "awake forever" into
+  a 10 to 20 minute cost and a Retry button.
+- **Stuck-state matrices** (`backstop/tests.rs`, `start_deadline_tests.rs`):
+  one row per combination found in code. When a new state appears, add a row
+  and the table shows the decision.
+- **Bounding in-flight by job state** (#512), not by the row's own phase.
+
+Didn't work, or only moved the problem:
+- **Per-symptom patches to one predicate.** #240 fixed `outcome-unknown` in
+  three SQL files. `waiting-input` sat in the same lists, plus three more,
+  and shipped the same bug a month later. The Dec 16 fix also edits seven
+  places. A single shared definition of "working" is still missing. The
+  owner's rule for shared-root bugs applies: one redesign that owns the
+  definition, not another patch to each copy.
+- **Holding the computer awake for anything "pending"** (#979, closed). An
+  unanswered call or question that keeps a machine awake is the same bug as
+  Dec 16. Wake on the answer instead.
+- **Tests that encoded the bug.** On main the backstop matrix asserts
+  `waiting-input turn, runtime alive` is `Never` slept. The guard enforced
+  the incident.
+- **Trusting standby as asleep** until #696; and the 7-day archive retention
+  (#226) that #738 had to cut to 1 day.
+- **Deleted guards.** The December test cleanup removed the #512 regression
+  test (`a_failed_backup_never_keeps_an_archived_computer_awake`), the #368
+  side tests and the server-side turn liveness tests
+  (`admission_batch/tests/turn_liveness.rs` is now only a comment). COST-05
+  and COST-07 below restore two of them.
+
+## Invariants
+
+All PostgreSQL tests are `#[ignore]` and need `ZUSE_CLOUD_TEST_DATABASE_URL`
+pointing at a localhost database. CI's `cloud.yml` sets it and runs
+`--include-ignored`.
+
+| ID | Invariant | Enforced by | Status |
+|---|---|---|---|
+| COST-01 | Once nothing has happened on an awake computer for `max_quiet_awake_ms`, it is admitted to sleep, through idle or the backstop; the only exceptions are a genuinely working turn and operations that own the machine (reported as `held`). | `crates/cloud/src/runtime/lifecycle/backstop/tests.rs` `regression_guard_no_computer_stays_awake_past_max_quiet` | TESTED |
+| COST-02 | A turn waiting for the user's answer never keeps a computer awake: no busy predicate, no `live-turn` hold, no running-limit renewal, no reconciliation `activeTurn`, no heartbeat. | On main the matrix asserts the opposite (`waiting-input turn, runtime alive` = `Never`). Branch `swarajbachu/waiting-is-not-working` flips those rows to `Normal` and adds `idle/tests.rs` `waiting_for_an_answer_never_keeps_a_computer_awake` plus a DB case in `idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause`. | MISSING (in progress on that branch) |
+| COST-03 | `outcome-unknown` and every finished turn hold the computer for one idle window only. | `backstop/tests.rs` matrix rows `outcome-unknown turn`, `completed turn`; `idle/tests.rs` `idle_deadline_respects_recent_work_busy_states_scope_and_durable_pause` | TESTED |
+| COST-04 | Live background work holds idle sleep only while it shows progress (30 min stall) and within its maximum (8 h). | `crates/cloud/src/runtime/lifecycle/idle/tests.rs` `background_work_holds_idle_sleep_within_its_bounds` | TESTED |
+| COST-05 | A started turn earns a runtime heartbeat (a command write that holds idle sleep off) only while its run is alive; finished turns never beat. | `crates/cloud-runtime/src/task_progress.rs` `tests::a_started_turn_whose_run_is_gone_gets_no_heartbeat` | ADDED |
+| COST-06 | The server fails a starting/running turn with no report for the liveness window as `stalled`; a late report cannot reopen it. | Engine half: `crates/engine/tests/turn_liveness.rs` `a_silent_turn_ends_as_stalled_under_the_cloud_fallback_window`. Server half MISSING: in `crates/cloud/src/runtime/admission_batch/tests/turn_liveness.rs`, admit a turn, report `running` once, call `stall_silent_turns_once(now + window + 1)`, assert state `failed`/`stalled`, and assert a later `running` report is refused. Catches #528's 17.8 h running turn. | MISSING |
+| COST-07 | An archived or paused computer awake at the provider is slept by reconciliation unless an operation whose job is still pending/running holds it. | `crates/cloud/src/runtime/provider_reconciliation/tests.rs` `an_archived_computer_whose_backup_gave_up_is_slept` (DB); `an_awake_machine_the_database_records_asleep_is_slept` (pure) | ADDED |
+| COST-08 | A ready computer quiet past the reconciliation bound is paused through the lifecycle; a machine not recorded in this environment is never touched; a resuming one is never slept. | `provider_reconciliation/tests.rs` `the_pass_classifies_against_the_database_and_acts_only_when_safe`, `a_machine_unknown_to_this_environment_is_never_touched`, `a_resuming_computer_is_never_slept_and_off_does_nothing` | TESTED |
+| COST-09 | An owned machine awake with nothing recorded for 6 h raises `cost:awake-quiet`; a day with 22 h awake, hours of standby, or meter drift raises a daily alert. | `the_pass_classifies_against_the_database_and_acts_only_when_safe` (`cost:awake-quiet`), `the_cost_check_flags_hours_of_standby_alongside_running_findings`, `the_cost_check_alerts_on_standby_and_on_drift_from_our_meter`, `meter_drift_flags_unmetered_overmetered_and_total_gaps_only` | TESTED |
+| COST-10 | In hibernate mode standby never counts as a finished sleep; a pause of a standby machine sends a fresh hibernate. | `crates/cloud/src/providers/boxd_tests.rs` `in_hibernate_mode_no_sleep_completes_in_standby`; `crates/cloud/src/runtime/lifecycle/worker/tests.rs` `a_pause_never_settles_on_standby_when_standby_does_not_finish_the_sleep`; `provider_reconciliation/tests.rs` `a_standby_machine_of_an_asleep_computer_is_hibernated_when_enabled` | TESTED |
+| COST-11 | A guest that never answers quiescence still has its machine slept. | `lifecycle/worker/tests.rs` `unanswered_quiescence_still_sleeps_the_machine` | TESTED |
+| COST-12 | Every in-progress start state has a deadline: a first start with no machine after 10 min stops visibly; an enrolled runtime that never comes online stops its machine. | `crates/cloud/src/runtime/allocation/start_deadline_tests.rs` `first_start_never_hangs_in_any_stuck_state`, `an_enrolled_runtime_that_never_comes_online_stops_its_machine_at_the_deadline` | TESTED |
+| COST-13 | A lifecycle op left unfinished on a paused computer past its deadline is settled to sleep, and Archive then works. | `crates/cloud/src/runtime/lifecycle/stale/tests.rs` `a_resume_an_older_server_gave_up_on_is_settled_slept_and_archivable` | TESTED |
+| COST-14 | Archiving schedules machine deletion after `ARCHIVE_RETENTION_MS` (1 day); unarchive cancels it. | `crates/cloud/src/runtime/recovery/archive_retention_tests.rs` `archive_schedules_machine_deletion_and_unarchive_cancels_it` | TESTED |
+| COST-15 | A working turn has a maximum duration. Today a turn whose run keeps ticking (a hung tool call ticks every 15 s and the engine watchdog skips open tool calls) is `live-turn`, never slept, with only the 22 h daily alert. | MISSING spec: backstop matrix row `running turn, alive past the turn maximum` expecting `Backstop`, once a maximum exists (production change needed first, like `ZUSE_CLOUD_BACKGROUND_MAX_MS`). | MISSING |
+| COST-16 | Reconciliation's `active_turn` exemption is time-bounded like every other in-flight clause. Today `ready` + `active_turn` is `in-use` forever. | MISSING spec: pure test in `provider_reconciliation/tests.rs`: `ready(NOW - 30 * HOUR)` with `active_turn: true` and `last_turn_at` 30 h old, assert `ShouldSleep`/`Pause` once a bound exists (needs a facts/classify change). | MISSING |
+
+## Before you touch idle sleep, reconciliation, turn states or provider sleep, read this
+
+- [ ] Adding a turn, lifecycle, setup, backup or Zapper state? Decide: is it
+      *working* (needs the CPU now) or *waiting* (for a user, a job or a
+      wake)? Only working holds a computer awake. Waiting sleeps and the event
+      wakes it.
+- [ ] Grep every busy list and change them together: `idle.rs` (`BUSY`),
+      `idle_candidates.sql`, `idle_deadline.sql`, `awake.sql`,
+      `keep_running.rs` (`BUSY_COMPUTERS`),
+      `provider_reconciliation/facts.sql`, `reconciliation_pause.rs`,
+      `cloud-runtime/src/task_progress.rs` (`heartbeat_due`,
+      `any_live_run`). Missing one is how three incidents shipped.
+- [ ] Add a row to the matrix in `lifecycle/backstop/tests.rs` for the new
+      state. If its expectation is `Never`, write down why it can't run
+      forever.
+- [ ] Every non-terminal phase needs a deadline that ends in a visible
+      failure (Retry/Delete) and a slept machine. A row is "in flight" only
+      while the job driving it is pending/running and recently updated.
+- [ ] Anything the runtime sends periodically (heartbeat, background report,
+      activity post) counts as activity. Make sure it stops when the work
+      stops.
+- [ ] Touching provider sleep? Check `Provider::completes_sleep`. Asleep must
+      mean "not billed for compute or RAM", not "not running".
+- [ ] Reconciliation acts only on machines recorded in this environment.
+      Staging and prod share one Boxd org.
+- [ ] Run the cloud DB suite once before merge:
+      `ZUSE_CLOUD_TEST_DATABASE_URL=postgres://...@127.0.0.1/... cargo test -p zuse-cloud -- --include-ignored`.
+- [ ] After deploy, verify in real use: leave a chat quiet and check it
+      sleeps after the idle window; ask a question, don't answer it, and check
+      it sleeps; open Usage and look at awake hours per machine. Run the
+      Boxd-wide running-vs-DB audit and treat archived+running as an
+      incident.
+
+## Related
+
+- [command-sender-identity.md](command-sender-identity.md): a computer Slack started for a refused request stayed up (SENDER-4).
+- [cloud-zapper-parity.md](cloud-zapper-parity.md): Zapper calls and questions decide what counts as work.
+- [base-runtime-rollouts.md](base-runtime-rollouts.md) and [updates.md](updates.md): update attempts and release changes hold or block sleep.
+- [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md): a killed runtime leaves turns live with no run.
+- [reconnect.md](reconnect.md): wake and reconnect after sleep.
+- [version-skew.md](version-skew.md): older runtimes report states the server must still bound.
+- [verification-gaps.md](verification-gaps.md): API-only checks never left a chat quiet long enough to notice.
+- [slack-delivery.md](slack-delivery.md), [startup-speed.md](startup-speed.md), [wrong-merge-base.md](wrong-merge-base.md).
+- `internal-docs/cloud-standby-cost.md`: the standby investigation behind #695/#696.

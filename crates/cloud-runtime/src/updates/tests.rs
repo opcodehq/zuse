@@ -413,6 +413,135 @@ fn cold_boot_never_installs_an_unconfirmed_staged_release() {
     }
 }
 
+/// REGRESSION GUARD (2026-11-24, #352; guard deleted in #592, restored by the
+/// reliability ledger `internal-docs/reliability/updates.md`, UPD-05): a
+/// release staged before a cold start installs only when the server's first
+/// offer after the start still names it, and exactly once. A withdrawn offer
+/// (the release was retired) discards it, so it can never land later. A swap
+/// already handed to the root helper keeps its files until it is attested.
+#[test]
+fn a_staged_release_installs_after_a_cold_start_only_once_the_server_confirms_it() {
+    use zuse_protocol::cloud_runtime_updates::Urgency;
+    let running = "c".repeat(64);
+
+    let f = root();
+    stage_bytes(&f.config, "update-1", b"new");
+    let updater = Updater::new(f.config.clone(), running.clone(), Vec::new()).unwrap();
+    assert_eq!(
+        updater.confirmed_urgency(Urgency::Background),
+        Urgency::Now,
+        "the first confirmation after a cold start swaps the staged release now"
+    );
+    assert_eq!(
+        updater.confirmed_urgency(Urgency::Background),
+        Urgency::Background,
+        "only once"
+    );
+
+    let f = root();
+    let updater = Updater::new(f.config.clone(), running.clone(), Vec::new()).unwrap();
+    assert_eq!(
+        updater.confirmed_urgency(Urgency::Background),
+        Urgency::Background,
+        "nothing staged at start: the server's urgency stands"
+    );
+
+    let f = root();
+    stage_bytes(&f.config, "update-1", b"new");
+    let updater = Updater::new(f.config.clone(), running.clone(), Vec::new()).unwrap();
+    updater.withdrawn();
+    assert!(
+        stage::latest(&f.config).is_none(),
+        "a withdrawn release is discarded"
+    );
+    assert_eq!(
+        updater.confirmed_urgency(Urgency::Background),
+        Urgency::Background,
+        "a later offer is not promoted by the old start"
+    );
+
+    let f = root();
+    let staged = stage_bytes(&f.config, "update-2", b"newer");
+    swap::request_root(&f.config, &staged, &running).unwrap();
+    let updater = Updater::new(f.config.clone(), running, Vec::new()).unwrap();
+    updater.withdrawn();
+    assert!(
+        stage::latest(&f.config).is_some(),
+        "a swap in flight keeps its staged files until it is attested"
+    );
+}
+
+/// REGRESSION GUARD (2026-11-24, #351; guard deleted in #592, restored by the
+/// reliability ledger, UPD-06): an in-place restart exec'd the new binary
+/// directly and skipped the image's harness gate. A computer updated to a
+/// version its base's gate refuses kept serving, then failed every cold launch
+/// after its first sleep without memory (production: 120 failed launches).
+/// A runtime the launcher started must restart through that launcher, so a
+/// refused binary fails during probation and is rolled back.
+#[test]
+fn an_in_place_restart_goes_through_the_launchers_harness_gate() {
+    use std::{collections::HashMap, ffi::OsString};
+    assert_eq!(
+        launcher_for(Path::new("/usr/local/bin/zuse-cloud-runtime")),
+        Path::new(LAUNCHER)
+    );
+    assert_eq!(
+        launcher_for(Path::new("/home/prized/.zuse/bin/zuse-cloud-runtime")),
+        Path::new("/home/prized/.zuse/lib/launch-rust-runtime")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join("launch-rust-runtime-core");
+    write_executable(&launcher, b"#!/bin/sh\n");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("cloud-runtime-identity.json"), "{}").unwrap();
+    let token = dir.path().join("boot-token");
+    std::fs::write(&token, "boot").unwrap();
+    let binary = dir.path().join("zuse-cloud-runtime");
+    let base: HashMap<&str, OsString> = [
+        ("ZUSE_HARNESS_ROOT", "/opt/zuse/harnesses".into()),
+        ("ZUSE_CLOUD_WORKSPACE_ID", "workspace".into()),
+        ("ZUSE_API_URL", "https://api.example.test".into()),
+        ("ZUSE_RUNTIME_GENERATION", "1".into()),
+        ("ZUSE_STORAGE_INCARNATION_ID", "disk".into()),
+        ("ZUSE_USER_DATA", data.clone().into_os_string()),
+    ]
+    .into_iter()
+    .collect();
+    let command = |vars: &HashMap<&str, OsString>| {
+        restart_command(&binary, &launcher, &|name| vars.get(name).cloned())
+    };
+    let envs = |c: &std::process::Command| -> HashMap<String, Option<String>> {
+        c.get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    };
+
+    // A retained computer (identity stored): through the launcher, gate included.
+    let mut retained = base.clone();
+    retained.insert("ZUSE_RUNTIME_RETAINED", "true".into());
+    let c = command(&retained);
+    assert_eq!(c.get_program(), launcher.as_os_str());
+    assert_eq!(c.get_args().collect::<Vec<_>>(), ["--foreground"]);
+    let e = envs(&c);
+    assert_eq!(e["ZUSE_RUNTIME_BINARY"].as_deref(), binary.to_str());
+    assert_eq!(e["ZUSE_RUNTIME_RETAINED"].as_deref(), Some("true"));
+
+    // A swap before enrollment (boot token not yet consumed): also through
+    // the launcher, which passes the token itself.
+    let mut first = base.clone();
+    first.insert("ZUSE_RUNTIME_BOOT_TOKEN_FILE", token.into_os_string());
+    let c = command(&first);
+    assert_eq!(c.get_program(), launcher.as_os_str());
+    assert!(!envs(&c).contains_key("ZUSE_RUNTIME_RETAINED"));
+}
+
 /// REGRESSION GUARD (2026-12-11): on wake the poller asked for updates with
 /// the credential from before the sleep, and the server logged it as fenced
 /// (`credential_expired`) on every wake. An expired credential sends nothing;

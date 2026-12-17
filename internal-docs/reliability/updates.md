@@ -1,0 +1,181 @@
+# Updates blocking work, or never applying
+
+Cloud runtime and agent CLI updates have failed in both directions: they held
+up or broke the user's work, or they silently never reached the computer.
+
+Scope: in-place updates of the cloud runtime (`zuse-cloud-runtime`) and of the
+agent CLIs on cloud computers (harness bundles). Desktop app self-updates
+follow the same rule (#55: a restart waits for agents and for chats waiting on
+the user) but have had no incident in this period. Design:
+`internal-docs/cloud-runtime-updates.md`, `internal-docs/cloud-auth-and-harness-updates.md`,
+ops `infra/cloud/RUNTIME_RELEASES.md`, `infra/cloud/HARNESS_BUNDLES.md`.
+
+The owner's rule (`updates-never-block-messages`, 2026-12-13): updates run in
+the background in every situation, never stall a message, swap only at a safe
+boundary, and a failed update leaves the current version serving.
+
+## Symptom (what the user saw)
+
+- A computer worked until it slept, then never started again: "Starting"
+  forever or a launch failure on every wake (2026-11-24).
+- A computer stayed on an old runtime for weeks; new features said "Update
+  computer" or failed (2026-12-10: runtime 0.27.10 forever, a GitHub grant
+  every ~15 s, a stuck Restart).
+- "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT
+  account": the picker offered a model the computer's old Codex did not know,
+  because no CLI update had ever been published.
+- Team computers never updated at all; their CLI offers sat "in flight" at
+  0 bytes for 30 minutes (2026-12-16).
+- A first message on wake that could have waited on an update check (the first
+  pass of #871 added a 45 s admission gate that could brick cold launches).
+- A computer with a question waiting for the user's answer stayed awake
+  (15 h, 2026-12-16) and its updates never applied, because "waiting for
+  input" counted as an active turn.
+
+## Occurrences
+
+| Date | PR/commit | What broke | Fix attempt |
+| --- | --- | --- | --- |
+| 2026-11-12 | #118, #127-#134 | Design and first build of in-place runtime updates (registry, signed releases, root helper, probation rollback). | Baseline; old-runtime CI job added in #128. |
+| 2026-11-24 | #351 | Production: a computer updated in place 0.26.0 → 0.26.1 kept serving because the in-place restart exec'd the binary directly and skipped the base's harness gate. After its first sleep without memory every launch failed (120 attempts until the deadline). | Offers respect the base's gate (`HarnessGate`); in-place restart goes through the launcher; root launch repair rolls back a gate-refused update and relaunches. |
+| 2026-11-24 | #352 | Same incident class: cold boot installed any staged release (a retired release could still land); a failed resume left the machine running; restore relaunched forever; first-start relaunch budget burned in 4 min so the start deadline never fired. | Staged releases install only after the server confirms; failed resume sleeps the machine; restore and start deadlines. |
+| 2026-12-07 | #592 | Test cleanup deleted the guards for both #351/#352 fixes (`a_launcher_started_runtime_restarts_through_the_launcher`, `a_confirmed_staged_release_swaps_once_after_a_cold_start`, `a_withdrawn_offer_discards_the_staged_release`, and others). Behaviour kept, guards gone. | Restored in this ledger (UPD-05, UPD-06). |
+| 2026-12-10 | #779 | A computer on a base without `rustHarnessRuntimeCompatibilityVersion` stayed on 0.27.10 forever: the server reported it as current although its gate refused every newer runtime. | Such computers report `runtime_update_requires_recreation`; "Update computer" recreates onto the newest base. The desktop did not yet poll this status (deferred in the PR). |
+| 2026-12-12/13 | prod audit (`.context/runtime-and-cli-updates-problem.md`) | 17 of 19 live computers had never been offered a runtime update; 12 attempts stuck in `downloading` forever (expiry covered only awake computers); `zuse_rust_harness_bundles` had 0 rows, so no CLI update had ever shipped. In-place updates had in effect never worked in production. | #871. |
+| 2026-12-13 | #871 (first pass) | The first implementation added a 45 s pre-admission gate on wake, forced memory-loss sleeps for staged updates and copy/probe inside the swap boundary; it could brick cold launches. The owner called it a rough draft. | Reworked in the same PR before merge: no admission gate, background download after the first turn, swap only at an idle fence, deadlines for asleep computers, launcher bootstrap on running computers, CLI-aware model availability, staging-only release commands. |
+| 2026-12-13 | #895 | #871's migrations 0100-0102 were not in the deploy manifest; the deployed server logged `42P01` in the worker. Delivery unaffected (the mailbox checks the swap table exists). | Registered the migrations; `MigrationManifestTest` fails when a migration file is missing from the manifest. |
+| 2026-12-16 | #996 | Team computers' update checks always timed out: the runtime waited a hardcoded 2 s, the server path took row locks with unbounded waits and three authorizations, and the timeout dropped the server's half-done work. A failed check was cached for 10 min. CLI offers sat at 0 bytes. | One authorization, bounded row-lock wait (503 `computer_updates_busy`), whole check within `CHECK_SERVER_BUDGET_MS`; client wait derived from the server budget; failed checks retried after 30 s with backoff; unacknowledged CLI offers expire after `HARNESS_UNACKNOWLEDGED_MS`. Staging: offered to attested in about 11 s. |
+| 2026-12-16 | #1033 | An old runtime could fail to read the very update poll answer that would make it current (strict harness half, unknown urgency, strict `CommandAdmissionReceipt`). | Tolerant poll answer; see [version-skew.md](version-skew.md) SKEW-04. |
+| 2026-12-16/17 | branch `swarajbachu/waiting-is-not-working` (in progress, not on main when this was written) | A turn waiting for the user's answer counted as active everywhere: the background download gate waited for it forever, CLI adoption and the runtime swap waited for it, and idle sleep treated `waiting-input` as busy (a computer stayed up 15 h). Updates never applied on a computer with an unanswered question. | Split "working" from "in flight": downloads, CLI adoption and idle sleep wait only for working turns; only the in-place runtime swap (which would lose a waiting turn) waits for both; CLI adoption waits only for turns of the same agent; downloads start after `BACKGROUND_GATE_MAX` (30 min) however busy the computer is. |
+
+## Root causes
+
+1. **The base image pinned the runtime.** A base's harness gate refuses any
+   runtime version but its own, so offers either skipped those computers or
+   would brick the next cold launch. Base, runtime and CLIs were one pinned
+   unit, which defeated in-place updates.
+2. **Warm paths that skip what a cold launch does.** The in-place restart
+   bypassed the gate; cold boot installed staged releases the server no longer
+   wanted. Testing on awake computers never exercises a cold launch.
+3. **Activity defined in several places, too broadly.** "A turn is active"
+   meant working or waiting on the user. Every gate built on it (download,
+   adoption, swap, idle sleep) waited on the user, who may never come back.
+   The cost lands twice: no update, and a machine that never sleeps.
+4. **Unbounded waits.** No deadline for asleep computers' attempts, no bound on
+   server row locks, a client timeout unrelated to the server's work, a
+   download gate with no maximum. Each turned a slow path into "never".
+5. **Release steps never run.** No CLI bundle was ever published; migrations
+   were not in the deploy manifest. The code worked; the pipeline did not.
+6. **No fleet view.** Nobody could see that 17 of 19 computers had never been
+   offered an update until an audit queried the database by hand.
+7. **Guards deleted with their bugs forgotten.** The December test cleanup
+   removed regression tests whose fixes were still load-bearing.
+
+## Fixes that worked / fixes that didn't
+
+Worked:
+- **Gate-aware offers plus launch repair** (#351, #779): computers are offered
+  only what their base can cold-launch, and a cold launch that fails on a
+  committed update rolls back once and launches the previous runtime.
+- **Server-confirmed staging** (#352): a retired release can never land on a
+  cold start.
+- **Background download after the first turn, swap at an idle fence with a
+  server lease** (#871): messages keep their durable ids through a swap; a
+  message arriving during the swap runs once afterwards.
+- **Derived timeouts and bounded server work** (#996): the runtime's wait is
+  the server's budget plus network; one constant on both sides.
+- **Manifest test for migrations** (#895): fails the build instead of the deploy.
+
+Did not work:
+- **Pre-admission update gate** (#871 first pass): made messages wait on
+  updates, the exact thing the owner forbade, and could brick cold launches.
+- **Forced memory-loss sleep to apply staged updates** (#871 first pass):
+  traded a cold start (lost agent warmth) for an update; removed.
+- **Caching a failed update check for 10 minutes** (before #996): a single
+  timeout blocked updates for the whole interval and the next try hit the
+  same wall.
+- **"Active" as the gate for every update step** (until the
+  waiting-is-not-working branch): correct for the runtime swap only.
+
+## Invariants
+
+| ID | Invariant | Enforced by | Status |
+| --- | --- | --- | --- |
+| UPD-01 | The first message after wake runs even when the update check stalls or never answers. | `crates/cloud-runtime/tests/background_update_turn.rs` `first_message_on_wake_completes_while_pending_update_check_is_stalled`; `crates/cloud-runtime/src/mailbox/push_tests.rs` `first_command_after_wake_is_admitted_while_update_status_never_responds` | TESTED |
+| UPD-02 | Message during swap: no swap while a turn, an unacknowledged lease or runnable queued work exists; a message arriving during the swap runs exactly once after it. | `crates/engine/tests/chat_runtime.rs` `update_boundary_excludes_live_turn_and_replays_message_arriving_during_swap_once`, `runnable_follow_up_starts_before_any_update_swap`, `pending_doc_run_excludes_update_swap`; `crates/cloud-runtime/src/updates/tests.rs` `mailbox_blocks_a_swap_until_every_lease_is_acknowledged_and_delivered`; `crates/cloud-runtime/src/mailbox/push_tests.rs` `review_consumed_push_during_swap_does_not_wait_sixty_seconds`; `crates/cloud/src/runtime/update_attempts.rs` `review_swap_busy_ignores_update_followers_paused_and_review_queues` (PostgreSQL) | TESTED |
+| UPD-03 | Sleep mid-download: an in-flight attempt's deadline moves only with progress, expires while the computer sleeps, and a late report cannot revive it; on wake the old transfer stops and a fresh offer is taken. | `deadlines` in `crates/cloud/src/runtime/admission_batch/tests/update_contracts.rs` (run by `admission_batch::tests::v2_initial_write_is_atomic_under_the_actual_restricted_role`, PostgreSQL); `crates/cloud-runtime/src/updates/tests.rs` `wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_when_idle` | TESTED |
+| UPD-04 | Cold launch after swap: a computer updated in place cold-launches the installed runtime; one whose gate refuses it rolls back once and launches the previous runtime, including after a second update. | `infra/cloud/tests/runtime-update-launch-repair.py` `test_old_base_bootstrap_real_swap_and_cold_launch`, `test_an_incompatible_in_place_update_is_rolled_back_and_launches`, `test_second_update_failed_cold_launch_restores_verified_previous`, `test_unpatched_base_real_swap_cold_failure_restores_previous` | TESTED |
+| UPD-05 | A release staged before a cold start never installs on the guest's own say-so; the first offer that still names it swaps it once; a withdrawn offer discards it; a swap already requested keeps its files. | `crates/cloud-runtime/src/updates/tests.rs` `cold_boot_never_installs_an_unconfirmed_staged_release` (existing) and `a_staged_release_installs_after_a_cold_start_only_once_the_server_confirms_it` | ADDED |
+| UPD-06 | An in-place restart of a launcher-started runtime goes through the base's launcher (and its harness gate), on root and Home layouts. | `crates/cloud-runtime/src/updates/tests.rs` `an_in_place_restart_goes_through_the_launchers_harness_gate` | ADDED |
+| UPD-07 | Rollback: a new runtime that never becomes healthy, or dies during probation, is replaced by the previous one; a boot with the journal mid-swap rolls back. | `crates/cloud-runtime/src/updates/tests.rs` `owned_swap_rolls_back_when_the_new_runtime_never_becomes_healthy`, `root_second_start_in_probation_asks_the_helper_to_roll_back`; `infra/cloud/tests/runtime-update.py` `test_boot_with_journal_in_swapped_rolls_back`, `test_runtime_rollback_request_restores_previous`, `test_probe_failure_fails_and_nothing_is_swapped` | TESTED |
+| UPD-08 | A base whose gate refuses newer runtimes is offered only its own version and reports "needs recreation", never "current". | `crates/cloud/src/runtime/runtime_updates.rs` `a_strict_base_is_only_offered_its_own_runtime_version`, `a_computer_pinned_to_a_version_its_base_cannot_launch_is_offered_the_base_back`, `a_strict_base_with_newer_releases_needs_recreation`, `a_base_whose_runtime_is_unregistered_needs_recreation_for_any_release` | TESTED |
+| UPD-09 | An update check is answered within the server budget, the runtime waits longer than that budget, and a failed check is retried soon with backoff. | `crates/cloud-runtime/src/updates/checks.rs` `a_failed_check_is_retried_soon_then_less_often`, `a_failed_check_is_asked_again_once_its_retry_is_due`; `crates/cloud/src/runtime/harness_updates.rs` `one_registry_read_still_picks_each_agents_own_target`. No test holds the workspace row lock and asserts the 503 within budget. | TESTED (partial) |
+| UPD-10 | A turn waiting for the user's answer never holds a download, a CLI adoption or idle sleep; only the in-place runtime swap waits for it; a download waits for a working turn at most `BACKGROUND_GATE_MAX`. | MISSING on main. In progress on `swarajbachu/waiting-is-not-working`: `crates/cloud-runtime/src/updates/tests.rs` `a_waiting_turn_never_holds_a_download_and_a_working_turn_holds_the_swap`, `a_download_waits_for_a_working_turn_only_up_to_its_bound`; `crates/cloud/src/runtime/lifecycle/idle/tests.rs` `waiting_for_an_answer_never_keeps_a_computer_awake`; `crates/engine/tests/e2e.rs` `a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sleep`. Mark TESTED once merged. | MISSING |
+| UPD-11 | One agent's CLI update waits only for that agent's working turns. | MISSING on main; same branch: `crates/cloud-runtime/src/harness_updates/tests.rs` `an_agents_update_waits_only_for_its_own_working_turn` | MISSING |
+| UPD-12 | Launcher bootstrap on a running computer fails safe: the old gate stays on failure, retries back off and stop after five, unsupported layouts need recreation. | `crates/cloud/src/runtime/runtime_updates/launcher.rs` `review_launcher_failures_back_off_and_stop_after_five_attempts`; `infra/cloud/tests/runtime-update-launch-repair.py` `test_failed_candidate_verification_preserves_previous_and_old_gate`, `test_upgrade_legacy_gate_then_cold_launch_verified_runtime` | TESTED |
+| UPD-13 | Every migration file is applied by deploy. | `infra/cloud/tests/database.py` `MigrationManifestTest.test_every_migration_file_is_in_the_manifest` | TESTED |
+| UPD-14 | A computer whose CLI binding is unknown keeps its models offered; one whose CLI is known too old for a model does not offer it. | `crates/cloud/src/runtime/task_commands/catalogs/cli.rs` `creation_and_runs_only_gate_known_cli_dependencies`, `discovery_and_cached_picker_follow_the_computer_even_after_rollback` | TESTED |
+| UPD-15 | No live computer goes unoffered: every ready computer on a compatible base is on the channel target or has an attempt from the last day; others show "needs recreation". | MISSING. Fleet query in `infra/cloud/` run after each deploy and on a schedule (e.g. from `/root/deploy-prod.sh`): join `api_cloud_workspaces` (not deleted/archived), `zuse_rust_runtime_updates`, `zuse_rust_update_attempts`, `zuse_rust_harness_bindings` against the channel target; non-zero rows fail the check. Catches the 17-of-19 state and "0 bundles published". Python unit test next to it with a seeded fixture. | MISSING |
+| UPD-16 | An expired runtime credential sends no update poll; the poll goes out with the next credential. | `crates/cloud-runtime/src/updates/tests.rs` `an_expired_credential_sends_no_poll_until_a_new_one_is_published` | TESTED |
+
+The owner's four required test areas map to UPD-02 (message during swap),
+UPD-03 (sleep mid-download), UPD-04/UPD-06 (cold launch after swap) and
+UPD-07 (rollback). All four are covered on main; UPD-10 is the open gap.
+
+## Before you touch updates, read this
+
+1. Read `internal-docs/cloud-runtime-updates.md` ("When to swap", "Harness
+   gate", "Failure modes") and `internal-docs/cloud-auth-and-harness-updates.md`.
+2. Nothing on the message path may wait for an update step. Admission waits
+   only through a capability demand update (`demand_runtime_update` in
+   `crates/cloud/src/runtime/runtime_updates.rs`), and only for a message the
+   old runtime would fail.
+3. Use the one definition of activity: the engine's `ChatRuntime`
+   (`crates/engine/src/chat_runtime.rs`) and the `Activity` trait in
+   `crates/cloud-runtime/src/updates/agent.rs`. Working (streaming, tools)
+   is not the same as in flight (also waiting for the user). Only the runtime
+   swap uses in flight. Never add a new "busy" query; the server-side swap
+   check (`SWAP_BUSY_SQL` in `crates/cloud/src/runtime/update_attempts.rs`) and
+   idle sleep (`crates/cloud/src/runtime/lifecycle/idle.rs`, `awake.sql`,
+   `idle_deadline.sql`) must agree with it.
+4. Every wait needs a bound and a visible outcome: an attempt deadline
+   (including asleep computers), a server budget, a client timeout derived
+   from it, a maximum for the download gate.
+5. Anything that works on a warm restart must also work on a cold launch:
+   restart through the launcher (`restart_command` in
+   `crates/cloud-runtime/src/updates/mod.rs`), never install staged releases at
+   cold boot, keep `previous` for rollback.
+6. New migration? Add it to the manifest in `infra/cloud/database.py`.
+7. Run the guards: `cargo test -p zuse-cloud-runtime --lib updates::`,
+   `cargo test -p zuse-engine --test chat_runtime update`,
+   `python3 infra/cloud/tests/runtime-update.py`,
+   `python3 infra/cloud/tests/runtime-update-launch-repair.py`, and the
+   PostgreSQL suite for `zuse-cloud` once before merge.
+8. Drive it on staging before merge (`infra/cloud/UPDATE_ROLLOUT.md`, the
+   checklist in #871), with a branch runtime release (#961):
+   - send a message while a release downloads, and while it swaps: the reply
+     arrives, the message runs once;
+   - sleep a computer mid-download, wait past the deadline, wake it: a new
+     attempt, the old one failed once;
+   - sleep without memory after a swap and cold-start it: the new runtime
+     launches; repeat with a release the gate refuses: rolls back and launches;
+   - leave a chat waiting on a question: the computer sleeps on its idle
+     timer and the update still applies;
+   - publish a CLI bundle and confirm `zuse_rust_harness_bindings` moves.
+9. After deploy, query the fleet: runtime current vs target, CLI current vs
+   target, attempts stuck in flight (`.context/runtime-and-cli-updates-problem.md`
+   has the queries).
+
+## Related
+
+- [version-skew.md](version-skew.md): what an un-updated runtime breaks, and
+  the demand update that waits for this machinery.
+- [base-runtime-rollouts.md](base-runtime-rollouts.md): bases that pin or lag
+  the runtime; new computers start on the base's runtime.
+- [machine-cost.md](machine-cost.md): the waiting-for-input gate also kept
+  computers awake.
+- [runtime-killed-by-agent-work.md](runtime-killed-by-agent-work.md): a killed
+  runtime that rejoins goes through the same launcher and journal.
+- [verification-gaps.md](verification-gaps.md): updates verified on awake
+  computers missed every cold-launch bug.
+- [reconnect.md](reconnect.md): a runtime swap must not show a reconnect.

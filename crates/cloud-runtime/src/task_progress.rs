@@ -858,6 +858,30 @@ mod tests {
         assert_eq!((ended.tasks, ended.quiet_ms), (0, 0));
         assert!(background_report(None, false, 61_000, "disk").is_none());
     }
+    /// REGRESSION (2026-12-02 audit, #528): turns stayed "running" for 4.9 h
+    /// and 17.8 h after their agent was gone, and each held its computer
+    /// awake as a live turn. A heartbeat is a command write that holds idle
+    /// sleep off and resets the server's liveness deadline, so a started
+    /// turn earns one only while its run proves it is alive.
+    #[test]
+    fn a_started_turn_whose_run_is_gone_gets_no_heartbeat() {
+        for preparing in [false, true] {
+            assert!(
+                !heartbeat_due("running", false, preparing),
+                "a running turn with no live run kept its computer awake (preparing={preparing})"
+            );
+            assert!(heartbeat_due("running", true, preparing));
+        }
+        // Not started yet: alive while the computer prepares or an earlier
+        // turn's run is alive, and silent once neither is.
+        assert!(heartbeat_due("starting", false, true));
+        assert!(heartbeat_due("starting", true, false));
+        assert!(!heartbeat_due("starting", false, false));
+        // Finished turns never beat, whatever the run is doing.
+        for state in ["completed", "failed", "cancelled", "outcome-unknown"] {
+            assert!(!heartbeat_due(state, true, true), "{state} kept beating");
+        }
+    }
 }
 
 #[cfg(test)]
