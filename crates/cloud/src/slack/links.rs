@@ -81,6 +81,9 @@ pub(super) struct LinkedReply {
     pub ts: String,
     pub thread: String,
     pub text: String,
+    /// It mentions someone and not Zuse: a message between people
+    /// ([`super::mentions::addressed_to_others`]).
+    pub between_people: bool,
 }
 /// What the events endpoint does with a candidate thread reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +122,7 @@ pub(super) fn linked_reply(body: &Value, bot: &str) -> Option<LinkedReply> {
     let thread = string(&ev["thread_ts"]).filter(|thread| *thread != ts)?;
     let user = string(&ev["user"]).filter(|user| user != bot)?;
     let raw = ev["text"].as_str().unwrap_or("");
+    let between_people = super::mentions::addressed_to_others(raw, bot);
     let mut text = if raw.len() > 40_000 {
         String::new()
     } else {
@@ -135,6 +139,7 @@ pub(super) fn linked_reply(body: &Value, bot: &str) -> Option<LinkedReply> {
         ts,
         thread,
         text,
+        between_people,
     })
 }
 /// `link` is `None` when no synced link owns the thread, otherwise whether the
@@ -144,6 +149,8 @@ pub(super) fn route(reply: &LinkedReply, link: Option<bool>) -> Route {
         None => Route::Default,
         Some(false) => Route::Ignore,
         Some(true) if reply.text.is_empty() => Route::Ignore,
+        // People talking to each other in the thread: not for the chat.
+        Some(true) if reply.between_people => Route::Ignore,
         Some(true) => Route::Inbox,
     }
 }
@@ -697,11 +704,16 @@ pub(super) async fn inbox(
             };
             names.insert(key.clone(), name);
         }
+        // People and the agent read names, never Slack ids.
+        let text = match tokens.get(&team).cloned().flatten() {
+            Some(token) => s.readable(&token, &team, &queued.text).await,
+            None => queued.text,
+        };
         messages.push(zuse_protocol::slack::InboxMessage {
             sequence: row.get("sequence"),
             chat_key: row.get("chat_key"),
             event_id: row.get("event_id"),
-            text: queued.text,
+            text,
             author: names.get(&key).cloned().flatten(),
             channel: Some(row.get("channel_name")),
         });

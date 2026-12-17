@@ -4,6 +4,7 @@ mod channel;
 mod formatting;
 mod http;
 mod links;
+mod mentions;
 mod questions;
 #[cfg(test)]
 mod tests;

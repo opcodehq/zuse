@@ -15558,6 +15558,7 @@ mod tests {
                 channel_name,
                 thread: "1.2",
                 text: "is it up?",
+                between_people: Some("@Sam: @Ada is it up?"),
             };
             let entry: SessionMessageEntry = serde_json::from_value(serde_json::json!({
                 "id": id, "role": "user", "createdAt": 1, "deviceId": "d",
