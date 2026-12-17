@@ -746,12 +746,23 @@ async fn a_waiting_turn_never_holds_a_download_and_a_working_turn_holds_the_swap
     };
     let passed = tokio::time::timeout(
         Duration::from_secs(5),
-        agent::background_gate(&waiting, &long_awake, Duration::from_secs(3600), Duration::from_millis(10)),
+        agent::background_gate(
+            &waiting,
+            &long_awake,
+            Duration::from_secs(3600),
+            Duration::from_millis(10),
+        ),
     )
     .await
     .expect("a waiting turn does not hold the download");
-    assert!(passed, "it passed because nothing works, not at the backstop");
-    assert!(!waiting.swappable(), "a waiting turn holds the in-place swap");
+    assert!(
+        passed,
+        "it passed because nothing works, not at the backstop"
+    );
+    assert!(
+        !waiting.swappable(),
+        "a waiting turn holds the in-place swap"
+    );
     assert!(waiting.try_swap().is_none());
     assert!(
         waiting.try_adopt(&["codex".into()]).is_some(),
@@ -761,7 +772,10 @@ async fn a_waiting_turn_never_holds_a_download_and_a_working_turn_holds_the_swap
         working: true,
         waiting: false,
     };
-    assert!(!working.swappable(), "a working turn holds the in-place swap");
+    assert!(
+        !working.swappable(),
+        "a working turn holds the in-place swap"
+    );
     assert!(working.try_swap().is_none());
     assert!(working.try_adopt(&["codex".into()]).is_none());
     let idle = Turns {
@@ -783,7 +797,12 @@ async fn a_download_waits_for_a_working_turn_only_up_to_its_bound() {
     };
     let passed = tokio::time::timeout(
         Duration::from_secs(5),
-        agent::background_gate(&working, &woke, Duration::from_millis(100), Duration::from_millis(10)),
+        agent::background_gate(
+            &working,
+            &woke,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        ),
     )
     .await
     .expect("the bound ends the wait");

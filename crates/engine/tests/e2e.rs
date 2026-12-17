@@ -1263,7 +1263,10 @@ async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sle
     );
 
     // Memory sleep: the question and its resolver sleep with the computer.
-    let parked = runtime.park().await.expect("a waiting turn parks for sleep");
+    let parked = runtime
+        .park()
+        .await
+        .expect("a waiting turn parks for sleep");
     assert_eq!(
         core.sessions.session_status(CHAT).map(|s| s.status),
         Some(SessionStatus::AwaitingInput),

@@ -126,7 +126,10 @@ impl Updater {
                         self.harnesses.collect_garbage();
                         self.attest(&authority, &boot).await;
                     }
-                    if free.iter().any(|agent| self.harnesses.staged_agents().contains(agent)) {
+                    if free
+                        .iter()
+                        .any(|agent| self.harnesses.staged_agents().contains(agent))
+                    {
                         retry.rejected();
                     }
                 }

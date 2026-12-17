@@ -40,7 +40,10 @@ fn waiting_for_an_answer_never_keeps_a_computer_awake() {
     let hold = &awake[..awake.find("THEN 'live-turn'").unwrap()];
     for (name, sql) in [
         ("idle.rs BUSY", BUSY),
-        ("idle_candidates.sql", include_str!("../idle_candidates.sql")),
+        (
+            "idle_candidates.sql",
+            include_str!("../idle_candidates.sql"),
+        ),
         ("idle_deadline.sql", include_str!("../idle_deadline.sql")),
         ("awake.sql live-turn hold", hold),
         (
@@ -59,7 +62,9 @@ fn waiting_for_an_answer_never_keeps_a_computer_awake() {
         // Comments may explain the rule; no statement may count the state.
         let statements: String = sql
             .lines()
-            .filter(|line| !line.trim_start().starts_with("--") && !line.trim_start().starts_with("//"))
+            .filter(|line| {
+                !line.trim_start().starts_with("--") && !line.trim_start().starts_with("//")
+            })
             .collect();
         assert!(
             !statements.contains("'waiting-input'"),

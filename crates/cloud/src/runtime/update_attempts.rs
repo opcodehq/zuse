@@ -269,11 +269,13 @@ mod review_tests {
             ("running", true, false),
             ("waiting-input", true, false),
         ] {
-            sqlx::query("UPDATE zuse_rust_task_command_execution SET state=$1 WHERE command_id='first'")
-                .bind(state)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            sqlx::query(
+                "UPDATE zuse_rust_task_command_execution SET state=$1 WHERE command_id='first'",
+            )
+            .bind(state)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
             for (sql, busy, component) in [
                 (SWAP_BUSY_SQL, runtime, "runtime"),
                 (HARNESS_SWAP_BUSY_SQL, harness, "harness"),
