@@ -4242,6 +4242,209 @@ fn zuse_in_browser_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Zappers in a Slack thread: a teammate asks a Zapper by name, it answers in
+/// the thread with Slack's own formatting, and its running threads sit in the
+/// strip above the Zapper's composer.
+const SLACK_ZAPPERS_WIDTH: f32 = 340.0;
+const SLACK_ZAPPERS_HEIGHT: f32 = 160.0;
+const SLACK_ZAPPERS_HEADER_HEIGHT: f32 = 28.0;
+const SLACK_ZAPPERS_ASK_HEIGHT: f32 = 36.0;
+const SLACK_ZAPPERS_REPLY_HEIGHT: f32 = 58.0;
+const SLACK_ZAPPERS_STRIP_HEIGHT: f32 = 32.0;
+const SLACK_ZAPPERS_THREADS: [(&str, bool); 2] = [("Fix flaky test", true), ("Bump deps", false)];
+
+fn slack_zappers_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let avatar = |zapper: bool| {
+        div()
+            .flex_none()
+            .size(k.px(22.0))
+            .rounded(k.px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(k.px(10.0))
+            .text_color(theme.text_strong)
+            .when(zapper, |el| {
+                el.bg(theme.accent_fill())
+                    .child(icon(icons::AGENT).size(k.px(12.0)))
+            })
+            .when(!zapper, |el| el.bg(theme.pill_bg()).child("M"))
+    };
+    let name = |label: &'static str| {
+        div()
+            .text_size(k.px(10.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text_strong)
+            .child(label)
+    };
+    let header = div()
+        .flex_none()
+        .h(k.px(SLACK_ZAPPERS_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_color(theme.text_strong)
+                .child(icon(icons::CHAT_ROUND_LINE).size(k.px(12.0)))
+                .child("# eng"),
+        )
+        .child(
+            div()
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child("Thread"),
+        );
+    let ask = div()
+        .flex_none()
+        .h(k.px(SLACK_ZAPPERS_ASK_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .child(avatar(false))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(k.px(2.0))
+                .child(name("Maya"))
+                .child(
+                    div()
+                        .flex()
+                        .gap(k.px(4.0))
+                        .text_size(k.px(11.0))
+                        .child(div().text_color(theme.accent).child("@Zuse Atlas"))
+                        .child(div().text_color(theme.text).child("check CI")),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(k.px(6.0))
+                .py(k.px(2.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.accent)
+                .bg(theme.accent_fill())
+                .flex()
+                .items_center()
+                .gap(k.px(3.0))
+                .text_size(k.px(9.0))
+                .text_color(theme.text_strong)
+                .child(icon(icons::CHECK).size(k.px(9.0)))
+                .child("1"),
+        );
+    let reply = div()
+        .flex_none()
+        .h(k.px(SLACK_ZAPPERS_REPLY_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_start()
+        .pt(k.px(4.0))
+        .gap(k.px(8.0))
+        .child(avatar(true))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(k.px(3.0))
+                .child(name("Atlas"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(k.px(4.0))
+                        .text_size(k.px(11.0))
+                        .text_color(theme.text)
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_strong)
+                                .child("CI is green"),
+                        )
+                        .child("on")
+                        .child(
+                            div()
+                                .px(k.px(4.0))
+                                .rounded(k.px(3.0))
+                                .bg(theme.pill_bg())
+                                .font_family(theme.font_mono.clone())
+                                .text_size(k.px(10.0))
+                                .child("main"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(k.px(10.0))
+                        .text_color(theme.text_muted)
+                        .child("3 checks passed · 1 flaky test re-run"),
+                ),
+        );
+    let strip = div()
+        .flex_none()
+        .h(k.px(SLACK_ZAPPERS_STRIP_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(k.px(10.0))
+        .children(SLACK_ZAPPERS_THREADS.into_iter().map(|(label, working)| {
+            div()
+                .flex_none()
+                .px(k.px(8.0))
+                .py(k.px(3.0))
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_color(theme.text_strong)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(k.px(6.0))
+                        .rounded_full()
+                        .when(working, |el| el.bg(theme.accent))
+                        .when(!working, |el| el.bg(theme.text_faint)),
+                )
+                .child(label)
+        }))
+        .child(div().text_color(theme.text_muted).child("+2"));
+    let panel = scene_panel(theme, k, SLACK_ZAPPERS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(SLACK_ZAPPERS_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(ask)
+        .child(reply)
+        .child(div().flex_1())
+        .child(strip);
+    div()
+        .w(k.px(SLACK_ZAPPERS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -4314,6 +4517,10 @@ fn stage(
         ),
         "zuse-in-browser" => (
             zuse_in_browser_scene(theme, fit_scale(k, height, ZUSE_IN_BROWSER_HEIGHT)),
+            None,
+        ),
+        "slack-zappers" => (
+            slack_zappers_scene(theme, fit_scale(k, height, SLACK_ZAPPERS_HEIGHT)),
             None,
         ),
         "zappers-and-credits" => (
@@ -5010,7 +5217,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 22] = [
+    const SCENES: [&str; 23] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5033,6 +5240,7 @@ mod tests {
         "cloud-zappers",
         "zappers-and-credits",
         "zuse-in-browser",
+        "slack-zappers",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -5293,6 +5501,29 @@ mod tests {
                 + ZUSE_IN_BROWSER_ROW_HEIGHT * ZUSE_IN_BROWSER_STEPS.len() as f32
                 + 10.0
                 <= ZUSE_IN_BROWSER_HEIGHT
+        );
+    }
+
+    #[test]
+    fn slack_zappers_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, SLACK_ZAPPERS_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            SLACK_ZAPPERS_HEIGHT,
+        )
+        .0;
+        assert!((SLACK_ZAPPERS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(SLACK_ZAPPERS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            SLACK_ZAPPERS_HEADER_HEIGHT
+                + SLACK_ZAPPERS_ASK_HEIGHT
+                + SLACK_ZAPPERS_REPLY_HEIGHT
+                + SLACK_ZAPPERS_STRIP_HEIGHT
+                <= SLACK_ZAPPERS_HEIGHT
         );
     }
 }

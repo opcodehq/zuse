@@ -1,4 +1,31 @@
 {
+	"0.28.0-preview.11": {
+		"summary": "Zappers in Slack, threads in view",
+		"scene": "slack-zappers",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "chat",
+				"title": "Zappers in Slack",
+				"body": "Several Zappers share a channel. Reply in a thread to keep a task going, and replies use Slack's own formatting."
+			},
+			{
+				"icon": "bot",
+				"title": "Cloud Zappers, same as local",
+				"body": "The same Zapper view, running threads above the composer, and threads stay out of Projects."
+			},
+			{
+				"icon": "folder",
+				"title": "Work in the repo, ask when it matters",
+				"body": "Zappers read their repository and ask you only for serious actions, like sending an email or pushing to main."
+			},
+			{
+				"icon": "cloud",
+				"title": "Steadier cloud",
+				"body": "Server updates no longer interrupt cloud chats, and a cloud computer recovers on its own when its runtime is killed."
+			}
+		]
+	},
 	"0.28.0-preview.10": {
 		"summary": "Zuse in your browser",
 		"scene": "zuse-in-browser",
