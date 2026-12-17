@@ -96,7 +96,8 @@ fn a_slack_request_on_a_team_computer_keeps_its_slack_label() {
         Arc::new(Failing::AfterWrite),
     )
     .unwrap();
-    let member = json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+    let member =
+        json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
     let sealed = |actor: Value| {
         let plain = serde_json::to_vec(&json!({"commandId":"slack-1","sessionId":"session","clientMessageId":"slack-1-message","text":"Request from Slack (thread 1):\n\nwhat is this repo about?","source":{"kind":"slack","text":"what is this repo about?","author":"Ada Lovelace","channel":"zapper-staging"}})).unwrap();
         let mut envelope:CommandEnvelope=serde_json::from_value(json!({"protocolVersion":3,"workspaceId":"workspace","sessionId":"session","commandId":"slack-1","kind":"messages.send","fingerprint":key.fingerprint(&plain),"schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":now_ms(),"iv":"","ciphertext":"","dependencies":[],"actor":actor})).unwrap();

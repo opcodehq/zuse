@@ -3,7 +3,8 @@ use super::*;
 use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_commands::{
-    self as wire, CommandActor, CommandEnvelope, LeasePage, LeaseRequest, RuntimeAcknowledgment, RuntimeLease,
+    self as wire, CommandActor, CommandEnvelope, LeasePage, LeaseRequest, RuntimeAcknowledgment,
+    RuntimeLease,
 };
 
 pub const MIGRATION: &str = include_str!("../../migrations/0003_command_mailbox.sql");
@@ -280,12 +281,14 @@ impl RuntimeControl {
             return Ok(());
         };
         let chat: Option<Value> = match workspace {
-            Some(id) => sqlx::query_scalar(
-                "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?,
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+                )
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+            }
             None => None,
         };
         self.admit_command_sender(&access.owner_id, chat.as_ref(), &sender)
@@ -443,7 +446,11 @@ impl RuntimeControl {
         }
         // A computer Slack started for a request that was then refused must
         // not stay up with nothing to do: release it now.
-        if refused_slack && self.release_refused_launch_tx(&mut tx, &row, generation, now).await? {
+        if refused_slack
+            && self
+                .release_refused_launch_tx(&mut tx, &row, generation, now)
+                .await?
+        {
             tx.commit().await?;
             super::lifecycle::wakeup::send();
             let _ = self.mailbox_changes.send(Arc::from(id));

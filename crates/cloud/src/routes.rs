@@ -2591,8 +2591,12 @@ fn slack_and_app_senders_are_named_by_their_member() {
     let lease = |actor: Value| -> zuse_protocol::cloud_commands::RuntimeLease {
         serde_json::from_value(json!({"command":{"protocolVersion":3,"workspaceId":"ws","sessionId":"s","commandId":"c","kind":"messages.send","fingerprint":"f","schemaVersion":1,"keyVersion":1,"destructionFence":0,"createdAt":0,"iv":"","ciphertext":"","dependencies":[],"actor":actor},"workspaceSequence":1,"leaseToken":"t","leaseDeadline":1,"runtimeGeneration":1,"providerSandboxId":"m","storageIncarnationId":"d"})).unwrap()
     };
-    let member = json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
-    let mut page: zuse_protocol::cloud_commands::LeasePage = serde_json::from_value(json!({"leases":[],"nonterminalCount":0,"mailboxRevision":0,"fenceRequired":false})).unwrap();
+    let member =
+        json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+    let mut page: zuse_protocol::cloud_commands::LeasePage = serde_json::from_value(
+        json!({"leases":[],"nonterminalCount":0,"mailboxRevision":0,"fenceRequired":false}),
+    )
+    .unwrap();
     page.leases = vec![
         lease(json!({"kind":"slack","member":member})),
         lease(member),
@@ -2602,10 +2606,18 @@ fn slack_and_app_senders_are_named_by_their_member() {
     name_command_senders(&mut page, |subject| {
         (subject == "alice").then(|| json!({"name":"Alice Doe"}))
     });
-    let names: Vec<_> = page.leases.iter().map(|lease| lease.command.author.clone()).collect();
+    let names: Vec<_> = page
+        .leases
+        .iter()
+        .map(|lease| lease.command.author.clone())
+        .collect();
     assert_eq!(
         names,
-        [Some(json!({"name":"Alice Doe"})), Some(json!({"name":"Alice Doe"})), None]
+        [
+            Some(json!({"name":"Alice Doe"})),
+            Some(json!({"name":"Alice Doe"})),
+            None
+        ]
     );
 }
 

@@ -2301,7 +2301,11 @@ async fn a_refused_team_slack_request_creates_nothing_and_says_what_to_do() {
         due(&slack).await;
         slack.clone().work_once().await.unwrap();
     }
-    assert_eq!(workspaces().await, 0, "nothing is created for a refused request");
+    assert_eq!(
+        workspaces().await,
+        0,
+        "nothing is created for a refused request"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT phase FROM zuse_rust_slack_jobs")
             .fetch_one(&pool)
@@ -2318,9 +2322,15 @@ async fn a_refused_team_slack_request_creates_nothing_and_says_what_to_do() {
             .collect();
         assert_eq!(
             posts,
-            ["This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."]
+            [
+                "This Zuse workspace needs a plan to run tasks. Ask a workspace admin to choose one in Zuse settings, then send this again."
+            ]
         );
-        assert!(calls.iter().any(|(method, body)| method == "reactions.add" && body["name"] == "warning"));
+        assert!(
+            calls
+                .iter()
+                .any(|(method, body)| method == "reactions.add" && body["name"] == "warning")
+        );
     }
     drop(slack);
     finish(admin, pool, schema).await;
@@ -2348,14 +2358,20 @@ fn slack_failures_read_as_what_to_do_never_as_codes() {
     }
     assert_eq!(delivery_failure("accepted", None), None);
     assert_eq!(delivery_failure("applied", None), None);
-    for code in ["cloud_workspace_runtime_not_ready", "something_new", "slack_runtime_update_required"] {
+    for code in [
+        "cloud_workspace_runtime_not_ready",
+        "something_new",
+        "slack_runtime_update_required",
+    ] {
         let text = refusal_text(code);
         assert!(!text.contains('(') && !text.contains('_'), "{text}");
     }
     for state in ["rejected", "expired", "cancelled", "outcome-unknown"] {
         let text = delivery_failure(state, Some("internal-category")).unwrap();
         assert!(
-            !text.contains(&format!("({state})")) && !text.contains("internal") && !text.contains('-'),
+            !text.contains(&format!("({state})"))
+                && !text.contains("internal")
+                && !text.contains('-'),
             "{text}"
         );
     }

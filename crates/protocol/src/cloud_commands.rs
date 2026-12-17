@@ -92,7 +92,9 @@ impl CommandActor {
     pub fn to_value(&self) -> Value {
         match self {
             Self::Member(principal) => json!(principal),
-            Self::Slack { member: Some(member) } => {
+            Self::Slack {
+                member: Some(member),
+            } => {
                 json!({"kind": Self::SLACK_KIND, "member": member})
             }
             Self::Slack { member: None } => json!({"kind": Self::SLACK_KIND}),
@@ -292,10 +294,16 @@ mod tests {
     use super::*;
     #[test]
     fn every_actor_kind_resolves_to_its_member() {
-        let member = json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
+        let member =
+            json!({"subject":"alice","membershipId":"m","organizationId":"org","role":"member"});
         let principal = command_principal(Some(&member)).unwrap();
         assert_eq!(
-            (principal.subject.as_str(), principal.membership_id.as_str(), principal.organization_id.as_str(), principal.role.as_str()),
+            (
+                principal.subject.as_str(),
+                principal.membership_id.as_str(),
+                principal.organization_id.as_str(),
+                principal.role.as_str()
+            ),
             ("alice", "m", "org", "member")
         );
         let slack = json!({"kind":"slack","member":member});
@@ -303,10 +311,16 @@ mod tests {
         let actor = CommandActor::parse(Some(&slack)).unwrap();
         assert!(actor.is_slack());
         assert_eq!(actor.to_value(), slack);
-        assert_eq!(CommandActor::parse(Some(&member)).unwrap().to_value(), member);
+        assert_eq!(
+            CommandActor::parse(Some(&member)).unwrap().to_value(),
+            member
+        );
         // Slack on a personal computer has no member.
         let bare = json!({"kind":"slack"});
-        assert_eq!(CommandActor::parse(Some(&bare)), Some(CommandActor::Slack { member: None }));
+        assert_eq!(
+            CommandActor::parse(Some(&bare)),
+            Some(CommandActor::Slack { member: None })
+        );
         assert_eq!(CommandActor::Slack { member: None }.to_value(), bare);
         assert_eq!(command_principal(Some(&bare)), None);
         assert_eq!(command_principal(None), None);
