@@ -39,14 +39,17 @@ pub fn next_check(now: i64, due: Option<i64>, sweep_ms: i64) -> i64 {
     }
 }
 
-/// Locked recheck of idle_candidates.sql's busy predicate. A live command or
-/// any command write inside the idle window keeps the computer awake.
+/// Locked recheck of idle_candidates.sql's busy predicate. A working command
+/// (queued, starting, running) or any command write inside the idle window
+/// keeps the computer awake. A command waiting for the user's answer is not
+/// working: the computer sleeps with the question in memory and the answer
+/// wakes it (2026-12-16: an unanswered question kept a computer up 15 h).
 /// `outcome-unknown` is not live: it is terminal (a runtime report can never
 /// move it, see task_commands::progress), so it holds the computer for one
 /// idle window from when it was recorded, like a completed turn. Counting it
 /// as live kept computers whose turn was cut off awake until someone paused
 /// them by hand.
-const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running','waiting-input') OR updated_at>$2))";
+const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents WHERE workspace_id=$1) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND (state IN('queued','starting','running') OR updated_at>$2))";
 
 const MEMBER_HOLD: &str = "EXISTS(SELECT 1 FROM api_cloud_member_usage m WHERE m.period_id=p.period_id AND m.held AND m.membership_id=w.request_config#>>'{sharingPolicy,creatorMembershipId}')";
 

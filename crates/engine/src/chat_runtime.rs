@@ -170,9 +170,30 @@ impl ChatRuntime {
         self.runs.turn_in_flight(chat)
     }
 
-    /// Any turn working or waiting on input, or a live voice session.
+    /// Any turn working or waiting on input, or a live voice session: state
+    /// an in-place restart would lose. Not activity; see [`Self::any_working`].
     pub fn any_active(&self) -> bool {
         self.runs.any_active()
+    }
+
+    /// The computer is doing work: a turn is working (streaming, running
+    /// tools) or a voice call is live. A turn waiting for the user's answer
+    /// is not work. Idle sleep, update downloads and CLI installs all wait
+    /// on this, and only this.
+    pub fn any_working(&self) -> bool {
+        self.runs.any_working()
+    }
+
+    /// A turn of one of `agents` is working (or their runtime holds live
+    /// background work or undelivered steers). Another agent's turn, or any
+    /// turn waiting for the user's answer, does not count.
+    pub fn agents_working(&self, agents: &[zuse_protocol::HarnessId]) -> bool {
+        self.runs.agents_working(agents)
+    }
+
+    /// The newest liveness tick of a working turn. `None` without one.
+    pub fn latest_working_run_alive_at(&self) -> Option<i64> {
+        self.runs.latest_working_run_alive_at()
     }
 
     /// The background work every live runtime holds beside its turns
@@ -250,6 +271,25 @@ impl ChatRuntime {
         }
         let drain = self.runs.execution_admission().try_close_idle()?;
         if self.update_busy() || self.docs.flush_all_checked().is_err() {
+            let _ = drain.reopen(self.runs.execution_admission());
+            self.docs.kick_drains();
+            return None;
+        }
+        Some(ParkedExecution { drain })
+    }
+    /// The boundary for adopting new CLI bundles of `agents`: none of their
+    /// turns is working and no admitted operation could start one. Turns of
+    /// other agents keep working and turns waiting for the user keep
+    /// waiting; they run from their own bundle, which stays on disk while in
+    /// use. Execution admission stays closed until the returned value is
+    /// resumed.
+    pub fn try_park_for_cli(&self, agents: &[zuse_protocol::HarnessId]) -> Option<ParkedExecution> {
+        let busy = || self.runs.agents_working(agents) || self.docs.has_queued_work();
+        if busy() {
+            return None;
+        }
+        let drain = self.runs.execution_admission().try_close_idle()?;
+        if busy() {
             let _ = drain.reopen(self.runs.execution_admission());
             self.docs.kick_drains();
             return None;

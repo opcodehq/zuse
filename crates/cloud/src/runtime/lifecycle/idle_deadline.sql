@@ -1,8 +1,10 @@
 -- Earliest idle-sleep deadline: the same eligibility as idle_candidates.sql
 -- without its time predicates, which become the deadline instead
--- ($2 = idle timeout + activity coalescing). Computers with a live command
--- have no deadline; finishing one records activity, which moves its deadline
--- at least a full idle timeout into the future. outcome-unknown is terminal
+-- ($2 = idle timeout + activity coalescing). Computers with a working
+-- command (queued, starting, running) have no deadline; finishing one records
+-- activity, which moves its deadline at least a full idle timeout into the
+-- future. A command waiting for the user's answer is not working: its last
+-- write (the question) starts the window like a finished one. outcome-unknown is terminal
 -- and counts like any finished command: its last write starts the window.
 -- Live background work holds the computer until its progress goes stale
 -- ($4 stall bound) or its stretch reaches the maximum ($5); each report
@@ -42,5 +44,5 @@ WHERE ($1::text[] IS NULL OR w.account_id=ANY($1))
   AND NOT EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents i WHERE i.workspace_id=w.workspace_id)
   AND NOT EXISTS(
     SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=w.workspace_id
-      AND e.state IN('queued','starting','running','waiting-input')
+      AND e.state IN('queued','starting','running')
   )

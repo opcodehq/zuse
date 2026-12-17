@@ -21,7 +21,7 @@ SELECT m.n::bigint AS n, jsonb_strip_nulls(jsonb_build_object(
       'lifecyclePhase', w.request_config#>>'{rustLifecycleOperation,phase}',
       'liveLease', EXISTS(SELECT 1 FROM zuse_rust_gateway_leases l WHERE l.workspace_id = w.workspace_id AND l.expires_at > $4),
       'launchIntent', EXISTS(SELECT 1 FROM api_cloud_workspace_launch_intents i WHERE i.workspace_id = w.workspace_id),
-      'activeTurn', EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id = w.workspace_id AND e.state IN ('queued','starting','running','waiting-input')),
+      'activeTurn', EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id = w.workspace_id AND e.state IN ('queued','starting','running')),
       'lastTurnAt', (SELECT max(e.updated_at) FROM zuse_rust_task_command_execution e WHERE e.workspace_id = w.workspace_id),
       'pendingJob', EXISTS(SELECT 1 FROM zuse_rust_jobs j WHERE j.resource_id = w.workspace_id AND j.state IN ('pending','running') AND j.updated_at > $5))
     FROM api_cloud_workspaces w

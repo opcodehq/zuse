@@ -365,7 +365,8 @@ impl RuntimeUpdates {
 }
 
 /// Start the harness bundle poller. Bundles download in the background and
-/// are adopted only when no turn runs and every command is acknowledged.
+/// each agent's is adopted once no turn of that agent is working and every
+/// command is acknowledged.
 #[cfg(unix)]
 pub fn harness_updates(
     harnesses: &Arc<zuse_cloud_runtime::harness_updates::Harnesses>,
@@ -405,7 +406,17 @@ impl zuse_cloud_runtime::updates::Activity for EngineActivity {
     fn idle_hint(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(self.core.chat_runtime.idle_hint())
     }
-    fn turn_active(&self) -> bool {
+    fn working(&self) -> bool {
+        self.core.chat_runtime.any_working()
+    }
+    fn agent_working(&self, agent: &str) -> bool {
+        match harness(agent) {
+            Some(harness) => self.core.chat_runtime.agents_working(&[harness]),
+            // An agent this runtime cannot name: any working turn may be it.
+            None => self.working(),
+        }
+    }
+    fn turn_in_flight(&self) -> bool {
         self.core.chat_runtime.any_active()
     }
     fn mailbox_quiescent(&self) -> bool {
@@ -413,7 +424,27 @@ impl zuse_cloud_runtime::updates::Activity for EngineActivity {
     }
     fn try_swap(&self) -> Option<Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>> {
         let parked = self.core.chat_runtime.try_park_idle()?;
-        if !self.mailbox_quiescent() {
+        self.boundary(parked)
+    }
+    fn try_adopt(
+        &self,
+        agents: &[String],
+    ) -> Option<Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>> {
+        let harnesses: Option<Vec<_>> = agents.iter().map(|agent| harness(agent)).collect();
+        let parked = match harnesses {
+            Some(harnesses) => self.core.chat_runtime.try_park_for_cli(&harnesses)?,
+            None => self.core.chat_runtime.try_park_idle()?,
+        };
+        self.boundary(parked)
+    }
+}
+#[cfg(unix)]
+impl EngineActivity {
+    fn boundary(
+        &self,
+        parked: zuse_engine::chat_runtime::ParkedExecution,
+    ) -> Option<Box<dyn zuse_cloud_runtime::updates::agent::SwapBoundary>> {
+        if !zuse_cloud_runtime::updates::Activity::mailbox_quiescent(self) {
             let _ = self.core.chat_runtime.resume(parked);
             return None;
         }
@@ -421,6 +452,16 @@ impl zuse_cloud_runtime::updates::Activity for EngineActivity {
             core: self.core.clone(),
             parked: Some(parked),
         }))
+    }
+}
+/// The engine harness a CLI update names.
+#[cfg(unix)]
+fn harness(agent: &str) -> Option<zuse_protocol::HarnessId> {
+    match agent {
+        "codex" => Some(zuse_protocol::HarnessId::Codex),
+        "claude" => Some(zuse_protocol::HarnessId::ClaudeCode),
+        "grok" => Some(zuse_protocol::HarnessId::Grok),
+        _ => None,
     }
 }
 #[cfg(unix)]
@@ -431,15 +472,7 @@ struct EngineBoundary {
 #[cfg(unix)]
 impl zuse_cloud_runtime::updates::agent::SwapBoundary for EngineBoundary {
     fn retire_idle_clis(&self, agents: &[String]) {
-        let targets: Vec<_> = agents
-            .iter()
-            .filter_map(|a| match a.as_str() {
-                "codex" => Some(zuse_protocol::HarnessId::Codex),
-                "claude" => Some(zuse_protocol::HarnessId::ClaudeCode),
-                "grok" => Some(zuse_protocol::HarnessId::Grok),
-                _ => None,
-            })
-            .collect();
+        let targets: Vec<_> = agents.iter().filter_map(|a| harness(a)).collect();
         self.core.chat_runtime.retire_idle_for_cli_update(&targets);
     }
 }

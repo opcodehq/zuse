@@ -9,10 +9,12 @@
 -- the end of its maximum stretch (background_work.rs; /*BG_MAX*/ is that
 -- maximum). hold:
 --   NULL                  the backstop may sleep it once quiet long enough
---   live-turn             a turn is running (an early launch turn may run
+--   live-turn             a turn is working (an early launch turn may run
 --                         during setup) and its runtime renewed its
 --                         credential within the credential lifetime: never
---                         interrupted
+--                         interrupted. A turn waiting for the user's answer
+--                         is not working: it sleeps with the computer's
+--                         memory and resumes when answered
 --   recreation, repair,   another operation owns the machine identity and
 --   memory-recovery       has its own attention state; reported, not raced
 --   no-retained-storage   no retained disk to pause; reported only
@@ -32,7 +34,7 @@ SELECT w.workspace_id,
     WHEN w.state IN ('ready','setup') AND w.runtime_state<>'offline'
      AND COALESCE((w.request_config->>'runtimeCredentialExpiresAtMs')::bigint,0)>$3
      AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution x WHERE x.workspace_id=w.workspace_id
-       AND x.state IN('starting','running','waiting-input')
+       AND x.state IN('starting','running')
        AND x.runtime_generation=COALESCE((w.request_config->>'runtimeGeneration')::bigint,1))
       THEN 'live-turn'
     WHEN w.request_config#>>'{rustRecreation,operationId}' IS NOT NULL

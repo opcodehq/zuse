@@ -551,7 +551,7 @@ async fn an_expired_credential_sends_no_poll_until_a_new_one_is_published() {
     use axum::{Json, Router, http::HeaderMap, routing::get};
     struct Idle;
     impl Activity for Idle {
-        fn turn_active(&self) -> bool {
+        fn working(&self) -> bool {
             false
         }
         fn mailbox_quiescent(&self) -> bool {
@@ -623,7 +623,7 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
         acknowledged: AtomicBool,
     }
     impl Activity for ActivityState {
-        fn turn_active(&self) -> bool {
+        fn working(&self) -> bool {
             false
         }
         fn mailbox_quiescent(&self) -> bool {
@@ -712,4 +712,100 @@ async fn wake_interrupts_old_transfer_and_promotes_fresh_background_offer_only_w
     cancel.cancel();
     task.await.unwrap();
     server.abort();
+}
+
+/// A fixed answer for every question the update gates ask.
+struct Turns {
+    working: bool,
+    waiting: bool,
+}
+impl Activity for Turns {
+    fn working(&self) -> bool {
+        self.working
+    }
+    fn turn_in_flight(&self) -> bool {
+        self.working || self.waiting
+    }
+    fn mailbox_quiescent(&self) -> bool {
+        true
+    }
+}
+
+/// INVARIANT (2026-12-16: an unanswered Zapper question held every runtime
+/// update at 0 bytes for 15 hours): a turn waiting for the user's answer is
+/// not work, so a background download starts at once; only the in-place swap
+/// waits for it, as it waits for a working turn.
+#[tokio::test]
+async fn a_waiting_turn_never_holds_a_download_and_a_working_turn_holds_the_swap() {
+    let long_awake = std::sync::Mutex::new(
+        std::time::Instant::now() - agent::FIRST_TURN_GRACE - Duration::from_secs(1),
+    );
+    let waiting = Turns {
+        working: false,
+        waiting: true,
+    };
+    let passed = tokio::time::timeout(
+        Duration::from_secs(5),
+        agent::background_gate(
+            &waiting,
+            &long_awake,
+            Duration::from_secs(3600),
+            Duration::from_millis(10),
+        ),
+    )
+    .await
+    .expect("a waiting turn does not hold the download");
+    assert!(
+        passed,
+        "it passed because nothing works, not at the backstop"
+    );
+    assert!(
+        !waiting.swappable(),
+        "a waiting turn holds the in-place swap"
+    );
+    assert!(waiting.try_swap().is_none());
+    assert!(
+        waiting.try_adopt(&["codex".into()]).is_some(),
+        "a waiting turn holds no CLI adoption"
+    );
+    let working = Turns {
+        working: true,
+        waiting: false,
+    };
+    assert!(
+        !working.swappable(),
+        "a working turn holds the in-place swap"
+    );
+    assert!(working.try_swap().is_none());
+    assert!(working.try_adopt(&["codex".into()]).is_none());
+    let idle = Turns {
+        working: false,
+        waiting: false,
+    };
+    assert!(idle.swappable());
+}
+
+/// Backstop: however long a turn keeps working, the download waits at most
+/// its bound, then stages (staging never interrupts the turn; the swap still
+/// waits for a boundary).
+#[tokio::test]
+async fn a_download_waits_for_a_working_turn_only_up_to_its_bound() {
+    let woke = std::sync::Mutex::new(std::time::Instant::now());
+    let working = Turns {
+        working: true,
+        waiting: false,
+    };
+    let passed = tokio::time::timeout(
+        Duration::from_secs(5),
+        agent::background_gate(
+            &working,
+            &woke,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        ),
+    )
+    .await
+    .expect("the bound ends the wait");
+    assert!(!passed, "it passed at the backstop");
+    assert!(agent::BACKGROUND_GATE_MAX <= Duration::from_secs(60 * 60));
 }

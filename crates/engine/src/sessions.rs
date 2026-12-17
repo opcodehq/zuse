@@ -1184,16 +1184,29 @@ impl SessionsEngine {
             .values()
             .any(|run| run.turn.background_live() || !lock(&run.routed_steers).is_empty())
     }
-    /// Called only while the execution boundary is held and no turn exists.
-    /// Fresh turns must resolve the adopted CLI rather than reuse an old child.
+    /// Called only while the execution boundary is held and no turn of
+    /// `agents` is working. Fresh turns must resolve the adopted CLI rather
+    /// than reuse an old child, so the agents' runtimes parked between turns
+    /// retire. A turn still in flight (waiting on the user's answer) keeps its
+    /// child, which runs from its own, retained bundle; so does a runtime
+    /// whose background work is still live.
     pub(crate) fn retire_idle_for_cli_update(&self, agents: &[HarnessId]) {
-        if self.any_active() {
+        if self.agents_working(agents) {
             return;
         }
+        let in_flight: std::collections::HashSet<String> = lock(&self.inner.statuses)
+            .iter()
+            .filter(|(_, session)| is_active(session))
+            .map(|(chat_id, _)| chat_id.clone())
+            .collect();
         let mut runs = lock(&self.inner.runs);
         let targets: Vec<_> = runs
             .iter()
-            .filter(|(_, run)| agents.contains(&run.runtime_config.harness_id))
+            .filter(|(id, run)| {
+                agents.contains(&run.runtime_config.harness_id)
+                    && !in_flight.contains(*id)
+                    && !run.turn.background_live()
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in targets {
@@ -1212,6 +1225,73 @@ impl SessionsEngine {
             || lock(&self.inner.runs)
                 .values()
                 .any(|r| r.voice_active.live())
+    }
+
+    /// The computer is doing work: a turn of an unarchived chat is working
+    /// (streaming, running tools), or a voice call is live. A turn waiting
+    /// for the user's answer is NOT work: it may wait for days, and nothing
+    /// that waits for work (idle sleep, update downloads, CLI installs) may
+    /// wait for it. See [`is_working`].
+    pub(crate) fn any_working(&self) -> bool {
+        !self.working_chats().is_empty()
+            || lock(&self.inner.runs)
+                .values()
+                .any(|r| r.voice_active.live())
+    }
+
+    /// A turn of one of `agents` is working, or one of their runtimes holds
+    /// a live voice call or pending dispatch work. A working chat whose run
+    /// is not (yet) registered counts for every agent: its agent is unknown.
+    pub(crate) fn agents_working(&self, agents: &[HarnessId]) -> bool {
+        let working = self.working_chats();
+        let runs = lock(&self.inner.runs);
+        working.iter().any(|chat_id| {
+            runs.get(chat_id)
+                .is_none_or(|run| agents.contains(&run.runtime_config.harness_id))
+        }) || runs.values().any(|run| {
+            agents.contains(&run.runtime_config.harness_id)
+                && (run.voice_active.live()
+                    || run.turn.background_live()
+                    || !lock(&run.routed_steers).is_empty())
+        })
+    }
+
+    /// The newest liveness tick of a run whose turn is working. A run parked
+    /// between turns or waiting on the user's answer ticks too, but holds no
+    /// work. `None` without a working turn.
+    pub(crate) fn latest_working_run_alive_at(&self) -> Option<i64> {
+        let working = self.working_chats();
+        let runs = lock(&self.inner.runs);
+        working
+            .iter()
+            .filter_map(|chat_id| runs.get(chat_id))
+            .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
+            .max()
+    }
+
+    /// Unarchived chats with a working turn.
+    fn working_chats(&self) -> Vec<String> {
+        let working: Vec<String> = lock(&self.inner.statuses)
+            .iter()
+            .filter(|(_, session)| is_working(session))
+            .map(|(chat_id, _)| chat_id.clone())
+            .collect();
+        if working.is_empty() {
+            return working;
+        }
+        let workspace = self.inner.workspace();
+        working
+            .into_iter()
+            .filter(|chat_id| {
+                !workspace.as_ref().is_some_and(|workspace| {
+                    workspace
+                        .chat(chat_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|chat| chat.archived)
+                })
+            })
+            .collect()
     }
 
     /// Unarchived chats with a turn working or waiting on the user, whether or
@@ -2376,12 +2456,25 @@ impl SessionsEngine {
 
     /// Parking cannot silently replace an unsupported or unsettled harness.
     /// Failure leaves execution fenced; the caller must not acknowledge RAM sleep.
+    /// Stop every working turn for a memory sleep, keeping its runtime. A
+    /// turn waiting for the user's answer is left as it is: its runtime and
+    /// the question's resolver sleep with the computer's memory, and the
+    /// answer that wakes the computer resumes the turn where it stopped.
     pub(crate) async fn settle_retained_turns(&self) -> Result<(), EngineError> {
         let ids: Vec<String> = lock(&self.inner.runs).keys().cloned().collect();
         for id in ids {
+            if self.awaiting_input(&id) {
+                continue;
+            }
             self.stop_turn_mode(&id, true).await?;
         }
         Ok(())
+    }
+
+    fn awaiting_input(&self, chat_id: &str) -> bool {
+        lock(&self.inner.statuses)
+            .get(chat_id)
+            .is_some_and(|session| session.status == SessionStatus::AwaitingInput)
     }
 
     async fn stop_turn_mode(
@@ -4154,11 +4247,23 @@ fn native_command(prompt: &str, harness: HarnessId) -> bool {
 /// A turn is in flight: streaming, or parked on a question it is still owed an
 /// answer to. Notably NOT a persistent session that has parked between turns —
 /// that holds a warm child with nothing outstanding.
+///
+/// In flight is about turn ownership (where the next message goes, what a
+/// Stop or an in-place restart would end). It is not activity: see
+/// [`is_working`].
 fn is_active(session: &Session) -> bool {
-    matches!(
-        session.status,
-        SessionStatus::Working | SessionStatus::AwaitingInput
-    )
+    is_working(session) || session.status == SessionStatus::AwaitingInput
+}
+
+/// The one definition of activity: a turn is working (streaming, running
+/// tools). A turn waiting for the user's answer is not, however long it
+/// waits; it keeps no computer awake and holds off no update download or
+/// other agent's CLI install (2026-12-16: an unanswered Zapper question kept a
+/// cloud computer awake, and every update blocked, for 15 hours). Only an
+/// in-place restart, which would lose the waiting turn, still checks
+/// [`is_active`].
+fn is_working(session: &Session) -> bool {
+    session.status == SessionStatus::Working
 }
 
 // ── subagent docs ───────────────────────────────────────────────────────────

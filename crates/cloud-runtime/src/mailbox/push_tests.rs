@@ -135,7 +135,7 @@ async fn start_inner(canonical: bool, push: Arc<CommandPush>, stalled_update: bo
     if stalled_update {
         struct Idle;
         impl crate::updates::Activity for Idle {
-            fn turn_active(&self) -> bool {
+            fn working(&self) -> bool {
                 false
             }
             fn mailbox_quiescent(&self) -> bool {

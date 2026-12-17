@@ -297,10 +297,13 @@ impl Publisher {
         }
         Ok(sent)
     }
-    fn any_live_run(&self, now: i64) -> bool {
+    /// A live run is working a turn. A run parked between turns or waiting
+    /// for the user's answer does no work and must not keep the computer
+    /// awake (2026-12-16: an unanswered Zapper question beat for 15 hours).
+    fn any_working_run(&self, now: i64) -> bool {
         self.core
             .upgrade()
-            .and_then(|core| core.chat_runtime.latest_run_alive_at())
+            .and_then(|core| core.chat_runtime.latest_working_run_alive_at())
             .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
     }
     fn next(&self) -> Result<Option<Progress>> {
@@ -373,8 +376,8 @@ impl Publisher {
                         self.report_background_work(&authority, &boot).await;
                         // Turns this computer started itself (Zappers,
                         // automations) have no server command to beat; keep
-                        // the computer awake while any turn is live.
-                        if self.any_live_run(now) {
+                        // the computer awake while any turn is working.
+                        if self.any_working_run(now) {
                             if let Err(error) = authority
                                 .post(&self.workspace, &["runtime", "activity"], &boot.runtime_credential, &json!({}))
                                 .await
@@ -510,10 +513,12 @@ fn background_report(
 /// Whether a turn in `state` earns a heartbeat. A started turn needs its run
 /// to be alive; one still waiting to start is alive while its computer is
 /// preparing or the conversation's run (an earlier turn) is.
+/// A turn waiting for the user's answer gets no heartbeat: it does no work,
+/// and each heartbeat is a command write that holds idle sleep off.
 fn heartbeat_due(state: &str, run_alive: bool, preparing: bool) -> bool {
     match state {
         "starting" => run_alive || preparing,
-        "running" | "waiting-input" => run_alive,
+        "running" => run_alive,
         _ => false,
     }
 }

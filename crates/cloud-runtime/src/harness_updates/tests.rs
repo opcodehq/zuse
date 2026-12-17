@@ -184,7 +184,7 @@ async fn wake_reconfirms_staged_codex_and_continues_image_session_at_idle_bounda
     use tokio_util::sync::CancellationToken;
     struct Busy(AtomicBool);
     impl crate::updates::Activity for Busy {
-        fn turn_active(&self) -> bool {
+        fn working(&self) -> bool {
             self.0.load(Ordering::SeqCst)
         }
         fn mailbox_quiescent(&self) -> bool {
@@ -316,4 +316,115 @@ async fn missing_bundles_are_permanent_failures_while_server_outages_are_retryab
         assert_eq!(updater.download(&directive).await.unwrap_err(), expected);
         server.abort();
     }
+}
+
+/// INVARIANT (2026-12-16: a Claude Zapper's unanswered question held a Codex
+/// update back for 15 hours): an agent's bundle waits only for a working turn
+/// of that same agent. Another agent's working turn, or a turn waiting for the
+/// user's answer, never holds it.
+#[tokio::test]
+async fn an_agents_update_waits_only_for_its_own_working_turn() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use std::sync::{Arc, Mutex};
+    use tokio_util::sync::CancellationToken;
+    /// `working` agents have a working turn; another turn waits for input.
+    struct Turns {
+        working: Mutex<Vec<&'static str>>,
+    }
+    impl crate::updates::Activity for Turns {
+        fn working(&self) -> bool {
+            !self.working.lock().unwrap().is_empty()
+        }
+        fn agent_working(&self, agent: &str) -> bool {
+            self.working.lock().unwrap().contains(&agent)
+        }
+        fn turn_in_flight(&self) -> bool {
+            true
+        }
+        fn mailbox_quiescent(&self) -> bool {
+            true
+        }
+    }
+    const IMAGE: &str = "codex-claude-grok-candidate-v1";
+    let mut f = fixture();
+    f.config.agents[1].image = Some(HarnessBinding {
+        sha256: None,
+        version: "0.166.0".into(),
+        state_format: IMAGE.into(),
+    });
+    let store = Harnesses::open(f.config.clone());
+    let tar = bundle_tar("codex", "0.177.3", &[]);
+    let (bundle, signature) = signed("codex", "0.177.3", &tar, &[IMAGE]);
+    let compressed = zstd::encode_all(tar.as_slice(), 1).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let offer = wire::HarnessOffer {
+        directives: vec![wire::HarnessDirective {
+            update_id: "codex-1".into(),
+            artifact: wire::HarnessArtifact {
+                bundle,
+                signature,
+                url: format!("{origin}/bundle"),
+                compressed_size_bytes: compressed.len() as u64,
+                url_expires_at: crate::now_ms() + 60_000,
+            },
+        }],
+    };
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/updates/swap",
+            post(|| async {
+                Json(serde_json::json!({"token":"swap-test","expiresAt":crate::now_ms()+5000}))
+            }),
+        )
+        .route("/bundle", get(move || async move { compressed }))
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/harness-updates",
+            post(move || async move { Json(offer) }),
+        )
+        .route(
+            "/v1/cloud/workspaces/workspace/runtime/harness-updates/attestation",
+            post(|| async { Json(serde_json::json!({})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let authority = crate::Authority::new(&origin).unwrap();
+    let (_credentials, watched) = tokio::sync::watch::channel(serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":"test","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+600_000,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap());
+    // A Codex turn works; a Claude turn waits for its answer.
+    let turns = Arc::new(Turns {
+        working: Mutex::new(vec!["codex"]),
+    });
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(Updater::new(store.clone()).unwrap().run(
+        authority.clone(),
+        watched,
+        turns.clone(),
+        cancel.clone(),
+    ));
+    let budget = std::time::Duration::from_secs(10);
+    tokio::time::timeout(budget, async {
+        while !store.has_staged() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Staged in the background while the turns go on; the working Codex turn
+    // holds only the swap of its own agent.
+    tokio::time::sleep(agent::BOUNDARY_CHECK + std::time::Duration::from_millis(500)).await;
+    assert_eq!(store.current("codex").unwrap().version, "0.166.0");
+    // Codex finishes; Claude starts working; the other turn still waits.
+    *turns.working.lock().unwrap() = vec!["claude"];
+    tokio::time::timeout(budget, async {
+        while store.current("codex").unwrap().version != "0.177.3" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("codex adopts while claude works and another turn waits for input");
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
 }

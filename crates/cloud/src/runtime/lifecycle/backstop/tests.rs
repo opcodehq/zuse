@@ -5,10 +5,11 @@
 //! `max_quiet_awake_ms`, the idle worker admits it to sleep — through the
 //! ordinary idle path or the backstop — and its deadline is known so the
 //! worker wakes for it. The only exceptions are
-//!   * a turn that is genuinely running: state ready, runtime online, a
+//!   * a turn that is genuinely working: state ready, runtime online, a
 //!     runtime credential the runtime renewed within its lifetime, and a
-//!     starting/running/waiting-input command of the current generation —
-//!     never slept, however long it runs;
+//!     starting/running command of the current generation — never slept,
+//!     however long it runs. A turn waiting for the user's answer is not
+//!     working: it sleeps like an idle computer;
 //!   * operations that own the machine identity (recreation, repair, memory
 //!     recovery) or a computer with no retained disk — reported once to
 //!     operators (`held`), never raced.
@@ -248,13 +249,17 @@ fn matrix() -> Vec<Case> {
             )
         });
     }
+    // A turn waiting for the user's answer is not work: with its runtime
+    // alive, or bound to a replaced one, the ordinary idle path sleeps it
+    // (the question sleeps with the computer's memory).
     for state in ["starting", "running", "waiting-input"] {
         let name = |what: &str| -> &'static str {
             Box::leak(format!("{state} turn, {what}").into_boxed_str())
         };
+        let working = state != "waiting-input";
         rows.push(Case {
             command: Some((state, 2)),
-            ..case(name("runtime alive"), Never)
+            ..case(name("runtime alive"), if working { Never } else { Normal })
         });
         rows.push(Case {
             command: Some((state, 2)),
@@ -268,7 +273,10 @@ fn matrix() -> Vec<Case> {
         });
         rows.push(Case {
             command: Some((state, 1)),
-            ..case(name("bound to a replaced runtime"), Backstop)
+            ..case(
+                name("bound to a replaced runtime"),
+                if working { Backstop } else { Normal },
+            )
         });
     }
     for (action, phase, state) in [

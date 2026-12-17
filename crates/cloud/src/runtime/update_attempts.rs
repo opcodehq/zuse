@@ -2,7 +2,14 @@
 use super::*;
 use zuse_protocol::cloud_runtime_updates::{ProgressPhase, UpdateProgress};
 
+/// A runtime swap restarts the runtime in place: every turn in flight, a
+/// turn waiting for the user's answer included, would be lost.
 const SWAP_BUSY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('starting','running','waiting-input'))";
+/// A CLI adoption only changes which bundle new turns start from; running
+/// and waiting turns keep their own. The computer checks per agent that no
+/// turn of the adopted agent is working; the server only excludes claimed
+/// commands and a turn still starting (its agent may be resolving its CLI).
+const HARNESS_SWAP_BUSY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands WHERE workspace_id=$1 AND ever_leased AND state NOT IN ('applied','rejected','expired','cancelled','outcome-unknown')) OR EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state='starting')";
 
 pub(super) async fn failure(
     tx: &mut Transaction<'_, Postgres>,
@@ -127,10 +134,14 @@ impl RuntimeControl {
         // Only work already claimed by this computer excludes a swap.
         // Unleased messages (including followers, paused queues and review
         // holds) remain durable on the server and are claimed after the fence.
-        let busy: bool = sqlx::query_scalar(SWAP_BUSY_SQL)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let busy: bool = sqlx::query_scalar(if component == "runtime" {
+            SWAP_BUSY_SQL
+        } else {
+            HARNESS_SWAP_BUSY_SQL
+        })
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         if busy {
             return Ok(None);
         }
@@ -249,19 +260,43 @@ mod review_tests {
                 .unwrap(),
             "an acknowledged but parked local queue is not executing"
         );
+        // A runtime swap restarts in place: a turn in flight, waiting for the
+        // user's answer or working, holds it. A CLI adoption leaves both
+        // their bundles; only a starting turn holds it on the server (the
+        // computer checks per agent that the adopted agent is not working).
+        for (state, runtime, harness) in [
+            ("starting", true, true),
+            ("running", true, false),
+            ("waiting-input", true, false),
+        ] {
+            sqlx::query(
+                "UPDATE zuse_rust_task_command_execution SET state=$1 WHERE command_id='first'",
+            )
+            .bind(state)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            for (sql, busy, component) in [
+                (SWAP_BUSY_SQL, runtime, "runtime"),
+                (HARNESS_SWAP_BUSY_SQL, harness, "harness"),
+            ] {
+                assert_eq!(
+                    sqlx::query_scalar::<_, bool>(sql)
+                        .bind("w")
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap(),
+                    busy,
+                    "{component} swap with a {state} turn"
+                );
+            }
+        }
         sqlx::query(
             "UPDATE zuse_rust_task_command_execution SET state='running' WHERE command_id='first'",
         )
         .execute(&mut *tx)
         .await
         .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)
-                .bind("w")
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap()
-        );
         sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown' WHERE command_id='first'").execute(&mut *tx).await.unwrap();
         assert!(
             !sqlx::query_scalar::<_, bool>(SWAP_BUSY_SQL)

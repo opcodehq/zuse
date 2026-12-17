@@ -16791,10 +16791,14 @@ impl InputAnswerDelivery {
 
 /// A cloud conversation's answer as a server command: submitted to session
 /// `session` like a message, so the server delivers it to the computer.
+/// An answer is a foreground send: it wakes the computer. A computer sleeps
+/// with an unanswered question (waiting is not work), and the turn resumes
+/// where it stopped once the answer reaches it.
 fn input_answer_cloud_request(session: &str, command: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "commandId": uuid::Uuid::new_v4().to_string(),
         "sessionId": session,
+        "wake": "explicit-resume",
         "action": {"type": "submit", "messageId": uuid::Uuid::new_v4().to_string(), "payload": command},
     })
 }
@@ -16821,5 +16825,7 @@ mod input_answer_tests {
             Action::Submit { payload: SessionCommandPayload::RespondInput { ref request_id, .. }, .. }
                 if request_id == "q1"
         ));
+        // The computer may sleep while the question waits: answering wakes it.
+        assert!(request.wake == zuse_protocol::cloud_task_commands::WakePolicy::ExplicitResume);
     }
 }
