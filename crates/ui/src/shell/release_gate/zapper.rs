@@ -156,22 +156,32 @@ fn verify(gate: &mut Gate, id: &str) -> Result<(), String> {
         "the coordinator replies in its chat",
         Duration::from_secs(420),
         |gate| {
+            // Read the conversation in front through the shell's own
+            // resolver, so this holds wherever the Zapper's conversation is
+            // hosted (a cloud Zapper now opens as its computer's chat).
             gate.cx.update(|_, cx| {
                 let shell = shell.read(cx);
-                let Some(view) = shell.chat(cx).front.cloud() else {
-                    return Err(format!("no cloud chat in front (route {:?})", shell.route));
-                };
-                let view = view.read(cx);
-                match view.gate_reply(cx) {
-                    Some(reply) if !reply.is_empty() => Ok(reply),
+                let state = shell.conversation_state(cx);
+                let state = state.read(cx);
+                let reply = state
+                    .transcript
+                    .iter()
+                    .filter(|entry| entry.role == zuse_model::MessageRole::Assistant)
+                    .flat_map(|entry| entry.parts.iter())
+                    .find_map(|part| match part {
+                        zuse_model::MessagePart::Text { text, .. } if !text.trim().is_empty() => {
+                            Some(text.trim().to_string())
+                        }
+                        _ => None,
+                    });
+                match reply {
+                    Some(reply) if state.selected_chat_is_zapper_coordinator() => Ok(reply),
                     _ => Err(format!(
-                        "coordinator chat {} on {}: {}; strip {:?}; error {:?}; {}",
-                        view.target.initial_session,
-                        view.target.workspace,
-                        view.gate_transcript_summary(cx),
-                        view.gate_strip(cx),
-                        view.gate_error(),
-                        view.gate_availability(cx)
+                        "chat {:?} (Zapper {}), {} entries, route {:?}",
+                        state.selected_chat,
+                        state.selected_chat_is_zapper_coordinator(),
+                        state.transcript.len(),
+                        shell.route
                     )),
                 }
             })
