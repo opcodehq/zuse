@@ -14,7 +14,7 @@ on:
         type: string
         default: ''
       flows:
-        description: Flows to run, space separated (1-5)
+        description: Flows to run, space separated (1-10; releases run 1-5)
         type: string
         default: '1 2 3 4 5'
   workflow_call:

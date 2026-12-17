@@ -4,14 +4,19 @@
 # (crates/ui/src/shell/release_gate.rs). release.yml publishes nothing until
 # it passes.
 #
-#   scripts/desktop-release-gate.sh            # every flow
+#   scripts/desktop-release-gate.sh            # the release flows, 1-5
 #   scripts/desktop-release-gate.sh 2 4        # flows 2 and 4
+#   scripts/desktop-release-gate.sh 6 7 8 9 10 # the everyday flows 1-5 miss
+#
+# To check a branch before merge, scripts/real-usage-check.sh <ref> builds it
+# and runs every flow, with known failures marked.
 #
 # Staging access (never printed), one of:
 #   ZUSE_GATE_SSH_KEY      private key for the staging host's gate access
 #                          command (CI: the DESKTOP_GATE_SSH_KEY secret)
 #   ZUSE_GATE_SSH_KEY_FILE the same key as a file
-#   ZUSE_GATE_TOKEN_COMMAND / ZUSE_GATE_RESTART_API_COMMAND  commands of your own
+#   ZUSE_GATE_TOKEN_COMMAND / ZUSE_GATE_RESTART_API_COMMAND /
+#   ZUSE_GATE_SLACK_COMMAND  commands of your own
 # ZUSE_GATE_HOST (default root@5.161.217.85) and ZUSE_GATE_ATTEMPTS (default 2)
 # adjust the rest. Each flow is retried that many times before it fails.
 # ZUSE_GATE_LOG (a tracing filter, e.g. zuse_ui=info,zuse_engine=info) adds
@@ -77,6 +82,7 @@ if [ -z "${ZUSE_GATE_TOKEN_COMMAND:-}" ]; then
   ssh_cmd="ssh -i '$key' -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='$work/known_hosts' -o ConnectTimeout=20 $host"
   export ZUSE_GATE_TOKEN_COMMAND="$ssh_cmd $access token"
   export ZUSE_GATE_RESTART_API_COMMAND="$ssh_cmd $access restart-api"
+  export ZUSE_GATE_SLACK_COMMAND="$ssh_cmd $access slack-mention"
 fi
 
 # Staging up and a token mintable, with retries, before anything is built.
@@ -105,13 +111,18 @@ declare -A names=(
   [3]=flow_3_cloud_chat_reconnects
   [4]=flow_4_slack_settings
   [5]=flow_5_agent_accounts
+  [6]=flow_6_zapper_kickoff_and_question
+  [7]=flow_7_zapper_worker_thread
+  [8]=flow_8_team_chat_stays_connected
+  [9]=flow_9_deploy_shows_no_reconnect
+  [10]=flow_10_slack_started_chat
 )
 failed=0
 infra=0
 for flow in "${flows[@]}"; do
   test=${names[$flow]:-}
   if [ -z "$test" ]; then
-    echo "Unknown flow $flow (flows are 1-5)"
+    echo "Unknown flow $flow (flows are 1-10)"
     exit 2
   fi
   result=failed

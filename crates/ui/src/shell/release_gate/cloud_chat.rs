@@ -25,7 +25,7 @@ pub(super) fn reconnects_after_api_restart(gate: &mut Gate) -> Result<(), String
 
 /// New chat → Run on → Cloud → the staging project, then send: the steps
 /// and checks of flow 2 up to the agent's reply.
-fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversation>, String> {
+pub(super) fn start_cloud_chat(gate: &mut Gate) -> Result<Entity<CloudConversation>, String> {
     let shell = gate.shell.clone();
     let state = gate.state.clone();
     shell.update(gate.cx, |shell, cx| shell.open_new_session(None, cx));
@@ -322,7 +322,7 @@ fn reconnects(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), S
 }
 
 /// Remove the gate's chat and its computer from staging.
-fn delete_cloud_chat(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), String> {
+pub(super) fn delete_cloud_chat(gate: &mut Gate, chat: &Entity<CloudConversation>) -> Result<(), String> {
     let target = gate.cx.update(|_, cx| chat.read(cx).target.clone());
     let mut params = gate.scope();
     params["workspaceId"] = json!(target.workspace);

@@ -19,9 +19,18 @@
 //! 5. Settings → Agent accounts lists exactly the connected accounts, and
 //!    the launch offers can run each of them.
 //!
+//! Flows 6-10 are the everyday flows from AGENTS.md that 1-5 miss (see
+//! `everyday`): a new cloud Zapper's kickoff, question and answer; a Zapper
+//! worker thread; a team computer's chat staying connected; a deploy under
+//! an open chat with no reconnect strip; a Slack-started chat. Run them
+//! against a branch with `scripts/real-usage-check.sh <ref>`.
+//!
 //! Staging access comes from two commands (never printed):
 //! `ZUSE_GATE_TOKEN_COMMAND` prints a fresh access token for the staging
-//! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API.
+//! owner, `ZUSE_GATE_RESTART_API_COMMAND` restarts the staging API, and
+//! `ZUSE_GATE_SLACK_COMMAND <nonce> [thread_ts]` has the staging host sign
+//! and deliver a Slack @mention of the bot (it holds the signing secret; the
+//! gate never sees it).
 
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
@@ -29,6 +38,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 mod cloud_chat;
+mod everyday;
 mod settings_flows;
 mod zapper;
 
@@ -47,6 +57,7 @@ const TOKEN_EVERY: Duration = Duration::from_secs(60);
 struct Access {
     token: String,
     restart_api: Option<String>,
+    slack: Option<String>,
 }
 
 impl Access {
@@ -58,7 +69,14 @@ impl Access {
         let restart_api = std::env::var("ZUSE_GATE_RESTART_API_COMMAND")
             .ok()
             .filter(|command| !command.trim().is_empty());
-        Ok(Self { token, restart_api })
+        let slack = std::env::var("ZUSE_GATE_SLACK_COMMAND")
+            .ok()
+            .filter(|command| !command.trim().is_empty());
+        Ok(Self {
+            token,
+            restart_api,
+            slack,
+        })
     }
 
     fn run(command: &str) -> Result<String, String> {
@@ -467,6 +485,54 @@ impl Gate<'_> {
         Ok(())
     }
 
+    /// Have the staging host deliver a signed Slack @mention of the bot
+    /// carrying `nonce`, in the thread `thread` when given. Returns what the
+    /// host printed: `{"channel", "ts"}`.
+    pub(super) fn slack_mention(
+        &mut self,
+        nonce: &str,
+        thread: Option<&str>,
+    ) -> Result<Value, everyday::SlackAccess> {
+        use everyday::SlackAccess;
+        let Some(command) = self.access.slack.clone() else {
+            return Err(SlackAccess::Missing(
+                "no Slack replay command (ZUSE_GATE_SLACK_COMMAND); needs the owner".into(),
+            ));
+        };
+        let safe = |word: &str| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        };
+        if !safe(nonce) || thread.is_some_and(|ts| !safe(ts)) {
+            return Err(SlackAccess::Failed("unsafe Slack replay arguments".into()));
+        }
+        let command = format!("{command} {nonce} {}", thread.unwrap_or_default());
+        let task = self.runtime.spawn_blocking(move || Access::run(&command));
+        while !task.is_finished() {
+            self.tick();
+        }
+        let output = self
+            .runtime
+            .block_on(task)
+            .map_err(|error| SlackAccess::Failed(error.to_string()))?;
+        match output {
+            Ok(printed) => serde_json::from_str(&printed).map_err(|_| {
+                SlackAccess::Failed("the Slack replay command printed no JSON".into())
+            }),
+            // An access script without the verb: the host is not set up yet.
+            Err(error) if error.contains("usage:") || error.contains("slack-gate") => {
+                Err(SlackAccess::Missing(format!(
+                    "the staging host cannot replay Slack events yet ({error}); needs the owner: \
+                     install scripts/desktop-release-gate/staging-access.py as \
+                     /root/e2e/desktop-gate-access.py and write /etc/zuse/cloud/staging/slack-gate.json"
+                )))
+            }
+            Err(error) => Err(SlackAccess::Failed(error)),
+        }
+    }
+
     /// The composer's pickers in front.
     pub(super) fn pickers(&mut self) -> Entity<crate::pickers::Pickers> {
         let shell = self.shell.clone();
@@ -514,4 +580,41 @@ fn flow_4_slack_settings(cx: &mut TestAppContext) {
 #[gpui::test]
 fn flow_5_agent_accounts(cx: &mut TestAppContext) {
     run("5 Agent accounts", cx, settings_flows::agent_accounts);
+}
+
+#[gpui::test]
+fn flow_6_zapper_kickoff_and_question(cx: &mut TestAppContext) {
+    run(
+        "6 Zapper kickoff and question",
+        cx,
+        everyday::zapper_kickoff,
+    );
+}
+
+#[gpui::test]
+fn flow_7_zapper_worker_thread(cx: &mut TestAppContext) {
+    run("7 Zapper worker thread", cx, everyday::zapper_worker_thread);
+}
+
+#[gpui::test]
+fn flow_8_team_chat_stays_connected(cx: &mut TestAppContext) {
+    run(
+        "8 Team chat stays connected",
+        cx,
+        everyday::team_chat_stays_connected,
+    );
+}
+
+#[gpui::test]
+fn flow_9_deploy_shows_no_reconnect(cx: &mut TestAppContext) {
+    run(
+        "9 Deploy shows no reconnect",
+        cx,
+        everyday::deploy_shows_no_reconnect,
+    );
+}
+
+#[gpui::test]
+fn flow_10_slack_started_chat(cx: &mut TestAppContext) {
+    run("10 Slack-started chat", cx, everyday::slack_started_chat);
 }
