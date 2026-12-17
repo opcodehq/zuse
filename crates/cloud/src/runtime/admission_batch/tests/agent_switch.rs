@@ -98,7 +98,8 @@ pub(super) async fn exercise(
             .unwrap()
             .expect("an admitted Run records its choice");
         tx.rollback().await.unwrap();
-        assert_eq!(saved["harness"], harness);
+        assert!(saved.admitted);
+        assert_eq!(saved.config["harness"], harness);
     }
     latest_choice_outranks_the_computers_creation_config(control, pool, access, id, sid).await;
     let rows: i64 =

@@ -132,7 +132,7 @@ impl RuntimeControl {
             .task_session_saved_config_tx(&mut tx, &source, chat)
             .await?
             .ok_or_else(|| ApiError::forbidden("cloud_orchestration_source_config_missing"))?;
-        let config: ChatConfig = serde_json::from_value(source_config)
+        let config: ChatConfig = serde_json::from_value(source_config.config)
             .map_err(|_| ApiError::forbidden("cloud_orchestration_source_config_missing"))?;
         if request.is_mutation() && config.plan {
             return Err(ApiError::forbidden("cloud_orchestration_plan_read_only"));
@@ -190,7 +190,7 @@ impl RuntimeControl {
                     .task_session_saved_config_tx(&mut tx, &target, &request.session_id)
                     .await?
                 {
-                    let saved: ChatConfig = serde_json::from_value(saved)
+                    let saved: ChatConfig = serde_json::from_value(saved.config)
                         .map_err(|_| ApiError::bad_request("cloud_orchestration_config_invalid"))?;
                     mutation_allowed(&config, &saved)?;
                 } else {
@@ -292,7 +292,7 @@ impl RuntimeControl {
             .task_session_saved_config_tx(&mut tx, &source, chat)
             .await?;
         let current: Option<ChatConfig> = current
-            .map(serde_json::from_value)
+            .map(|saved| serde_json::from_value(saved.config))
             .transpose()
             .map_err(|_| ApiError::forbidden("cloud_orchestration_source_config_missing"))?;
         if !registered || current.as_ref() != Some(config) {
@@ -524,7 +524,7 @@ mod database_tests {
             TicketSigner::from_jwk(&jwk.to_string(), "https://fixture.invalid").unwrap(),
         );
         let config = json!({"commandDeliveryMode":zuse_protocol::cloud_task_commands::MODE,"rustCommandAdmissionVersion":zuse_protocol::cloud_task_commands::VERSION,"rustCommandMailboxEnabled":true,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"runtimeCredentialExpiresAtMs":2000,"runtimeGeneration":1,"gatewayEpoch":1,"runtimeBootstrapReceipt":{"workspaceId":"source","generation":1,"gatewayEpoch":1}});
-        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('source','owner','thread','ready','ready',$1,$2)").bind(hash("credential")).bind(config).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('source','owner','thread','ready','ready',$1,$2)").bind(hash("credential")).bind(config.clone()).execute(&pool).await.unwrap();
         let metadata=control.master.seal_api("task-command-v2:owner:source:origin:session:metadata",&json!({"config":{"harness":"codex","model":"fixture","sandbox":"workspace-write","plan":false}}).to_string()).unwrap();
         sqlx::query("INSERT INTO zuse_rust_task_command_sessions VALUES('source','origin','thread','active',$1),('source','new-session','thread','active',NULL)").bind(metadata).execute(&pool).await.unwrap();
         let queue: Request=serde_json::from_value(json!({"workspaceId":"source","action":{"type":"submit","request":{"commandId":"send-once","sessionId":"new-session","action":{"type":"queue","queueId":"queue-once","messageId":"message-once","input":{"text":"Begin","runSelection":{"harness":"codex","model":"fixture","sandbox":"workspace-write"}}}}}})).unwrap();
@@ -554,6 +554,51 @@ mod database_tests {
                 .is_err(),
             "an empty session cannot impersonate an executing agent"
         );
+        // CONFIG-1: a launched Zapper's coordinator, whose turns its computer
+        // started (the introduction, then an answered question), acts on the
+        // launch settings without any message having recorded them.
+        sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
+        let mut launched = config.clone();
+        launched["agent"] = json!("codex");
+        launched["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        launched[zuse_protocol::zappers::LAUNCH_KEY] = json!({"zapperId": "seo"});
+        launched["runtimeBootstrapReceipt"]["workspaceId"] = json!("zapper-computer");
+        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('zapper-computer','owner','zapper-thread','ready','ready',$1,$2)").bind(hash("credential")).bind(launched).execute(&pool).await.unwrap();
+        let policy = control.master.seal_api("task-command-v2:owner:zapper-computer::policy:1", &json!({"agent":"codex","runtimeMode":"auto","initialModel":"fixture","modelOptions":{},"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}).to_string()).unwrap();
+        sqlx::query(
+            "INSERT INTO zuse_rust_task_command_policies VALUES('zapper-computer','owner',1,$1)",
+        )
+        .bind(policy)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let coordinator = zuse_protocol::zappers::first_coordinator_chat("seo");
+        sqlx::query("INSERT INTO zuse_rust_task_command_sessions VALUES('zapper-computer',$1,'zapper-thread','active',NULL),('zapper-computer','registered-only','zapper-thread','active',NULL)").bind(&coordinator).execute(&pool).await.unwrap();
+        let (_, _, launch) = control
+            .orchestration_authorize("zapper-computer", "credential", &coordinator, &queue, 1000)
+            .await
+            .expect("the coordinator runs on its launch settings");
+        assert_eq!(
+            (launch.model.as_deref(), launch.sandbox),
+            (Some("fixture"), zuse_protocol::SandboxLevel::Auto)
+        );
+        assert!(
+            control
+                .orchestration_authorize(
+                    "zapper-computer",
+                    "credential",
+                    "registered-only",
+                    &queue,
+                    1000
+                )
+                .await
+                .is_err(),
+            "another conversation the computer registered still can't act as an agent"
+        );
+        sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='zapper-computer'")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mut elevated = serde_json::to_value(&queue).unwrap();
         elevated["action"]["request"]["action"]["input"]["runSelection"]["sandbox"] =
             json!("danger-full-access");

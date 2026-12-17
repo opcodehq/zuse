@@ -1,5 +1,83 @@
 //! API-registered conversations render before a guest document/checkpoint exists.
 use super::*;
+
+/// The agent settings a conversation runs with, as the server knows them.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::runtime) struct SessionConfig {
+    pub config: Value,
+    /// Recorded from a message the server admitted, rather than the launch
+    /// settings an untouched computer-started conversation runs on.
+    pub admitted: bool,
+}
+
+/// The one answer to "what does this conversation run with", for every way a
+/// turn starts:
+/// - a message the server admits (a desktop send, Slack, an automation)
+///   records its settings in the conversation's metadata, and the latest one
+///   wins;
+/// - an answered question continues the turn it answers, so it changes
+///   nothing;
+/// - the computer's first conversation, and a launched Zapper's coordinator
+///   (whose introduction the computer starts by itself), run on the launch
+///   settings the person chose when creating the computer.
+///
+/// Any other conversation has no settings until a message runs in it, so an
+/// empty conversation the computer registered can't act as an agent.
+pub(in crate::runtime) fn session_config(
+    row: &Value,
+    policy: &Policy,
+    session: &str,
+    metadata: &Value,
+) -> Option<SessionConfig> {
+    recorded_config(metadata).or_else(|| {
+        runs_on_launch(row, session).then(|| SessionConfig {
+            config: launch_config(policy),
+            admitted: false,
+        })
+    })
+}
+
+/// The settings the latest admitted message recorded, when complete.
+fn recorded_config(metadata: &Value) -> Option<SessionConfig> {
+    let recorded = &metadata["config"];
+    serde_json::from_value::<zuse_protocol::ChatConfig>(recorded.clone())
+        .is_ok_and(|saved| saved.model.is_some_and(|model| !model.trim().is_empty()))
+        .then(|| SessionConfig {
+            config: recorded.clone(),
+            admitted: true,
+        })
+}
+
+/// The conversations a computer starts on its launch settings: its first
+/// one, and its launched Zapper's coordinator.
+fn runs_on_launch(row: &Value, session: &str) -> bool {
+    row["initial_session_id"] == session
+        || crate::store::Workspace::zapper_id(row)
+            .is_some_and(|zapper| session == zuse_protocol::zappers::first_coordinator_chat(zapper))
+}
+
+/// The settings a person chose when creating the computer.
+pub(in crate::runtime) fn launch_config(policy: &Policy) -> Value {
+    json!({
+        "harness": policy.catalog.id,
+        "model": policy.initial_model,
+        "reasoning": policy.reasoning,
+        "modelOptions": policy.model_options,
+        "sandbox": launch_sandbox(&policy.runtime_mode).0,
+    })
+}
+
+/// The sandbox a computer's access mode runs turns in, and whether its
+/// turns approve tool calls by themselves.
+pub(in crate::runtime) fn launch_sandbox(
+    mode: &zuse_protocol::cloud::CloudRuntimeMode,
+) -> (&'static str, bool) {
+    match mode {
+        zuse_protocol::cloud::CloudRuntimeMode::FullAccess => ("danger-full-access", true),
+        zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
+        _ => ("workspace-write", false),
+    }
+}
 impl RuntimeControl {
     /// A registered conversation's sealed metadata: its title and the agent
     /// settings its latest message ran with (admission keeps them current).
@@ -29,12 +107,10 @@ impl RuntimeControl {
             return Err(error("cloud_task_session_identity_conflict"));
         }
         let metadata = self.task_session_metadata(row, session)?;
-        let sandbox = match policy.runtime_mode {
-            zuse_protocol::cloud::CloudRuntimeMode::FullAccess => "danger-full-access",
-            zuse_protocol::cloud::CloudRuntimeMode::Auto => "auto",
-            _ => "workspace-write",
-        };
-        let config=metadata.get("config").cloned().unwrap_or_else(||json!({"harness":if policy.agent=="claude"{"claude-code"}else{&policy.agent},"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox}));
+        // A conversation nothing has run in yet shows what its first turn
+        // would run with: the computer's launch settings.
+        let config = session_config(row, policy, sid, &metadata)
+            .map_or_else(|| launch_config(policy), |saved| saved.config);
         let at = session["created_at"]
             .as_i64()
             .ok_or_else(|| error("cloud_task_session_invalid"))?;
@@ -59,15 +135,15 @@ impl RuntimeControl {
             json!({"sessionId":session,"threadId":row["chat_id"],"createdAt":entry["created_at"],"queuePaused":entry["queue_paused"],"chat":chat}),
         ))
     }
-    /// The agent settings the latest message in `session` ran with, as
-    /// admission recorded them; `None` before one has run or outside
-    /// command mode.
+    /// What `session` runs with ([`session_config`]); `None` outside command
+    /// mode, for a conversation of another thread, or for one that has never
+    /// had a turn the server knows the settings of.
     pub(in crate::runtime) async fn task_session_saved_config_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         session: &str,
-    ) -> Result<Option<Value>, ApiError> {
+    ) -> Result<Option<SessionConfig>, ApiError> {
         if !command_mode(row) {
             return Ok(None);
         }
@@ -77,11 +153,19 @@ impl RuntimeControl {
         if entry["thread_id"] != row["chat_id"] {
             return Ok(None);
         }
-        let config = self.task_session_metadata(row, &entry)?["config"].clone();
-        // Only a complete choice replaces the computer's copy.
-        let complete = serde_json::from_value::<zuse_protocol::ChatConfig>(config.clone())
-            .is_ok_and(|saved| saved.model.is_some_and(|model| !model.trim().is_empty()));
-        Ok(complete.then_some(config))
+        let metadata = self.task_session_metadata(row, &entry)?;
+        // [`session_config`], reading the launch policy only when needed.
+        if let Some(saved) = recorded_config(&metadata) {
+            return Ok(Some(saved));
+        }
+        if !runs_on_launch(row, session) {
+            return Ok(None);
+        }
+        let (policy, _) = self.task_policy_tx(tx, row).await?;
+        Ok(Some(SessionConfig {
+            config: launch_config(&policy),
+            admitted: false,
+        }))
     }
     pub(in crate::runtime) async fn task_registered_chats_tx(
         &self,
@@ -228,5 +312,88 @@ impl RuntimeControl {
         }
         tx.commit().await?;
         Ok(json!({"registered": added}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Policy {
+        serde_json::from_value(json!({
+            "agent":"codex", "runtimeMode":"full-access", "initialModel":"gpt-6.1-sol",
+            "modelOptions":{}, "catalog":{"id":"codex", "name":"Codex", "defaultModel":"gpt-6.1-sol",
+            "models":[{"id":"gpt-6.1-sol","label":"Sol"}]}
+        }))
+        .unwrap()
+    }
+
+    /// A launched Zapper's computer: its first conversation and its
+    /// coordinator, which the computer registers itself.
+    fn zapper_computer() -> Value {
+        json!({
+            "workspace_id": "computer",
+            "initial_session_id": "s_first",
+            "request_config": {
+                "computerPurpose": zuse_protocol::zappers::COMPUTER_PURPOSE,
+                "zapperLaunch": {"zapperId": "seo"},
+            },
+        })
+    }
+
+    /// CONFIG-1: every way a turn starts reads one answer. A coordinator
+    /// whose turns the computer started (its introduction, then an answered
+    /// question) runs on the launch settings, so it can start threads; a
+    /// message admitted later replaces them; a conversation nothing ran in
+    /// has none, so it can't act as an agent.
+    #[test]
+    fn a_conversation_runs_on_its_latest_message_else_the_launch_it_started_from() {
+        let row = zapper_computer();
+        let policy = policy();
+        let coordinator = zuse_protocol::zappers::first_coordinator_chat("seo");
+        let launch = json!({
+            "harness": "codex", "model": "gpt-6.1-sol", "reasoning": null,
+            "modelOptions": {}, "sandbox": "danger-full-access",
+        });
+        assert_eq!(launch_config(&policy), launch);
+
+        let introduced = session_config(&row, &policy, &coordinator, &json!({})).unwrap();
+        assert_eq!(
+            (introduced.config, introduced.admitted),
+            (launch.clone(), false)
+        );
+        let first = session_config(&row, &policy, "s_first", &json!({"title": "x"})).unwrap();
+        assert_eq!(first.config, launch);
+
+        let sent =
+            json!({"config": {"harness": "claude-code", "model": "opus", "sandbox": "auto"}});
+        let after_send = session_config(&row, &policy, &coordinator, &sent).unwrap();
+        assert!(after_send.admitted);
+        assert_eq!(after_send.config, sent["config"]);
+
+        // An incomplete record never stands in for a choice.
+        let partial = json!({"config": {"harness": "codex", "model": " ", "sandbox": "auto"}});
+        assert_eq!(
+            session_config(&row, &policy, &coordinator, &partial)
+                .unwrap()
+                .config,
+            launch
+        );
+
+        assert_eq!(
+            session_config(&row, &policy, "registered-by-computer", &json!({})),
+            None
+        );
+        // Only a Zapper's own computer has a launched coordinator.
+        let mut plain = row.clone();
+        plain["request_config"] = json!({});
+        assert_eq!(
+            session_config(&plain, &policy, &coordinator, &json!({})),
+            None
+        );
+        assert_eq!(
+            launch_sandbox(&zuse_protocol::cloud::CloudRuntimeMode::Auto),
+            ("auto", false)
+        );
     }
 }
