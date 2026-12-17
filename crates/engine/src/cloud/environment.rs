@@ -1390,7 +1390,10 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert_eq!(team.retry(false, Some(3)).await, Retry::Healthy);
         assert_eq!(team.retry(false, None).await, Retry::Healthy);
-        assert!(started.elapsed() < HEALTH_PROBE_LIMIT, "no probe it can't answer");
+        assert!(
+            started.elapsed() < HEALTH_PROBE_LIMIT,
+            "no probe it can't answer"
+        );
         assert!(!retry_pending(&team), "the shared socket is kept");
         // A failure on an older connection still says nothing about this one.
         assert_eq!(team.retry(false, Some(2)).await, Retry::AlreadyReplaced);
@@ -1418,7 +1421,8 @@ mod tests {
                     walk(&path, found);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    if text.contains("cloud::connect_channel(") || text.contains("cloud::connect(") {
+                    if text.contains("cloud::connect_channel(") || text.contains("cloud::connect(")
+                    {
                         found.push(path.display().to_string());
                     }
                 }

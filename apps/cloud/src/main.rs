@@ -2538,7 +2538,11 @@ mod deploy_invariant_tests {
                 Duration::from_secs(value.parse().expect("lb_try_duration in seconds"))
             })
             .collect();
-        assert_eq!(holds.len(), sites, "every site holds requests during a restart");
+        assert_eq!(
+            holds.len(),
+            sites,
+            "every site holds requests during a restart"
+        );
         assert!(holds.iter().all(|hold| *hold >= Duration::from_secs(15)));
         // A websocket stream limit closes every idle chat socket on a timer,
         // whatever the keepalive does.

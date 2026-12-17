@@ -1651,7 +1651,10 @@ mod keepalive_tests {
         // interval ago on every tick, however long it stays idle.
         assert_eq!(keepalive(PING_EVERY), Keepalive::Ping);
         assert_eq!(keepalive(Duration::ZERO), Keepalive::Ping);
-        assert_eq!(keepalive(SILENCE_LIMIT - Duration::from_millis(1)), Keepalive::Ping);
+        assert_eq!(
+            keepalive(SILENCE_LIMIT - Duration::from_millis(1)),
+            Keepalive::Ping
+        );
     }
 
     #[test]

@@ -1334,7 +1334,12 @@ mod liveness_tests {
 
     /// Drive the heartbeat on its real tick for `span`, with the far end
     /// answering (`answering`) each ping at once.
-    fn run(liveness: &mut Liveness, start: Instant, span: Duration, answering: bool) -> Vec<Heartbeat> {
+    fn run(
+        liveness: &mut Liveness,
+        start: Instant,
+        span: Duration,
+        answering: bool,
+    ) -> Vec<Heartbeat> {
         let mut seen = Vec::new();
         let mut now = start;
         while now < start + span {
@@ -1356,9 +1361,15 @@ mod liveness_tests {
         let start = Instant::now();
         let mut liveness = Liveness::new(start);
         let beats = run(&mut liveness, start, Duration::from_secs(600), true);
-        assert!(!beats.contains(&Heartbeat::Reconnect), "an idle socket was dropped");
+        assert!(
+            !beats.contains(&Heartbeat::Reconnect),
+            "an idle socket was dropped"
+        );
         let pings = beats.iter().filter(|b| **b == Heartbeat::Ping).count();
-        assert!(pings >= 600 / PING_AFTER.as_secs() as usize - 1, "pings: {pings}");
+        assert!(
+            pings >= 600 / PING_AFTER.as_secs() as usize - 1,
+            "pings: {pings}"
+        );
     }
 
     /// A half-open socket (the far end gone without a close) is replaced
@@ -1379,6 +1390,9 @@ mod liveness_tests {
         let start = Instant::now();
         let mut liveness = Liveness::new(start);
         assert_eq!(liveness.tick(start + HEARTBEAT_TICK), Heartbeat::Idle);
-        assert_eq!(liveness.tick(start + HEARTBEAT_TICK + PAUSE_GAP), Heartbeat::Reconnect);
+        assert_eq!(
+            liveness.tick(start + HEARTBEAT_TICK + PAUSE_GAP),
+            Heartbeat::Reconnect
+        );
     }
 }
