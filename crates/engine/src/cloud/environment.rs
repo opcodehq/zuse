@@ -15,9 +15,12 @@ use zuse_rpc::{RpcClient, RpcError, RpcReply, reconnect::Control};
 pub const PAUSED_MESSAGE: &str = "Cloud workspace is paused. Connect to resume.";
 pub const PAUSING_MESSAGE: &str =
     "Cloud workspace is pausing. Open saved history to check its state.";
-/// An archived or deleted computer: no connection can open until the thread
-/// is restored, so a reconnect loop must stop on it.
+/// An archived computer: no connection can open until the thread is
+/// restored, so a reconnect loop must stop on it.
 pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
+/// A deleted computer (deleting, or gone with its Zapper): nothing restores
+/// it, so the connection ends for good and nobody is offered a retry.
+pub const DELETED_MESSAGE: &str = "This computer was deleted.";
 
 /// Why a connection stopped trying on its own. Every other failure is
 /// transient: the connection retries it on its own timer, however long it
@@ -25,8 +28,10 @@ pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
-    /// Archived or deleted: no connection opens until the thread is restored.
+    /// Archived: no connection opens until the thread is restored.
     Archived,
+    /// Deleted, or being deleted: final. No retry or restore brings it back.
+    Deleted,
     /// Nobody is signed in on this controller. Signing in lifts it.
     SignedOut,
     /// The controller's account or organization is not the one this
@@ -45,7 +50,7 @@ impl StopReason {
         match self {
             Self::Asleep => "paused",
             Self::SetupFailed => "failed",
-            Self::Archived | Self::SignedOut | Self::AccountChanged => "blocked",
+            Self::Archived | Self::Deleted | Self::SignedOut | Self::AccountChanged => "blocked",
         }
     }
 }
@@ -412,10 +417,11 @@ async fn grant(
             "This workspace requires a runtime update before connecting.",
         ));
     }
-    if row.archived()
-        || matches!(row.state.as_str(), "deleted" | "deleting")
-        || row.desired_state == "deleted"
-    {
+    // Deletion is checked first: a computer deleted while archived is gone.
+    if matches!(row.state.as_str(), "deleted" | "deleting") || row.desired_state == "deleted" {
+        return Err(stopped(StopReason::Deleted, DELETED_MESSAGE));
+    }
+    if row.archived() {
         return Err(stopped(StopReason::Archived, ARCHIVED_MESSAGE));
     }
     if let Some(message) = match row.status_code.as_str() {
@@ -930,7 +936,9 @@ pub(crate) async fn call_when_ready(
         };
         match state {
             "ready" => break,
-            "paused" | "blocked" if message == ARCHIVED_MESSAGE => anyhow::bail!("{message}"),
+            "paused" | "blocked" if message == ARCHIVED_MESSAGE || message == DELETED_MESSAGE => {
+                anyhow::bail!("{message}")
+            }
             _ => {}
         }
         match tokio::time::timeout_at(deadline, status.changed()).await {
@@ -1123,6 +1131,7 @@ mod tests {
     fn only_typed_stops_wait_for_someone() {
         for (reason, state) in [
             (StopReason::Archived, "blocked"),
+            (StopReason::Deleted, "blocked"),
             (StopReason::SignedOut, "blocked"),
             (StopReason::AccountChanged, "blocked"),
             (StopReason::Asleep, "paused"),
@@ -1354,9 +1363,14 @@ mod tests {
     #[tokio::test]
     async fn a_typed_stop_waits_and_an_explicit_retry_tries_at_once() {
         use axum::http::StatusCode;
-        let classes: [(StopReason, fn(usize) -> (StatusCode, Value)); 3] = [
-            (StopReason::Archived, |_| {
+        let classes: [(StopReason, fn(usize) -> (StatusCode, Value)); 4] = [
+            (StopReason::Deleted, |_| {
                 (StatusCode::OK, row("deleted", "deleted", "zuse-rpc-v1"))
+            }),
+            (StopReason::Archived, |_| {
+                let mut archived = row("archived", "archived", "zuse-rpc-v1");
+                archived["desiredState"] = json!("archived");
+                (StatusCode::OK, archived)
             }),
             (StopReason::SetupFailed, |_| {
                 (
@@ -1404,6 +1418,55 @@ mod tests {
             drop(environment);
             server.abort();
         }
+    }
+    /// REGRESSION GUARD (2026-12-17): deleting a cloud Zapper fenced its
+    /// computer's gateway (4101 "workspace generation changed"), the
+    /// connection went back to reading the row, and the row said deleted.
+    /// That stopped as "archived", so the chat offered "Unarchive this
+    /// thread before connecting" with Reconnect. A computer deleted while
+    /// the connection retries now ends for good as deleted: typed, final,
+    /// and never read again on its own.
+    #[tokio::test]
+    async fn a_computer_deleted_under_a_retrying_connection_ends_for_good() {
+        use axum::http::StatusCode;
+        // Up (its ticket refused, as a fenced gateway leaves it), then gone.
+        let (origin, reads, server) = fixture(|n| {
+            if n < 2 {
+                (StatusCode::OK, row("ready", "ready", "zuse-rpc-v1"))
+            } else {
+                (StatusCode::OK, row("deleted", "deleted", "zuse-rpc-v1"))
+            }
+        })
+        .await;
+        let data = tempfile::tempdir().unwrap();
+        let auth = local_auth(&origin, data.path());
+        let account = auth.user_id().unwrap();
+        let api = Arc::new(CloudApi::new(&origin).unwrap());
+        let environment =
+            api.environments
+                .open(api.clone(), auth, account, "computer".into(), false);
+        let mut status = environment.status.clone();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while status.borrow_and_update().reason.is_none() {
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the deletion is reported");
+        let stopped = status.borrow().clone();
+        assert_eq!(stopped.reason, Some(StopReason::Deleted));
+        assert_eq!(stopped.state, "blocked");
+        assert_eq!(stopped.message, DELETED_MESSAGE);
+        assert!(!stopped.message.contains("Unarchive"));
+        let before = reads.load(Ordering::Acquire);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(
+            reads.load(Ordering::Acquire),
+            before,
+            "a deleted computer is not retried on a timer"
+        );
+        drop(environment);
+        server.abort();
     }
     /// After a sleep the access token has run out and the account service is
     /// not reachable yet for the first refresh. That attempt used to park the

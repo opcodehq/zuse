@@ -10,7 +10,10 @@
 //! connection has stayed up for `SETTLE`, and an outage that comes back
 //! within `SETTLE` is the same outage, so a connection that drops repeatedly
 //! cannot make the notice flash on and off. Reconnect is offered only when
-//! the controller has stopped retrying on its own.
+//! the controller has stopped retrying on its own, and never for a
+//! conversation that ended (its Zapper or computer deleted, its chat
+//! archived): that one says so quietly and for good.
+use super::Ended;
 use gpui::SharedString;
 use std::time::{Duration, Instant};
 
@@ -53,6 +56,8 @@ pub(crate) enum Observation {
     Retrying(Fault),
     /// The controller stopped retrying, for this reason.
     GaveUp(SharedString),
+    /// The conversation ended: nothing reconnects it.
+    Ended(Ended),
 }
 
 /// What the user is told.
@@ -62,11 +67,22 @@ pub(crate) enum Notice {
     Retrying(Fault),
     /// Automatic retry stopped: the reason, and a way to try again.
     GaveUp(SharedString),
+    /// The conversation ended (deleted or archived). One quiet line and no
+    /// button: Reconnect cannot bring it back.
+    Ended(Ended),
 }
 impl Notice {
-    /// Only a connection that stopped retrying offers Reconnect.
+    /// Only a connection that stopped retrying offers Reconnect; an ended
+    /// conversation never does.
     pub(crate) fn offers_reconnect(&self) -> bool {
         matches!(self, Self::GaveUp(_))
+    }
+    /// The same notice for a Zapper's conversation: its Zapper went.
+    pub(crate) fn for_zapper(self, zapper: bool) -> Self {
+        match self {
+            Self::Ended(ended) => Self::Ended(ended.for_zapper(zapper)),
+            other => other,
+        }
     }
     /// The strip's text.
     pub(crate) fn text(&self) -> SharedString {
@@ -74,6 +90,7 @@ impl Notice {
             Self::Retrying(Fault::Cloud) => CLOUD_UNREACHABLE.into(),
             Self::Retrying(Fault::Computer) => COMPUTER_RECONNECTING.into(),
             Self::GaveUp(reason) => reason.clone(),
+            Self::Ended(ended) => ended.text().into(),
         }
     }
 }
@@ -92,12 +109,17 @@ pub(crate) struct ConnectionHealth {
     up_since: Option<Instant>,
     fault: Fault,
     gave_up: Option<SharedString>,
+    /// Terminal: once ended, nothing else is observed.
+    ended: Option<Ended>,
 }
 
 impl ConnectionHealth {
     /// Record what the connection is doing at `now`. Repeating the same
     /// observation changes nothing.
     pub(crate) fn observe(&mut self, observation: Observation, now: Instant) {
+        if self.ended.is_some() {
+            return;
+        }
         if self.settled(now) {
             self.down_since = None;
             self.up_since = None;
@@ -120,10 +142,19 @@ impl ConnectionHealth {
                 self.up_since = None;
                 self.down_since.get_or_insert(now);
             }
+            Observation::Ended(ended) => {
+                self.ended = Some(ended);
+                self.gave_up = None;
+                self.down_since = None;
+                self.up_since = None;
+            }
         }
     }
     /// What to tell the user at `now`, if anything.
     pub(crate) fn notice(&self, now: Instant) -> Option<Notice> {
+        if let Some(ended) = self.ended {
+            return Some(Notice::Ended(ended));
+        }
         if let Some(reason) = &self.gave_up {
             return Some(Notice::GaveUp(reason.clone()));
         }
@@ -135,7 +166,7 @@ impl ConnectionHealth {
     /// outage reaching `SHOW_AFTER`, or a recovery reaching `SETTLE`. The
     /// owner repaints then.
     pub(crate) fn next_change(&self, now: Instant) -> Option<Instant> {
-        if self.gave_up.is_some() {
+        if self.gave_up.is_some() || self.ended.is_some() {
             return None;
         }
         let since = self.down_since?;
@@ -245,6 +276,39 @@ mod tests {
         assert_eq!(notice.text(), "Sign in again.");
         health.observe(Observation::Healthy, start + secs(3700));
         assert!(health.notice(start + secs(3700) + SETTLE).is_none());
+    }
+
+    /// REGRESSION GUARD (2026-12-17): a deleted Zapper's chat said
+    /// "Unarchive this thread before connecting." with Reconnect. An ended
+    /// conversation says so quietly, at once and for good: no Reconnect,
+    /// no timer, and no later observation brings a retry back.
+    #[test]
+    fn an_ended_conversation_never_offers_reconnect() {
+        let start = Instant::now();
+        let mut health = ConnectionHealth::default();
+        health.observe(Observation::Retrying(Fault::Computer), start);
+        health.observe(Observation::Ended(Ended::Deleted), start + secs(1));
+        let notice = health.notice(start + secs(1)).unwrap();
+        assert!(!notice.offers_reconnect());
+        assert_eq!(notice.text(), "This computer was deleted.");
+        assert_eq!(
+            notice.clone().for_zapper(true).text(),
+            "This Zapper was deleted."
+        );
+        assert_eq!(health.next_change(start + secs(1)), None);
+        for later in [
+            Observation::GaveUp("Unarchive this thread before connecting.".into()),
+            Observation::Retrying(Fault::Cloud),
+            Observation::Healthy,
+        ] {
+            health.observe(later, start + secs(5));
+            assert_eq!(health.notice(start + secs(60)), Some(notice.clone()));
+        }
+        let mut archived = ConnectionHealth::default();
+        archived.observe(Observation::Ended(Ended::Archived), start);
+        let notice = archived.notice(start).unwrap();
+        assert!(!notice.offers_reconnect());
+        assert!(!notice.text().contains("Unarchive"));
     }
 
     #[test]
