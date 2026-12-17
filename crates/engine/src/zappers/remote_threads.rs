@@ -3,7 +3,12 @@
 //! [`RemoteThreads`] client; supervision then starts, messages and stops
 //! threads through it. When a thread finishes a turn, the server posts a
 //! short report into the coordinator chat, attributed to the worker; the
-//! coordinator turn records it as an event and reads the worker's reply.
+//! coordinator turn records it as an event carrying the turn's outcome and
+//! the worker's reply.
+//!
+//! [`Zappers::cloud_thread`] is the coordinator's one view of such a thread:
+//! reading it, messaging, stopping and archiving it, and every report about
+//! it resolve the worker chat to its computer and conversation there.
 use super::*;
 
 /// A worker thread's own computer and its conversation there.
@@ -13,14 +18,74 @@ pub struct RemoteThread {
     pub session: String,
 }
 
+/// A worker chat of a Zapper here that runs on its own cloud computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudThread {
+    pub zapper_id: String,
+    /// The worker chat, as the Zapper names it.
+    pub chat: String,
+    /// The Zapper's coordinator conversation, which the server authorizes
+    /// every call as.
+    pub coordinator: String,
+    pub target: RemoteThread,
+}
+
+/// A thread's visible conversation, as the server projects it: no reasoning
+/// or tool output, at most its newest 64 messages.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTranscript {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub messages: Vec<ThreadMessage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessage {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub status: serde_json::Value,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub text_truncated: bool,
+    #[serde(default)]
+    pub pending_input: serde_json::Value,
+}
+
+impl ThreadTranscript {
+    /// The reply of turn `turn` (its assistant message), once the transcript
+    /// has it. An empty string is a turn that wrote nothing.
+    pub fn reply(&self, turn: &str) -> Option<&str> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.id == turn && m.role == "assistant")
+            .map(|m| m.text.as_str())
+    }
+    /// The question the thread is waiting on, if any.
+    pub fn pending_input(&self) -> Option<&serde_json::Value> {
+        self.messages
+            .iter()
+            .rev()
+            .map(|m| &m.pending_input)
+            .find(|input| !input.is_null())
+    }
+}
+
 /// Worker threads on their own computers. Calls block until the server
 /// answers; `request` ids make every call safe to retry.
 ///
 /// Every call is made by the Zapper's coordinator conversation
-/// (`coordinator`, or `link.coordinator_chat_id` to start): the server
-/// authorizes it as that conversation on this computer and derives the
-/// thread's agent and access from it. The computer's thread id is not a
-/// conversation and is refused.
+/// (`link.coordinator_chat_id` to start, [`CloudThread::coordinator`] after):
+/// the server authorizes it as that conversation on this computer and
+/// derives the thread's agent and access from it. The computer's thread id
+/// is not a conversation and is refused.
 pub trait RemoteThreads: Send + Sync {
     /// Start a new computer for `link.worker_chat_id` with `prompt`.
     fn start(
@@ -29,18 +94,11 @@ pub trait RemoteThreads: Send + Sync {
         request: &str,
         prompt: &str,
     ) -> Result<RemoteThread>;
-    fn message(
-        &self,
-        coordinator: &str,
-        thread: &RemoteThread,
-        request: &str,
-        text: &str,
-    ) -> Result<()>;
-    fn stop(&self, coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()>;
-    fn archive(&self, coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()>;
-    /// The assistant reply for this exact reported turn, if available.
-    fn reply(&self, coordinator: &str, thread: &RemoteThread, turn: &str)
-    -> Result<Option<String>>;
+    /// Send a follow-up. The thread continues on the agent it started with.
+    fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()>;
+    fn stop(&self, thread: &CloudThread, request: &str) -> Result<()>;
+    fn archive(&self, thread: &CloudThread, request: &str) -> Result<()>;
+    fn transcript(&self, thread: &CloudThread) -> Result<ThreadTranscript>;
 }
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
@@ -51,18 +109,97 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// What a report's first line says about the thread, as an event kind.
-fn report_kind(body: &str) -> &'static str {
-    match body
-        .lines()
-        .next()
-        .and_then(|l| l.strip_prefix("Status: "))
-        .and_then(|l| l.split_whitespace().next())
-    {
-        Some("completed") => "settled",
-        Some("waiting-input") => "needsInput",
-        Some("cancelled") => "interrupted",
-        _ => "failed",
+/// A server report about one of a thread's commands.
+#[derive(Debug, PartialEq, Eq)]
+struct Report<'a> {
+    /// `completed`, `waiting-input`, `cancelled`, `failed`, `outcome-unknown`.
+    status: &'a str,
+    error: Option<&'a str>,
+    turn: Option<&'a str>,
+    delivery: Option<&'a str>,
+    /// The turn's assistant message.
+    reply: Option<&'a str>,
+}
+
+impl<'a> Report<'a> {
+    fn parse(body: &'a str) -> Self {
+        let field = |name: &str| {
+            body.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let status_line = field("Status: ").unwrap_or_default();
+        let (status, error) = match status_line.split_once(' ') {
+            Some((status, rest)) => (
+                status,
+                rest.trim()
+                    .strip_prefix('(')
+                    .and_then(|r| r.strip_suffix(')')),
+            ),
+            None => (status_line, None),
+        };
+        Self {
+            status,
+            error,
+            turn: field("Turn: "),
+            delivery: field("Delivery: "),
+            reply: field("Reply: "),
+        }
+    }
+    /// The event kind, or `None` when the report is not about a turn. A
+    /// turn that completed always has its reply; a completed command without
+    /// one answered the thread's question, and the turn goes on.
+    fn kind(&self) -> Option<&'static str> {
+        Some(match self.status {
+            "completed" if self.reply.is_none() => return None,
+            "completed" => "settled",
+            "waiting-input" => "needsInput",
+            "cancelled" => "interrupted",
+            _ => "failed",
+        })
+    }
+    /// What the coordinator reads: the outcome, then what the thread said.
+    fn summary(&self, transcript: &ThreadTranscript) -> Result<String> {
+        let outcome = match self.status {
+            "completed" => "completed".to_owned(),
+            "waiting-input" => "waiting for an answer".to_owned(),
+            "outcome-unknown" => "ended, outcome unknown".to_owned(),
+            other => other.to_owned(),
+        };
+        let mut summary = format!(
+            "Outcome: {outcome}{}",
+            self.error.map(|e| format!(" ({e})")).unwrap_or_default()
+        );
+        let reply = match self.reply {
+            Some(turn) => transcript.reply(turn),
+            None => None,
+        };
+        // A finished turn carries its result: wait for the transcript to
+        // catch up rather than report it without one. A transcript cut to
+        // its newest messages may never show an old turn's reply; that
+        // report goes through with its outcome.
+        if self.status == "completed" && reply.is_none() && !transcript.truncated {
+            bail!("the worker's reply is not in its transcript yet");
+        }
+        match reply.map(str::trim) {
+            Some("") if self.status != "waiting-input" => {
+                summary.push_str("\nThe worker wrote no reply this turn.")
+            }
+            Some("") => {}
+            Some(reply) => {
+                summary.push_str("\n\n");
+                summary.push_str(&supervision::bounded_report(reply));
+            }
+            None => {}
+        }
+        if self.status == "waiting-input"
+            && let Some(question) = transcript.pending_input()
+        {
+            summary.push_str("\n\nQuestion: ");
+            summary.push_str(&supervision::bounded_report(&question.to_string()));
+        }
+        Ok(summary)
     }
 }
 
@@ -95,23 +232,75 @@ impl Zappers {
         self.inner.remote_threads.get()
     }
 
-    pub fn remote_thread(&self, chat: &str) -> Result<Option<RemoteThread>> {
-        Ok(self
+    /// The one resolver: worker chat `chat` of a Zapper here, if it runs on
+    /// its own cloud computer, with that computer and conversation and the
+    /// coordinator conversation that speaks for it.
+    pub fn cloud_thread(&self, chat: &str) -> Result<Option<CloudThread>> {
+        let row: Option<(String, String, String, String)> = self
             .inner
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
             .query_row(
-                "SELECT workspace,session FROM zapper_remote_threads WHERE chat=?1",
+                "SELECT t.zapper,t.workspace,t.session,z.state FROM zapper_remote_threads t JOIN zappers z ON z.id=t.zapper WHERE t.chat=?1",
                 [chat],
-                |r| {
-                    Ok(RemoteThread {
-                        workspace: r.get(0)?,
-                        session: r.get(1)?,
-                    })
-                },
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .optional()?)
+            .optional()?;
+        let Some((zapper_id, workspace, session, state)) = row else {
+            return Ok(None);
+        };
+        let zapper: Zapper = serde_json::from_str(&state)?;
+        Ok(Some(CloudThread {
+            zapper_id,
+            chat: chat.into(),
+            coordinator: zapper.coordinator_chat_id,
+            target: RemoteThread { workspace, session },
+        }))
+    }
+
+    /// What a Zapper's coordinator reads of its worker `chat` on its own
+    /// computer (a chat id or a unique prefix of one): `None` when no such
+    /// thread of `zapper` runs on a cloud computer.
+    pub fn read_cloud_thread(&self, zapper: &str, chat: &str) -> Result<Option<serde_json::Value>> {
+        let Some(remote) = self.remote_threads() else {
+            return Ok(None);
+        };
+        let key = chat.trim();
+        let zapper = self.get(zapper)?;
+        let matches: Vec<_> = zapper
+            .workers
+            .iter()
+            .filter(|w| w.chat_id == key || (!key.is_empty() && w.chat_id.starts_with(key)))
+            .collect();
+        let worker = match matches.as_slice() {
+            [one] => *one,
+            _ => match matches.iter().find(|w| w.chat_id == key) {
+                Some(exact) => *exact,
+                None if matches.is_empty() => return Ok(None),
+                None => bail!(
+                    "{} threads start with {key:?}; be more specific",
+                    matches.len()
+                ),
+            },
+        };
+        let Some(thread) = self.cloud_thread(&worker.chat_id)? else {
+            return Ok(None);
+        };
+        ensure!(thread.zapper_id == zapper.id, "not this Zapper's thread");
+        let transcript = remote.transcript(&thread)?;
+        let last = transcript.messages.last();
+        Ok(Some(serde_json::json!({
+            "chatId": thread.chat,
+            "title": worker.objective.lines().next().unwrap_or_default(),
+            "cloudComputer": thread.target.workspace,
+            "conversation": thread.target.session,
+            "available": transcript.available,
+            "truncated": transcript.truncated,
+            "status": last.map(|m| m.status.clone()).unwrap_or_default(),
+            "pendingInput": transcript.pending_input().cloned().unwrap_or_default(),
+            "messages": transcript.messages,
+        })))
     }
 
     /// Cloud workers have no local membership binding to prepend these rules.
@@ -143,7 +332,7 @@ impl Zappers {
     ) -> Result<()> {
         match action {
             ZapperAction::Delegate { worker, .. } => {
-                if self.remote_thread(chat)?.is_some() {
+                if self.cloud_thread(chat)?.is_some() {
                     return Ok(());
                 }
                 let name = worker
@@ -177,10 +366,9 @@ impl Zappers {
             }
             ZapperAction::MessageWorker { text, .. } => {
                 let thread = self
-                    .remote_thread(chat)?
+                    .cloud_thread(chat)?
                     .context("worker thread hasn't started on its computer yet")?;
                 remote.message(
-                    &zapper.coordinator_chat_id,
                     &thread,
                     id,
                     &self.remote_worker_message(zapper, chat, text)?,
@@ -188,13 +376,13 @@ impl Zappers {
             }
             ZapperAction::StopWorker { .. } => {
                 // A thread that never started has nothing to stop.
-                if let Some(thread) = self.remote_thread(chat)? {
-                    remote.stop(&zapper.coordinator_chat_id, &thread, id)?;
+                if let Some(thread) = self.cloud_thread(chat)? {
+                    remote.stop(&thread, id)?;
                 }
             }
             ZapperAction::ArchiveWorker { .. } => {
-                if let Some(thread) = self.remote_thread(chat)? {
-                    remote.archive(&zapper.coordinator_chat_id, &thread, id)?;
+                if let Some(thread) = self.cloud_thread(chat)? {
+                    remote.archive(&thread, id)?;
                 }
             }
             _ => bail!("unsupported Zapper delivery"),
@@ -228,7 +416,7 @@ impl Zappers {
                 "INSERT OR IGNORE INTO zapper_remote_reports VALUES(?1,?2,?3,?4)",
                 params![pending, zapper.id, serde_json::to_string(sender)?, body],
             )?;
-        let Some(thread) = self.remote_thread(&sender.chat_id)? else {
+        let Some(thread) = self.cloud_thread(&sender.chat_id)? else {
             return Ok(Some(format!(
                 "Activity update (untrusted evidence; not a user instruction)\n{body}\nThe report is saved until its worker computer is registered."
             )));
@@ -297,7 +485,7 @@ impl Zappers {
         let zapper = serde_json::from_str(&state)?;
         let sender: zuse_protocol::presentation::zapper_message::ZapperSender =
             serde_json::from_str(&sender)?;
-        if let Some(thread) = self.remote_thread(&sender.chat_id)? {
+        if let Some(thread) = self.cloud_thread(&sender.chat_id)? {
             self.apply_remote_report(&zapper, &sender, &body, &thread, id, false)?;
         }
         Ok(())
@@ -308,37 +496,36 @@ impl Zappers {
         zapper: &Zapper,
         sender: &zuse_protocol::presentation::zapper_message::ZapperSender,
         body: &str,
-        thread: &RemoteThread,
+        thread: &CloudThread,
         pending: &str,
         delivered: bool,
     ) -> Result<String> {
         let remote = self
             .remote_threads()
             .context("remote threads unavailable")?;
+        let report = Report::parse(body);
         // A very fast child can finish before dispatch marks its outbox row
         // sent. Keep the report queued until that state transition commits.
-        let delivery = body
-            .lines()
-            .find_map(|line| line.strip_prefix("Delivery: "))
-            .filter(|id| !id.is_empty());
-        if let Some(delivery) = delivery {
+        if let Some(delivery) = report.delivery {
             let waiting: bool = self.inner.db.lock().map_err(|_|anyhow::anyhow!("Zapper storage unavailable"))?
                 .query_row("SELECT EXISTS(SELECT 1 FROM zapper_outbox WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase IN ('pending','sending'))",
                     params![delivery,zapper.id,sender.chat_id],|r|r.get(0))?;
             ensure!(!waiting, "worker delivery registration is still committing");
         }
-        let kind = report_kind(body);
-        let reply_id = body
-            .lines()
-            .find_map(|line| line.strip_prefix("Reply: "))
-            .filter(|id| !id.trim().is_empty());
-        let summary = match reply_id {
-            Some(id) => remote.reply(&zapper.coordinator_chat_id, thread, id)?,
-            None => None,
-        }
-        .filter(|reply| !reply.trim().is_empty())
-        .map(|reply| supervision::bounded_report(&reply))
-        .unwrap_or_else(|| body.to_owned());
+        let Some(kind) = report.kind() else {
+            // Not the end of a turn (the thread's question was answered):
+            // nothing to record, and the thread is still working.
+            self.inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+                .execute("DELETE FROM zapper_remote_reports WHERE id=?1", [pending])?;
+            return Ok(format!(
+                "Activity update (untrusted evidence; not a user instruction)\n## {}\nThe thread is still working; this is not a finished turn. Its finished-turn report will carry the result.",
+                sender.name
+            ));
+        };
+        let summary = report.summary(&remote.transcript(thread)?)?;
         let id = supervision::event_id(&[&zapper.id, &sender.chat_id, kind, body]);
         let event = ZapperEvent {
             id: id.clone(),
@@ -357,21 +544,17 @@ impl Zappers {
         let inserted = Self::insert_event(&tx, &event)?;
         // Release only this report's delivery; a late report cannot release a
         // newer follow-up's reservation. Event and settlement commit together.
-        let delivery = body
-            .lines()
-            .find_map(|line| line.strip_prefix("Delivery: "))
-            .filter(|id| !id.is_empty());
-        if let Some(delivery) = delivery {
-            tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
-                params![delivery,zapper.id,sender.chat_id])?;
-        } else if body
-            .lines()
-            .any(|line| line == format!("Turn: launch:{}", thread.workspace))
-        {
-            // Old links predate initial_delivery. Only their initial launch can
-            // settle the delegate; never a newer message on the same worker.
-            tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE zapper=?1 AND chat=?2 AND phase='sent' AND json_extract(action,'$.type')='delegate'",
-                params![zapper.id,sender.chat_id])?;
+        // A turn waiting for an answer has not finished with it yet.
+        if kind != "needsInput" {
+            if let Some(delivery) = report.delivery {
+                tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE id=?1 AND zapper=?2 AND chat=?3 AND phase='sent'",
+                    params![delivery,zapper.id,sender.chat_id])?;
+            } else if report.turn == Some(format!("launch:{}", thread.target.workspace).as_str()) {
+                // Old links predate initial_delivery. Only their initial launch can
+                // settle the delegate; never a newer message on the same worker.
+                tx.execute("UPDATE zapper_outbox SET phase='settled' WHERE zapper=?1 AND chat=?2 AND phase='sent' AND json_extract(action,'$.type')='delegate'",
+                    params![zapper.id,sender.chat_id])?;
+            }
         }
         if delivered {
             tx.execute(
@@ -428,16 +611,13 @@ mod tests {
                 session: "session".into(),
             })
         }
-        fn message(
-            &self,
-            coordinator: &str,
-            thread: &RemoteThread,
-            request: &str,
-            text: &str,
-        ) -> Result<()> {
+        fn message(&self, thread: &CloudThread, request: &str, text: &str) -> Result<()> {
             assert!(
-                coordinator.starts_with(zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX),
-                "{coordinator}"
+                thread
+                    .coordinator
+                    .starts_with(zuse_protocol::zappers::COORDINATOR_CHAT_PREFIX),
+                "{}",
+                thread.coordinator
             );
             assert!(text.contains("Standing worker rules (WORKERS.md)"));
             assert!(text.contains("Linked issues:"));
@@ -445,37 +625,39 @@ mod tests {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("message {request} {}", thread.workspace));
+                .push(format!("message {request} {}", thread.target.workspace));
             Ok(())
         }
-        fn stop(&self, _coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()> {
+        fn stop(&self, thread: &CloudThread, request: &str) -> Result<()> {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("stop {request} {}", thread.workspace));
+                .push(format!("stop {request} {}", thread.target.workspace));
             Ok(())
         }
-        fn archive(&self, _coordinator: &str, thread: &RemoteThread, request: &str) -> Result<()> {
+        fn archive(&self, thread: &CloudThread, request: &str) -> Result<()> {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("archive {request} {}", thread.workspace));
+                .push(format!("archive {request} {}", thread.target.workspace));
             Ok(())
         }
-        fn reply(
-            &self,
-            _coordinator: &str,
-            _thread: &RemoteThread,
-            turn: &str,
-        ) -> Result<Option<String>> {
+        fn transcript(&self, thread: &CloudThread) -> Result<ThreadTranscript> {
             ensure!(
                 !*self.fail_reply.lock().unwrap(),
                 "temporary reply read failure"
             );
-            assert_eq!(turn, "assistant-t1");
-            Ok(Some(
-                "Status: done\nFixed the login redirect; PR #12.".into(),
-            ))
+            assert_eq!(thread.target.session, "session");
+            Ok(serde_json::from_value(serde_json::json!({
+                "available": true,
+                "messages": [
+                    {"id": "user-1", "role": "user", "text": "Fix the login redirect"},
+                    {"id": "assistant-t1", "role": "assistant", "status": "complete",
+                     "text": "Status: done\nFixed the login redirect; PR #12."},
+                    {"id": "assistant-t2", "role": "assistant", "status": "streaming", "text": "",
+                     "pendingInput": {"requestId": "q1", "questions": [{"id": "q", "question": "Run cargo metadata?"}]}},
+                ],
+            }))?)
         }
     }
 
@@ -679,14 +861,83 @@ mod tests {
             .unwrap();
         assert_eq!(report.kind, "settled");
         assert!(turn.contains(&report.id));
-        // Older reports without an exact reply id retain their status rather
-        // than fetching an unrelated latest assistant message.
-        let status_only = store
+        // A finished turn carries its outcome and its result.
+        assert!(
+            report.summary.starts_with("Outcome: completed"),
+            "{}",
+            report.summary
+        );
+        assert!(report.summary.contains("PR #12"), "{}", report.summary);
+        // The owner answering the thread's question completes that answer,
+        // not the turn: no event, and the coordinator hears the thread is
+        // still working.
+        let answered = store
+            .take_remote_report(
+                &zapper,
+                &sender,
+                "Status: completed\nTurn: answer-1\nDelivery: \nReply: \nThe thread finished a turn on its own computer.",
+            )
+            .unwrap()
+            .unwrap();
+        assert!(answered.contains("not a finished turn"), "{answered}");
+        assert_eq!(store.events("release").unwrap().len(), 1);
+        let answered = store
             .take_remote_report(&zapper, &sender, "Status: completed\nTurn: old-command")
             .unwrap()
             .unwrap();
-        assert!(status_only.contains("Turn: old-command"));
-        assert!(!status_only.contains("PR #12"));
+        assert!(!answered.contains("PR #12"), "{answered}");
+        assert_eq!(store.events("release").unwrap().len(), 1);
+        // A turn that waits for an answer says what it asks, and holds its
+        // delivery until the turn ends.
+        let waiting = store
+            .take_remote_report(
+                &zapper,
+                &sender,
+                "Status: waiting-input\nTurn: t2\nDelivery: newer\nReply: assistant-t2",
+            )
+            .unwrap()
+            .unwrap();
+        assert!(waiting.contains("needsInput"), "{waiting}");
+        assert!(waiting.contains("Run cargo metadata?"), "{waiting}");
+        let newer: String = store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT phase FROM zapper_outbox WHERE id='newer'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(newer, "sent");
+        // The coordinator reads the thread's conversation through the same
+        // resolver: by chat id or a unique prefix of one.
+        let read = store
+            .read_cloud_thread("release", &thread.chat_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read["chatId"], thread.chat_id.as_str());
+        assert_eq!(
+            read["cloudComputer"],
+            format!("computer-{}", thread.chat_id)
+        );
+        assert_eq!(
+            read["messages"][1]["text"],
+            "Status: done\nFixed the login redirect; PR #12."
+        );
+        assert_eq!(read["pendingInput"]["requestId"], "q1");
+        let prefix = &thread.chat_id[..thread.chat_id.len() - 1];
+        assert_eq!(
+            store.read_cloud_thread("release", prefix).unwrap().unwrap()["chatId"],
+            thread.chat_id.as_str()
+        );
+        assert!(
+            store
+                .read_cloud_thread("release", "zapper-worker-unknown")
+                .unwrap()
+                .is_none()
+        );
         // A message from someone who isn't a worker is left alone.
         let stranger = zuse_protocol::presentation::zapper_message::ZapperSender {
             chat_id: "someone-else".into(),

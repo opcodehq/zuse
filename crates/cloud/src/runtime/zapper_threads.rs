@@ -3,6 +3,9 @@
 //! coordinator chat, attributed to the worker. Posting it is an ordinary
 //! command admission, so it wakes the coordinator's computer if it sleeps.
 //! The Zapper then reads the worker's reply from the worker's conversation.
+//!
+//! [`ThreadLink`] is the server's one view of a thread: every route that
+//! wakes, messages, archives or reports a thread resolves it here.
 use super::*;
 use zuse_protocol::cloud_orchestration::ZapperThread;
 use zuse_protocol::cloud_task_commands as wire;
@@ -13,6 +16,25 @@ use zuse_protocol::presentation::zapper_message::{ZapperSender, from_sender};
 const THREADS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_zapper_thread_reports') IS NOT NULL";
 /// Retries of a report that could not be posted yet, before it is dropped.
 const MAX_ATTEMPTS: i32 = 20;
+/// Whether execution row `e` ran a turn of its own. Only commands on the
+/// conversation's execution lane do (a run, a queued message once sent, the
+/// launch prompt). Answers to a question, steers and stops ride the control
+/// lane: they complete when delivered while the turn goes on, so they never
+/// report a finished turn.
+const TURN_COMMAND: &str = "EXISTS(SELECT 1 FROM zuse_rust_mailbox_commands c WHERE c.workspace_id=e.workspace_id AND c.command_id=e.command_id AND c.lane='task-execution:'||e.session_id)";
+
+/// A Zapper's worker thread: its own computer (`child`) and the coordinator
+/// conversation on the Zapper's computer (`parent`) that hears back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThreadLink {
+    pub child: String,
+    pub parent: String,
+    pub coordinator_chat: String,
+    pub zapper_id: String,
+    pub worker_chat: String,
+    pub name: String,
+    pub initial_delivery: String,
+}
 
 impl RuntimeControl {
     pub(crate) async fn validate_zapper_thread(
@@ -72,31 +94,58 @@ impl RuntimeControl {
         )
         .await?
         {
-            sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT workspace_id,command_id||':'||state,state,error_code,updated_at,$2 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') ON CONFLICT DO NOTHING")
+            sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT e.workspace_id,e.command_id||':'||e.state,e.state,e.error_code,e.updated_at,$2 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') AND {TURN_COMMAND} ON CONFLICT DO NOTHING"))
                 .bind(child).bind(now).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())
     }
 
-    /// Whether `child` is a worker thread of a Zapper on `parent`.
-    pub(crate) async fn is_zapper_thread(
+    /// The thread `child` runs for a Zapper, if it runs one.
+    pub(crate) async fn zapper_thread_link(
+        &self,
+        child: &str,
+    ) -> Result<Option<ThreadLink>, ApiError> {
+        if !crate::db::schema::present_in(&mut *self.pool.acquire().await?, THREADS_SCHEMA).await? {
+            return Ok(None);
+        }
+        let row: Option<(String, String, String, String, String, String, String)> = sqlx::query_as("SELECT child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery FROM zuse_rust_zapper_threads WHERE child_workspace=$1")
+            .bind(child)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(
+            |(child, parent, coordinator_chat, zapper_id, worker_chat, name, initial_delivery)| {
+                ThreadLink {
+                    child,
+                    parent,
+                    coordinator_chat,
+                    zapper_id,
+                    worker_chat,
+                    name,
+                    initial_delivery,
+                }
+            },
+        ))
+    }
+
+    /// The thread `child` runs for a Zapper on computer `parent`: only that
+    /// Zapper's computer may wake, message without choosing an agent, or
+    /// archive it.
+    pub(crate) async fn zapper_thread_of(
         &self,
         parent: &str,
         child: &str,
-    ) -> Result<bool, ApiError> {
-        if !crate::db::schema::present_in(&mut *self.pool.acquire().await?, THREADS_SCHEMA).await? {
-            return Ok(false);
-        }
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1 AND parent_workspace=$2)")
-            .bind(child)
-            .bind(parent)
-            .fetch_one(&self.pool)
-            .await?)
+    ) -> Result<Option<ThreadLink>, ApiError> {
+        Ok(self
+            .zapper_thread_link(child)
+            .await?
+            .filter(|link| link.parent == parent))
     }
 
     /// A turn of `child` ended, or waits for input: queue a report when it
-    /// works for a Zapper. Runs in the progress transaction.
+    /// works for a Zapper. Only a command that ran a turn reports: answering
+    /// the thread's question is not the end of its turn. Runs in the progress
+    /// transaction.
     pub(in crate::runtime) async fn queue_zapper_report_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -116,12 +165,13 @@ impl RuntimeControl {
             .and_then(|s| s.as_str().map(str::to_owned))
             .unwrap_or_default();
         // A turn that waited for input and then ended reports both.
-        sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT $1,$2,$3,$4,$5,$5 WHERE EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1) ON CONFLICT DO NOTHING")
+        sqlx::query(&format!("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT $1,$2,$3,$4,$5,$5 WHERE EXISTS(SELECT 1 FROM zuse_rust_zapper_threads WHERE child_workspace=$1) AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=$1 AND e.command_id=$6 AND {TURN_COMMAND}) ON CONFLICT DO NOTHING"))
             .bind(child)
             .bind(format!("{command}:{state}"))
             .bind(state)
             .bind(error)
             .bind(now)
+            .bind(command)
             .execute(&mut **tx)
             .await?;
         Ok(())
@@ -140,16 +190,25 @@ impl RuntimeControl {
         let Some((child, command, state, error, attempts)) = due else {
             return Ok(false);
         };
-        let (parent, coordinator, zapper, worker, name, initial_delivery): (String, String, String, String, String, String) = sqlx::query_as("SELECT parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery FROM zuse_rust_zapper_threads WHERE child_workspace=$1")
-            .bind(&child)
-            .fetch_one(&self.pool)
-            .await?;
         let done = || async {
             sqlx::query("DELETE FROM zuse_rust_zapper_thread_reports WHERE child_workspace=$1 AND command_id=$2")
                 .bind(&child)
                 .bind(&command)
                 .execute(&self.pool)
                 .await
+        };
+        let Some(ThreadLink {
+            parent,
+            coordinator_chat: coordinator,
+            zapper_id: zapper,
+            worker_chat: worker,
+            name,
+            initial_delivery,
+            ..
+        }) = self.zapper_thread_link(&child).await?
+        else {
+            done().await?;
+            return Ok(true);
         };
         let row: Option<Value> = sqlx::query_scalar(
             "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
@@ -175,9 +234,14 @@ impl RuntimeControl {
             .or_else(|| (turn == launch_command_id(&child)).then_some(initial_delivery.as_str()))
             .unwrap_or_default();
         let body = format!(
-            "Status: {state}{}\nTurn: {turn}\nDelivery: {delivery}\nReply: {}\nThe thread finished a turn on its own computer; read its reply in its conversation.",
+            "Status: {state}{}\nTurn: {turn}\nDelivery: {delivery}\nReply: {}\n{}",
             error.map(|e| format!(" ({e})")).unwrap_or_default(),
-            reply.as_deref().unwrap_or_default()
+            reply.as_deref().unwrap_or_default(),
+            if state == "waiting-input" {
+                "The thread is waiting for an answer on its own computer."
+            } else {
+                "The thread finished a turn on its own computer."
+            }
         );
         let text = from_sender(
             &ZapperSender {

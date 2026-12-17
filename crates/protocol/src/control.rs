@@ -13,6 +13,10 @@ pub const ZAPPER_EVENTS: &str = "ZapperEvents";
 /// One issue in full, including activity the coordinator prompt leaves out.
 pub const ZAPPER_ISSUE: &str = "ZapperIssue";
 pub const ACK_ZAPPER_EVENTS: &str = "AckZapperEvents";
+/// What a Zapper's coordinator reads of one of its threads running on its
+/// own cloud computer: `{zapperId, chatId}`, a chat id or a unique prefix.
+/// Null when the chat is no such thread.
+pub const ZAPPER_THREAD: &str = "ZapperThread";
 /// A Zapper's own automations (see `automation::ZapperAutomationAction`).
 pub const ZAPPER_AUTOMATIONS: &str = "ZapperAutomations";
 /// The Slack channel a Zapper is linked to (see `slack::ZapperSlackAction`).
@@ -29,6 +33,7 @@ pub const METHODS: &[&str] = &[
     ZAPPER_EVENTS,
     ZAPPER_ISSUE,
     ACK_ZAPPER_EVENTS,
+    ZAPPER_THREAD,
     ZAPPER_AUTOMATIONS,
     ZAPPER_SLACK,
     "ControlUpdateStatus",

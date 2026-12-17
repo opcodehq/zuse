@@ -190,12 +190,12 @@ fn copies(core: &EngineCore) -> Result<Vec<ZapperSnapshot>> {
                 .collect();
             let mut threads = std::collections::BTreeMap::new();
             for worker in &zapper.workers {
-                if let Some(thread) = core.zappers.remote_thread(&worker.chat_id)? {
+                if let Some(thread) = core.zappers.cloud_thread(&worker.chat_id)? {
                     threads.insert(
                         worker.chat_id.clone(),
                         zuse_protocol::zappers::ZapperCloudThread {
-                            workspace_id: thread.workspace,
-                            session_id: thread.session,
+                            workspace_id: thread.target.workspace,
+                            session_id: thread.target.session,
                         },
                     );
                 }
@@ -1155,24 +1155,18 @@ mod tests {
                 (thread.workspace.as_str(), thread.session.as_str()),
                 ("child", "child-chat")
             );
-            threads
-                .message("zapper-release-0", &thread, "m1", "Also add a test")
-                .unwrap();
-            threads.stop("zapper-release-0", &thread, "s1").unwrap();
-            threads.archive("zapper-release-0", &thread, "a1").unwrap();
-            assert_eq!(
-                threads
-                    .reply("zapper-release-0", &thread, "turn-one")
-                    .unwrap()
-                    .as_deref(),
-                Some("Status: done\nPR #4")
-            );
-            assert_eq!(
-                threads
-                    .reply("zapper-release-0", &thread, "missing-turn")
-                    .unwrap(),
-                None
-            );
+            let thread = zuse_engine::zappers::CloudThread {
+                zapper_id: "release".into(),
+                chat: "zapper-worker-1".into(),
+                coordinator: "zapper-release-0".into(),
+                target: thread,
+            };
+            threads.message(&thread, "m1", "Also add a test").unwrap();
+            threads.stop(&thread, "s1").unwrap();
+            threads.archive(&thread, "a1").unwrap();
+            let transcript = threads.transcript(&thread).unwrap();
+            assert_eq!(transcript.reply("turn-one"), Some("Status: done\nPR #4"));
+            assert_eq!(transcript.reply("missing-turn"), None);
         })
         .await
         .unwrap();
@@ -1193,6 +1187,14 @@ mod tests {
             seen[1]["request"]["action"]["request"]["action"]["type"],
             "queue"
         );
+        // A follow-up names no agent: the server continues the thread on
+        // the one it started with.
+        assert!(
+            seen[1]["request"]["action"]["request"]["action"]["input"]
+                .get("runSelection")
+                .is_none()
+        );
+        assert_eq!(seen[4]["request"]["action"]["sessionId"], "child-chat");
         assert_eq!(
             seen[2]["request"]["action"]["request"]["action"]["payload"]["kind"],
             "interrupt"
@@ -1245,21 +1247,20 @@ impl OrchestrationThreads {
     /// `wake` brings a sleeping thread computer up for the action.
     fn submit(
         &self,
-        coordinator: &str,
-        thread: &zuse_engine::zappers::RemoteThread,
+        thread: &zuse_engine::zappers::CloudThread,
         request: &str,
         action: serde_json::Value,
         wake: bool,
     ) -> Result<()> {
         let request = serde_json::from_value(json!({
             "commandId": request,
-            "sessionId": thread.session,
+            "sessionId": thread.target.session,
             "action": action,
             "wake": if wake { "explicit-resume" } else { "preserve-sleep" },
         }))?;
         self.call(
-            coordinator,
-            Some(&thread.workspace),
+            &thread.coordinator,
+            Some(&thread.target.workspace),
             zuse_protocol::cloud_orchestration::Action::Submit { request },
         )?;
         Ok(())
@@ -1297,74 +1298,51 @@ impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
     }
     fn message(
         &self,
-        coordinator: &str,
-        thread: &zuse_engine::zappers::RemoteThread,
+        thread: &zuse_engine::zappers::CloudThread,
         request: &str,
         text: &str,
     ) -> Result<()> {
+        // No agent choice: the server continues the thread on the agent it
+        // started with, under the access its Zapper link fixed.
         self.submit(
-            coordinator,
             thread,
             request,
             json!({"type": "queue", "queueId": format!("{request}:queue"), "messageId": format!("{request}:message"), "holdForTurnEnd": false, "input": {"text": text}}),
             true,
         )
     }
-    fn stop(
-        &self,
-        coordinator: &str,
-        thread: &zuse_engine::zappers::RemoteThread,
-        request: &str,
-    ) -> Result<()> {
+    fn stop(&self, thread: &zuse_engine::zappers::CloudThread, request: &str) -> Result<()> {
         self.submit(
-            coordinator,
             thread,
             request,
             json!({"type": "submit", "messageId": format!("{request}:message"), "payload": {"kind": "interrupt"}}),
             false,
         )
     }
-    fn archive(
-        &self,
-        coordinator: &str,
-        thread: &zuse_engine::zappers::RemoteThread,
-        request: &str,
-    ) -> Result<()> {
+    fn archive(&self, thread: &zuse_engine::zappers::CloudThread, request: &str) -> Result<()> {
         self.call(
-            coordinator,
-            Some(&thread.workspace),
+            &thread.coordinator,
+            Some(&thread.target.workspace),
             zuse_protocol::cloud_orchestration::Action::ArchiveThread {
                 request_id: request.into(),
             },
         )?;
         Ok(())
     }
-    fn reply(
+    fn transcript(
         &self,
-        coordinator: &str,
-        thread: &zuse_engine::zappers::RemoteThread,
-        turn: &str,
-    ) -> Result<Option<String>> {
+        thread: &zuse_engine::zappers::CloudThread,
+    ) -> Result<zuse_engine::zappers::ThreadTranscript> {
         let transcript = self.call(
-            coordinator,
-            Some(&thread.workspace),
+            &thread.coordinator,
+            Some(&thread.target.workspace),
             zuse_protocol::cloud_orchestration::Action::Transcript {
-                session_id: thread.session.clone(),
+                session_id: thread.target.session.clone(),
                 epoch: None,
                 version: None,
                 before_sequence: None,
             },
         )?;
-        Ok(transcript["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rev()
-            .find(|m| {
-                m["id"].as_str() == Some(turn)
-                    && m["role"] == "assistant"
-                    && m["text"].as_str().is_some_and(|t| !t.trim().is_empty())
-            })
-            .and_then(|m| m["text"].as_str().map(str::to_owned)))
+        Ok(serde_json::from_value(transcript)?)
     }
 }

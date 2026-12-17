@@ -25,7 +25,9 @@ mod turn_prompt;
 mod turns;
 
 pub use remote_files::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
-pub use remote_threads::{RemoteThread, RemoteThreads};
+pub use remote_threads::{
+    CloudThread, RemoteThread, RemoteThreads, ThreadMessage, ThreadTranscript,
+};
 pub use slack::RemoteSlack;
 pub(crate) use slack::{CHECK_IN_EVENT, EventProgress};
 pub use supervision::ZapperSupervisor;

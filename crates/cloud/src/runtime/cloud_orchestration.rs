@@ -110,6 +110,23 @@ impl RuntimeControl {
             .await?;
         let access = target_access.map(|(access, _)| access).unwrap_or(access);
         access.workspace_permission(owner, &target["request_config"])?;
+        // A message without an agent choice may only go to this computer's
+        // own Zapper thread, which continues on what it was started with.
+        let own_thread = match &request.action {
+            Action::Submit { request: submit }
+                if matches!(
+                    &submit.action,
+                    zuse_protocol::cloud_task_commands::Action::Queue { input, .. }
+                        | zuse_protocol::cloud_task_commands::Action::Edit { input, .. }
+                        if input.run_selection.is_none()
+                ) =>
+            {
+                self.zapper_thread_of(id, &request.workspace_id)
+                    .await?
+                    .is_some()
+            }
+            _ => false,
+        };
         let mut tx = self.pool.begin().await?;
         let source_config = self
             .task_session_saved_config_tx(&mut tx, &source, chat)
@@ -143,12 +160,22 @@ impl RuntimeControl {
             if let zuse_protocol::cloud_task_commands::Action::Queue { input, .. }
             | zuse_protocol::cloud_task_commands::Action::Edit { input, .. } = &request.action
             {
-                let selection = input
-                    .run_selection
-                    .as_ref()
-                    .ok_or_else(|| ApiError::forbidden("cloud_orchestration_selection_required"))?;
-                if sandbox_rank(selection.sandbox) > sandbox_rank(config.sandbox) {
-                    return Err(ApiError::forbidden("cloud_orchestration_access_escalation"));
+                match &input.run_selection {
+                    Some(selection) => {
+                        if sandbox_rank(selection.sandbox) > sandbox_rank(config.sandbox) {
+                            return Err(ApiError::forbidden(
+                                "cloud_orchestration_access_escalation",
+                            ));
+                        }
+                    }
+                    // A Zapper's own thread continues on the agent it started
+                    // with and the access its link fixed when it was created.
+                    None if own_thread => {}
+                    None => {
+                        return Err(ApiError::forbidden(
+                            "cloud_orchestration_selection_required",
+                        ));
+                    }
                 }
             } else if let Some(run) = payload.get("payload").filter(|v| v["kind"] == "run") {
                 let target_config: ChatConfig = serde_json::from_value(run["request"].clone())
@@ -197,7 +224,7 @@ impl RuntimeControl {
         // Only a Zapper may wake a computer it messages, and only its own
         // worker thread: a follow-up must reach a thread that went to sleep.
         if request.wake != wire::WakePolicy::PreserveSleep
-            && !self.is_zapper_thread(source_id, target_id).await?
+            && self.zapper_thread_of(source_id, target_id).await?.is_none()
         {
             return Err(ApiError::forbidden(
                 "cloud_orchestration_explicit_resume_unsupported",
@@ -542,6 +569,76 @@ mod database_tests {
                 .await
                 .is_err()
         );
+        // A follow-up without an agent choice: refused to an ordinary
+        // computer, accepted to this computer's own Zapper thread, which
+        // continues on the agent and access it was started with.
+        sqlx::query("INSERT INTO api_cloud_workspaces SELECT 'worker-computer',account_id,chat_id,state,desired_state,runtime_credential_hash,request_config FROM api_cloud_workspaces WHERE workspace_id='source'").execute(&pool).await.unwrap();
+        let mut follow_up = serde_json::to_value(&queue).unwrap();
+        follow_up["workspaceId"] = json!("worker-computer");
+        follow_up["action"]["request"]["action"]["input"]
+            .as_object_mut()
+            .unwrap()
+            .remove("runSelection");
+        let follow_up: Request = serde_json::from_value(follow_up).unwrap();
+        let refused = |result: Result<(Access, Value, ChatConfig), ApiError>| match result {
+            Err(error) => error.code,
+            Ok(_) => "accepted",
+        };
+        assert_eq!(
+            refused(
+                control
+                    .orchestration_authorize("source", "credential", "origin", &follow_up, 1000)
+                    .await
+            ),
+            "cloud_orchestration_selection_required",
+            "no thread table yet"
+        );
+        sqlx::raw_sql(include_str!("../../migrations/0094_zapper_threads.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("ALTER TABLE zuse_rust_zapper_threads ADD COLUMN IF NOT EXISTS initial_delivery text NOT NULL DEFAULT ''")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            refused(
+                control
+                    .orchestration_authorize("source", "credential", "origin", &follow_up, 1000)
+                    .await
+            ),
+            "cloud_orchestration_selection_required",
+            "an ordinary computer needs an explicit agent choice"
+        );
+        sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES('worker-computer','source','origin','seo','zapper-worker-1','Audit titles','delegate-1',0)").execute(&pool).await.unwrap();
+        assert!(
+            control
+                .orchestration_authorize("source", "credential", "origin", &follow_up, 1000)
+                .await
+                .is_ok(),
+            "a follow-up to the Zapper's own thread needs no selection"
+        );
+        let link = control
+            .zapper_thread_of("source", "worker-computer")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (link.coordinator_chat.as_str(), link.worker_chat.as_str()),
+            ("origin", "zapper-worker-1")
+        );
+        // Another computer's thread is not this one's to message.
+        assert!(
+            control
+                .zapper_thread_of("worker-computer", "source")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='worker-computer'")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO api_cloud_workspaces SELECT 'foreign','other-owner',chat_id,state,desired_state,runtime_credential_hash,request_config FROM api_cloud_workspaces WHERE workspace_id='source'").execute(&pool).await.unwrap();
         let mut foreign = queue.clone();
         foreign.workspace_id = "foreign".into();

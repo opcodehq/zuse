@@ -3125,6 +3125,10 @@ impl EngineRpc {
                     .coordinator(&chat)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 if let Some(zapper) = coordinator {
+                    // A coordinator reads only its own Zapper's threads.
+                    if operation == zuse_protocol::control::ZAPPER_THREAD {
+                        operation_params["zapperId"] = serde_json::json!(zapper.id);
+                    }
                     let args = operation_params.clone();
                     if operation != zuse_protocol::control::API_INFO
                         && args.get("zapperId").and_then(|v| v.as_str()) != Some(zapper.id.as_str())
@@ -3165,6 +3169,7 @@ impl EngineRpc {
                             | zuse_protocol::control::ZAPPER_EVENTS
                             | zuse_protocol::control::ZAPPER_ISSUE
                             | zuse_protocol::control::ACK_ZAPPER_EVENTS
+                            | zuse_protocol::control::ZAPPER_THREAD
                             | zuse_protocol::control::ZAPPER_AUTOMATIONS
                             | zuse_protocol::control::ZAPPER_SLACK
                     ) {
@@ -3683,6 +3688,7 @@ impl EngineRpc {
             zuse_protocol::control::ZAPPER_FILES
             | zuse_protocol::control::ZAPPER_EVENTS
             | zuse_protocol::control::ZAPPER_ISSUE
+            | zuse_protocol::control::ZAPPER_THREAD
             | zuse_protocol::control::ACK_ZAPPER_EVENTS => {
                 let (rpc, method) = (self.clone(), method.to_owned());
                 blocking_zappers(move || rpc.zapper_query(&method, params)).await
@@ -8076,6 +8082,13 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let pending = flag("pending");
                 RpcReply::value(&zuse_protocol::zappers::pending_events(events, !pending))
+            }
+            zuse_protocol::control::ZAPPER_THREAD => {
+                let chat = params
+                    .get("chatId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| RpcError::BadParams("chatId is required".into()))?;
+                RpcReply::value(&zappers.read_cloud_thread(id, chat).map_err(failure)?)
             }
             zuse_protocol::control::ZAPPER_ISSUE => {
                 // Without an issue: the compact list when `list` asks

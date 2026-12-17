@@ -1051,6 +1051,7 @@ pub const METHODS: &[Method] = &[
     m(control::ZAPPER_FILES).device().legacy("ZotFiles"),
     m(control::ZAPPER_EVENTS).device().legacy("ZotEvents"),
     m(control::ZAPPER_ISSUE).device().legacy("ZotIssue"),
+    m(control::ZAPPER_THREAD).device(),
     m(control::ACK_ZAPPER_EVENTS)
         .device()
         .legacy("AckZotEvents"),
