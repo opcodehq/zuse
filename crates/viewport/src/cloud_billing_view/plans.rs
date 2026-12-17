@@ -816,8 +816,8 @@ mod split_tests {
     }
 }
 
-/// Onboarding's plan picker: every plan as a small card in one row, with
-/// what all plans share said once underneath. Billing keeps the full cards.
+/// Onboarding's plan picker: the same plans and details as Billing, at a
+/// smaller size, all in one row.
 pub fn plans_row<T: 'static>(
     data: &Data<'_>,
     cx: &mut Context<T>,
@@ -828,68 +828,102 @@ pub fn plans_row<T: 'static>(
     let subscribed = data.subscribed == Some(true);
     let trial = catalog.trial_available && data.subscribed == Some(false);
     let busy = data.pending.subscription;
-    let offers: Vec<&PlanOffer> = catalog
-        .plans
-        .iter()
-        .filter(|o| {
-            plans::CLOUD_OFFERS.contains(&o.offer_id.as_str())
-                && PlanId::for_offer(&o.offer_id, false) == Some(o.plan_id)
-        })
-        .collect();
     let mut cards = div().flex().w_full().gap(px(8.));
-    for offer in &offers {
+    for offer in catalog.plans.iter().filter(|o| {
+        plans::CLOUD_OFFERS.contains(&o.offer_id.as_str())
+            && PlanId::for_offer(&o.offer_id, false) == Some(o.plan_id)
+    }) {
         let cloud_trial = trial && offer.plan_id == PlanId::Cloud;
         let monthly_price = dollars(offer.price_micros);
-        let hours = vcpu_hours(offer.included_machine_minutes);
-        let (amount, unit, note) = if cloud_trial {
-            ("$1".to_string(), "first week", format!("then {monthly_price}/mo"))
-        } else {
-            (monthly_price, "/mo", hours)
-        };
-        let control = match plan_control(offer, current, subscribed) {
-            PlanControl::Current(label) => compact_button(
-                SharedString::from(format!("cloud-plan-current-{}", offer.offer_id)),
-                label,
-                false,
-                false,
+        let recommended = !subscribed && offer.plan_id == PlanId::Cloud;
+        let (control, is_current) = match plan_control(offer, current, subscribed) {
+            PlanControl::Current(label) => (
+                compact_button(
+                    SharedString::from(format!("cloud-plan-current-{}", offer.offer_id)),
+                    label,
+                    false,
+                    false,
+                ),
+                true,
             ),
             PlanControl::Checkout {
-                offer: offer_id, ..
+                label,
+                offer: offer_id,
+                ..
             } => {
                 let (label, offer_id) = if cloud_trial {
-                    ("Start for $1", plans::CLOUD_TRIAL_OFFER)
+                    ("Start for $1".to_string(), plans::CLOUD_TRIAL_OFFER)
                 } else {
-                    ("Choose", offer_id)
+                    (label, offer_id)
                 };
                 let disabled = busy || !offer.available || data.subscribed.is_none();
-                compact_button(
-                    SharedString::from(format!("cloud-plan-{offer_id}")),
-                    label,
-                    !disabled,
-                    !subscribed && offer.plan_id == PlanId::Cloud,
+                (
+                    compact_button(
+                        SharedString::from(format!("cloud-plan-{offer_id}")),
+                        label,
+                        !disabled,
+                        recommended,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !disabled {
+                            act(this, Action::Checkout(offer_id), window, cx)
+                        }
+                    })),
+                    false,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !disabled {
-                        act(this, Action::Checkout(offer_id), window, cx)
-                    }
-                }))
+            }
+        };
+        let price = if cloud_trial {
+            Price {
+                was: Some(monthly_price.clone()),
+                amount: "$1".into(),
+                unit: "first 7 days",
+                note: format!("then {monthly_price}/mo"),
+            }
+        } else {
+            Price {
+                was: None,
+                amount: monthly_price.clone(),
+                unit: "/mo",
+                note: "billed monthly".into(),
             }
         };
         cards = cards.child(compact_card(
+            if is_current {
+                Some("Current")
+            } else if cloud_trial {
+                Some("$1 first week")
+            } else if recommended {
+                Some("Recommended")
+            } else {
+                None
+            },
             offer.name.clone(),
-            amount,
-            unit,
-            note,
+            price,
+            format!("{} / mo", vcpu_hours(offer.included_machine_minutes)),
             control,
+            cloud_trial.then(|| {
+                format!(
+                    "{} this week",
+                    vcpu_hours(catalog.trial_machine_minutes)
+                )
+            }),
+            None,
+            plan_features(offer),
         ));
     }
     let url = catalog.enterprise_contact_url.clone();
     let valid = url.starts_with("https://") || url.starts_with("mailto:");
-    cards = cards.child(compact_card(
+    cards.child(compact_card(
+        None,
         "Enterprise".into(),
-        "Custom".into(),
-        "",
-        "For your team".into(),
+        Price {
+            was: None,
+            amount: "Custom".into(),
+            unit: "",
+            note: "for your team".into(),
+        },
+        "Machine minutes for your team".into(),
         compact_button("cloud-plan-enterprise", "Contact us", valid, false).on_click(cx.listener(
             move |_, _, _, cx| {
                 if valid {
@@ -897,23 +931,12 @@ pub fn plans_row<T: 'static>(
                 }
             },
         )),
-    ));
-    // Everything but the minutes is the same on every plan.
-    let shared: Vec<String> = offers
-        .first()
-        .map(|o| plan_features(o).into_iter().skip(1).collect())
-        .unwrap_or_default();
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .gap(px(10.))
-        .child(cards)
-        .when(!shared.is_empty(), |v| {
-            v.child(s::description_text(shared.join(" · ")))
-        })
+        None,
+        Some("Everything in Cloud Max, plus"),
+        vec![ENTERPRISE_COPY.into(), "Larger computers on request".into()],
+    ))
 }
-/// The full-width button under a compact plan.
+/// The full-width button in a compact plan.
 fn compact_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -931,55 +954,125 @@ fn compact_button(
             .text_color(palette::rgb(TEXT))
     }
     .w_full()
-        .h(px(26.))
-        .text_size(px(12.))
+    .h(px(26.))
 }
-/// One plan in [`plans_row`]: name, price, allowance and its button.
+/// One plan in [`plans_row`]: [`plan_card`]'s content at a smaller size.
+#[allow(clippy::too_many_arguments)]
 fn compact_card(
+    tag: Option<&'static str>,
     name: String,
-    amount: String,
-    unit: &'static str,
-    note: String,
+    price: Price,
+    usage: String,
     control: Stateful<Div>,
+    today: Option<String>,
+    intro: Option<&'static str>,
+    features: Vec<String>,
 ) -> Div {
+    let small = |text: String, color: u32| {
+        div()
+            .text_size(px(11.))
+            .line_height(px(15.))
+            .text_color(palette::rgb(color))
+            .child(text)
+    };
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pt(px(10.))
+        .border_t_1()
+        .border_color(palette::rgb(BORDER));
+    if let Some(intro) = intro {
+        list = list.child(small(intro.into(), MUTED));
+    }
+    for line in features {
+        list = list.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .child(
+                    crate::assets::icon(feature_glyph(&line))
+                        .mt(px(2.))
+                        .flex_none()
+                        .size(px(11.))
+                        .text_color(palette::rgb(MUTED)),
+                )
+                .child(small(line, TEXT).flex_1().min_w_0()),
+        );
+    }
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .gap(px(2.))
+        .gap(px(10.))
         .p(px(12.))
         .rounded(px(s::CARD_RADIUS))
         .bg(s::card_bg())
         .child(
             div()
-                .text_size(px(12.))
-                .text_color(palette::rgb(MUTED))
-                .truncate()
-                .child(name),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette::rgb(TEXT))
+                        .truncate()
+                        .child(name),
+                )
+                .when_some(tag, |v, tag| {
+                    v.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.))
+                            .text_color(lime())
+                            .child(tag),
+                    )
+                }),
         )
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(4.))
+                .flex_col()
                 .child(
                     div()
-                        .text_size(px(20.))
-                        .line_height(px(26.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette::rgb(TEXT))
-                        .child(amount),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette::rgb(TEXT))
+                                .child(price.amount),
+                        )
+                        .child(small(price.unit.into(), MUTED))
+                        .when_some(price.was, |v, was| {
+                            v.child(small(was, MUTED).line_through())
+                        }),
                 )
-                .child(s::description_text(unit)),
+                .child(small(price.note, MUTED))
+                .child(div().pt(px(4.)).child(small(usage, TEXT))),
         )
         .child(
             div()
-                .text_size(px(11.))
-                .line_height(px(15.))
-                .text_color(palette::rgb(MUTED))
-                .truncate()
-                .child(note),
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(control)
+                .child(
+                    // Every card keeps this line so the features align.
+                    div()
+                        .h(px(15.))
+                        .flex()
+                        .justify_center()
+                        .when_some(today, |v, t| v.child(small(t, MUTED))),
+                ),
         )
-        .child(div().pt(px(10.)).child(control))
+        .child(list)
 }

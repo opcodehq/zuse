@@ -169,7 +169,7 @@ fn offer_name(offer: Option<&str>) -> Option<&'static str> {
 }
 
 /// The Plan step's width: up to three plan cards per row.
-const PLAN_WIDTH: f32 = 920.;
+const PLAN_WIDTH: f32 = 1120.;
 
 pub struct Onboarding {
     flow: Flow,
