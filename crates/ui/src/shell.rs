@@ -14343,69 +14343,24 @@ impl ChatSurface {
             div().size_full().into_any_element()
         } else if !has_spaces && !no_project {
             // Onboarding (first boot / after the destructive wipe): no folders
-            // to work in yet — one clear affordance.
+            // to work in yet — guide the user to set up an agent, add a
+            // project, or start a chat right away.
             let _ = faint;
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(motion::fade_in(
-                    "no-spaces-canvas",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            icon(icons::ZUSE_LOGO)
-                                .w(px(41.9))
-                                .h(px(48.0))
-                                .text_color(theme.text.opacity(0.09)),
-                        )
-                        .child(
-                            div()
-                                .mt(px(24.0))
-                                .text_size(crate::typography::text_lg())
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(ink_strong)
-                                .child(SharedString::from("Where should agents work?")),
-                        )
-                        .child(
-                            div()
-                                .mt(px(6.0))
-                                .max_w(px(360.))
-                                .text_center()
-                                .text_size(crate::typography::text_sm())
-                                .text_color(ink_muted)
-                                .child(SharedString::from("Add a project to get started.")),
-                        )
-                        .child(
-                            div().mt(px(20.0)).flex().items_center().gap(px(8.)).child(
-                                popover::btn_primary(&theme_owned, "Add a project")
-                                    .id("onboarding-add-space")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_add_space(cx)),
-                                    ),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("onboarding-without-project")
-                                .mt(px(12.))
-                                .cursor_pointer()
-                                .text_size(crate::typography::text_sm())
-                                .text_color(ink_muted)
-                                .hover(move |view| view.text_color(ink_hover))
-                                .child(tr(cx, msg::chat::start_without_project))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.source()
-                                        .update(cx, |state, cx| state.select_space(None, cx));
-                                    this.focus_composer(cx);
-                                })),
-                        ),
-                ))
-                .into_any_element()
+            let no_agents = self
+                .chat
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .no_agents_available(cx);
+            self.render_no_spaces_canvas(
+                &theme_owned,
+                no_agents,
+                ink_strong,
+                ink_muted,
+                ink_hover,
+                cx,
+            )
         } else {
             let state = self.source().read(cx);
             let setup_chat = state
@@ -14422,6 +14377,13 @@ impl ChatSurface {
                         .selected_space_row()
                         .map(|space| space.display_name().to_owned())
                 });
+            let no_agents = self
+                .chat
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .no_agents_available(cx);
             div()
                 .size_full()
                 .flex()
@@ -14462,6 +14424,14 @@ impl ChatSurface {
                                 }),
                         )
                         .children(self.first_cloud_chat_guide(&theme, cx))
+                        .children(self.first_local_chat_guide(
+                            &theme,
+                            project.is_some(),
+                            no_agents,
+                            ink_strong,
+                            ink_muted,
+                            cx,
+                        ))
                         // A setup chat is always about its repositories.
                         .when(project.is_some() && !setup_chat, |view| {
                             view.child(
@@ -14482,6 +14452,22 @@ impl ChatSurface {
                                             pickers.start_without_project(cx)
                                         });
                                         this.focus_composer(cx);
+                                    })),
+                            )
+                        })
+                        .when(!has_spaces && no_project && !setup_chat, |view| {
+                            view.child(
+                                div()
+                                    .id("landing-add-project")
+                                    .role(gpui::Role::Button)
+                                    .mt(px(-4.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(ink_muted)
+                                    .hover(move |d| d.text_color(ink_hover))
+                                    .child("Add a project")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_add_space(cx);
                                     })),
                             )
                         }),

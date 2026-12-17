@@ -1,4 +1,31 @@
 {
+	"0.28.1": {
+		"summary": "Zappers that start and stay on",
+		"scene": "automation-created",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "bot",
+				"title": "Cloud Zappers open ready",
+				"body": "A new cloud Zapper opens with its chat and model list loaded, and retries on its own if its computer is slow."
+			},
+			{
+				"icon": "history",
+				"title": "Automations on right away",
+				"body": "When a Zapper sets up an automation, a Created automation row shows in its chat and the automation is already on."
+			},
+			{
+				"icon": "chat",
+				"title": "Better in Slack",
+				"body": "Zappers answer only replies meant for them, show mentions as names, start faster and use their own name and picture."
+			},
+			{
+				"icon": "star",
+				"title": "Pinned chats",
+				"body": "Pinned chats have their own section at the top of the sidebar."
+			}
+		]
+	},
 	"0.28.0": {
 		"summary": "Teams, Zappers and Zuse on the web",
 		"scene": "zapper-ready",

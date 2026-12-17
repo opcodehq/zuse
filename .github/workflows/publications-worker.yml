@@ -61,6 +61,8 @@ jobs:
         working-directory: apps/web-solid
     env:
       CONFIG: ../../infra/cloud/publications/wrangler.jsonc
+      # Each environment has its own Worker and private bucket (env blocks in CONFIG).
+      DEPLOY_ENV: ${{ inputs.environment }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
@@ -72,7 +74,7 @@ jobs:
       # A public bucket URL would bypass the Worker's authorization.
       - name: Require a private bucket
         run: |
-          domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$(jq -r '.r2_buckets[0].bucket_name' "$CONFIG")/domains"
+          domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$(jq -r --arg env "$DEPLOY_ENV" '.env[$env].r2_buckets[0].bucket_name' "$CONFIG")/domains"
           curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$domains/managed" | jq -e '.result.enabled == false'
           curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$domains/custom" | jq -e 'all(.result.domains[]; .enabled == false)'
       # CONTROL_TOKEN must equal the API's CLOUD_PUBLICATION_EDGE_TOKEN.
@@ -85,4 +87,4 @@ jobs:
           : "${CONTROL_TOKEN:?}" "${CONTROL_ORIGIN:?}" "${ACCESS_TEAM_DOMAIN:?}"
           umask 077
           jq -n '{CONTROL_TOKEN: env.CONTROL_TOKEN}' > "$RUNNER_TEMP/secrets.json"
-          bunx wrangler deploy --config "$CONFIG" --var "CONTROL_ORIGIN:$CONTROL_ORIGIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --secrets-file "$RUNNER_TEMP/secrets.json"
+          bunx wrangler deploy --config "$CONFIG" --env "$DEPLOY_ENV" --var "CONTROL_ORIGIN:$CONTROL_ORIGIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --secrets-file "$RUNNER_TEMP/secrets.json"

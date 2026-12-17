@@ -80,16 +80,17 @@ impl PiHarness {
             return crate::executable::validate_native_override(&path);
         }
         let home = crate::executable::home_or_current_dir();
-        crate::executable::find_on_paths(
-            "pi",
-            vec![
-                home.join(".local/bin/pi"),
-                home.join(".npm-global/bin/pi"),
-                PathBuf::from("/opt/homebrew/bin/pi"),
-                PathBuf::from("/usr/local/bin/pi"),
-            ],
-        )
-        .ok_or_else(|| {
+        let mut extra = vec![
+            home.join(".local/bin/pi"),
+            home.join(".pi/agent/bin/pi"),
+            home.join(".npm-global/bin/pi"),
+            PathBuf::from("/opt/homebrew/bin/pi"),
+            PathBuf::from("/usr/local/bin/pi"),
+        ];
+        if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|v| !v.is_empty()) {
+            extra.insert(0, PathBuf::from(dir).join("bin/pi"));
+        }
+        crate::executable::find_on_paths("pi", extra).ok_or_else(|| {
             HarnessError::NotInstalled(
                 "Pi CLI: install Pi or set PI_EXECUTABLE (the pi-acp adapter is not used)".into(),
             )

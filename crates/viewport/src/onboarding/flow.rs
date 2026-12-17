@@ -140,7 +140,7 @@ pub struct Flow {
     /// A checkout was opened from the Plan step: the plan arriving shows
     /// there as active instead of walking past it.
     checkout: bool,
-    /// "Keep using Zuse on this computer for now" on the Plan step.
+    /// "Keep using this computer" on the Plan step.
     kept_local: bool,
     /// GitHub linking was started from its step: once linked, the step stays
     /// to show what the link reaches instead of walking past.
@@ -291,7 +291,7 @@ impl Flow {
             self.skip(facts);
         }
     }
-    /// "Keep using Zuse on this computer for now": no plan, so no cloud;
+    /// "Keep using this computer": no plan, so no cloud;
     /// onboarding finishes on this computer.
     pub fn keep_local(&mut self, facts: &Facts) {
         if self.step == Step::Plan {

@@ -22,18 +22,49 @@
 //!
 //! Set `ZUSE_NO_LOGIN_SHELL=1` to disable the snapshot entirely.
 
-use std::ffi::{OsStr, OsString};
-use std::sync::OnceLock;
+use std::ffi::OsString;
+use std::sync::RwLock;
 
-static CACHE: OnceLock<Option<OsString>> = OnceLock::new();
+static CACHE: RwLock<Option<Option<OsString>>> = RwLock::new(None);
 
-/// The PATH the user's login shell reports, captured once and cached for the
-/// life of the process. `None` when disabled, non-unix, no usable shell, or
-/// the shell never produced a parseable snapshot.
-pub fn login_shell_path() -> Option<&'static OsStr> {
+/// The PATH the user's login shell reports, captured once and cached until
+/// [`refresh`] is called (for example after an in-app agent installation).
+/// `None` when disabled, non-unix, no usable shell, or the shell never
+/// produced a parseable snapshot.
+pub fn login_shell_path() -> Option<OsString> {
     #[cfg(unix)]
     {
-        CACHE.get_or_init(unix::capture).as_deref()
+        if let Some(cached) = CACHE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            return cached.clone();
+        }
+        let captured = unix::capture();
+        let mut guard = CACHE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get_or_insert(captured).clone()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Re-capture the login-shell PATH snapshot, replacing any cached value.
+/// Used after an explicit in-app installer finishes so newly added profile
+/// PATH entries take effect without restarting the app.
+pub(crate) fn refresh() -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        let captured = unix::capture();
+        let mut guard = CACHE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(captured.clone());
+        captured
     }
     #[cfg(not(unix))]
     {
