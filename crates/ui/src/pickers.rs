@@ -4629,7 +4629,7 @@ impl Pickers {
         let state = self.state.read(cx);
         crate::cloud_beta()
             && zuse_viewport::cloud_gate::enabled()
-            && state.cloud_access().offers_cloud()
+            && self.cloud_account(cx).cloud_access().offers_cloud()
             && !self.cloud_context_known()
             && state
                 .selected_space_row()

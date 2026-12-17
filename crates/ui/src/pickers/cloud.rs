@@ -318,6 +318,21 @@ pub(crate) enum CloudZapperRequestError {
 }
 
 impl Pickers {
+    /// The state whose Cloud account these offers belong to: this
+    /// computer's, the account signed in on the controller every Cloud read
+    /// goes through ([`crate::computers::local_engine`]). Never the
+    /// computer the picker is shown on: another computer's state (a cloud
+    /// Zapper's computer included) learns an account only once it attaches,
+    /// and one that failed to open never does. In 0.28.0 that left a picker
+    /// on a cloud Zapper's computer with no account, so no offers were read
+    /// and every Cloud Create was refused as "nothing connected".
+    pub(super) fn cloud_account<'a>(&self, cx: &'a App) -> &'a AppState {
+        match crate::computers::this_computer_state(cx) {
+            Some(state) => state.read(cx),
+            None => self.state.read(cx),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn seed_cloud_creation_for_test(
         &mut self,
@@ -410,12 +425,11 @@ impl Pickers {
         if self.cloud.task_binding.is_some() {
             return;
         }
-        let expected = self
-            .state
-            .read(cx)
+        let account = self.cloud_account(cx);
+        let expected = account
             .cloud_organization_id()
             .map(|id| format!("organization:{id}"))
-            .or_else(|| self.state.read(cx).cloud_user_id().map(str::to_owned));
+            .or_else(|| account.cloud_user_id().map(str::to_owned));
         let project = project.filter(|row| row["accountId"].as_str() == expected.as_deref());
         let provider = providers::select(&self.cloud.context).ok().or_else(|| {
             project
@@ -676,7 +690,7 @@ impl Pickers {
     }
     /// Head the chat to Cloud on `row`; whether it took.
     fn apply_cloud(&mut self, mut row: Value, cx: &mut Context<Self>) -> bool {
-        let state = self.state.read(cx);
+        let state = self.cloud_account(cx);
         let expected = state
             .cloud_organization_id()
             .map(|org| format!("organization:{org}"))
@@ -723,7 +737,7 @@ impl Pickers {
         if !crate::cloud_beta() || !zuse_viewport::cloud_gate::enabled() {
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.cloud_account(cx);
         // New cloud destinations are for Cloud subscribers. An open cloud
         // chat keeps its own binding. Losing the subscription clears the
         // loaded destinations (the owner below becomes `None`).
@@ -803,8 +817,9 @@ impl Pickers {
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                let account = this.cloud_account(cx);
                 let current=this.cloud.task_binding.as_ref().map(|binding|(Some(binding.target.subject.as_str()),binding.target.organization.as_deref()))
-                    .unwrap_or_else(||(this.state.read(cx).cloud_user_id(),this.state.read(cx).cloud_organization_id()));
+                    .unwrap_or_else(||(account.cloud_user_id(),account.cloud_organization_id()));
                 if current!=(Some(owner.as_str()),organization.as_deref())||this.cloud.owner.as_deref()!=Some(owner.as_str()){return;}
                 this.cloud.task = None;
                 match result {
@@ -1083,14 +1098,30 @@ impl Pickers {
             .cloud_zapper_choice(default)
             .and_then(|choice| self.cloud_request_for_project(project, &choice, None, cx));
         match request {
-            Err(_) if self.cloud.task.is_some() => Err(CloudZapperRequestError::Loading),
+            Err(_) if self.cloud_offers_loading() => Err(CloudZapperRequestError::Loading),
+            // The read failed: offers that were never read are not
+            // "nothing connected". Say why; the next try reads them again.
+            Err(_) if self.cloud.context.is_null() => {
+                self.cloud.refresh();
+                Err(CloudZapperRequestError::Refused(
+                    self.cloud
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Could not load Cloud destinations. Try again.".into()),
+                ))
+            }
             request => request.map_err(CloudZapperRequestError::Refused),
         }
     }
 
-    /// Whether the Cloud offers are being read (see `ensure_cloud`).
+    /// Whether the Cloud offers are not read yet: being read (see
+    /// `ensure_cloud`), or waiting for the account they are read for.
     pub(crate) fn cloud_offers_loading(&self) -> bool {
-        self.cloud.task.is_some()
+        cloud_offers_pending(
+            self.cloud.task.is_some(),
+            self.cloud.loaded,
+            &self.cloud.context,
+        )
     }
 
     /// The Launch choice a new cloud Zapper's coordinator runs on.
@@ -1500,7 +1531,7 @@ impl Pickers {
     }
     fn open_cloud_setup(&mut self, cx: &mut Context<Self>) {
         let target = {
-            let state = self.state.read(cx);
+            let state = self.cloud_account(cx);
             crate::computers::local_engine(cx)
                 .zip(state.cloud_user_id().map(str::to_owned))
                 .map(|(engine, user)| {
@@ -1522,7 +1553,7 @@ impl Pickers {
     /// access, Cloud setup opens to grant it.
     fn connect_cloud_repository(&mut self, repository: String, cx: &mut Context<Self>) {
         let (engine, owner, organization, scope) = {
-            let state = self.state.read(cx);
+            let state = self.cloud_account(cx);
             let Some(engine) = crate::computers::local_engine(cx) else {
                 return;
             };
@@ -1641,7 +1672,8 @@ impl Pickers {
         let state = self.state.read(cx);
         let ready = self.cloud_launch_provider(cx);
         availability::offer(&availability::Facts {
-            offers_cloud: self.cloud.task_binding.is_some() || state.cloud_access().offers_cloud(),
+            offers_cloud: self.cloud.task_binding.is_some()
+                || self.cloud_account(cx).cloud_access().offers_cloud(),
             selected: state.cloud_project.as_ref(),
             local_repository: state
                 .selected_space_row()
@@ -1766,7 +1798,7 @@ impl Pickers {
             && self.cloud.choose_repository)
             .then(|| self.cloud_repository_choices(cx));
         let connecting = self.cloud.connecting;
-        let needs_setup = self.state.read(cx).cloud_access().offers_cloud()
+        let needs_setup = self.cloud_account(cx).cloud_access().offers_cloud()
             && matches!(offer, CloudOffer::Hidden | CloudOffer::Unavailable(_));
         div()
             .flex()
@@ -1923,7 +1955,7 @@ impl Pickers {
                         .role(gpui::Role::Button)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let target = {
-                                let state = this.state.read(cx);
+                                let state = this.cloud_account(cx);
                                 crate::computers::local_engine(cx)
                                     .zip(state.cloud_user_id().map(str::to_owned))
                                     .map(|(engine, user)| {
@@ -2180,5 +2212,30 @@ mod selection_tests {
             picker.pick_cloud_task_choice(picked, cx);
             assert!(!picker.cloud_task_selection_changed(), "explicit option defaults also restore the running selection");
         });
+    }
+}
+
+/// Offers are pending while a read runs, or before any read started (the
+/// account they belong to is not known yet). A finished read, even a failed
+/// one, is not pending.
+pub(crate) fn cloud_offers_pending(reading: bool, started: bool, context: &Value) -> bool {
+    reading || (!started && context.is_null())
+}
+
+#[cfg(test)]
+mod offers_pending_tests {
+    use super::*;
+
+    /// 0.28.0: offers never read (no account on the computer in front) were
+    /// refused as "Connect Claude or Codex …". Unread offers are pending;
+    /// only a finished read decides what is connected.
+    #[test]
+    fn offers_that_were_never_read_are_pending_not_nothing_connected() {
+        assert!(cloud_offers_pending(false, false, &Value::Null));
+        assert!(cloud_offers_pending(true, true, &Value::Null));
+        assert!(cloud_offers_pending(true, true, &json!({"offers": []})));
+        assert!(!cloud_offers_pending(false, true, &Value::Null));
+        assert!(!cloud_offers_pending(false, true, &json!({"offers": []})));
+        assert!(!cloud_offers_pending(false, false, &json!({"offers": []})));
     }
 }

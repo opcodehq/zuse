@@ -1308,7 +1308,8 @@ impl Composer {
             );
         }
         // A remote computer this workspace can't reach: its cached chats stay
-        // readable, and Retry tries it once more. Nothing retries on its own.
+        // readable, it is tried again on its own (`AppState::retry_boot_later`)
+        // and Retry tries it now.
         // A held message's row already says the computer is away.
         if state.computer_offline() && self.pending_held_send(cx).is_some() {
             return None;

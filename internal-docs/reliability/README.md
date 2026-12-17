@@ -21,7 +21,7 @@ Status counts come from each file's Invariants table:
 
 | Class | File | Invariants | Tested | Added | Missing |
 |---|---|---|---|---|---|
-| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 25 | 13 | 9 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
+| Cloud Zapper is not the local Zapper (UI and behaviour drift) | [cloud-zapper-parity.md](cloud-zapper-parity.md) | 26 | 13 | 10 | 3 (ZAP-16, 17, 19); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 15 | 10 | 1 | 4 (SKEW-10, 12, 13, 14) |
 | Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 16 | 10 | 3 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 16 | 11 | 4 | 1 (UPD-15) |
@@ -43,6 +43,9 @@ Status counts come from each file's Invariants table:
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
 | **Total (excluding reconnect)** | | **163** | **87** | **39** | **37** |
 | **Total (excluding reconnect)** | | **164** | **87** | **39** | **38** |
+| **Total (excluding reconnect)** | | **165** | **89** | **39** | **37** |
+| **Total (excluding reconnect)** | | **166** | **89** | **39** | **38** |
+| **Total (excluding reconnect)** | | **164** | **87** | **40** | **37** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

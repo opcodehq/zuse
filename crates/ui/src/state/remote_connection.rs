@@ -124,6 +124,58 @@ impl EngineBackend for RemoteEngine {
         self.control.close();
     }
 }
+/// The first connection of a link, under the same rule as a reconnect: a
+/// connection its owner replaced is not a failure.
+///
+/// A source whose owner retries (a cloud computer's controller) can hand
+/// out a connection that ends under the identity check: a new computer's
+/// runtime coming up makes the gateway end the controller's channel
+/// (`availability_changed`) and the controller opens the next one on its
+/// own. That lost connection (`RpcError::Closed`) asks the owner to retry,
+/// as `reconnect` does, and waits for its next one. Before, the first
+/// connection tried once, so a new cloud Zapper's computer failed to attach
+/// the moment it became available and its chat stayed empty (0.28.0).
+///
+/// Any other failure (a typed stop, a computer that does not answer) ends
+/// the attempt: the caller shows the computer offline and retries it. A
+/// source whose owner does not retry tries once.
+async fn first_connection(
+    source: Arc<dyn Source>,
+) -> Result<(zuse_rpc::reconnect::Channel, EngineInfo, String), RpcError> {
+    let mut attempt = 0u32;
+    loop {
+        // No deadline of its own: the caller bounds the whole first
+        // connection (or, for a cloud computer, the controller reports ready
+        // or why not).
+        let error = match verified(source.clone()).await {
+            Ok(connected) => return Ok(connected),
+            Err(error) => error,
+        };
+        if !replaced_under_us(source.as_ref(), &error) {
+            return Err(error);
+        }
+        source.retry(true);
+        if attempt % LOG_EVERY == 0 {
+            tracing::info!(
+                attempt,
+                %error,
+                "first connection ended while it opened; waiting for the next"
+            );
+        }
+        attempt = attempt.saturating_add(1);
+        tokio::time::sleep(owned_delay(attempt)).await;
+    }
+}
+
+/// The connection ended under this link while its owner keeps retrying,
+/// so the owner's next connection is the one to use.
+fn replaced_under_us(source: &dyn Source, error: &RpcError) -> bool {
+    source.owns_retry()
+        && matches!(error, RpcError::Closed)
+        && !source.cancellation().is_cancelled()
+        && !source.blocked_error(error)
+}
+
 /// Identity is verified before a channel can enter the stable RPC client.
 async fn verified(
     source: Arc<dyn Source>,
@@ -378,7 +430,7 @@ pub(super) async fn bootstrap(
     source: Arc<dyn Source>,
     expected_device: Option<&str>,
 ) -> anyhow::Result<EngineHandle> {
-    let (channel, info, origin) = verified(source.clone()).await?;
+    let (channel, info, origin) = first_connection(source.clone()).await?;
     anyhow::ensure!(
         expected_device.is_none_or(|device| info.device_id == device),
         "The selected computer returned a different identity"
