@@ -1391,7 +1391,8 @@ mod tests {
         let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"save","automation":{"name":"Morning","prompt":"Look","enabled":true,"triggers":[{"_tag":"schedule","cron":"0 9 * * *","timezone":"UTC"}]}})).await.unwrap();
         // Zappers run with full access: what one creates is on.
         assert_eq!(made["config"]["enabled"], true);
-        assert_eq!(made["needsApproval"], false);
+        // `needsApproval` is left out when false.
+        assert_ne!(made["needsApproval"], true);
         // Once off, only the owner turns it back on.
         let made = ask(ZAPPER_AUTOMATIONS, serde_json::json!({"zapperId":"release","action":"setEnabled","id":made["id"],"expectedRevision":made["revision"],"enabled":false})).await.unwrap();
         assert_eq!(made["config"]["enabled"], false);
