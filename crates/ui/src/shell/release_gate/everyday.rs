@@ -234,11 +234,16 @@ fn kickoff(gate: &mut Gate, _id: &str) -> Result<(), String> {
             }
         },
     )?;
+    let mut last_note = Instant::now();
     let reply = gate.wait(
         "the Zapper replies to the answer",
         Duration::from_secs(420),
         |gate| {
             let screen = gate.screen();
+            if last_note.elapsed() > Duration::from_secs(60) {
+                last_note = Instant::now();
+                gate.note(format!("waiting for the reply: {}", screen.brief()));
+            }
             if screen.assistant.len() > before && !screen.working() {
                 Ok(screen.assistant.last().cloned().unwrap_or_default())
             } else {
@@ -294,22 +299,42 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
          and report the output. When it reports, tell me the output in one sentence. Do nothing else."
     ))?;
     gate.note(format!("asked for a worker thread: {how}"));
+    // A thread appears where the user sees it: the strip above the
+    // Zapper's composer, read from the same entries it paints.
+    let mut last_note = Instant::now();
     let worker = gate.wait(
         "a worker thread starts under the Zapper",
         Duration::from_secs(480),
         |gate| {
-            gate.cx.update(|_, cx| {
-                let state = state.read(cx);
-                let zapper = state.zappers.iter().find(|z| z.id == id);
-                match zapper.map(|z| &z.workers) {
-                    Some(workers) => workers
-                        .iter()
-                        .find(|worker| !worker.queued())
-                        .map(|worker| worker.chat_id.clone())
-                        .ok_or_else(|| format!("{} threads, none started", workers.len())),
-                    None => Err("the Zapper is not listed".into()),
-                }
-            })
+            let strip = shell.read_with(gate.cx, |shell, cx| {
+                shell.chat_surface.read(cx).gate_thread_strip(cx)
+            });
+            let listed = gate.cx.update(|_, cx| {
+                state
+                    .read(cx)
+                    .zappers
+                    .iter()
+                    .find(|z| z.id == id)
+                    .map_or(0, |z| z.workers.len())
+            });
+            if last_note.elapsed() > Duration::from_secs(60) {
+                last_note = Instant::now();
+                let screen = gate.screen();
+                gate.note(format!(
+                    "waiting for a thread: strip {strip:?}; this computer's Zapper row lists {listed}; {}",
+                    screen.brief()
+                ));
+            }
+            strip
+                .iter()
+                .find(|(_, mark)| *mark != zuse_protocol::presentation::zapper_threads::ThreadMark::Queued)
+                .map(|(chat, _)| chat.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "{} threads in the strip, none started (this computer's Zapper row lists {listed})",
+                        strip.len()
+                    )
+                })
         },
     )?;
     gate.note(format!("worker thread {worker}"));
@@ -324,7 +349,8 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 last_open = Instant::now();
                 let worker = worker.clone();
                 shell.update(gate.cx, |shell, cx| {
-                    shell.open_zapper_chat_on(crate::computers::LOCAL, worker, cx)
+                    let key = shell.chat_surface.read(cx).front_computer_key();
+                    shell.open_zapper_chat_on(&key, worker, cx)
                 });
             }
             let screen = gate.screen();
@@ -359,7 +385,8 @@ fn worker_thread(gate: &mut Gate, id: &str) -> Result<(), String> {
                 last_open = Instant::now();
                 let coordinator = coordinator.clone();
                 shell.update(gate.cx, |shell, cx| {
-                    shell.open_zapper_chat_on(crate::computers::LOCAL, coordinator, cx)
+                    let key = shell.chat_surface.read(cx).front_computer_key();
+                    shell.open_zapper_chat_on(&key, coordinator, cx)
                 });
             }
             let screen = gate.screen();
