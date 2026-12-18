@@ -1,6 +1,6 @@
 import type { Story } from "@/lib/pages";
 
-export const TEAM_SETUP_URL = "https://cal.com/swaraj/15min";
+export const TEAM_SETUP_URL = "https://cal.com/swaraj-zuse";
 
 /**
  * One task from a Slack mention to a merge-ready change, as two pictures.

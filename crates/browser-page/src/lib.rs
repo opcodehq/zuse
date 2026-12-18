@@ -902,10 +902,10 @@ mod tests {
             hint: "Close this tab.",
             action: Some(ReceiptAction {
                 label: "Book your 1-on-1 setup call",
-                href: "https://cal.com/swaraj/15min",
+                href: "https://cal.com/swaraj-zuse",
             }),
         });
-        assert!(with_cta.contains("https://cal.com/swaraj/15min"));
+        assert!(with_cta.contains("https://cal.com/swaraj-zuse"));
         assert!(with_cta.contains("Book your 1-on-1 setup call"));
 
         let bad_cta = receipt(&Receipt {
