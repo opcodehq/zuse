@@ -153,7 +153,12 @@ impl EngineExecutor {
                 update.policy_revision == binding.policy_revision,
                 "cloud_model_catalog_update_invalid",
             )?;
-            if context.update_catalog(update)? {
+            // A refused catalog is a definitive refusal, not an unknown outcome
+            // (which the app shows as "the computer restarted").
+            if context
+                .update_catalog(update)
+                .map_err(|_| reject("cloud_model_catalog_update_invalid"))?
+            {
                 self.core.harness_models.invalidate_catalog();
             }
         }
