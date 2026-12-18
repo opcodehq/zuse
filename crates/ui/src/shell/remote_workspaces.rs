@@ -1700,11 +1700,17 @@ mod tests {
     }
 
     /// This computer's engine as the cloud sees it: signed in, and a Zapper's
-    /// computer starting, or asleep when `paused`. Counts the wakes asked of it.
+    /// computer starting, or asleep when `paused`. Counts the wakes asked of
+    /// it, and the non-interactive connections opened through it.
     #[derive(Default)]
     struct CloudController {
-        paused: bool,
+        paused: std::sync::atomic::AtomicBool,
         wakes: std::sync::atomic::AtomicUsize,
+        connections: std::sync::atomic::AtomicUsize,
+        /// What `CloudHistory` answers (a computer's saved history and its
+        /// row), and every read asked of it.
+        history: std::sync::Mutex<Option<serde_json::Value>>,
+        history_reads: std::sync::Mutex<Vec<serde_json::Value>>,
         /// Serve this computer's chats as a Zapper turn that saved an
         /// automation ([`automation_turn`]).
         zapper_transcript: bool,
@@ -1729,17 +1735,34 @@ mod tests {
             if self.zapper_transcript && method == methods::WATCH_DOC_MESSAGES {
                 return Ok(automation_turn_stream());
             }
+            if method == methods::CLOUD_HISTORY {
+                self.history_reads.lock().unwrap().push(params);
+                return self
+                    .history
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(zuse_rpc::RpcReply::Value)
+                    .ok_or_else(|| zuse_rpc::RpcError::UnknownMethod(method.to_owned()));
+            }
+            use std::sync::atomic::Ordering::SeqCst;
             let initial = match method {
                 methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
                 methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
-                    self.wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.wakes.fetch_add(1, SeqCst);
                     json!({"state":"starting"})
                 }
-                methods::CLOUD_ENVIRONMENT if self.paused => json!({
-                    "state":"paused",
-                    "message": zuse_engine::cloud::environment::PAUSED_MESSAGE
-                }),
-                methods::CLOUD_ENVIRONMENT => json!({"state":"starting"}),
+                methods::CLOUD_ENVIRONMENT => {
+                    self.connections.fetch_add(1, SeqCst);
+                    if self.paused.load(SeqCst) {
+                        json!({
+                            "state":"paused",
+                            "message": zuse_engine::cloud::environment::PAUSED_MESSAGE
+                        })
+                    } else {
+                        json!({"state":"starting"})
+                    }
+                }
                 _ => return Err(zuse_rpc::RpcError::UnknownMethod(method.to_owned())),
             };
             Ok(zuse_rpc::RpcReply::Stream(Box::pin(
@@ -2423,7 +2446,7 @@ mod tests {
     #[gpui::test]
     fn sending_to_a_sleeping_cloud_zapper_wakes_its_computer(cx: &mut TestAppContext) {
         let controller = std::sync::Arc::new(CloudController {
-            paused: true,
+            paused: true.into(),
             ..Default::default()
         });
         let (_dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
@@ -2462,6 +2485,169 @@ mod tests {
                 Some("hey")
             );
         });
+    }
+
+    /// A cloud Zapper on `seo-computer`, opened while its computer sleeps:
+    /// the controller, the window's state, the cloud computer's state and
+    /// the coordinator's id.
+    fn sleeping_cloud_zapper(
+        cx: &mut TestAppContext,
+    ) -> (
+        std::sync::Arc<CloudController>,
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        Entity<AppState>,
+        Entity<AppState>,
+        String,
+        &mut gpui::VisualTestContext,
+    ) {
+        let controller = std::sync::Arc::new(CloudController {
+            paused: true.into(),
+            ..Default::default()
+        });
+        let (dir, runtime, root, state, cx) = cloud_zapper_window(cx, controller.clone());
+        let entered = runtime.enter();
+        let coordinator = seo_zapper().coordinator_chat_id;
+        list_seo_zapper(&state, cx);
+        assert!(root.update(cx, |shell, cx| {
+            shell.open_cloud_zapper_chat(&coordinator, cx)
+        }));
+        pump_cloud(&runtime, cx);
+        let client = root.read_with(cx, |shell, _| {
+            shell
+                .computers
+                .client_of(&crate::computers::cloud_key("seo-computer"))
+                .unwrap()
+        });
+        client.read_with(cx, |client, _| {
+            assert!(client.computer_asleep(), "{:?}", client.connection);
+            assert_eq!(client.selected_chat.as_deref(), Some(coordinator.as_str()));
+        });
+        drop(entered);
+        (controller, dir, runtime, state, client, coordinator, cx)
+    }
+
+    /// What `CloudHistory` answers for the Zapper's computer: its row in
+    /// `state`, and the coordinator's saved turns ending with `last`.
+    fn saved_zapper_history(coordinator: &str, state: &str, last: &str) -> serde_json::Value {
+        let turn = |id: &str, role: &str| {
+            serde_json::json!({"id": id, "role": role, "createdAt": 1, "deviceId": "cloud-device",
+                "parts": [{"id": format!("text:{id}"), "kind": "text", "text": id}]})
+        };
+        serde_json::json!({
+            "accountId": "owner", "organizationId": null,
+            "workspace": {"workspaceId": "seo-computer", "state": state},
+            "head": {
+                "schemaVersion": 1, "payloadFormat": "fixture",
+                "workspaceId": "seo-computer", "sessionId": coordinator,
+                "runtimeGeneration": 1, "cursor": {"epoch": "epoch", "version": 7},
+                "chat": {"id": coordinator, "deviceId": "cloud-device", "archived": false,
+                    "createdAt": "2026-12-18T00:00:00Z", "lastMessagePreview": last},
+                "conversations": [],
+                "transcript": {"reset": [turn("hello", "assistant"),
+                    turn("from discord", "user"), turn(last, "assistant")]},
+                "queue": [], "queuePaused": false, "olderMessageSequence": null
+            }
+        })
+    }
+
+    /// ZUSE-70: the server woke a sleeping cloud Zapper's computer (a
+    /// Discord message), the Zapper ran its turns, they were saved, and the
+    /// computer slept again, all while the app showed that Zapper. The
+    /// account's `conversation` event is the only signal: its transcript and
+    /// chat row show the saved turns, as a local Zapper's would, and the
+    /// computer is neither woken nor reconnected.
+    #[gpui::test]
+    fn a_sleeping_cloud_zapper_shows_turns_saved_while_it_slept(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (controller, _dir, runtime, state, client, coordinator, cx) = sleeping_cloud_zapper(cx);
+        let _entered = runtime.enter();
+        let connections = controller.connections.load(SeqCst);
+        *controller.history.lock().unwrap() = Some(saved_zapper_history(
+            &coordinator,
+            "paused",
+            "Report posted",
+        ));
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "seo-computer".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        let reads = controller.history_reads.lock().unwrap().clone();
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert_eq!(reads[0]["workspaceId"], "seo-computer");
+        assert_eq!(reads[0]["sessionId"], coordinator.as_str());
+        assert_eq!(reads[0]["incremental"], true);
+        client.read_with(cx, |client, _| {
+            let ids: Vec<&str> = client.transcript.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["hello", "from discord", "Report posted"]);
+            let row = client.chats.iter().find(|chat| chat.id == coordinator);
+            assert_eq!(
+                row.and_then(|chat| chat.last_message_preview.as_deref()),
+                Some("Report posted"),
+                "the sidebar's preview"
+            );
+            assert!(client.computer_asleep(), "still asleep, shown as such");
+            assert!(!client.connecting_now());
+            assert!(client.computer_wake_error().is_none());
+        });
+        assert_eq!(
+            controller.wakes.load(SeqCst),
+            0,
+            "never woken to show history"
+        );
+        assert_eq!(
+            controller.connections.load(SeqCst),
+            connections,
+            "nor reconnected while asleep"
+        );
+        // An event for another computer reads nothing here.
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "someone-else".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
+    }
+
+    /// The server woke the Zapper's computer and it stays up: its
+    /// `workspace` event reads its row as running, and the computer is
+    /// connected again the way Retry does it (never a wake), still shown as
+    /// it was until its live watches attach, with no error.
+    #[gpui::test]
+    fn a_cloud_zapper_whose_computer_woke_by_itself_reconnects(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (controller, _dir, runtime, state, client, coordinator, cx) = sleeping_cloud_zapper(cx);
+        let _entered = runtime.enter();
+        let connections = controller.connections.load(SeqCst);
+        controller.paused.store(false, SeqCst);
+        *controller.history.lock().unwrap() =
+            Some(saved_zapper_history(&coordinator, "ready", "Working on it"));
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::Named(vec![
+                "seo-computer".into(),
+            ]))
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.wakes.load(SeqCst), 0, "never woken from here");
+        assert_eq!(
+            controller.connections.load(SeqCst),
+            connections + 1,
+            "its connection opens again"
+        );
+        client.read_with(cx, |client, _| {
+            assert!(client.connecting_now(), "{:?}", client.connection);
+            assert!(client.computer_wake_error().is_none());
+        });
+        // Its live watches bring the turns; another event meanwhile reads
+        // nothing more.
+        state.update(cx, |_, cx| {
+            cx.emit(crate::state::CloudComputersChanged::All)
+        });
+        pump_cloud(&runtime, cx);
+        assert_eq!(controller.history_reads.lock().unwrap().len(), 1);
     }
 
     #[gpui::test]

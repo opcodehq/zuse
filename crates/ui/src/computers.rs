@@ -479,6 +479,11 @@ impl Computers {
         self.cloud.push(cloud);
     }
 
+    /// Every cloud computer's state (see [`Self::cloud`]).
+    pub(crate) fn cloud_clients(&self) -> impl Iterator<Item = &Entity<AppState>> {
+        self.cloud.iter().map(|cloud| &cloud.client)
+    }
+
     /// Keep the cloud computers `keep` accepts, by key.
     pub(crate) fn retain_cloud(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.cloud.retain(|cloud| keep(&cloud.key));

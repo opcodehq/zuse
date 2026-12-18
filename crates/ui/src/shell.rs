@@ -3274,6 +3274,13 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &state,
+            |this: &mut Shell, _, changed: &crate::state::CloudComputersChanged, cx| {
+                this.cloud_computers_changed(changed, cx)
+            },
+        )
+        .detach();
         let observation = cx.observe(&state, |this: &mut Shell, state, cx| {
             this.on_state_changed(&state, cx);
             cx.notify();

@@ -3960,6 +3960,32 @@ impl Shell {
         key
     }
 
+    /// The account's events named cloud computers this app opened (a
+    /// Zapper's, a thread's): each one's state reads what changed (see
+    /// [`AppState::cloud_computer_changed`]). This computer's one account
+    /// feed serves them all; none opens its own.
+    pub(super) fn cloud_computers_changed(
+        &mut self,
+        changed: &crate::state::CloudComputersChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let states: Vec<Entity<AppState>> = match changed {
+            crate::state::CloudComputersChanged::All => {
+                self.computers.cloud_clients().cloned().collect()
+            }
+            crate::state::CloudComputersChanged::Named(workspaces) => workspaces
+                .iter()
+                .filter_map(|workspace| {
+                    self.computers
+                        .client_of(&crate::computers::cloud_key(workspace))
+                })
+                .collect(),
+        };
+        for state in states {
+            AppState::cloud_computer_changed(state, cx);
+        }
+    }
+
     /// Open a Zapper's chat (its coordinator or a thread) on its computer,
     /// bringing that computer to the front.
     pub(super) fn open_zapper_chat_on(
