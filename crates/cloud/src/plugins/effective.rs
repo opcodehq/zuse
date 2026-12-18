@@ -59,7 +59,9 @@ impl EffectivePlugins<'_> {
         if first.state == "connected" {
             return Some(first);
         }
-        matching.find(|row| row.state == "connected").or(Some(first))
+        matching
+            .find(|row| row.state == "connected")
+            .or(Some(first))
     }
 
     fn usable_row(row: &ConnectionRow) -> bool {

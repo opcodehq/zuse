@@ -137,14 +137,7 @@ impl WorkspaceView {
             .to_owned();
         if let Some(definition) = definition.filter(|d| d.api_key_header.is_some()) {
             self.plugin_detail = Some(definition.id.clone());
-            self.open_plugin_setup_reconnect(
-                definition,
-                id.to_owned(),
-                tenant,
-                label,
-                window,
-                cx,
-            );
+            self.open_plugin_setup_reconnect(definition, id.to_owned(), tenant, label, window, cx);
             return;
         }
         let plugin_id = row["pluginId"].as_str().unwrap_or_default();
