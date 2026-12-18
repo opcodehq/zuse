@@ -17,6 +17,9 @@ const SUPPRESS_EMBEDS: i64 = 1 << 2;
 const RECEIVED_REACTION: &str = "%F0%9F%91%80"; // 👀
 const SUCCEEDED_REACTION: &str = "%E2%9C%85"; // ✅
 const FAILED_REACTION: &str = "%E2%9A%A0%EF%B8%8F"; // ⚠️
+/// Polls run five seconds apart; this only stops a retry burst from renewing
+/// "is typing…" more often than that.
+const TYPING_RENEW_MS: i64 = 4_000;
 
 /// What a step ran into.
 pub(super) enum Stop {
@@ -411,6 +414,9 @@ impl Discord {
                 e.progress_as_persona = as_persona;
                 let _ = self.save(&link.bot, e, "poll", 3000).await;
             }
+            if self.show_typing(link, e).await {
+                let _ = self.save(&link.bot, e, "poll", 3000).await;
+            }
             return Ok(());
         }
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
@@ -427,6 +433,8 @@ impl Discord {
                 )
                 .await?);
         }
+        // A question waits on a person, so the bot is not typing then.
+        let mut waiting = false;
         if let Some(head) =
             crate::zapper_chat::read_head(&self.app.store, &access, &link.workspace, &session)
                 .await?
@@ -436,7 +444,9 @@ impl Discord {
                 e.succeeded = succeeded;
                 return Ok(self.save(&link.bot, e, "finish", 0).await?);
             }
-            if let Some(pending) = crate::zapper_chat::questions::pending(&head, Some(message))
+            let pending = crate::zapper_chat::questions::pending(&head, Some(message));
+            waiting = pending.is_some();
+            if let Some(pending) = pending
                 && e.asked.as_deref() != Some(pending.request_id.as_str())
             {
                 let text = crate::zapper_chat::questions::prompt(&pending.questions);
@@ -453,6 +463,9 @@ impl Discord {
                 // The final answer goes below the question, not into an earlier progress reply.
                 e.progress_message = None;
             }
+        }
+        if !waiting {
+            self.show_typing(link, e).await;
         }
         Ok(self.save(&link.bot, e, "poll", 5000).await?)
     }
@@ -662,6 +675,25 @@ impl Discord {
         }
         self.finish_reactions(link, e).await;
         Ok(self.set_phase(&link.bot, &e.id, "done").await?)
+    }
+    /// Best-effort "is typing…" in the reply channel while the Zapper works.
+    /// Discord shows it for about ten seconds and ends it when the bot posts,
+    /// so every poll (five seconds apart) renews it. Returns whether it was sent.
+    async fn show_typing(&self, link: &Link, e: &mut Event) -> bool {
+        if now() - e.typed_at < TYPING_RENEW_MS {
+            return false;
+        }
+        let channel = e.reply_channel.as_ref().unwrap_or(&e.channel);
+        let path = format!("/channels/{channel}/typing");
+        if self
+            .api(&link.token, Method::POST, &path, None)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        e.typed_at = now();
+        true
     }
     /// Best-effort 👀 reaction on the user's message so we don't spam a
     /// separate progress reply when the bot has Add Reactions permission.

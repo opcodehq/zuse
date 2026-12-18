@@ -1250,6 +1250,22 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
             .any(|(m, p, _)| m == "PUT" && p.contains("/messages/2001/reactions/%F0%9F%91%80/@me")),
         "received message gets 👀"
     );
+    let typing = |f: &Fixture| {
+        f.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p == "/channels/70/typing")
+            .count()
+    };
+    assert_eq!(typing(&f), 1, "the bot types once the request is queued");
+    // Each poll renews it while the Zapper works.
+    let mut working = f.event("2001").await;
+    working.typed_at = 0;
+    f.discord.save(BOT, &working, "poll", 0).await.unwrap();
+    assert!(f.step().await);
+    assert_eq!(f.phase("2001").await, "poll");
+    assert_eq!(typing(&f), 2, "a poll while working renews the typing");
 
     // Publish a projection where the agent asked a question mid-turn.
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -1335,8 +1351,17 @@ async fn in_thread_agent_question_is_posted_and_answered_with_reactions() {
     let asked_text = f.posted()[0].1["content"].as_str().unwrap().to_owned();
     assert!(asked_text.contains("Which database?"), "{asked_text}");
     assert!(asked_text.contains("2. SQLite"), "{asked_text}");
+    // Long after the last renewal, a waiting question still stops the typing.
+    let mut waiting = f.event("2001").await;
+    waiting.typed_at = 0;
+    f.discord.save(BOT, &waiting, "poll", 0).await.unwrap();
     assert!(f.step().await);
     assert_eq!(f.posted().len(), 1, "question is only posted once");
+    assert_eq!(
+        typing(&f),
+        1,
+        "no typing while a question waits on a person"
+    );
 
     // Replying "2" in the same DM answers the pending question via RespondInput.
     f.discord
