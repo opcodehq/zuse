@@ -915,6 +915,12 @@ pub(super) async fn maybe_forward(
         } else if let Some(unknown) = error.downcast_ref::<super::unknown_outcome::UnknownOutcome>()
         {
             unknown.rpc()
+        } else if super::task_command_not_admitted(&error) {
+            // The server was not reached, or failed before answering (a
+            // deploy, a restart): nothing new was admitted under this command
+            // id, and admission is idempotent by it. The app sends the same
+            // request again instead of showing a final failure.
+            RpcError::Capability(zuse_protocol::cloud_task_commands::TASK_UNREACHABLE.into())
         } else {
             let description = error.to_string();
             let code = error
