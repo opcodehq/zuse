@@ -2058,7 +2058,7 @@ impl SessionsEngine {
                         },
                         _ = tx.closed() => {
                             lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved { request_id });
+                            let _ = engine_tx.send(AgentEvent::InputResolved { request_id, answers: Vec::new() });
                         }
                     }
                 });
@@ -2725,6 +2725,7 @@ impl SessionsEngine {
                 if lock(&self.pending).remove(&self.id).is_some() {
                     let _ = self.tx.send(AgentEvent::InputResolved {
                         request_id: self.id.clone(),
+                        answers: Vec::new(),
                     });
                 }
             }
@@ -2771,9 +2772,11 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
+        let kept = UserInputAnswer::for_transcript(&answers);
         let _ = resolver.send(answers);
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
+            answers: kept,
         });
         Ok(true)
     }

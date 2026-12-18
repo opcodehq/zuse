@@ -96,10 +96,10 @@ fn coordinator_rows(rows: &mut Vec<Row>) {
             };
             true
         }
-        RowKind::WorkflowRun { .. }
-        | RowKind::AgentSwitch { .. }
-        | RowKind::Compaction(_)
-        | RowKind::InputChip { .. } => false,
+        // The open question lives in the composer; once answered it stays,
+        // the same answered card a chat shows.
+        RowKind::InputChip { resolved, .. } => *resolved,
+        RowKind::WorkflowRun { .. } | RowKind::AgentSwitch { .. } | RowKind::Compaction(_) => false,
         RowKind::User { full_prompt, .. } => {
             *full_prompt = None;
             true
@@ -939,6 +939,76 @@ mod tests {
         // Nobody wrote the message that has a new Zapper speak first.
         entry.id = zuse_protocol::presentation::zapper_message::introduction_id("c");
         assert!(rows_for_entry(&entry, false, false, &mut |_, _| unreachable!()).is_empty());
+    }
+
+    fn question_part(resolved: bool, answers: Vec<zuse_protocol::UserInputAnswer>) -> MessagePart {
+        MessagePart::Input {
+            id: "in-req".into(),
+            request_id: "req".into(),
+            questions: vec![zuse_protocol::UserInputQuestion {
+                approval_prompt: None,
+                approval: None,
+                id: "deploy".into(),
+                header: "Deploy".into(),
+                question: "Where should it deploy?".into(),
+                options: vec!["Staging".into(), "Production".into()],
+                multi_select: true,
+                prefill: None,
+                multiline: false,
+            }],
+            resolved,
+            answers,
+        }
+    }
+
+    fn answered_of(rows: &[Row]) -> Option<(bool, Vec<AnsweredQuestion>)> {
+        rows.iter().find_map(|row| match &row.kind {
+            RowKind::InputChip {
+                resolved, answered, ..
+            } => Some((*resolved, answered.to_vec())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn an_answered_question_stays_as_an_answered_card_in_chats_and_zappers() {
+        let answer = zuse_protocol::UserInputAnswer {
+            question_id: "deploy".into(),
+            labels: vec!["Staging".into(), "Production".into()],
+        };
+        let answered = assistant(
+            "a",
+            MessageStatus::Complete,
+            vec![question_part(true, vec![answer])],
+        );
+        let expected = vec![AnsweredQuestion {
+            question: "Where should it deploy?".into(),
+            answer: "Staging, Production".into(),
+        }];
+        let mut rows = rows_for_entry(&answered, false, false, &mut |_, _| unreachable!());
+        assert_eq!(answered_of(&rows), Some((true, expected.clone())));
+        // A Zapper's chat keeps it too: the same card, never dropped.
+        coordinator_rows(&mut rows);
+        assert_eq!(answered_of(&rows), Some((true, expected)));
+
+        // The saved transcript round-trips the answers (reload, cloud docs).
+        let json = serde_json::to_value(&answered).unwrap();
+        let reloaded: SessionMessageEntry = serde_json::from_value(json).unwrap();
+        let rows = rows_for_entry(&reloaded, false, false, &mut |_, _| unreachable!());
+        assert_eq!(answered_of(&rows).unwrap().1.len(), 1);
+    }
+
+    #[test]
+    fn an_open_question_lives_in_the_composer_not_a_zappers_transcript() {
+        let open = assistant(
+            "a",
+            MessageStatus::Streaming,
+            vec![question_part(false, Vec::new())],
+        );
+        let mut rows = rows_for_entry(&open, false, false, &mut |_, _| unreachable!());
+        assert_eq!(answered_of(&rows), Some((false, Vec::new())));
+        coordinator_rows(&mut rows);
+        assert_eq!(answered_of(&rows), None);
     }
 
     fn prepare(

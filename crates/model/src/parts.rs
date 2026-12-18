@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use zuse_protocol::{AgentEvent, SUBAGENT_INPUT_KEEP, ToolCall, ToolDiff, UserInputQuestion};
+use zuse_protocol::{
+    AgentEvent, SUBAGENT_INPUT_KEEP, ToolCall, ToolDiff, UserInputAnswer, UserInputQuestion,
+};
 
 use crate::constants::MSG_INLINE_MAX;
 
@@ -327,6 +329,10 @@ pub enum MessagePart {
         questions: Vec<UserInputQuestion>,
         #[serde(default)]
         resolved: bool,
+        /// The user's answers once resolved (additive; empty while pending, on
+        /// auto-declines and on rows written before answers were kept).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<UserInputAnswer>,
     },
     Error {
         id: String,
@@ -416,7 +422,9 @@ impl MessagePart {
                     + diff.as_ref().map_or(0, json_byte_len)
                     + diff_stats.as_ref().map_or(0, json_byte_len)
             }
-            MessagePart::Input { questions, .. } => json_byte_len(questions),
+            MessagePart::Input {
+                questions, answers, ..
+            } => json_byte_len(questions) + json_byte_len(answers),
             MessagePart::Image {
                 id,
                 path,
@@ -604,19 +612,27 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                     resolved: false,
+                    answers: Vec::new(),
                 });
             }
         }
-        AgentEvent::InputResolved { request_id } => {
+        AgentEvent::InputResolved {
+            request_id,
+            answers: given,
+        } => {
             for p in out.iter_mut() {
                 if let MessagePart::Input {
                     request_id: rid,
                     resolved,
+                    answers,
                     ..
                 } = p
                     && rid == request_id
                 {
                     *resolved = true;
+                    if !given.is_empty() {
+                        *answers = given.clone();
+                    }
                 }
             }
         }
