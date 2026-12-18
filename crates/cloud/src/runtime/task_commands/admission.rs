@@ -72,10 +72,14 @@ impl RuntimeControl {
             initial_model: required(intent, "model")?.into(),
             reasoning: serde_json::from_value(intent["reasoning"].clone())
                 .map_err(|_| error("cloud_task_policy_invalid"))?,
-            model_options: intent["modelOptions"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
+            model_options: {
+                let mut options = intent["modelOptions"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                super::drop_device_model_options(&mut options);
+                options
+            },
             catalog,
             catalogs,
         };
@@ -809,6 +813,13 @@ impl RuntimeControl {
                     prompt: prompt.clone(),
                     message_id: Some(message.into()),
                 }
+            }
+            SessionCommandPayload::Run { .. } => {
+                let mut run = payload.clone();
+                if let SessionCommandPayload::Run { request, .. } = &mut run {
+                    super::drop_device_model_options(&mut request.model_options);
+                }
+                run
             }
             _ => payload.clone(),
         };
