@@ -9,6 +9,7 @@ pub struct PreviewProvider {
     identity_provider: String,
     team: String,
     publication_worker_service: Option<String>,
+    team_verified: tokio::sync::OnceCell<()>,
 }
 pub struct PublicationRoute {
     pub hostname: String,
@@ -38,6 +39,7 @@ impl PreviewProvider {
             identity_provider: "22222222-2222-4222-8222-222222222222".into(),
             team: "test".into(),
             publication_worker_service: Some("zuse-publications".into()),
+            team_verified: tokio::sync::OnceCell::new_with(Some(())),
         }
     }
 
@@ -120,11 +122,46 @@ impl PreviewProvider {
             identity_provider: config.access_identity_provider_id,
             team: config.access_team_name,
             publication_worker_service: config.publication_worker_service,
+            team_verified: tokio::sync::OnceCell::new(),
         }))
     }
 
     fn issuer(&self) -> String {
         format!("https://{}.cloudflareaccess.com", self.team)
+    }
+
+    /// Access signs every preview and publication session with the account's
+    /// team domain, and the tunnel and preview proxy accept only `issuer()`.
+    /// A wrong team name would otherwise show up only as a 502 after sign-in,
+    /// so refuse to route anything until the team publishes signing keys.
+    async fn verify_team(&self) -> Result<(), ApiError> {
+        self.team_verified
+            .get_or_try_init(|| async {
+                let certs = format!("{}/cdn-cgi/access/certs", self.issuer());
+                let status = match self.provider.http.get(&certs).send().await {
+                    Ok(response) if response.status().is_success() => {
+                        let keys = response.json::<Value>().await.ok();
+                        if keys
+                            .as_ref()
+                            .and_then(|k| k["keys"].as_array())
+                            .is_some_and(|k| !k.is_empty())
+                        {
+                            return Ok(());
+                        }
+                        "no signing keys".to_owned()
+                    }
+                    Ok(response) => response.status().to_string(),
+                    Err(error) => error.without_url().to_string(),
+                };
+                tracing::error!(
+                    team = %self.team,
+                    %status,
+                    "Preview Access team has no signing keys; check accessTeamName in the preview configuration"
+                );
+                Err(ApiError::unavailable("preview_access_team_invalid"))
+            })
+            .await
+            .map(|_| ())
     }
 
     /// An Access-protected route to one runtime listener that only `subjects`
@@ -139,6 +176,7 @@ impl PreviewProvider {
         binding_fingerprint: &str,
         subjects: &[String],
     ) -> Result<Allocation, ApiError> {
+        self.verify_team().await?;
         let environment = format!("{workspace}-{service}");
         let (name, legacy_hostname) = self.provider.address(owner, &environment);
         let hostname = {
@@ -180,6 +218,7 @@ impl PreviewProvider {
             .publication_worker_service
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("publication_worker_not_configured"))?;
+        self.verify_team().await?;
         let hostname = format!("p-{id}.{}", self.provider.domain);
         let (decision, include) = if public {
             ("bypass", json!([{"everyone":{}}]))
