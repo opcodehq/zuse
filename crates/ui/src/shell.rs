@@ -117,7 +117,7 @@ mod settings_computers;
 use computer_rows::{RowComputer, offline_dot};
 #[allow(unused_imports)]
 pub(crate) use navigation_rail::RAIL_WIDTH;
-pub(crate) use navigation_rail::rail_width_for as rail_width;
+pub(crate) use navigation_rail::{page_sidebar_inset, rail_width_for as rail_width};
 pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
@@ -6950,11 +6950,17 @@ impl Shell {
     /// toggles, …) save to the central store directly. Fold those into the
     /// working copy while keeping the Shell's own edits, so a geometry save
     /// can never publish an older value over another surface's choice.
-    fn pull_settings(&mut self, cx: &App) {
+    fn pull_settings(&mut self, cx: &mut Context<Self>) {
+        let was_rail = self.settings.experimental_navigation_rail;
         let current = settings::current(cx);
         self.settings =
             UiSettings::merge_changes(&self.settings_base, &self.settings, current.clone());
         self.settings_base = current;
+        let is_rail = self.settings.experimental_navigation_rail;
+        if is_rail != was_rail {
+            self.sidebar_controls
+                .update(cx, |controls, cx| controls.set_stacked(is_rail, cx));
+        }
     }
 
     fn retry_engine(&mut self, cx: &mut Context<Self>) {
@@ -9371,7 +9377,7 @@ impl Shell {
                 let w = if self.rail_enabled() {
                     captions_past_rail(self.linux_left_caption_count())
                 } else {
-                    caption_buttons_width(self.linux_left_caption_count())
+                    caption_buttons_width(self.linux_left_caption_count()) + 2.0
                 };
                 div().flex_none().h_full().w(px(w))
             }))
@@ -13725,6 +13731,10 @@ impl Shell {
             .is_some_and(|menu| menu.sidebar_actions)
         {
             self.close_chat_menu(cx);
+            return true;
+        }
+        if self.user_menu.is_open() {
+            self.close_user_menu(cx);
             return true;
         }
         if self.delete_space_confirm.is_some()

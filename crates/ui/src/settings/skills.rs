@@ -1213,7 +1213,7 @@ impl Render for SkillsPage {
             .unwrap_or(0);
         self.sync_destination(choices.get(selected).map(|choice| &choice.checkout), cx);
         let picker = self.project_picker(&choices, selected, &theme, cx);
-        let width = f32::from(window.viewport_size().width) - crate::shell::rail_width(cx);
+        let width = f32::from(window.viewport_size().width) - crate::shell::page_sidebar_inset(cx);
         let padding = catalog_ui::page_padding(width);
         let (scroll, content) = if let Some(entry) = self.detail {
             (

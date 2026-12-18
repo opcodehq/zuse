@@ -474,8 +474,11 @@ impl Shell {
         );
         let id = row.id.key();
         // Under a project heading, the card names its branch, as local
-        // cards do, while Branch is shown.
-        let description = project_group.then(|| {
+        // cards do, while Branch is shown. Device-grouped rows keep the
+        // project name because the heading names only the host.
+        let by_project = compact.is_none()
+            && self.settings.sidebar_organization == SidebarOrganization::ByProject;
+        let description = by_project.then(|| {
             row.branch
                 .clone()
                 .filter(|_| self.settings.sidebar_show_branch)

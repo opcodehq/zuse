@@ -256,6 +256,8 @@ pub(crate) fn pull_request_state_inline(
         .when(interactive, |el| {
             el.role(gpui::Role::Link)
                 .aria_label(accessible_label)
+                .tab_index(0)
+                .focus_visible(|style| style.border_2().border_color(theme.accent))
                 .cursor_pointer()
                 .hover(move |style| style.text_color(color))
                 .on_click(move |_, window, cx| {

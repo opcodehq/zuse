@@ -36,6 +36,9 @@ fn main() -> anyhow::Result<()> {
         let mut settings = settings::UiSettings::default();
         settings.sidebar_show_branch = true;
         settings.sidebar_compact = std::env::var_os("ZUSE_SIDEBAR_COMPACT").is_some();
+        if settings.sidebar_compact {
+            settings.sidebar_project_density = settings::SidebarDensity::Compact;
+        }
         settings.sidebar_show_project_label = std::env::var_os("ZUSE_SIDEBAR_HIDE_LABEL").is_none();
         settings.experimental_navigation_rail = std::env::var_os("ZUSE_SIDEBAR_RAIL").is_some();
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();

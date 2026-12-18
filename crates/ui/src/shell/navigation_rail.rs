@@ -19,6 +19,20 @@ pub(crate) fn rail_width_for(cx: &App) -> f32 {
         0.0
     }
 }
+
+/// Horizontal inset occupied beside full-width pages (Automations, Plugins, Skills):
+/// the icon rail when enabled (which hides the list), or the classic sidebar width
+/// while expanded.
+pub(crate) fn page_sidebar_inset(cx: &App) -> f32 {
+    let prefs = crate::settings::current(cx);
+    if prefs.experimental_navigation_rail {
+        RAIL_WIDTH
+    } else if prefs.sidebar_collapsed {
+        0.0
+    } else {
+        prefs.sidebar_width
+    }
+}
 /// One icon button's side, shared with the account controls at the foot.
 const BUTTON: f32 = zuse_viewport::sidebar_controls::STACKED_SIZE;
 
@@ -87,11 +101,8 @@ impl Shell {
         self.settings.sidebar_collapsed || (self.rail_enabled() && !self.route.shows_list())
     }
 
-    /// The list follows the conversation in front, however it was opened.
-    pub(super) fn list_section(&self, cx: &App) -> ListSection {
-        if !self.rail_enabled() || !self.state.read(cx).zappers_enabled(cx) {
-            return ListSection::Threads;
-        }
+    /// The section the front conversation belongs to, regardless of rail visibility.
+    fn front_section(&self, cx: &App) -> ListSection {
         let zapper = matches!(self.route, Route::Zapper)
             || match self.chat(cx).front.cloud() {
                 Some(view) => {
@@ -109,6 +120,14 @@ impl Shell {
         }
     }
 
+    /// The list follows the conversation in front, however it was opened.
+    pub(super) fn list_section(&self, cx: &App) -> ListSection {
+        if !self.rail_enabled() || !self.state.read(cx).zappers_enabled(cx) {
+            return ListSection::Threads;
+        }
+        self.front_section(cx)
+    }
+
     /// Note the conversation in front, so its section's icon returns to it.
     pub(super) fn note_front_conversation(&mut self, cx: &App) {
         if !matches!(self.route, Route::Chat) {
@@ -119,7 +138,7 @@ impl Shell {
             (target.workspace.clone(), target.initial_session.clone())
         });
         let front = self.front_chat(cx);
-        match self.list_section(cx) {
+        match self.front_section(cx) {
             ListSection::Zappers => {
                 self.last_conversations.zapper = match cloud {
                     Some((_, chat)) => Some((crate::computers::LOCAL.to_owned(), chat)),

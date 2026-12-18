@@ -511,7 +511,7 @@ impl Shell {
         let harness = self
             .settings
             .sidebar_show_harness
-            .then(|| chat.config.as_ref().map(|c| c.harness))
+            .then(|| chat.config.as_ref().map(crate::pickers::chat_provider))
             .flatten();
         let background = on.source.read(cx).background_work_for(&chat.id, now);
         let attention = entry.attention;
