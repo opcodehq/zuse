@@ -5619,6 +5619,7 @@ mod tests {
         "slack-zappers",
         "zapper-ready",
         "automation-created",
+        "icon-rail",
     ];
 
     /// Release guard: the version being built and the newest changelog
