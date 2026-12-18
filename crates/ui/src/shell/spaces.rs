@@ -3841,7 +3841,7 @@ impl Shell {
                 .filter(|key| {
                     view.expanded.contains(&format!(
                         "shared:{}",
-                        remote_workspaces::merged_project_key(state, key)
+                        self.merged_project_key(state, key, cx)
                     ))
                 })
                 .cloned()
@@ -4471,7 +4471,7 @@ impl Shell {
                             .mb(px((extra_gap - SIDEBAR_LIST_GAP).min(0.0))),
                     )
                 });
-            let shared_key = remote_workspaces::merged_project_key(on.source.read(cx), &key);
+            let shared_key = self.merged_project_key(on.source.read(cx), &key, cx);
             let header_collapsed = shared_projects.map_or(collapsed, |groups| {
                 groups.collapsed.contains(&format!("shared:{shared_key}"))
             });
