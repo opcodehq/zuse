@@ -4762,7 +4762,11 @@ fn icon_rail_scene(theme: &Theme, k: Scale) -> AnyElement {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(if selected { theme.text_strong } else { theme.text })
+                    .text_color(if selected {
+                        theme.text_strong
+                    } else {
+                        theme.text
+                    })
                     .child(title),
             )
             .child(
@@ -5593,7 +5597,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 25] = [
+    const SCENES: [&str; 26] = [
         "update-channel",
         "model-picker",
         "computer-approval",
