@@ -66,10 +66,17 @@ impl NativeGithub {
         query: &SetupCallback,
         browser: Option<&str>,
         account: Option<&str>,
+        return_port: Option<u16>,
     ) -> String {
         if let Some(state) = &query.state {
             if state.len() == 64 {
-                if let Ok(html) = self.browser_page(state, browser, account).await {
+                let hint = SetupHint {
+                    installed: query.installation_id.filter(|id| *id > 0),
+                    requested: query.setup_action.as_deref() == Some("request"),
+                    return_port,
+                    handoff: false,
+                };
+                if let Ok(html) = self.browser_page_after(state, browser, account, hint).await {
                     return html;
                 }
             }

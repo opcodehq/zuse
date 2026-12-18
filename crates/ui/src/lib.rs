@@ -51,6 +51,7 @@ pub mod file_icons;
 pub mod files;
 pub mod frost;
 mod git_controls;
+mod github_handoff;
 mod haptics;
 pub mod history;
 mod html_visual;
@@ -215,6 +216,10 @@ pub fn run_app(config: UiConfig) {
     if let Some(url) = config.initial_url.clone() {
         let _ = url_tx.unbounded_send(url);
     }
+    // The browser hands GitHub's code back here, not through `zuse://`.
+    let github_port =
+        github_handoff::start(&runtime_handle, zuse_engine::cloud_origin(), url_tx.clone());
+    zuse_viewport::cloud_repositories::set_github_return_port(github_port);
     // Dock-icon click with no window (⌘W closed it): rebuild the main window
     // around the still-running engine — zed does the same via `on_reopen`
     // (crates/zed/src/main.rs `app.on_reopen`).

@@ -104,7 +104,12 @@ async fn callback(
         return super::github_connect(
             State(state),
             headers,
-            Query(GithubStateQuery { state: query.state }),
+            Query(GithubStateQuery {
+                state: query.state,
+                requested: None,
+                handoff: None,
+                port: None,
+            }),
         )
         .await;
     }

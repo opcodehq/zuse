@@ -845,6 +845,40 @@ mod database {
         assert!(html.contains("src=\"https://avatars.githubusercontent.com/u/81?v=4&amp;s=64\""));
         assert!(html.contains(">Organization<"));
         assert!(!html.contains("rotated-access"));
+        // One obvious next step: choose, or install somewhere else.
+        assert!(html.contains("Choose a GitHub account"));
+        assert!(html.contains("Install on another account"));
+        assert!(!html.contains("waiting for approval"));
+        // Back from installing on GitHub: only that account, still a click.
+        let installed = authority
+            .browser_page_after(
+                &state,
+                Some(&browser),
+                Some("owner@example.test"),
+                SetupHint {
+                    installed: Some(9),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(installed.contains(">Use team<"));
+        assert!(installed.contains("Choose another account"));
+        assert!(!installed.contains("Install on another account"));
+        // A hint for an installation this user can't use changes nothing.
+        let foreign = authority
+            .browser_page_after(
+                &state,
+                Some(&browser),
+                Some("owner@example.test"),
+                SetupHint {
+                    installed: Some(777),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(foreign.contains("Choose a GitHub account"));
         // An installation already linked to this owner is marked as connected
         // and stays selectable.
         let owner: String = sqlx::query_scalar(
@@ -965,7 +999,7 @@ mod database {
         // A fresh GitHub identity is not linked by the browser alone: whoever
         // opened the link sees a code and the initiating Zuse account's name.
         assert!(!html.contains("GitHub connected"));
-        assert!(html.contains("Finish in Zuse"));
+        assert!(html.contains("Finishing in Zuse"));
         assert!(html.contains("actor-one@example.test"));
         let code = browser_code(&authority, &pool, &id).await;
         assert!(html.contains(&format!("{}-{}", &code[..4], &code[4..])));

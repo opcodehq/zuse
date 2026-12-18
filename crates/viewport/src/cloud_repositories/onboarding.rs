@@ -248,6 +248,18 @@ impl RepositoryPanel {
         }));
         cx.notify();
     }
+    /// Shows a GitHub connection waiting for the browser's code, as after
+    /// the browser chose an account. For review fixtures.
+    #[doc(hidden)]
+    pub fn fixture_github_confirming(&mut self, cx: &mut Context<Self>) {
+        self.github_operation = Some(json!({
+            "operationId": "00000000-0000-4000-8000-000000000000",
+            "state": "confirming",
+            "expiresAt": 4_102_444_800_000_i64,
+            "user": {"login": "octo-dev"},
+        }));
+        cx.notify();
+    }
     /// Starts connecting GitHub (installing the app) from onboarding.
     pub fn connect_github(&mut self, cx: &mut Context<Self>) {
         if !self.repository_busy() && self.can_manage() {
@@ -300,7 +312,11 @@ impl RepositoryPanel {
     /// progress shows; the step's primary button connects it.
     pub(super) fn onboarding_repositories(&mut self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
-        if let Some(rows) = self.github_operation_rows(cx) {
+        // A plain wait in the browser is the primary button's to show,
+        // except when adding another account once GitHub is connected.
+        if (!self.github_waiting_in_browser() || self.github_connected())
+            && let Some(rows) = self.github_operation_rows(cx)
+        {
             body = body.child(look::card(vec![rows.into_any_element()]));
         }
         let Some(github) = self.github.as_ref().filter(|_| self.github_connected()) else {
@@ -435,8 +451,9 @@ impl RepositoryPanel {
             ])
         };
         let chosen = self.chosen_repositories();
+        // The step's primary button already counts what is ticked.
         let summary = if chosen > 0 {
-            format!("{chosen} selected")
+            String::new()
         } else if !self.projects.is_empty() {
             format!("{} added", self.projects.len())
         } else {
@@ -476,21 +493,32 @@ impl RepositoryPanel {
                             footer_action(
                                 "onboarding-refresh-github",
                                 "refresh",
-                                if loading {
-                                    "Checking…"
-                                } else {
-                                    "Check again"
-                                },
+                                if loading { "Refreshing…" } else { "Refresh" },
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_repositories(cx))),
                         )
+                        // Another account or organization: the browser walks
+                        // through installing on it and comes back here.
+                        .when(can_manage && self.github_operation.is_none(), |v| {
+                            v.child(div().w(px(1.)).h(px(14.)).bg(look::hairline()))
+                                .child(
+                                    footer_action(
+                                        "onboarding-add-github-account",
+                                        "plus",
+                                        "Add organization",
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.connect_github(cx)),
+                                    ),
+                                )
+                        })
                         .when_some(manage, |v, url| {
                             v.child(div().w(px(1.)).h(px(14.)).bg(look::hairline()))
                                 .child(
                                     footer_action(
                                         "onboarding-manage-github",
                                         "arrow-up-right",
-                                        "Manage GitHub access",
+                                        "Manage access",
                                     )
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                                 )
@@ -643,9 +671,22 @@ impl RepositoryPanel {
     /// A GitHub sign-in is waiting on the browser, with nothing to choose
     /// or type here yet.
     pub fn github_waiting_in_browser(&self) -> bool {
-        self.github_operation
-            .as_ref()
-            .is_some_and(|op| op["state"] == "authorizing")
+        self.github_operation.as_ref().is_some_and(|op| {
+            matches!(
+                op["state"].as_str(),
+                Some("created" | "authorizing" | "exchanging")
+            )
+        })
+    }
+    /// The GitHub connection's card holds the next action (choose an
+    /// account, type the code, start again), so nothing else competes.
+    pub fn github_needs_input(&self) -> bool {
+        self.github_operation.as_ref().is_some_and(|op| {
+            matches!(
+                op["state"].as_str(),
+                Some("choosing" | "confirming" | "expired" | "cancelled" | "failed")
+            )
+        })
     }
     /// The GitHub sign-in page this sign-in opened, to open it again.
     pub fn github_sign_in_url(&self) -> Option<String> {

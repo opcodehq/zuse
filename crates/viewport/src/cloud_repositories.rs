@@ -24,6 +24,7 @@ mod connections;
 mod environment;
 mod form;
 mod github;
+pub use github::set_github_return_port;
 mod image_status;
 mod images;
 mod machine;
@@ -117,6 +118,9 @@ pub struct RepositoryPanel {
     github_poll: Option<Task<()>>,
     /// Code from the OAuth browser that confirms a fresh GitHub identity.
     github_code: Entity<TextInput>,
+    /// The code field, opened from "Have a code?" when the browser couldn't
+    /// hand the code back on its own.
+    github_code_open: bool,
     error: Option<String>,
     notice: Option<String>,
     picker: bool,
@@ -217,6 +221,7 @@ impl RepositoryPanel {
             github_disconnect_confirm: false,
             github_poll: None,
             github_code,
+            github_code_open: false,
             error: None,
             notice: None,
             picker: false,
@@ -333,6 +338,7 @@ impl RepositoryPanel {
         self.search
             .update(cx, |s, cx| s.set_value(String::new(), cx));
         // A code typed for one account's GitHub operation never carries over.
+        self.github_code_open = false;
         self.github_code
             .update(cx, |s, cx| s.set_value(String::new(), cx));
         cx.notify();
@@ -580,6 +586,7 @@ impl RepositoryPanel {
             "github-select" | "github-confirm" | "github-cancel" | "github-disconnect" => {
                 self.github_operation = None;
                 self.github_poll = None;
+                self.github_code_open = false;
                 self.github_code
                     .update(cx, |input, cx| input.set_value(String::new(), cx));
                 self.notice = Some(

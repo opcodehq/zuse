@@ -1071,10 +1071,20 @@ impl Onboarding {
         {
             body = body.child(panel.clone());
         }
-        if self.desktop {
+        if self.desktop && !self.github_card_leads(cx) {
             body = body.child(look::card(vec![self.folder_row(true, cx)]));
         }
         body
+    }
+
+    /// The GitHub connection's card has the step's next action, so the
+    /// step's own button and the folder row step aside.
+    fn github_card_leads(&self, cx: &App) -> bool {
+        matches!(self.flow.current(), Step::Repositories | Step::LinkGithub)
+            && self
+                .repositories
+                .as_ref()
+                .is_some_and(|p| p.read(cx).github_needs_input())
     }
 
     /// The Cloud panel, drawing this step's section in onboarding's look.
@@ -1567,6 +1577,7 @@ impl Onboarding {
         };
         match self.flow.current() {
             Step::LinkGithub => panel.github_identity().step == GithubLinkStep::Waiting,
+            Step::Repositories => panel.github_step() == GithubStep::Waiting,
             _ => false,
         }
     }
@@ -1815,6 +1826,7 @@ impl Onboarding {
         // Sign-in and the workspace step place the primary button inside
         // their content, beside the field it submits.
         let inline_primary = matches!(step, Step::SignIn | Step::Workspace)
+            || self.github_card_leads(cx)
             || (step == Step::Plan
                 && !matches!(
                     self.plan_checkout(cx),

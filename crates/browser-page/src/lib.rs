@@ -605,7 +605,37 @@ fn action_html(action: &Action<'_>, class: &str, aria: Option<&str>) -> String {
 }
 
 pub fn card(card: &Card<'_>) -> String {
-    card_with_head(card, "")
+    card_with_head(card, "", None)
+}
+
+/// Where a multi-step browser flow stands: its step names, which one this
+/// page is (0-based), and short numbered instructions for it.
+pub struct Steps<'a> {
+    pub labels: &'a [&'a str],
+    pub current: usize,
+    /// Every step is finished; this page only says so.
+    pub done: bool,
+    pub guide: &'a [&'a str],
+}
+
+/// A [`card`] that shows where a multi-step flow stands, guides this step
+/// and, with `go`, moves on to `href` after `seconds` on its own. `href` is
+/// a same-origin path, or this computer's loopback (`http://127.0.0.1:…`).
+pub fn stepped_card(card: &Card<'_>, steps: &Steps<'_>, go: Option<(&str, u32)>) -> String {
+    let head = go
+        .filter(|(href, _)| {
+            (href.starts_with('/') && !href.starts_with("//"))
+                || href.starts_with("http://127.0.0.1:")
+                || href.starts_with("zuse://")
+        })
+        .map(|(href, seconds)| {
+            format!(
+                "<meta http-equiv=\"refresh\" content=\"{seconds};url={}\">",
+                escape(href)
+            )
+        })
+        .unwrap_or_default();
+    card_with_head(card, &head, Some(steps))
 }
 
 /// Local Antigravity handoff and its dedicated CSP. Only this page can
@@ -657,10 +687,23 @@ pub fn card_opening_zuse(card: &Card<'_>, link: &str) -> String {
         "<meta http-equiv=\"refresh\" content=\"0;url={}\">",
         escape(link)
     );
-    card_with_head(card, &refresh)
+    card_with_head(card, &refresh, None)
 }
 
-fn card_with_head(card: &Card<'_>, head: &str) -> String {
+/// A [`card`] that reloads `href` (a same-origin path) every `seconds`,
+/// for a page waiting on something that happens elsewhere.
+pub fn card_refreshing(card: &Card<'_>, href: &str, seconds: u32) -> String {
+    if !href.starts_with('/') || href.starts_with("//") {
+        return self::card(card);
+    }
+    let refresh = format!(
+        "<meta http-equiv=\"refresh\" content=\"{seconds};url={}\">",
+        escape(href)
+    );
+    card_with_head(card, &refresh, None)
+}
+
+fn card_with_head(card: &Card<'_>, head: &str, steps: Option<&Steps<'_>>) -> String {
     let forms = card
         .rows
         .iter()
@@ -735,6 +778,9 @@ fn card_with_head(card: &Card<'_>, head: &str) -> String {
     } else {
         String::new()
     };
+    if let Some(steps) = steps {
+        return stepped_document(card, head, steps, forms, &list);
+    }
     let buttons = if card.actions.is_empty() {
         String::new()
     } else {
@@ -775,6 +821,131 @@ fn card_with_head(card: &Card<'_>, head: &str) -> String {
          {facts}{list}{buttons}{status_line}{hint}</section></main>",
         integration = escape(card.integration),
         status = escape(card.status),
+        title = escape(card.title),
+        description = escape(card.description),
+    );
+    document_with_head(
+        card.title,
+        CARD_CSS,
+        &body,
+        forms.then_some(SUBMIT_JS),
+        head,
+    )
+}
+
+const GITHUB_MARK: &str = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z\"/></svg>";
+
+const ZUSE_MARK: &str = "<svg viewBox=\"390 386 484 484\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" transform=\"translate(0 1254) scale(0.1 -0.1)\" d=\"M5730 8469 c-88 -15 -214 -63 -292 -112 -96 -60 -175 -142 -300 -312 -57 -77 -176 -237 -264 -355 -449 -601 -700 -950 -730 -1015 -64 -136 4 -310 146 -374 65 -29 60 -30 995 24 501 28 706 38 711 32 7 -7 -35 -63 -385 -517 -147 -190 -285 -368 -307 -396 -21 -29 -100 -130 -175 -225 -296 -379 -565 -736 -588 -783 -19 -37 -25 -65 -25 -115 -1 -112 53 -197 164 -257 34 -18 73 -19 970 -19 l935 0 85 23 c163 45 337 156 434 278 23 28 98 122 167 210 69 87 247 312 395 499 148 187 340 430 426 540 87 110 204 260 261 332 58 73 115 157 127 185 34 77 38 186 11 259 -26 70 -95 142 -164 175 l-52 24 -408 0 -408 0 -37 -29 c-37 -29 -613 -452 -832 -611 -106 -77 -243 -178 -475 -350 -49 -37 -166 -123 -260 -192 -93 -68 -223 -164 -288 -212 -65 -48 -114 -79 -108 -69 34 62 1258 1240 2336 2248 268 251 580 549 598 571 10 13 30 49 45 81 23 49 27 71 27 143 0 71 -4 94 -26 141 -33 71 -87 125 -158 158 l-56 26 -1220 1 c-696 1 -1243 -2 -1275 -7z\"/></svg>";
+
+/// A step of a multi-step flow, in the site's look: the two products side
+/// by side, then one card with where the flow stands, the step and its one
+/// obvious action; who is connecting sits quietly under the card.
+fn stepped_document(
+    card: &Card<'_>,
+    head: &str,
+    steps: &Steps<'_>,
+    forms: bool,
+    list: &str,
+) -> String {
+    let total = steps.labels.len();
+    // Where the flow stands as small dots; the current step is a bar.
+    let position = if steps.done {
+        String::new()
+    } else {
+        let dots: String = (0..total)
+            .map(|index| match index.cmp(&steps.current) {
+                std::cmp::Ordering::Less => "<i class=\"on\"></i>",
+                std::cmp::Ordering::Equal => "<i class=\"now\"></i>",
+                std::cmp::Ordering::Greater => "<i></i>",
+            })
+            .collect();
+        format!(
+            "<p class=\"dots\" role=\"img\" aria-label=\"Step {} of {}: {}\">{dots}</p>",
+            steps.current + 1,
+            total,
+            escape(steps.labels.get(steps.current).copied().unwrap_or_default())
+        )
+    };
+    let mark = if card.integration.eq_ignore_ascii_case("github") {
+        GITHUB_MARK
+    } else {
+        ""
+    };
+    // Between the two marks: a check once done, a spinner while only
+    // waiting, otherwise a quiet link.
+    let link = match card.tone {
+        Tone::Success if steps.done => format!("<span class=\"join ok\">{CHECK}</span>"),
+        Tone::Failure => format!("<span class=\"join bad\">{CROSS}</span>"),
+        Tone::Waiting if card.rows.is_empty() && card.actions.is_empty() => {
+            "<span class=\"join wait\"><i></i></span>".to_owned()
+        }
+        _ => "<span class=\"join\"><b></b><b></b><b></b></span>".to_owned(),
+    };
+    let lockup = format!(
+        "<div class=\"lockup\" aria-hidden=\"true\"><span class=\"tile zuse\">{ZUSE_MARK}</span>{link}\
+         <span class=\"tile\">{mark}</span></div>"
+    );
+    let guide = if steps.guide.is_empty() {
+        String::new()
+    } else {
+        let items: String = steps
+            .guide
+            .iter()
+            .map(|line| format!("<li>{}</li>", escape(line)))
+            .collect();
+        format!("<ol class=\"guide\">{items}</ol>")
+    };
+    let actions: String = card
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            if index == 0 && card.rows.is_empty() {
+                action_html(action, "button", None)
+            } else {
+                action_html(action, "link", None)
+            }
+        })
+        .collect();
+    let actions = if actions.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"buttons\">{actions}</div>")
+    };
+    let status_line = if forms {
+        "<p data-submit-status role=\"status\" hidden></p>"
+    } else {
+        ""
+    };
+    let facts: Vec<String> = card
+        .facts
+        .iter()
+        .map(|(label, value)| {
+            format!(
+                "<span>{} <b title=\"{value}\">{value}</b></span>",
+                escape(label),
+                value = clamp(value, VALUE_MAX)
+            )
+        })
+        .collect();
+    let who = if facts.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"who\">{}</p>", facts.join(""))
+    };
+    let hint = card
+        .hint
+        .map(|h| format!("<p class=\"note\">{}</p>", escape(h)))
+        .unwrap_or_default();
+    let below = if who.is_empty() && hint.is_empty() {
+        String::new()
+    } else {
+        format!("<footer class=\"below\">{who}{hint}</footer>")
+    };
+    let body = format!(
+        "<main class=\"stage flowpage\">{lockup}<section class=\"card flow\">\
+         {position}<h1>{title}</h1><p class=\"description\">{description}</p>{guide}\
+         {list}{actions}{status_line}</section>{below}</main>",
         title = escape(card.title),
         description = escape(card.description),
     );
