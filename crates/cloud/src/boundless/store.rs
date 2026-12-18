@@ -600,8 +600,8 @@ impl crate::inference::PlanUpstream for BoundlessControl {
         if !self.coverage.covers(model) || !self.plan_active(owner).await? {
             return Ok(None);
         }
-        // A covered model on a live plan never falls back to credits: the
-        // picker said Unlimited, so a provisioning failure is an error.
+        // A provisioning failure is an error here; `Inference::route` then
+        // runs the turn on credits so a paying account is never stranded.
         let key = if self.provisioning {
             let Some(key) = self.resolve_active_key(owner).await? else {
                 return Ok(None);

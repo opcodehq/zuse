@@ -269,9 +269,10 @@ request(owner, model) ── Inference::route ──┬─ covered model AND liv
 - Billing: plan requests keep their `zuse_inference_requests` row (fence,
   rate limits, token counts) with `plan_covered=true`. They take no credit
   hold, settle at 0, and are left out of the credit spend limits.
-- Failure: a covered model for a live add-on whose key cannot be provisioned
-  fails the request. It never quietly switches to credits, because the picker
-  said Unlimited.
+- Failure: when the plan cannot serve a covered model right now (key cannot
+  be provisioned, Boundless's API down), that request runs on credits and the
+  server logs `Plan unavailable, running this request on credits`. A paying
+  account is never left without a reply (owner decision 2026-12-18).
 - Picker: credit models carry `unlimited: true` in the launch catalog
   (`zuse_protocol::Model`, omitted when false). The desktop shows "Unlimited"
   on those rows and "Credits" on the other credit models. Older desktops
