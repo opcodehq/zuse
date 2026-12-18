@@ -318,14 +318,13 @@ pub(crate) enum CloudZapperRequestError {
 }
 
 impl Pickers {
-    /// The state whose Cloud account these offers belong to: this
-    /// computer's, the account signed in on the controller every Cloud read
-    /// goes through ([`crate::computers::local_engine`]). Never the
-    /// computer the picker is shown on: another computer's state (a cloud
-    /// Zapper's computer included) learns an account only once it attaches,
-    /// and one that failed to open never does. In 0.28.0 that left a picker
-    /// on a cloud Zapper's computer with no account, so no offers were read
-    /// and every Cloud Create was refused as "nothing connected".
+    /// The state whose Cloud plan these offers belong to: this computer's,
+    /// whose engine is the controller every Cloud read goes through
+    /// ([`crate::computers::local_engine`]). The account itself is the same
+    /// in every state (`state::cloud_account`), but only this computer's
+    /// state reads the plan. Never the computer the picker is shown on: in
+    /// 0.28.0 a picker on a cloud Zapper's computer read no account and no
+    /// plan, so every Cloud Create was refused as "nothing connected".
     pub(super) fn cloud_account<'a>(&self, cx: &'a App) -> &'a AppState {
         match crate::computers::this_computer_state(cx) {
             Some(state) => state.read(cx),

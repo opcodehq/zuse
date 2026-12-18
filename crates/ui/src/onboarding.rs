@@ -226,7 +226,9 @@ impl FirstRun {
         let (status, folder) = {
             let state = self.state.read(cx);
             let status = if zuse_viewport::cloud_gate::enabled() {
-                state.cloud_account.clone().unwrap_or(Value::Null)
+                state
+                    .cloud_account()
+                    .map_or(Value::Null, |status| (*status).clone())
             } else {
                 Value::Null
             };
@@ -528,7 +530,7 @@ mod tests {
                 settings::init(saved, dir.path(), cx);
                 let state = cx.new(|_| {
                     let mut state = AppState::new();
-                    state.cloud_account = Some(json!({"user":{"id":"alice"},"orgId":"old"}));
+                    state.apply_cloud_account(json!({"user":{"id":"alice"},"orgId":"old"}));
                     state
                 });
                 let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
@@ -549,7 +551,7 @@ mod tests {
             settings::init(Default::default(), dir.path(), cx);
             let state = cx.new(|_| {
                 let mut state = AppState::new();
-                state.cloud_account = Some(json!({"user":{"id":"alice"},"orgId":"one"}));
+                state.apply_cloud_account(json!({"user":{"id":"alice"},"orgId":"one"}));
                 state
             });
             let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
@@ -575,8 +577,8 @@ mod tests {
             let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
             let restarted = cx.new(|cx| FirstRun::new(state.clone(), desktop, cx));
             assert!(!restarted.read(cx).visible());
-            // Bootstrap/reconnect gaps do not reopen onboarding or consume migration.
-            state.update(cx, |state, _| state.cloud_account = None);
+            // A reconnect keeps the account, so it never reopens onboarding.
+            state.update(cx, |state, cx| state.start_cloud_watches(cx));
             restarted.update(cx, |first, cx| first.decide(cx));
             assert!(!restarted.read(cx).visible());
         });

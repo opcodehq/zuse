@@ -146,8 +146,8 @@ impl Shell {
             )),
         };
         self.state.update(cx, |state, _| {
-            if state.cloud_account.is_none() {
-                state.cloud_account = Some(serde_json::json!({
+            if state.cloud_account().is_none() {
+                state.apply_cloud_account(serde_json::json!({
                     "user": {"id": "fixture-user", "email": "alex@example.test"},
                     "orgId": null
                 }));

@@ -1043,7 +1043,10 @@ impl AppState {
         read: Read,
         cx: &mut Context<Self>,
     ) -> (bool, bool) {
-        let Some(account) = self.cloud_account.as_ref().and_then(Scope::from_value) else {
+        let Some(account) = self
+            .cloud_account()
+            .and_then(|status| Scope::from_value(&status))
+        else {
             return (false, false);
         };
         if !account.accepts(value) {
@@ -1108,7 +1111,10 @@ impl AppState {
         list: &Value,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(scope) = self.cloud_account.as_ref().and_then(Scope::from_value) else {
+        let Some(scope) = self
+            .cloud_account()
+            .and_then(|status| Scope::from_value(&status))
+        else {
             return false;
         };
         if !scope.accepts(context) || !scope.accepts(list) || context["ownerId"] != scope.owner() {
@@ -1208,7 +1214,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                     let scope = Scope::from_value(&value);
                     let origin = account_api_origin(&value).map(str::to_owned);
                     if this.update(cx, |state, cx| {
-                        state.apply_cloud_account(value);
+                        state.receive_cloud_account(value, cx);
                         if state.cloud_feed.controller_origin != origin {
                             state.clear_cloud_sidebar();
                             state.cloud_feed.origin = origin.clone();

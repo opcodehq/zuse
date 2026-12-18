@@ -40,7 +40,8 @@ impl Shell {
                 .as_ref()
                 .and_then(|id| state.spaces.iter().find(|s| &s.id == id))
         };
-        let account = state.cloud_account.as_ref();
+        let account = state.cloud_account();
+        let account = account.as_deref();
         Properties {
             available: state.engine().is_some(),
             owner: serde_json::json!([

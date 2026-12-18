@@ -50,9 +50,7 @@ impl Global for Shared {}
 fn owner(state: &AppState) -> Option<(String, Option<String>)> {
     Some((
         state.cloud_user_id()?.to_owned(),
-        state.cloud_account.as_ref()?["orgId"]
-            .as_str()
-            .map(str::to_owned),
+        state.cloud_organization_id().map(str::to_owned),
     ))
 }
 

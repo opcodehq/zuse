@@ -5367,7 +5367,7 @@ impl ChatSurface {
             // window's workspace/account, not the computer whose chat happens
             // to be in front.
             let state = self.local_state.read(cx);
-            if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
+            if state.has_workspace_runtime_host() && state.cloud_account().is_none() {
                 // Await the General account receipt before selecting any
                 // persistent cookie jar during foreground bootstrap.
                 None
@@ -17293,8 +17293,7 @@ mod exit_regressions {
         let window = cx.add_window(|_, cx| {
             let state = cx.new(|_| {
                 let mut state = AppState::new();
-                state.cloud_account =
-                    Some(serde_json::json!({"user":{"id":"alice"},"orgId":"one"}));
+                state.apply_cloud_account(serde_json::json!({"user":{"id":"alice"},"orgId":"one"}));
                 state
             });
             Shell::new(

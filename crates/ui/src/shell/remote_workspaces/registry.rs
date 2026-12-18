@@ -162,11 +162,7 @@ impl Shell {
                 let Some(engine) = state.engine() else {
                     return SavedRoute::Waiting;
                 };
-                match state
-                    .cloud_account
-                    .as_ref()
-                    .and_then(|account| account["user"]["id"].as_str())
-                {
+                match state.cloud_user_id() {
                     Some(account) if account == subject => SavedRoute::Ready(
                         crate::state::RouteTarget::Account(crate::state::AccountTarget {
                             controller: engine.clone(),
@@ -291,9 +287,7 @@ impl Shell {
                             let state = source.data.read(cx);
                             Some((
                                 source.data.client(cx),
-                                state.cloud_account.as_ref()?["user"]["id"]
-                                    .as_str()?
-                                    .to_owned(),
+                                state.cloud_user_id()?.to_owned(),
                                 state.engine()?.clone(),
                             ))
                         })
@@ -325,11 +319,7 @@ impl Shell {
                         .collect();
                     let _ = this.update(cx, |shell, cx| {
                         let current = state.read(cx);
-                        if current
-                            .cloud_account
-                            .as_ref()
-                            .and_then(|account| account["user"]["id"].as_str())
-                            != Some(subject.as_str())
+                        if current.cloud_user_id() != Some(subject.as_str())
                             || !current
                                 .engine()
                                 .is_some_and(|current| current.same_connection(&engine))

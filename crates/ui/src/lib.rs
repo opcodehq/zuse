@@ -284,6 +284,8 @@ pub fn run_app(config: UiConfig) {
         app_update::AppUpdate::init(config.boot().edge_url, data_dir.clone(), cx);
         cx.register_url_scheme("zuse").detach();
 
+        // Before any state exists: every state follows the one account.
+        state::cloud_account::init(cx);
         let state = cx.new(|cx| {
             let mut state = state::AppState::new();
             state.watch_clock_transitions(cx);

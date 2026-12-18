@@ -688,23 +688,6 @@ pub(crate) fn serving_engine(state: &AppState, cx: &App) -> Option<EngineHandle>
     }
 }
 
-/// This computer's engine was attached or retired. Its owner calls this so
-/// other computers' states can move their cloud watches over to it.
-pub(crate) fn note_local_engine_changed(state: gpui::EntityId, cx: &mut App) {
-    if let Some(this) = this_computer_state(cx).filter(|this| this.entity_id() == state) {
-        // Setting it again tells its observers.
-        cx.set_global(ThisComputer(this.downgrade()));
-    }
-}
-
-/// Call `f` whenever this computer's engine is attached or retired.
-pub(crate) fn observe_local_engine<T: 'static>(
-    cx: &mut Context<T>,
-    f: impl Fn(&mut T, &mut Context<T>) + 'static,
-) -> Subscription {
-    cx.observe_global::<ThisComputer>(f)
-}
-
 /// This computer's own engine, for code that cannot reach the root shell's
 /// [`Computers`] (pull request routes inside `AppState`). A thin alias of
 /// [`Computers::local_engine`]'s role, kept until those callers are handed an
@@ -1121,8 +1104,7 @@ mod tests {
         let same = |engine: Option<EngineHandle>, expected: &EngineHandle| {
             engine.is_some_and(|engine| engine.same_connection(expected))
         };
-        let server_state = f
-            .window
+        f.window
             .update(cx, |_, _, cx| {
                 let mut computers = Computers::new(f.local.clone());
                 f.local
@@ -1144,31 +1126,19 @@ mod tests {
                 assert!(same(serving_engine(server_state.read(cx), cx), &server));
                 assert!(same(serving_engine(f.local.read(cx), cx), &local));
 
-                // Its account watches (cloud chats list, plan) run on this
-                // computer's engine, never on the connection to it.
+                // Only this computer's state runs the account watches, on
+                // its own engine; another computer's state runs none and
+                // reads the app-wide account instead.
                 server_state.update(cx, |state, cx| state.start_cloud_watches(cx));
-                assert!(same(
-                    server_state.read(cx).cloud_watch_engine().cloned(),
-                    &local
-                ));
-                f.local.update(cx, |state, cx| {
-                    state.set_test_engine(replacement.clone());
-                    note_local_engine_changed(cx.entity_id(), cx);
-                });
-                server_state
+                assert!(server_state.read(cx).cloud_watch_engine().is_none());
+                f.local
+                    .update(cx, |state, cx| state.start_cloud_watches(cx));
+                assert!(same(f.local.read(cx).cloud_watch_engine().cloned(), &local));
+                f.local
+                    .update(cx, |state, _| state.set_test_engine(replacement.clone()));
             })
             .unwrap();
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert!(
-                same(
-                    server_state.read(cx).cloud_watch_engine().cloned(),
-                    &replacement
-                ),
-                "they follow this computer's engine when it changes"
-            );
-            assert!(same(local_engine(cx), &replacement));
-        });
+        cx.update(|cx| assert!(same(local_engine(cx), &replacement)));
     }
 
     /// An offline computer's snapshot says when it was last live, and a

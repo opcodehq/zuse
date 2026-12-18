@@ -11,9 +11,7 @@ mod phones_ui;
 fn active_owner(state: &AppState) -> Option<Owner> {
     Some((
         state.cloud_user_id()?.to_owned(),
-        state.cloud_account.as_ref()?["orgId"]
-            .as_str()
-            .map(str::to_owned),
+        state.cloud_organization_id().map(str::to_owned),
     ))
 }
 
@@ -499,12 +497,11 @@ impl CloudBillingPage {
         if let Some(url) = self
             .state
             .read(cx)
-            .cloud_account
-            .as_ref()
-            .and_then(|status| status["login"]["url"].as_str())
+            .cloud_account()
+            .and_then(|status| status["login"]["url"].as_str().map(str::to_owned))
             .filter(|url| url.starts_with("https://"))
         {
-            cx.open_url(url);
+            cx.open_url(&url);
             return;
         }
         let Some(engine) = crate::computers::local_engine(cx) else {
@@ -1032,21 +1029,18 @@ impl Render for CloudBillingPage {
                 body.child(widgets::section_title(&theme, title, description))
             });
         if self.owner.is_none() {
-            if self.state.read(cx).cloud_account.is_some() {
+            if self.state.read(cx).cloud_account().is_some() {
                 let pending = self.account_task.is_some();
                 let login = self
                     .state
                     .read(cx)
-                    .cloud_account
-                    .as_ref()
+                    .cloud_account()
                     .is_some_and(|value| value["login"].is_object());
-                let error = self.account_error.as_deref().or_else(|| {
-                    self.state
-                        .read(cx)
-                        .cloud_account
-                        .as_ref()
-                        .and_then(|value| value["error"].as_str())
-                });
+                let status = self.state.read(cx).cloud_account();
+                let error = self
+                    .account_error
+                    .as_deref()
+                    .or_else(|| status.as_ref().and_then(|value| value["error"].as_str()));
                 body = body.child(
                     zuse_viewport::cloud_settings::account_gate(
                         zuse_viewport::cloud_settings::sign_in_button(
