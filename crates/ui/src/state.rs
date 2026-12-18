@@ -67,6 +67,13 @@ struct BootAttempt {
     /// A sleeping cloud computer is being woken.
     waking: Option<uuid::Uuid>,
     wake_error: Option<String>,
+    /// The attempt in flight opens a computer that woke on its own
+    /// ([`AppState::cloud_computer_changed`]): nobody asked, so a failure
+    /// leaves it shown as it was, with no wake error.
+    quiet: bool,
+    /// What this offline cloud computer shows from its saved history
+    /// ([`AppState::read_saved_history`]).
+    saved: cloud_computer_changes::SavedHistory,
 }
 
 /// A cloud computer's connection ended because the computer is asleep or
@@ -179,6 +186,7 @@ use history_window::{HistoryFrame, NativeHistory, WatchSeed};
 mod account_connection;
 pub(crate) mod cloud_account;
 mod cloud_availability;
+mod cloud_computer_changes;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
@@ -187,7 +195,10 @@ mod conversation_end;
 pub(crate) use conversation_end::Ended;
 mod overlay;
 mod pull_request_route;
-pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};
+pub(crate) use cloud_availability::{
+    Access, CloudAvailability, Controls, Lifecycle, Tools, woke_on_its_own,
+};
+pub(crate) use cloud_computer_changes::CloudComputersChanged;
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
 pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
@@ -5315,6 +5326,7 @@ impl AppState {
             }
             s.boot_attempt.waking = None;
             s.boot_attempt.wake_error = None;
+            s.boot_attempt.quiet = false;
             s.boot_attempt.in_flight = Some(attempt);
             s.boot_attempt.retry_scheduled = None;
             if remote {
@@ -5371,6 +5383,7 @@ impl AppState {
                     return;
                 }
                 s.boot_attempt.in_flight = None;
+                let quiet = std::mem::take(&mut s.boot_attempt.quiet);
                 match outcome {
                     Ok(handle) => {
                         tracing::info!(ms, remote, ?target, "engine attached");
@@ -5379,7 +5392,9 @@ impl AppState {
                     Err((message, unreachable)) => {
                         tracing::error!(%message, ms, remote, ?target, "engine bootstrap failed");
                         if preserve_sleep && s.computer_asleep() {
-                            s.boot_attempt.wake_error = Some(message);
+                            if !quiet {
+                                s.boot_attempt.wake_error = Some(message);
+                            }
                         } else {
                             s.connection = ConnectionStatus::Failed(message);
                         }

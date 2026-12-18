@@ -26,6 +26,7 @@ pub use website::{website_ready, website_target};
 mod question_tray;
 mod skill_completion;
 mod zapper_prompt;
+pub(crate) use background_tray::ZapperThreadRow;
 pub(crate) use zapper_prompt::ZapperDecisionAnswer;
 
 use std::collections::{HashMap, HashSet};
@@ -6053,6 +6054,12 @@ pub enum ComposerEvent {
         doc_id: String,
         title: String,
     },
+    /// The Background work row asked to open a Zapper's working thread
+    /// (`thread`, its id among the Zapper's workers) beside the chat.
+    OpenZapperThread {
+        thread: String,
+        title: String,
+    },
     /// Only a verified foreground Run receipt may reattach execution passively.
     CloudForegroundAdmitted,
     /// The conversation's computer needs attention and Retry was pressed.
@@ -11862,11 +11869,22 @@ impl Composer {
                         "attachments": attachment_paths,
                         "holdForTurnEnd": true,
                     });
-                    let reply = engine
-                        .client()
-                        .call(methods::QUEUE_MESSAGE, params)
-                        .await
-                        .map_err(|e| format!("Send failed: {e}"))?;
+                    // A cloud computer's queue is the server's: the message
+                    // goes again under its own id while the computer's
+                    // runtime restarts or the server deploys.
+                    let reply = match engine.cloud_target() {
+                        Some(target) => {
+                            crate::cloud_delivery::send(
+                                &target,
+                                cx.background_executor(),
+                                methods::QUEUE_MESSAGE,
+                                params,
+                            )
+                            .await
+                        }
+                        None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
+                    }
+                    .map_err(|e| format!("Send failed: {e}"))?;
                     let queue_id = reply
                         .get("id")
                         .and_then(serde_json::Value::as_str)
@@ -11904,15 +11922,30 @@ impl Composer {
                     params["transfers"] = serde_json::Value::Array(transfers);
                 }
                 // Deadline-bounded: QueueCommand is a local write (in-process
-                // or IPC), but a deferred engine handle can park forever.
-                let queued = attachments::call_with_timeout(
-                    &engine,
-                    cx.background_executor(),
-                    methods::QUEUE_COMMAND,
-                    params,
-                    std::time::Duration::from_secs(30),
-                )
-                .await
+                // or IPC), but a deferred engine handle can park forever. On a
+                // cloud computer the server admits it, and it goes again under
+                // its own id while the computer's runtime restarts or the
+                // server deploys (see `cloud_delivery`).
+                let queued = match engine.cloud_target() {
+                    Some(target) => crate::cloud_delivery::send(
+                        &target,
+                        cx.background_executor(),
+                        methods::QUEUE_COMMAND,
+                        params,
+                    )
+                    .await
+                    .map_err(|e| e.to_string()),
+                    None => {
+                        attachments::call_with_timeout(
+                            &engine,
+                            cx.background_executor(),
+                            methods::QUEUE_COMMAND,
+                            params,
+                            std::time::Duration::from_secs(30),
+                        )
+                        .await
+                    }
+                }
                 .map_err(|e| format!("Send failed: {e}"))?;
                 if expects_setup_handoff
                     && let Some(command_id) = queued

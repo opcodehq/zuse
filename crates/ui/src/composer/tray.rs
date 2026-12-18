@@ -772,6 +772,32 @@ pub(crate) fn sleeping_computer_row(
     Some(pill)
 }
 
+/// An offline cloud computer whose chat's saved history could not be read:
+/// the reason, and Try again (the same loader, `AppState::read_saved_history`).
+/// Never a blank chat.
+pub(crate) fn saved_history_failed_row(
+    state: &Entity<crate::state::AppState>,
+    cx: &App,
+) -> Option<TrayPill> {
+    let error = state.read(cx).saved_history_error()?;
+    let theme = Theme::of(cx);
+    let target = state.downgrade();
+    let action = tray_text_action("tray-saved-history-retry", "Try again", None, theme)
+        .debug_selector(|| "tray-saved-history-retry".into())
+        .on_click(move |_, _, cx| {
+            if let Some(target) = target.upgrade() {
+                crate::state::AppState::retry_saved_history(target, cx)
+            }
+        })
+        .into_any_element();
+    Some(
+        TrayPill::new("tray-saved-history-failed", "Couldn't load this chat")
+            .glyph(icons::MOON)
+            .subtitle(error.to_owned())
+            .action(action),
+    )
+}
+
 /// A sleeping computer whose wake failed: the reason, and Try again.
 pub(crate) fn failed_wake_row(
     state: &Entity<crate::state::AppState>,
@@ -906,6 +932,9 @@ pub(crate) struct TrayState {
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
     pub(super) background_stops: std::collections::HashSet<String>,
+    /// The working threads of the Zapper whose coordinator is in front
+    /// (see `Composer::set_zapper_threads`).
+    pub(super) zapper_threads: Option<super::background_tray::ZapperThreads>,
 }
 
 #[derive(Default, PartialEq, serde::Deserialize)]
@@ -1328,6 +1357,9 @@ impl Composer {
         // A sleeping computer needs no row here: typing or sending wakes it.
         // Only a wake that failed says so.
         if let Some(row) = failed_wake_row(&self.state, cx) {
+            return Some(row);
+        }
+        if let Some(row) = saved_history_failed_row(&self.state, cx) {
             return Some(row);
         }
         if state.remote_computer_connecting() {

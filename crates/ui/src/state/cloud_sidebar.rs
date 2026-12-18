@@ -1348,6 +1348,12 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         if !scope.matches(state) || state.cloud_feed.controller_origin != origin {
                                             return;
                                         }
+                                        // The one feed for every cloud computer
+                                        // this app opens: the shell hands each
+                                        // its own changes.
+                                        if let Some(changed) = super::CloudComputersChanged::of_feed(data) {
+                                            cx.emit(changed);
+                                        }
                                         if let Some(revoked) = revoked {
                                             state.revoke_sidebar_workspaces(revoked, cx);
                                         }

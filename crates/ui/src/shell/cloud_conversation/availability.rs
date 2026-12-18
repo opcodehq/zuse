@@ -9,7 +9,7 @@
 //! operations, the attached tools) are read afresh with every event.
 pub(super) use crate::state::connection_health::Notice;
 use crate::state::connection_health::{ConnectionHealth, Fault, Observation};
-use crate::state::{Access, CloudAvailability, Controls, Ended, Lifecycle, Tools};
+use crate::state::{Access, CloudAvailability, Controls, Ended, Lifecycle, Tools, woke_on_its_own};
 use gpui::SharedString;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -232,10 +232,8 @@ impl Machine {
                 // on the server): a watch that read it asleep waits for an
                 // explicit retry and one that ended reads nothing, so look
                 // again or the tools never open.
-                if self.facts.row.up()
-                    && (!self.watching || self.environment == Environment::Paused)
-                    && !self.retry_pending
-                {
+                let stopped = !self.watching || self.environment == Environment::Paused;
+                if woke_on_its_own(self.facts.row, stopped) && !self.retry_pending {
                     self.retry(false);
                 }
             }
