@@ -177,6 +177,7 @@ mod history_window;
 use history_window::{HistoryFrame, NativeHistory, WatchSeed};
 
 mod account_connection;
+pub(crate) mod cloud_account;
 mod cloud_availability;
 mod cloud_connection;
 mod cloud_plan;
@@ -1185,19 +1186,22 @@ pub struct AppState {
     pub workspace_scope: Option<WorkspaceScope>,
     /// Auth stream value; `None` until the engine reports one (M4).
     pub auth: Option<AuthState>,
-    /// Account identity for cloud features, independent of device/workspace auth.
-    pub cloud_account: Option<serde_json::Value>,
+    /// The app's signed-in Zuse account, shared by every state: identity for
+    /// cloud features, independent of device/workspace auth (see
+    /// [`cloud_account`]).
+    account: cloud_account::SignedInAccount,
+    /// The last account update this state applied.
+    account_seen: u64,
+    /// Applies account updates to this state (see
+    /// [`Self::follow_cloud_account`]).
+    account_observation: Option<gpui::Subscription>,
     /// This computer's way into the app's shared cloud catalogs.
     cloud_feed: cloud_sidebar::Feed,
     /// The signed-in account's Cloud subscription; see [`Self::cloud_access`].
     cloud_plan: cloud_plan::Plan,
     /// The account watches (status, cloud sidebar, plan) and the engine they
-    /// run on: always this computer's (`crate::computers::local_engine`),
-    /// whichever computer this state is.
+    /// run on. Only this computer's state runs them, on its own engine.
     cloud_watches: Option<(EngineHandle, Vec<Task<()>>)>,
-    /// Moves [`Self::cloud_watches`] when this computer's engine changes; set
-    /// on states that are not this computer's.
-    local_engine_observation: Option<gpui::Subscription>,
     /// When this computer's projects, chats and transcript were last kept
     /// current by a live connection, once it is not (see
     /// `crate::computers::Freshness`). Losing the connection keeps them.
@@ -1515,7 +1519,11 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new() -> Self {
+        let account = cloud_account::SignedInAccount::app();
         Self {
+            account_seen: account.last_change().revision,
+            account,
+            account_observation: None,
             zappers: Vec::new(),
             zapper_watches: HashMap::new(),
             cloud_zapper_workspaces: HashMap::new(),
@@ -1533,11 +1541,9 @@ impl AppState {
             workspace_switch_requested: false,
             workspace_content_revoked: false,
             auth: None,
-            cloud_account: None,
             cloud_feed: Default::default(),
             cloud_plan: Default::default(),
             cloud_watches: None,
-            local_engine_observation: None,
             cached_as_of: None,
             computer_label: None,
             devices: Vec::new(),
@@ -3293,57 +3299,52 @@ impl AppState {
         }
     }
 
+    /// Record this computer's engine's account status for the whole app.
+    /// Every state reads the result; only this computer's account watch
+    /// calls this outside tests. Returns whether the status changed.
     pub fn apply_cloud_account(&mut self, value: serde_json::Value) -> bool {
-        if self.cloud_account.as_ref() == Some(&value) {
-            return false;
-        }
-        let scope_changed = self
-            .cloud_account
-            .as_ref()
-            .map(|old| (&old["user"]["id"], &old["orgId"]))
-            != Some((&value["user"]["id"], &value["orgId"]));
-        if scope_changed {
-            self.clear_cloud_sidebar();
-            if self
-                .cloud_account
-                .as_ref()
-                .is_some_and(|old| old["orgId"].is_string() || value["orgId"].is_string())
-            {
-                self.workspace_switch_requested = true;
+        match self.account.apply(value) {
+            Some(change) => {
+                self.apply_account_change(change);
+                true
             }
+            None => false,
         }
-        self.cloud_account = Some(value);
-        true
     }
 
-    /// The signed-in cloud account. Local-only builds treat every profile as
-    /// signed out, so cloud workspaces, plugins and cloud history stay hidden
-    /// even when an earlier build left an account signed in.
+    /// The engine's last account status (signed in, signing in or signed
+    /// out), the same for every state. `None` until it first reports.
+    pub(crate) fn cloud_account(&self) -> Option<std::rc::Rc<serde_json::Value>> {
+        self.account.status()
+    }
+
+    /// The signed-in cloud account, the same for every state. Local-only
+    /// builds treat every profile as signed out, so cloud workspaces, plugins
+    /// and cloud history stay hidden even when an earlier build left an
+    /// account signed in.
     pub fn cloud_user_id(&self) -> Option<&str> {
         if !zuse_viewport::cloud_gate::enabled() {
             return None;
         }
-        self.cloud_account.as_ref()?["user"]["id"].as_str()
+        self.account.user_id()
     }
 
     pub fn cloud_organization_id(&self) -> Option<&str> {
-        self.cloud_account.as_ref()?["orgId"].as_str()
+        self.account.organization_id()
     }
 
     /// Stable setup/presentation identity, including account-scoped legacy personal
     /// workspaces. No identity during bootstrap: never mistake reconnecting for
     /// switching to a local workspace.
     pub(crate) fn workspace_identity(&self) -> Option<String> {
-        if let Some(account) = &self.cloud_account {
-            if let Some(user) = account["user"]["id"].as_str() {
-                return Some(match account["orgId"].as_str() {
-                    Some(org) => format!("workspace:{org}"),
-                    None => format!("personal:{user}"),
-                });
-            }
+        if let Some(user) = self.account.user_id() {
+            return Some(match self.account.organization_id() {
+                Some(org) => format!("workspace:{org}"),
+                None => format!("personal:{user}"),
+            });
         }
         (self.workspace_scope == Some(WorkspaceScope::Local)
-            && (self.cloud_account.is_some() || !zuse_viewport::cloud_gate::enabled()))
+            && (self.account.status().is_some() || !zuse_viewport::cloud_gate::enabled()))
         .then(|| "local".to_owned())
     }
 
@@ -5117,7 +5118,6 @@ impl AppState {
         self.zappers_loaded.clear();
         self.zappers_watching_since = None;
         self.engine = None;
-        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
         *self.desktop_epoch.lock().unwrap() = None;
         self.desktop_events = None;
         self.desktop_delivery = None;
@@ -5701,31 +5701,18 @@ impl AppState {
         cx.notify();
     }
 
-    /// Run the account watches on this computer's engine. This computer's
-    /// state runs them on its own engine; any other computer's state (another
-    /// desktop, a cloud computer) follows this computer's engine as it comes
-    /// and goes, so cloud work never rides on a connection to another desktop.
+    /// Run the account watches (the app's account, this window's cloud
+    /// sidebar and plan) on this computer's engine. Only this computer's
+    /// state runs them; every other state (another desktop, a cloud
+    /// computer, a cloud conversation) reads the same app-wide account, so
+    /// cloud work never rides on a connection to another desktop.
     pub(crate) fn start_cloud_watches(&mut self, cx: &mut Context<Self>) {
-        if self.single_chat_only {
-            self.local_engine_observation = None;
+        if self.single_chat_only || !crate::computers::is_this_computer(cx.entity_id(), cx) {
             self.cloud_watches = None;
             return;
         }
-        let this_computer = crate::computers::is_this_computer(cx.entity_id(), cx);
-        if !this_computer && self.local_engine_observation.is_none() {
-            self.local_engine_observation =
-                Some(crate::computers::observe_local_engine(cx, |state, cx| {
-                    if state.engine.is_some() {
-                        state.start_cloud_watches(cx);
-                    }
-                }));
-        }
-        let engine = if this_computer {
-            // Read our own engine directly: this state is being updated.
-            self.engine.clone()
-        } else {
-            crate::computers::local_engine(cx)
-        };
+        // Read our own engine directly: this state is being updated.
+        let engine = self.engine.clone();
         let unchanged = match (&self.cloud_watches, &engine) {
             (Some((current, _)), Some(engine)) => current.same_engine(engine),
             (None, None) => true,
@@ -5735,23 +5722,24 @@ impl AppState {
             return;
         }
         if self.cloud_watches.take().is_some() {
-            // Another engine (or none) serves the account now.
-            self.cloud_account = None;
+            // Another engine (or none) serves the sidebar now. The account
+            // stays: the next engine reports it again, and only a different
+            // status changes it.
             self.clear_cloud_sidebar();
             cx.notify();
         }
         let Some(engine) = engine else {
             return;
         };
-        // Account identity resolves saved routes even in the background. The
-        // window's local state already tracks the cloud catalog and plan.
+        // The app's account, even for a sidebar-only state: every state reads
+        // it. The cloud catalog and plan follow the window in front.
         let mut tasks = vec![spawn_watch(
             cx,
             engine.clone(),
             methods::CLOUD_ACCOUNT_STATUS,
             AppState::apply_cloud_account,
         )];
-        if this_computer && !self.sidebar_only {
+        if !self.sidebar_only {
             tasks.push(cloud_sidebar::spawn(cx, engine.clone()));
             tasks.push(cloud_plan::spawn(cx, engine.clone()));
         }
@@ -5777,7 +5765,8 @@ impl AppState {
         self.boot_attempt.wake_error = None;
         self.project_creations.clear();
         self.reset_configuration_transport();
-        self.cloud_account = None;
+        // The account is app-wide and survives a reattach (see
+        // `cloud_account`); only the sidebar's read state restarts.
         self.clear_cloud_sidebar();
         // The attachment notification precedes the first connectivity frame.
         // Make that bootstrap gap explicit so the shell resets its alert
@@ -5837,7 +5826,6 @@ impl AppState {
         }
         self.cloud_watches = None;
         self.start_cloud_watches(cx);
-        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
         self.reconcile_zapper_watches(cx);
         // EngineInfo is part of the attachment boundary: views must know which
         // data profile they reached before they are allowed to render Ready.
@@ -6893,10 +6881,18 @@ fn spawn_watch<T: DeserializeOwned + Send + 'static>(
                 };
                 backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
-                    if !state
-                        .engine()
-                        .is_some_and(|current| current.same_connection(&handle))
-                    {
+                    // The account watch resubscribes across reconnects of the
+                    // same engine, so its frames stay current after one.
+                    let current = if method == methods::CLOUD_ACCOUNT_STATUS {
+                        state
+                            .engine()
+                            .is_some_and(|current| current.same_engine(&handle))
+                    } else {
+                        state
+                            .engine()
+                            .is_some_and(|current| current.same_connection(&handle))
+                    };
+                    if !current {
                         return;
                     }
                     if state.workspace_content_revoked
@@ -6910,6 +6906,9 @@ fn spawn_watch<T: DeserializeOwned + Send + 'static>(
                         return;
                     }
                     let changed = apply(state, parsed);
+                    if changed && method == methods::CLOUD_ACCOUNT_STATUS {
+                        cloud_account::announce(cx);
+                    }
                     let linked = state.apply_pending_deep_link(cx);
                     if changed && matches!(method, methods::WATCH_SPACES | methods::WATCH_DEVICES) {
                         state.reconcile_change_request_watches(cx);
@@ -9226,7 +9225,7 @@ mod workspace_content_authority_tests {
     fn confirmed_billing_demotion_retires_content_but_unknown_preserves_offline_cache_and_identity()
     {
         let mut state = AppState::new();
-        state.cloud_account = Some(serde_json::json!({"user":{"id":"actor"},"orgId":"org"}));
+        state.apply_cloud_account(serde_json::json!({"user":{"id":"actor"},"orgId":"org"}));
         state.workspace_scope = Some(WorkspaceScope::Local);
         let chat:Chat=serde_json::from_value(serde_json::json!({"id":"private","deviceId":"device","archived":false,"cwd":"/workspace","createdAt":"2026-01-01T00:00:00Z"})).unwrap();
         state.chats = vec![chat.clone()];

@@ -92,7 +92,7 @@ impl Shell {
         }
         let account_name = {
             let state = home.read(cx);
-            state.cloud_account.as_ref().and_then(|account| {
+            state.cloud_account().and_then(|account| {
                 account["user"]["name"]
                     .as_str()
                     .or(account["user"]["email"].as_str())

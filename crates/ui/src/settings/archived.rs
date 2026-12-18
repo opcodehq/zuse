@@ -1438,7 +1438,7 @@ impl ArchivedPage {
         } else if self.source == SourceFilter::Cloud && self.cloud_owner.is_none() {
             let state = self.state.read(cx);
             Some(
-                if state.cloud_account.is_none() {
+                if state.cloud_account().is_none() {
                     "Loading your cloud account…"
                 } else if state.cloud_user_id().is_none() {
                     "Sign in through General settings to view cloud archives."

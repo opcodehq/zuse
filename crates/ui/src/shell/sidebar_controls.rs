@@ -61,7 +61,7 @@ impl Shell {
         let state = self.state.read(cx);
         let working = self.sidebar_working_count(cx);
         let properties = Properties {
-            account: state.cloud_account.clone(),
+            account: state.cloud_account().map(|status| (*status).clone()),
             available: state.engine().is_some(),
             target: state.effective_device_id(),
             working,

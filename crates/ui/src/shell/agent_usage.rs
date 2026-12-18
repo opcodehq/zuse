@@ -114,7 +114,7 @@ impl Shell {
         self.agent_usage.machine = None;
         // The conversation in front is counted on its own computer's engine,
         // this one's or another's (a Zapper's cloud computer included).
-        let account = self.state.read(cx).cloud_account.clone();
+        let account = self.state.read(cx).cloud_account();
         let viewer_id = self.state.read(cx).cloud_user_id().map(str::to_owned);
         let state = self.conversation_state(cx).read(cx);
         let Some(engine) = state.engine().cloned() else {
@@ -350,8 +350,7 @@ impl Shell {
     ) -> Option<String> {
         let state = self.state.read(cx);
         let viewer = state
-            .cloud_account
-            .as_ref()
+            .cloud_account()
             .map(|account| json!([account["user"]["id"], account["orgId"]]));
         let (scope, report) = self.agent_usage.reports.get("zapper")?;
         if scope["zapperId"] != zapper.id

@@ -65,14 +65,16 @@ impl Drop for Panel {
     }
 }
 
-fn owner(state: &AppState) -> Option<Option<&str>> {
-    let status = state.cloud_account.as_ref()?;
+fn owner(state: &AppState) -> Option<Option<String>> {
+    let status = state.cloud_account()?;
     if !status["login"].is_null() {
         return None;
     }
     match status.get("user")? {
         serde_json::Value::Null => Some(None),
-        user => Some(Some(user["id"].as_str().filter(|id| !id.is_empty())?)),
+        user => Some(Some(
+            user["id"].as_str().filter(|id| !id.is_empty())?.to_owned(),
+        )),
     }
 }
 
@@ -104,7 +106,7 @@ impl Scope {
             profile: state.engine()?.profile_id()?.to_owned(),
             chat: chat.id.clone(),
             device: chat.device_id.clone(),
-            owner: owner(state)?.map(str::to_owned),
+            owner: owner(state)?,
             zapper: zapper.id.clone(),
             current: zapper.coordinator_chat_id == chat.id,
         })

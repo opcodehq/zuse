@@ -70,7 +70,7 @@ impl AppState {
         if !zuse_viewport::cloud_gate::enabled() {
             return CloudAccess::SignedOut;
         }
-        if self.cloud_account.is_none() {
+        if self.cloud_account().is_none() {
             return CloudAccess::Unknown;
         }
         let Some(owner) = self.cloud_plan_owner() else {

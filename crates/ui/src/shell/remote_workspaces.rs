@@ -2037,7 +2037,7 @@ mod tests {
             state.set_test_engine(crate::state::EngineHandle::from_test_client(
                 zuse_rpc::memory_client(controller),
             ));
-            state.cloud_account = Some(serde_json::json!({"user":{"id":"owner"}}));
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"}}));
         });
         let boot = test_boot(dir.path());
         let (root, cx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
