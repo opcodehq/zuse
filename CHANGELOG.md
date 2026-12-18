@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.28.3 - 2026-12-18
+
+### Added
+
+- Open models covered by the Unlimited Models add-on are marked Unlimited in the model picker and run without using credits; every other model is marked Credits.
+
+### Fixed
+
+- Add in the repository picker adds the selected repositories, even when another row is highlighted.
+- Cloud failures show their real reason next to the message, and the app logs where they happened.
+
 ## 0.28.2 - 2026-12-18
 
 ### Added
