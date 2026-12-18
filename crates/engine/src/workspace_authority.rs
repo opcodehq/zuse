@@ -1,5 +1,7 @@
 //! Bounded on-device execution authority. Billing and account controls stay usable
 //! when execution is denied. A fresh admission is required for each new dispatch.
+//! Runs on this computer are free in every workspace: a plan only unlocks cloud
+//! computers (docs/adr/0001), so admission checks membership, never payment.
 use crate::{EngineError, account::Account};
 use futures::StreamExt;
 use std::{
@@ -13,7 +15,6 @@ struct Lease {
     validated: Option<Instant>,
     token: CancellationToken,
     membership: Option<String>,
-    billing_required: bool,
 }
 impl Lease {
     fn transient(&self, now: Instant) {
@@ -73,7 +74,6 @@ impl WorkspaceAuthority {
                 .build()
                 .map_err(|_| EngineError::Other("Workspace authority is unavailable.".into()))?,
             lease: Arc::new(Mutex::new(Lease {
-                billing_required: false,
                 validated: None,
                 token,
                 membership,
@@ -98,13 +98,12 @@ impl WorkspaceAuthority {
                 .selected_workspace()
                 .is_none_or(|org| org == self.organization)
     }
-    async fn check(&self) -> Result<(String, bool), bool> {
+    async fn check(&self) -> Result<String, bool> {
         if !self.current() {
             return Err(true);
         }
         let credential = self.account.credential().await.map_err(|_| false)?;
         let mut membership = None;
-        let mut billing_required = false;
         for capability in ["own-machines", "byok"] {
             let response = self
                 .http
@@ -138,7 +137,6 @@ impl WorkspaceAuthority {
                 bytes.extend_from_slice(&chunk);
             }
             let admitted: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| false)?;
-            billing_required |= admitted["billingRequired"] == true;
             let member = admitted["membershipId"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -160,9 +158,7 @@ impl WorkspaceAuthority {
             }
             membership = Some(member);
         }
-        membership
-            .map(|member| (member, billing_required))
-            .ok_or(false)
+        membership.ok_or(false)
     }
     pub async fn refresh(&self) -> Result<(), EngineError> {
         let _refresh = self.refresh.lock().await;
@@ -175,7 +171,7 @@ impl WorkspaceAuthority {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match response {
-            Ok((member, billing_required)) => {
+            Ok(member) => {
                 if lease
                     .membership
                     .as_ref()
@@ -189,7 +185,6 @@ impl WorkspaceAuthority {
                 if lease.token.is_cancelled() {
                     lease.token = self.account.session_cancellation().child_token();
                 }
-                lease.billing_required = billing_required;
                 lease.validated = Some(now);
                 lease.membership = Some(member);
                 // Expiry is independent of queued refreshes or network latency.
@@ -219,16 +214,6 @@ impl WorkspaceAuthority {
     }
     pub async fn admit(&self) -> Result<CancellationToken, EngineError> {
         self.refresh().await?;
-        if self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .billing_required
-        {
-            return Err(EngineError::Other(
-                "workspace_plan_required: This workspace needs a paid plan.".into(),
-            ));
-        }
         let token = self
             .lease
             .lock()
@@ -250,7 +235,6 @@ mod tests {
     fn transient_failures_have_a_bounded_lease_but_denial_is_immediate() {
         let now = Instant::now();
         let lease = Lease {
-            billing_required: false,
             validated: Some(now),
             token: CancellationToken::new(),
             membership: Some("member".into()),
@@ -260,7 +244,6 @@ mod tests {
         lease.transient(now + LEASE);
         assert!(lease.token.is_cancelled());
         let denied = Lease {
-            billing_required: false,
             validated: Some(now),
             token: CancellationToken::new(),
             membership: None,
@@ -286,14 +269,12 @@ mod tests {
         let authority =
             WorkspaceAuthority::new(account, "alice".into(), "team".into(), origin).unwrap();
         let run = authority.admit().await.unwrap();
+        // A workspace without a plan still runs on this computer: a plan
+        // only unlocks cloud computers.
         unpaid.store(true, std::sync::atomic::Ordering::Release);
         authority.refresh().await.unwrap();
-        let error = authority.admit().await.unwrap_err();
-        assert!(error.to_string().contains("workspace_plan_required"));
-        assert!(
-            !run.is_cancelled(),
-            "payment denial must preserve the current run"
-        );
+        authority.admit().await.unwrap();
+        assert!(!run.is_cancelled());
         unpaid.store(false, std::sync::atomic::Ordering::Release);
         authority.admit().await.unwrap();
         status.store(503, std::sync::atomic::Ordering::Release);
