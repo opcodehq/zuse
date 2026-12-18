@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.28.2 - 2026-12-18
+
+### Added
+
+- An icon rail at the left switches between Threads, Zappers, Automations, Pull requests and Plugins. The list beside it shows one section at a time, one line per thread.
+- Search in the Settings sidebar finds a setting and highlights it.
+- Reconnect a plugin in place, and go back from Plugins and a plugin's page.
+- Paid plans include a one-on-one setup call, bookable right after checkout.
+
+### Changed
+
+- A sleeping cloud computer starts waking when you type or open its models.
+- Cloud projects checked out on another computer show once in the sidebar.
+
+### Fixed
+
+- Answering a question wakes a sleeping cloud computer.
+- Charts and visuals stay where they appeared when a turn finishes.
+- A cloud chat whose model list changed no longer refuses every message with "Computer lost this turn".
+
 ## 0.28.1 - 2026-12-18
 
 ### Added

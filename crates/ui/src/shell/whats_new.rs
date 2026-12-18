@@ -4707,6 +4707,108 @@ fn automation_created_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// The sidebar's icon rail: sections down the left edge, Threads selected,
+/// and beside it the quieter list, one line per thread.
+const ICON_RAIL_WIDTH: f32 = 300.0;
+const ICON_RAIL_HEIGHT: f32 = 150.0;
+const ICON_RAIL_COLUMN: f32 = 40.0;
+
+fn icon_rail_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let button = |glyph: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .size(k.px(26.0))
+            .rounded(k.px(7.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(selected, |d| d.bg(theme.accent_fill()))
+            .text_color(if selected {
+                theme.text_strong
+            } else {
+                theme.text_muted
+            })
+            .child(icon(glyph).size(k.px(13.0)))
+    };
+    let rail = div()
+        .flex_none()
+        .w(k.px(ICON_RAIL_COLUMN))
+        .h_full()
+        .pt(k.px(10.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_r_1()
+        .border_color(theme.border)
+        .child(button(icons::CHAT_ROUND_LINE, true))
+        .child(button(icons::BOT, false))
+        .child(button(icons::FAST_TIER, false))
+        .child(button(icons::PULL_REQUEST, false))
+        .child(button(icons::SETTINGS_PLUGINS, false));
+    let row = |title: &'static str, age: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .h(k.px(24.0))
+            .px(k.px(8.0))
+            .rounded(k.px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(k.px(8.0))
+            .text_size(k.px(11.0))
+            .when(selected, |d| d.bg(theme.accent_fill()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if selected { theme.text_strong } else { theme.text })
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(k.px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(age),
+            )
+    };
+    let list = div()
+        .flex_1()
+        .min_w_0()
+        .p(k.px(8.0))
+        .flex()
+        .flex_col()
+        .gap(k.px(2.0))
+        .child(
+            div()
+                .px(k.px(8.0))
+                .pb(k.px(4.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child("Threads"),
+        )
+        .child(row("Fix login redirect", "now", true))
+        .child(row("Weekly metrics report", "2h", false))
+        .child(row("Add dark mode toggle", "1d", false))
+        .child(row("Clean up old branches", "3d", false));
+    let panel = scene_panel(theme, k, ICON_RAIL_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(ICON_RAIL_HEIGHT))
+        .overflow_hidden()
+        .child(rail)
+        .child(list);
+    div()
+        .w(k.px(ICON_RAIL_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -4811,6 +4913,10 @@ fn stage(
         ),
         "every-workspace" => (
             every_workspace_scene(theme, fit_scale(k, height, EVERY_WORKSPACE_HEIGHT)),
+            None,
+        ),
+        "icon-rail" => (
+            icon_rail_scene(theme, fit_scale(k, height, ICON_RAIL_HEIGHT)),
             None,
         ),
         _ => return None,
