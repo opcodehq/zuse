@@ -103,6 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           git clean -ffdx -e /target/ -e /target-review/
+          # Kept build folders must not read as local changes: a release
+          # archive records `git status` and is refused when it is dirty.
+          grep -qxF /target-review/ .git/info/exclude 2>/dev/null || printf '%s\n' /target/ /target-review/ >> .git/info/exclude
           py=$(command -v python3.12 || command -v python3.13 || command -v python3 || true)
           if [ -z "$py" ] || ! "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
             echo "::error::Install Python 3.11 or newer on this Mac (for example: brew install python@3.12)"
@@ -220,6 +223,9 @@ jobs:
         run: |
           set -euo pipefail
           git clean -ffdx -e /target/ -e /target-review/
+          # Kept build folders must not read as local changes: a release
+          # archive records `git status` and is refused when it is dirty.
+          grep -qxF /target-review/ .git/info/exclude 2>/dev/null || printf '%s\n' /target/ /target-review/ >> .git/info/exclude
           py=$(command -v python3.12 || command -v python3.13 || command -v python3 || true)
           if [ -z "$py" ] || ! "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
             echo "::error::Install Python 3.11 or newer on this Mac (for example: brew install python@3.12)"
