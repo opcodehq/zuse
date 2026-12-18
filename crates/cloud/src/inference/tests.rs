@@ -1279,6 +1279,7 @@ async fn plan_periods_decide_credits_and_paid_plans_whatever_the_offer() {
 
 /// Covers `fixture/model` for `plan-account` only, like an account with the
 /// unlimited add-on; every other owner or model runs on credits.
+/// `plan-down`'s plan fails, like the plan's API being unreachable.
 struct FixturePlan {
     endpoint: String,
 }
@@ -1300,6 +1301,9 @@ impl PlanUpstream for FixturePlan {
         owner: &str,
         model: &str,
     ) -> Result<Option<PlanCredential>, ApiError> {
+        if owner == "plan-down" {
+            return Err(ApiError::unavailable("boundless_unavailable"));
+        }
         Ok(
             (owner == "plan-account" && model == "fixture/model").then(|| PlanCredential {
                 key: Zeroizing::new("plan-key".into()),
@@ -1344,7 +1348,11 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
         endpoint: format!("http://{address}/plan/responses"),
     })));
     let ledger = Arc::new(FakeLedger::default());
-    for (owner, id) in [("plan-account", "one"), ("credit-account", "two")] {
+    for (owner, id) in [
+        ("plan-account", "one"),
+        ("credit-account", "two"),
+        ("plan-down", "three"),
+    ] {
         let response = inference
             .clone()
             .execute(
@@ -1367,11 +1375,16 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
         vec![
             ("plan".into(), "Bearer plan-key".into()),
             ("credits".into(), "Bearer fixture-key".into()),
+            // A plan that fails never strands the turn: it runs on credits.
+            ("credits".into(), "Bearer fixture-key".into()),
         ]
     );
-    assert_eq!(*ledger.plans.lock().unwrap(), vec![true, false]);
+    assert_eq!(*ledger.plans.lock().unwrap(), vec![true, false, false]);
     // The plan request records usage at no charge; credits pay the price.
-    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(0), Some(20)]);
+    assert_eq!(
+        *ledger.outcomes.lock().unwrap(),
+        vec![Some(0), Some(20), Some(20)]
+    );
     let unlimited = inference
         .unlimited("plan-account", &["fixture/model", "other/model"])
         .await;

@@ -41,10 +41,19 @@ impl Inference {
         let Some(plan) = &self.plan else {
             return Ok(Route::Credits);
         };
-        Ok(plan
-            .credential(owner, &model.id)
-            .await?
-            .map_or(Route::Credits, Route::Plan))
+        // A plan that cannot serve this request right now (provisioning or
+        // its API down) never strands the account: the turn runs on credits.
+        match plan.credential(owner, &model.id).await {
+            Ok(credential) => Ok(credential.map_or(Route::Credits, Route::Plan)),
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code,
+                    model = %model.id,
+                    "Plan unavailable, running this request on credits"
+                );
+                Ok(Route::Credits)
+            }
+        }
     }
 
     /// The credit models `owner`'s plan covers, for the picker's marks. An
