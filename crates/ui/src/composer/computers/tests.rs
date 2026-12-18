@@ -413,3 +413,71 @@ fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::
         });
     }
 }
+
+/// A cloud Zapper's computer still coming up reads like a local Zapper
+/// starting: no offline row under its composer, and a message sent
+/// meanwhile waits for it ("Sends once … has started"), never "… is
+/// offline" with Retry (prod 0.28.2/0.28.3, 2026-12-18). Once it has been
+/// up, losing it shows its row again, with Retry. (ZAP-26)
+#[gpui::test]
+fn a_starting_cloud_computer_shows_no_offline_row_until_it_was_up(cx: &mut gpui::TestAppContext) {
+    let runtime = runtime();
+    let _entered = runtime.enter();
+    let (composer, state, _requests, _replies) = cloud_composer(cx, false);
+    let (send, _receive) = tokio::sync::mpsc::channel(1);
+    let (_reply, replies) = tokio::sync::mpsc::channel(1);
+    let controller =
+        crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+    state.update(cx, |s, _| {
+        s.computer_label = Some("GTM".into());
+        s.open_test_cloud_computer(crate::state::CloudTarget {
+            controller,
+            subject: "owner".into(),
+            organization: None,
+            workspace: "gtm-computer".into(),
+            initial_session: "session".into(),
+        });
+    });
+    // A local Zapper starting: connected, nothing under its composer.
+    let (local, _, _, _) = cloud_composer(cx, false);
+    let local_row = local.read_with(cx, |c, cx| c.connection_row(cx).is_some());
+    assert!(!local_row);
+
+    // Its first connection opening, then failing while the computer starts.
+    composer.update(cx, |c, cx| {
+        assert!(state.read(cx).computer_starting());
+        assert_eq!(c.connection_row(cx).is_some(), local_row, "same as local");
+    });
+    state.update(cx, |s, _| {
+        s.connection = crate::state::ConnectionStatus::Failed("Computer identity timed out".into());
+    });
+    composer.update(cx, |c, cx| {
+        assert!(
+            state.read(cx).computer_offline(),
+            "nothing live: held, cached"
+        );
+        assert_eq!(
+            c.connection_row(cx).is_some(),
+            local_row,
+            "never offline while starting"
+        );
+        // A message sent now waits for it.
+        c.input.update(cx, |input, cx| {
+            input.set_text("Find our first ten leads", cx)
+        });
+        c.refuse(crate::composer::send_plan::Refusal::EngineOffline, cx);
+        assert_eq!(c.visible_failure(), None);
+        assert!(c.pending_held_send(cx).is_some());
+    });
+    assert_eq!(
+        crate::composer::tray::held_until_started_note("GTM"),
+        "Sends once GTM has started"
+    );
+
+    // It was up, then lost: its row (with Retry) is back.
+    state.update(cx, |s, _| s.test_cloud_computer_was_up());
+    composer.update(cx, |c, cx| {
+        assert!(!state.read(cx).computer_starting());
+        assert!(c.connection_row(cx).is_some(), "offline once it was up");
+    });
+}

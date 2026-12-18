@@ -270,6 +270,10 @@ pub(crate) enum Health {
     Connected,
     /// Its first connection this session is opening.
     Connecting,
+    /// A cloud computer coming up (new, or woken) that is not up yet
+    /// ([`AppState::computer_starting`]): it reads as starting, as a local
+    /// Zapper does, never as offline.
+    Starting,
     /// Not answering; its connection owner keeps trying.
     Offline,
     /// Answering is refused until something changes (access ended, the
@@ -283,6 +287,9 @@ impl Health {
     pub(crate) fn of(state: &AppState) -> Self {
         if state.computer_asleep() {
             return Self::Asleep;
+        }
+        if state.computer_starting() {
+            return Self::Starting;
         }
         if state.computer_offline() {
             return match state.computer_refusal() {
@@ -314,6 +321,7 @@ impl Health {
         match self {
             Self::Connected => "",
             Self::Connecting => "Connecting…",
+            Self::Starting => "Starting…",
             Self::Offline => "Offline",
             Self::Blocked(_) => "Unavailable",
             Self::Asleep => "Sleeping",

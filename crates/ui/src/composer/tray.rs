@@ -1325,14 +1325,18 @@ impl Composer {
     /// back, and Cancel leaves it as a draft.
     fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         self.pending_held_send(cx)?;
-        let name = offline_computer_name(self.state.read(cx));
+        let state = self.state.read(cx);
+        let name = offline_computer_name(state);
+        let (note, glyph) = if state.computer_starting() {
+            (held_until_started_note(&name), icons::REFRESH)
+        } else {
+            (held_send_note(&name), icons::WIFI_OFF)
+        };
         Some(
-            TrayPill::new("tray-held-send", held_send_note(&name))
-                .glyph(icons::WIFI_OFF)
-                .action(
-                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
-                ),
+            TrayPill::new("tray-held-send", note).glyph(glyph).action(
+                tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+            ),
         )
     }
 
@@ -1361,6 +1365,13 @@ impl Composer {
         }
         if let Some(row) = saved_history_failed_row(&self.state, cx) {
             return Some(row);
+        }
+        // A cloud computer still coming up (a new Zapper's, or one woken)
+        // is starting, not offline: its chat shows the Zapper starting, as
+        // a local Zapper's does, and no row here says otherwise. A message
+        // sent meanwhile waits for it (its held row says so).
+        if state.computer_starting() {
+            return None;
         }
         if state.remote_computer_connecting() {
             return Some(
@@ -3817,6 +3828,14 @@ impl Composer {
 pub(crate) fn held_send_note(computer: &str) -> String {
     format!(
         "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
+}
+
+/// The row under a message held for a computer still starting.
+pub(crate) fn held_until_started_note(computer: &str) -> String {
+    format!(
+        "Sends once {} has started",
         crate::computers::run_on::mid_sentence(computer)
     )
 }
