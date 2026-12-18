@@ -57,16 +57,29 @@ impl CloudComputersChanged {
 /// An offline cloud computer's saved history, as its state shows it.
 #[derive(Default)]
 pub(super) struct SavedHistory {
-    /// A read is in flight; read again once it returns when `read_again`.
-    reading: bool,
-    read_again: bool,
-    /// The chat whose saved history was last read (or tried) while the
-    /// computer was offline: opening another one, or this one again after
-    /// it was connected, reads it.
+    /// Sessions whose read is in flight; those in `read_again` are read
+    /// again once it returns.
+    reading: HashSet<String>,
+    read_again: HashSet<String>,
+    /// The chat in front whose saved history was last read (or tried)
+    /// while the computer was offline: opening another one, or this one
+    /// again after it was connected, reads it.
     read_for: Option<String>,
+    /// Chats opened beside another (a Zapper's thread, as a subagent opens)
+    /// whose saved history was read.
+    beside_read: HashSet<String>,
     /// The last read of the chat in front failed: (chat, reason). Shown
     /// with Try again, never as a blank chat.
     failed: Option<(String, String)>,
+}
+
+/// Where a session read from saved history shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The chat in front, as the transcript.
+    Front,
+    /// A chat opened beside another, with no live watch.
+    Beside,
 }
 
 /// What to do once a sleeping computer's saved history was read.
@@ -82,7 +95,7 @@ impl AppState {
     /// Whether this state shows a cloud computer from its saved history: a
     /// cloud computer opened as another computer whose connection stopped
     /// or never opened (asleep, or out of reach), with no attempt running.
-    fn on_saved_history(&self) -> bool {
+    pub(crate) fn on_saved_history(&self) -> bool {
         self.boot_attempt.cloud.is_some()
             && matches!(self.connection, ConnectionStatus::Failed(_))
             && self
@@ -90,6 +103,18 @@ impl AppState {
                 .as_ref()
                 .is_none_or(|engine| engine.connection_stopped())
             && !self.connecting_now()
+    }
+
+    /// Where `session` shows from this cloud computer's saved history, if
+    /// it does: the chat in front while the computer is offline, or a chat
+    /// opened beside another that no live watch feeds.
+    fn saved_history_shown(&self, session: &str) -> Option<Shown> {
+        if self.selected_chat.as_deref() == Some(session) && self.on_saved_history() {
+            return Some(Shown::Front);
+        }
+        (self.boot_attempt.cloud.is_some()
+            && matches!(self.sub_watch_tasks.get(session), Some(None)))
+        .then_some(Shown::Beside)
     }
 
     /// Why the saved history of the chat in front could not be read, while
@@ -101,32 +126,72 @@ impl AppState {
             .then_some(error.as_str())
     }
 
-    /// The chat in front of an offline cloud computer needs its saved
-    /// history: it was opened (or came to the front) since the last read,
-    /// after a fresh start with no local copy, or after the computer went
-    /// offline. The shell asks this whenever the computer's state changes.
-    pub(crate) fn saved_history_wanted(&self) -> bool {
-        self.on_saved_history()
-            && !self.boot_attempt.saved.reading
-            && self.selected_chat.is_some()
-            && self.boot_attempt.saved.read_for != self.selected_chat
+    /// A chat that needs its saved history read: the chat in front of an
+    /// offline cloud computer opened (or brought to the front) since the
+    /// last read, after a fresh start with no local copy, or after the
+    /// computer went offline; or a chat opened beside another that nothing
+    /// live feeds. The shell asks this whenever the computer's state
+    /// changes.
+    pub(crate) fn saved_history_wanted(&self) -> Option<String> {
+        let saved = &self.boot_attempt.saved;
+        if let Some(chat) = self.selected_chat.as_ref()
+            && self.on_saved_history()
+            && saved.read_for.as_ref() != Some(chat)
+            && !saved.reading.contains(chat)
+        {
+            return Some(chat.clone());
+        }
+        if self.boot_attempt.cloud.is_none() {
+            return None;
+        }
+        self.sub_watch_tasks
+            .iter()
+            .filter(|(_, task)| task.is_none())
+            .map(|(doc, _)| doc)
+            .find(|doc| !saved.beside_read.contains(*doc) && !saved.reading.contains(*doc))
+            .cloned()
     }
 
-    /// Read the chat in front's saved history if it needs it
-    /// ([`Self::saved_history_wanted`]).
-    /// Once connected, its live watches show the chat; a later sleep reads
-    /// what was saved since.
+    /// Read every chat that needs its saved history
+    /// ([`Self::saved_history_wanted`]). Once connected, its live watches
+    /// show the chat in front; a later sleep reads what was saved since.
     pub(crate) fn show_saved_history_if_wanted(state: Entity<Self>, cx: &mut App) {
-        let s = state.read(cx);
-        if s.saved_history_wanted() {
-            return Self::read_saved_history(state, cx);
+        // Each read marks its chat read; the bound only guards a chat that
+        // could not start one.
+        for _ in 0..16 {
+            let Some(session) = state.read(cx).saved_history_wanted() else {
+                break;
+            };
+            Self::read_saved(state.clone(), session, cx);
         }
+        let s = state.read(cx);
         let live = s.connection == ConnectionStatus::Ready
             && s.engine
                 .as_ref()
                 .is_some_and(|engine| !engine.connection_stopped());
         if live && s.boot_attempt.saved.read_for.is_some() {
-            state.update(cx, |s, _| s.boot_attempt.saved = SavedHistory::default());
+            state.update(cx, |s, _| {
+                s.boot_attempt.saved.read_for = None;
+                s.boot_attempt.saved.failed = None;
+            });
+        }
+        // A chat beside another that closed is read afresh if it opens
+        // again.
+        if state
+            .read(cx)
+            .boot_attempt
+            .saved
+            .beside_read
+            .iter()
+            .any(|doc| !state.read(cx).sub_watch_tasks.contains_key(doc))
+        {
+            state.update(cx, |s, _| {
+                let open = &s.sub_watch_tasks;
+                s.boot_attempt
+                    .saved
+                    .beside_read
+                    .retain(|doc| open.contains_key(doc));
+            });
         }
     }
 
@@ -139,28 +204,56 @@ impl AppState {
         Self::read_saved_history(state, cx);
     }
 
+    /// The chat in front's saved history, read now (see [`Self::read_saved`]).
+    pub(crate) fn read_saved_history(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        let Some(session) = s.selected_chat.clone().or_else(|| {
+            match s.boot_attempt.cloud.as_ref()?.target.as_ref()? {
+                RemoteTarget::Cloud(target) => Some(target.initial_session.clone()),
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        Self::read_saved(state, session, cx);
+    }
+
     /// An account event named this cloud computer: its saved history or its
-    /// row changed. A connected computer's live watches already carry the
-    /// change, and one being opened or woken reads it once attached.
+    /// row changed. Every chat it shows from saved history is read again; a
+    /// connected computer's live watches already carry the change, and one
+    /// being opened or woken reads it once attached.
     pub(crate) fn cloud_computer_changed(state: Entity<Self>, cx: &mut App) {
-        Self::read_saved_history(state, cx);
+        let beside: Vec<String> = state
+            .read(cx)
+            .sub_watch_tasks
+            .iter()
+            .filter(|(_, task)| task.is_none())
+            .map(|(doc, _)| doc.clone())
+            .collect();
+        Self::read_saved_history(state.clone(), cx);
+        for doc in beside {
+            Self::read_saved(state.clone(), doc, cx);
+        }
     }
 
     /// The one loader for "show a sleeping (or unreachable) cloud chat's
-    /// saved history". It reads it with `CloudHistory`, which never resumes
-    /// the computer, and shows it as that computer's own transcript and chat
-    /// rows, in the same views as a live chat. While the read runs, a chat
-    /// with nothing on screen shows the transcript's loading state; a read
-    /// that fails says so with Try again. If the computer's row says it woke
-    /// on its own ([`woke_on_its_own`]), it is connected again the way Retry
-    /// does, never woken; its live watches then replace what was shown.
-    pub(crate) fn read_saved_history(state: Entity<Self>, cx: &mut App) {
+    /// saved history", whether it is the chat in front or one opened beside
+    /// it (a Zapper's thread). It reads it with `CloudHistory`, which never
+    /// resumes the computer, and shows it in the same transcript views as a
+    /// live chat. While the read runs, a chat in front with nothing on
+    /// screen shows the transcript's loading state; a read that fails says
+    /// so with Try again. If the computer's row says it woke on its own
+    /// ([`woke_on_its_own`]), it is connected again the way Retry does,
+    /// never woken; its live watches then replace what was shown.
+    fn read_saved(state: Entity<Self>, session: String, cx: &mut App) {
         let s = state.read(cx);
-        if !s.on_saved_history() {
+        if s.saved_history_shown(&session).is_none() {
             return;
         }
-        if s.boot_attempt.saved.reading {
-            state.update(cx, |s, _| s.boot_attempt.saved.read_again = true);
+        if s.boot_attempt.saved.reading.contains(&session) {
+            state.update(cx, |s, _| {
+                s.boot_attempt.saved.read_again.insert(session);
+            });
             return;
         }
         let Some(RemoteTarget::Cloud(target)) = s
@@ -171,10 +264,6 @@ impl AppState {
         else {
             return;
         };
-        let session = s
-            .selected_chat
-            .clone()
-            .unwrap_or_else(|| target.initial_session.clone());
         // Through this computer's current controller, as Wake and Retry go.
         let controller =
             crate::computers::local_engine(cx).unwrap_or_else(|| target.controller.clone());
@@ -186,13 +275,18 @@ impl AppState {
             "incremental": true,
         });
         state.update(cx, |s, cx| {
-            s.boot_attempt.saved.reading = true;
-            s.boot_attempt.saved.read_for = s.selected_chat.clone();
-            // Nothing of this chat on screen yet: the transcript's loading
-            // state, never a blank chat.
-            if s.selected_chat.as_deref() == Some(session.as_str()) && s.transcript.is_empty() {
-                s.transcript_replayed = false;
-                cx.notify();
+            let saved = &mut s.boot_attempt.saved;
+            saved.reading.insert(session.clone());
+            if s.selected_chat.as_deref() == Some(session.as_str()) {
+                saved.read_for = Some(session.clone());
+                // Nothing of this chat on screen yet: the transcript's
+                // loading state, never a blank chat.
+                if s.transcript.is_empty() {
+                    s.transcript_replayed = false;
+                    cx.notify();
+                }
+            } else {
+                saved.beside_read.insert(session.clone());
             }
         });
         let state = state.downgrade();
@@ -211,7 +305,7 @@ impl AppState {
             });
             cx.update(|cx| match next {
                 Next::Done => {}
-                Next::ReadAgain => Self::read_saved_history(state, cx),
+                Next::ReadAgain => Self::read_saved(state, session, cx),
                 Next::Reconnect => Self::reconnect_quietly(state, cx),
             });
         })
@@ -225,17 +319,17 @@ impl AppState {
         result: Result<Value, RpcError>,
         cx: &mut Context<Self>,
     ) -> Next {
-        self.boot_attempt.saved.reading = false;
-        let next = if std::mem::take(&mut self.boot_attempt.saved.read_again) {
+        self.boot_attempt.saved.reading.remove(session);
+        let next = if self.boot_attempt.saved.read_again.remove(session) {
             Next::ReadAgain
         } else {
             Next::Done
         };
-        // Connected (or being opened) meanwhile: its live watches carry it.
-        if !self.on_saved_history() {
+        // Connected (or being opened) meanwhile, or closed: nothing to show.
+        let Some(shown) = self.saved_history_shown(session) else {
             return Next::Done;
-        }
-        let in_front = self.selected_chat.as_deref() == Some(session);
+        };
+        let front = shown == Shown::Front;
         let value = match result {
             Ok(value)
                 if value["accountId"] == target.subject
@@ -245,14 +339,14 @@ impl AppState {
             }
             // Another account's answer: nothing to show from it.
             Ok(_) => {
-                if in_front {
+                if front {
                     self.transcript_replayed = true;
                 }
                 return Next::Done;
             }
             // Nothing saved yet: an empty chat, not a failure.
             Err(error) if crate::cloud_history::not_saved_yet(&error) => {
-                if in_front {
+                if front {
                     self.boot_attempt.saved.failed = None;
                     self.transcript_replayed = true;
                 }
@@ -261,25 +355,40 @@ impl AppState {
             Err(error) => {
                 tracing::info!(workspace = %target.workspace, %error,
                     "offline cloud computer: saved history not read");
-                if in_front {
+                if front {
                     self.boot_attempt.saved.failed = Some((
                         session.to_owned(),
                         crate::cloud_history::history_error_text(&error),
                     ));
                     self.transcript_replayed = true;
+                } else {
+                    // Read again when next asked.
+                    self.boot_attempt.saved.beside_read.remove(session);
                 }
                 return next;
             }
         };
-        if in_front {
+        let head = match serde_json::from_value::<zuse_model::cloud::Head>(value["head"].clone()) {
+            Ok(head) => head,
+            Err(error) => {
+                tracing::info!(%error, "offline cloud computer: saved history unreadable");
+                if front {
+                    self.transcript_replayed = true;
+                }
+                return next;
+            }
+        };
+        if front {
             self.boot_attempt.saved.failed = None;
-        }
-        self.show_saved_history(&value["head"], cx);
-        if in_front {
+            self.show_saved_history(head, cx);
             self.transcript_replayed = true;
-        }
-        if self.computer_asleep() && woke_on_its_own(Lifecycle::of_row(&value["workspace"]), true) {
-            return Next::Reconnect;
+            if self.computer_asleep()
+                && woke_on_its_own(Lifecycle::of_row(&value["workspace"]), true)
+            {
+                return Next::Reconnect;
+            }
+        } else {
+            self.show_saved_beside(session, head);
         }
         next
     }
@@ -288,14 +397,7 @@ impl AppState {
     /// lists (their previews too) and, for the chat in front, its
     /// transcript. Its live watches replace both once it is connected: their
     /// opening frame resets the transcript, so nothing shows twice.
-    fn show_saved_history(&mut self, head: &Value, cx: &mut Context<Self>) {
-        let head = match serde_json::from_value::<zuse_model::cloud::Head>(head.clone()) {
-            Ok(head) => head,
-            Err(error) => {
-                tracing::info!(%error, "offline cloud computer: saved history unreadable");
-                return;
-            }
-        };
+    fn show_saved_history(&mut self, head: zuse_model::cloud::Head, cx: &mut Context<Self>) {
         let mut chats = self.chats.clone();
         for chat in head.conversations.iter().chain(std::iter::once(&head.chat)) {
             chats.retain(|known| known.id != chat.id);
@@ -305,6 +407,23 @@ impl AppState {
         if self.selected_chat.as_deref() == Some(head.session_id.as_str()) {
             let _ = self.receive_transcript_update(head.transcript, cx);
         }
+    }
+
+    /// Show a chat opened beside another (a Zapper's thread) as it was
+    /// saved, in the same subagent transcript view a live one fills. A live
+    /// watch, once one attaches, replaces it.
+    fn show_saved_beside(&mut self, doc: &str, head: zuse_model::cloud::Head) {
+        let zuse_doc::TranscriptFrame::Reset { reset } = head.transcript.frame else {
+            return;
+        };
+        let entries = reset.to_vec();
+        self.prepared_transcripts.remove(doc);
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+        self.transcript_baselines.insert(
+            doc.to_owned(),
+            Arc::new(zuse_doc::TranscriptBaseline::capture(&entries)),
+        );
+        self.sub_transcripts.insert(doc.to_owned(), entries);
     }
 
     /// The computer woke on its own: open its connection again, as Retry

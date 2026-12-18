@@ -2934,6 +2934,23 @@ impl ConversationViews {
         let transcript = cx.new(|cx| Transcript::primary(state.clone(), cx));
         transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
         let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        // A Zapper's working threads show in its Background work row.
+        let surface = cx.weak_entity();
+        composer.update(cx, |composer, _| {
+            composer.set_zapper_threads(std::rc::Rc::new(move |cx| {
+                surface.upgrade().map_or_else(Vec::new, |surface| {
+                    surface
+                        .read(cx)
+                        .working_zapper_threads(cx)
+                        .into_iter()
+                        .map(|entry| crate::composer::ZapperThreadRow {
+                            thread: entry.chat_id,
+                            name: entry.name,
+                        })
+                        .collect()
+                })
+            }))
+        });
         let links = ChatSurface::session_links(None, cx);
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
@@ -3053,6 +3070,9 @@ impl ConversationViews {
                     false,
                     cx,
                 ),
+                ComposerEvent::OpenZapperThread { thread, title } => {
+                    this.open_zapper_thread_beside(thread, title.clone(), cx)
+                }
                 ComposerEvent::Sent {
                     chat_id,
                     message_id,
@@ -13857,7 +13877,6 @@ impl ChatSurface {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
-                    .children(self.render_zapper_thread_strip(composer_width, cx))
                     .children(self.render_handoff_seam(composer_width, cx))
                     .children(sleeping_without_composer.map(|row| {
                         div()

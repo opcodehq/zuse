@@ -932,6 +932,9 @@ pub(crate) struct TrayState {
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
     pub(super) background_stops: std::collections::HashSet<String>,
+    /// The working threads of the Zapper whose coordinator is in front
+    /// (see `Composer::set_zapper_threads`).
+    pub(super) zapper_threads: Option<super::background_tray::ZapperThreads>,
 }
 
 #[derive(Default, PartialEq, serde::Deserialize)]

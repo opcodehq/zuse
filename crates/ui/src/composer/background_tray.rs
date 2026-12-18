@@ -19,7 +19,33 @@ use crate::theme::Theme;
 const ROW_HEIGHT: f32 = 30.0;
 const ROW_PAD_X: f32 = 12.0;
 
+/// A Zapper thread working right now, as the Background work row lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ZapperThreadRow {
+    /// Its id among the Zapper's workers.
+    pub thread: String,
+    pub name: String,
+}
+
+/// Reads the working threads of the Zapper whose coordinator is in front;
+/// empty for any other chat.
+pub(crate) type ZapperThreads = std::rc::Rc<dyn Fn(&gpui::App) -> Vec<ZapperThreadRow>>;
+
 impl Composer {
+    /// Where the Background work row reads a Zapper's working threads: they
+    /// show beside its agents while they work, and leave once finished.
+    pub(crate) fn set_zapper_threads(&mut self, threads: ZapperThreads) {
+        self.tray.zapper_threads = Some(threads);
+    }
+
+    /// The working Zapper threads this row lists.
+    pub(crate) fn working_zapper_threads(&self, cx: &gpui::App) -> Vec<ZapperThreadRow> {
+        self.tray
+            .zapper_threads
+            .as_ref()
+            .map_or_else(Vec::new, |threads| threads(cx))
+    }
+
     /// The selected chat's running subagents and processes, as one tray row.
     pub(crate) fn background_work_pill(&mut self, cx: &mut Context<Self>) -> Option<TrayPill> {
         let now = Utc::now();
@@ -42,7 +68,8 @@ impl Composer {
         self.tray
             .background_stops
             .retain(|id| work.iter().any(|item| item.key() == id));
-        if work.is_empty() {
+        let threads = self.working_zapper_threads(cx);
+        if work.is_empty() && threads.is_empty() {
             return None;
         }
         let theme = Theme::of(cx).clone();
@@ -50,6 +77,13 @@ impl Composer {
         let agents = work.iter().filter(|item| item.is_agent()).count();
         let tasks = work.len() - agents;
         let mut counts = Vec::new();
+        if !threads.is_empty() {
+            counts.push(if threads.len() == 1 {
+                "1 thread".to_owned()
+            } else {
+                format!("{} threads", threads.len())
+            });
+        }
         if agents > 0 {
             counts.push(tr(cx, |l| {
                 msg::native::background_work_agents_plural(l, agents)
@@ -119,12 +153,13 @@ impl Composer {
         if !open {
             return Some(pill);
         }
-        let rows: Vec<AnyElement> = work
+        let mut rows: Vec<AnyElement> = threads
             .iter()
-            .map(|item| {
-                self.background_work_row(&chat_id, item, elapsed(item.started_at), &theme, cx)
-            })
+            .map(|thread| self.zapper_thread_row(thread, &theme, cx))
             .collect();
+        rows.extend(work.iter().map(|item| {
+            self.background_work_row(&chat_id, item, elapsed(item.started_at), &theme, cx)
+        }));
         Some(
             pill.expanded(Some(
                 div()
@@ -135,6 +170,80 @@ impl Composer {
                     .into_any_element(),
             )),
         )
+    }
+
+    /// A working Zapper thread: its spinner and name; a click opens it
+    /// beside the chat, as an agent row opens its subagent.
+    fn zapper_thread_row(
+        &self,
+        thread: &ZapperThreadRow,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hover = theme.element_hover;
+        let (open, title) = (thread.thread.clone(), thread.name.clone());
+        div()
+            .id(SharedString::from(format!(
+                "tray-zapper-thread-{}",
+                thread.thread
+            )))
+            .debug_selector({
+                let id = thread.thread.clone();
+                move || format!("tray-zapper-thread-{id}")
+            })
+            .min_h(px(ROW_HEIGHT))
+            .mx(px(4.0))
+            .px(px(ROW_PAD_X - 4.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .rounded(px(7.0))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(thread.name.clone()))
+            .child(
+                div()
+                    .size(px(14.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::loaders::retro_loader(
+                        SharedString::from(format!("tray-zapper-thread-loader-{}", thread.thread)),
+                        12.0,
+                        theme.loader_glyph(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(thread.name.clone()),
+            )
+            .child(
+                div()
+                    .size(px(20.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon(icons::ALT_ARROW_RIGHT)
+                            .size(px(12.0))
+                            .text_color(theme.text_muted),
+                    ),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ComposerEvent::OpenZapperThread {
+                    thread: open.clone(),
+                    title: title.clone(),
+                });
+            }))
+            .into_any_element()
     }
 
     fn background_work_row(

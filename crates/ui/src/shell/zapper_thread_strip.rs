@@ -1,5 +1,6 @@
-//! A Zapper's threads, one list for every surface that shows them: the strip
-//! above the Zapper's composer and its Threads tab. A local Zapper's threads
+//! A Zapper's threads, one list for every surface that shows them: the
+//! Background work row above the Zapper's composer (working threads only)
+//! and its Threads tab. A local Zapper's threads
 //! are chats on its computer; a cloud Zapper's run on their own computers,
 //! which the account's list carries with their Zapper link and which never
 //! show as project chats (see `AppState::zapper_thread_owner`).
@@ -8,9 +9,6 @@ use zuse_protocol::presentation::zapper_panel::{ThreadRank, ordered_zapper_threa
 use zuse_protocol::presentation::zapper_threads::{ThreadMark, thread_mark};
 use zuse_protocol::zappers::{Zapper, ZapperWorker};
 use zuse_viewport::zapper_issues::desktop_thread_label;
-
-/// Rows the strip shows before folding the rest into a count.
-const STRIP_ROWS: usize = 4;
 
 /// One of a Zapper's threads as its lists show it.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,11 +113,12 @@ impl ChatSurface {
         )
     }
 
-    /// The threads the strip above the composer lists right now, as
-    /// `(thread chat, mark)`: what the release gate reads as "a thread
-    /// appeared", from the same entries the strip paints.
-    #[cfg(test)]
-    pub(super) fn gate_thread_strip(&self, cx: &App) -> Vec<(String, ThreadMark)> {
+    /// The Zapper's threads that are working right now, while its
+    /// coordinator is in front: what the composer's Background work row
+    /// lists with its agents (see `Composer::background_work_pill`). A
+    /// finished thread leaves it; the Threads tab and the sidebar keep
+    /// every thread. One answer for a local and a cloud Zapper.
+    pub(super) fn working_zapper_threads(&self, cx: &App) -> Vec<ThreadEntry> {
         if !self.local_state.read(cx).zappers_enabled(cx) {
             return Vec::new();
         }
@@ -140,133 +139,32 @@ impl ChatSurface {
             cx,
         )
         .into_iter()
-        .map(|entry| (entry.chat_id, entry.mark))
+        .filter(|entry| entry.mark == ThreadMark::Working)
         .collect()
     }
 
-    /// The Zapper's threads above its composer, while its coordinator is in
-    /// front: each with its state (a spinner while it works) and name; a
-    /// click opens the thread, dressed as the Zapper's.
-    pub(super) fn render_zapper_thread_strip(
+    /// The Background work row asked to open a working thread: beside the
+    /// chat, as a subagent opens ([`Shell::open_zapper_thread_beside`]).
+    pub(super) fn open_zapper_thread_beside(
         &mut self,
-        composer_width: f32,
+        thread: &str,
+        title: String,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.local_state.read(cx).zappers_enabled(cx) {
-            return None;
-        }
-        let conversation = self.conversation_state(cx);
-        let entries = {
-            let chats = conversation.read(cx);
-            let zapper = chats.coordinator_for_chat(chats.selected_chat.as_deref()?)?;
-            zapper_thread_entries(
-                zapper,
-                chats,
-                self.local_state.read(cx),
-                |chat| chats.chat_is_archived(chat),
-                cx,
-            )
-        };
-        if entries.is_empty() {
-            return None;
-        }
-        let theme = Theme::of(cx).clone();
-        let key = self.front_computer_key();
-        let more = entries.len().saturating_sub(STRIP_ROWS);
-        let mut list = div()
-            .id("zapper-thread-strip")
-            .debug_selector(|| "zapper-thread-strip".into())
-            .role(gpui::Role::List)
-            .aria_label("Threads")
-            .flex()
-            .flex_col()
-            .py(px(3.))
-            .rounded(px(10.))
-            .bg(theme.surface_raised)
-            .border_1()
-            .border_color(theme.hairline(0.1));
-        for entry in entries.into_iter().take(STRIP_ROWS) {
-            let open = entry.chat_id.clone();
-            let key = key.clone();
-            let mark = if entry.mark == ThreadMark::Working {
-                crate::loaders::retro_loader(
-                    format!("zapper-strip-spinner-{}", entry.chat_id),
-                    12.,
-                    theme.loader_glyph(),
-                )
-            } else {
-                zuse_viewport::zapper_issues::thread_mark_icon(
-                    format!("zapper-strip-mark-{}", entry.chat_id),
-                    entry.mark,
-                )
-                .into_any_element()
-            };
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "zapper-strip-{}",
-                        entry.chat_id
-                    )))
-                    .debug_selector({
-                        let id = entry.chat_id.clone();
-                        move || format!("zapper-strip-thread-{id}")
-                    })
-                    .role(gpui::Role::Button)
-                    .aria_label(SharedString::from(format!(
-                        "{} · {}",
-                        entry.name,
-                        entry.mark.label()
-                    )))
-                    .h(px(26.))
-                    .mx(px(3.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme.element_hover))
-                    .tip(entry.mark.label())
-                    .child(div().size(px(12.)).flex_none().child(mark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text)
-                            .child(entry.name),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let key = key.clone();
-                        let open = open.clone();
-                        this.defer_root(cx, move |shell, cx| {
-                            shell.open_zapper_chat_on(&key, open, cx)
-                        });
-                    })),
-            );
-        }
-        if more > 0 {
-            list = list.child(
-                div()
-                    .h(px(22.))
-                    .px(px(11.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.))
-                    .text_color(theme.text_faint)
-                    .child(format!("+{more}")),
-            );
-        }
-        Some(
-            div()
-                .w(px(composer_width))
-                .mx_auto()
-                .px(px(crate::composer::COMPOSER_OUTER_PAD + 8.))
-                .pb(px(6.))
-                .child(list)
-                .into_any_element(),
-        )
+    ) {
+        let thread = thread.to_owned();
+        self.defer_root(cx, move |shell, cx| {
+            shell.open_zapper_thread_beside(&thread, title, cx)
+        });
+    }
+
+    /// The threads above the composer right now, as `(thread chat, mark)`:
+    /// what the release gate reads as "a thread appeared".
+    #[cfg(test)]
+    pub(super) fn gate_thread_strip(&self, cx: &App) -> Vec<(String, ThreadMark)> {
+        self.working_zapper_threads(cx)
+            .into_iter()
+            .map(|entry| (entry.chat_id, entry.mark))
+            .collect()
     }
 }
 
