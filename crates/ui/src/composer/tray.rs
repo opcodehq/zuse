@@ -3083,6 +3083,11 @@ impl Composer {
         result: Result<AgentLoginStart, String>,
         cx: &mut Context<Self>,
     ) -> Option<serde_json::Value> {
+        let state = self.state.clone();
+        let result = result.and_then(|start| {
+            state.read(cx).prepare_login_return(&start.url, cx)?;
+            Ok(start)
+        });
         let login = self
             .tray
             .login

@@ -4980,6 +4980,28 @@ impl AppState {
         self.engine.as_ref()
     }
 
+    /// The loopback port of the SSH route this workspace's computer is reached through, when
+    /// it was added over SSH.
+    pub(crate) fn ssh_route_port(&self) -> Option<u16> {
+        let routes = match self.boot_attempt.remote.as_ref()?.target.as_ref()? {
+            RemoteTarget::Paired(target) => return zuse_ssh::tunnel_port(target),
+            RemoteTarget::Routes(routes) => &routes.routes,
+            RemoteTarget::Cloud(_) | RemoteTarget::Account(_) => return None,
+        };
+        routes.iter().find_map(|route| match route {
+            RouteTarget::Paired(target) => zuse_ssh::tunnel_port(target),
+            RouteTarget::Account(_) => None,
+        })
+    }
+
+    /// Ready a sign-in that opens `url` to return here; see [`crate::ssh_routes::forward_login`].
+    pub(crate) fn prepare_login_return(&self, url: &str, cx: &App) -> Result<(), String> {
+        match self.ssh_route_port() {
+            Some(port) => crate::ssh_routes::forward_login(port, url, cx),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(any(test, feature = "image-links-fixture"))]
     pub(crate) fn set_test_engine(&mut self, handle: EngineHandle) {
         self.engine = Some(handle);

@@ -291,12 +291,20 @@ impl HarnessesPage {
             params,
             cx,
             |page, result, cx| {
+                if page.logins.login.is_none() {
+                    return;
+                }
+                let state = page.state.clone();
+                let start = result.and_then(|v| {
+                    let start =
+                        serde_json::from_value::<AgentLoginStart>(v).map_err(|e| e.to_string())?;
+                    state.read(cx).prepare_login_return(&start.url, cx)?;
+                    Ok(start)
+                });
                 let Some(login) = page.logins.login.as_mut() else {
                     return;
                 };
-                match result.and_then(|v| {
-                    serde_json::from_value::<AgentLoginStart>(v).map_err(|e| e.to_string())
-                }) {
+                match start {
                     Ok(start) => {
                         if !start.url.is_empty() {
                             accounts::open_login_url(&start.url, cx);

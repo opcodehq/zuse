@@ -454,12 +454,10 @@ impl ManagedAccessCard {
             .into()
     }
     /// Other computers as rows for the Devices list; `offset` rows already sit above them.
-    pub(super) fn computer_rows(&self, offset: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use zuse_viewport::remote_access_style as r;
-        let theme = crate::theme::Theme::of(cx).for_settings_surface();
-        let rows =
-            zuse_protocol::managed_connection::computer_rows(&self.environments, &self.saved);
-        rows.into_iter()
+    /// The account's other computers, without this one.
+    fn listed_computers(&self) -> Vec<serde_json::Value> {
+        zuse_protocol::managed_connection::computer_rows(&self.environments, &self.saved)
+            .into_iter()
             .filter(|computer| {
                 let id = computer["environmentId"].as_str();
                 id != self
@@ -468,6 +466,48 @@ impl ManagedAccessCard {
                     .map(|engine| engine.engine_info().device_id.as_str())
                     && id != self.host["environmentId"].as_str()
             })
+            .cloned()
+            .collect()
+    }
+
+    /// The account's other computers for the Map view: reached through the account, standing
+    /// by until opened.
+    pub(super) fn machines(&self) -> Vec<super::machine_map::Machine> {
+        self.listed_computers()
+            .into_iter()
+            .map(|computer| {
+                let compatible = zuse_protocol::managed_connection::supports_record(&computer);
+                super::machine_map::Machine {
+                    label: computer["label"]
+                        .as_str()
+                        .unwrap_or("Linked computer")
+                        .to_owned(),
+                    detail: if compatible {
+                        computer["serviceState"]
+                            .as_str()
+                            .unwrap_or("Through your account")
+                            .to_owned()
+                    } else {
+                        "Needs a Zuse update".to_owned()
+                    },
+                    about: (!compatible)
+                        .then(|| "Update Zuse on this computer to connect.".to_owned()),
+                    route: "Account".to_owned(),
+                    link: if compatible {
+                        super::machine_map::Link::Standby
+                    } else {
+                        super::machine_map::Link::Offline
+                    },
+                    glyph: "monitor",
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn computer_rows(&self, offset: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = crate::theme::Theme::of(cx).for_settings_surface();
+        self.listed_computers()
+            .into_iter()
             .enumerate()
             .map(|(index, computer)| {
                 let index = index + offset;
@@ -484,7 +524,7 @@ impl ManagedAccessCard {
                     .as_str()
                     .unwrap_or("Linked computer")
                     .to_owned();
-                let compatible = zuse_protocol::managed_connection::supports_record(computer);
+                let compatible = zuse_protocol::managed_connection::supports_record(&computer);
                 let forget_id = environment.clone();
                 let forget_subject = subject.clone();
                 let remove_selector = format!("account-computer-remove-{label}");
@@ -497,13 +537,7 @@ impl ManagedAccessCard {
                 };
                 widgets::card_row(&theme, index == 0)
                     .flex_nowrap()
-                    .child(
-                        div().w(px(20.)).flex_none().flex().justify_center().child(
-                            r::glyph("monitor")
-                                .size(px(16.))
-                                .text_color(theme.text_muted),
-                        ),
-                    )
+                    .child(super::pairing::row_glyph(&theme, "monitor"))
                     .child(widgets::row_copy(&theme, &label, description))
                     .when(compatible, |v| {
                         v.child(

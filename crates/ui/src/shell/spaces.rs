@@ -4192,32 +4192,22 @@ impl Shell {
         chat: zuse_protocol::Chat,
         state: &AppState,
     ) -> ActiveChatRow {
-        // Line 1 is "project @ device"; project-less
-        // sessions name only their device — no project, no folder.
+        // Line 1 names the project; the row's computer icon already says where it runs.
+        // Project-less sessions name their computer instead, so the line is never blank.
         let space = state.space_for_chat(&chat);
         let project = match (space, chat.space_id.as_deref()) {
             (Some(space), _) => Some(space.display_name().to_string()),
             (None, None) => None,
             (None, Some(_)) => Some("?".to_string()),
         };
-        let device = state
-            .device_name(&chat.device_id)
-            .unwrap_or("Unknown device")
-            .to_string();
-        // Unknown device → no fragment, same as the archived list. This
-        // device's sessions name only their project.
         let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());
-        let folder = match (project, state.device_name(&chat.device_id)) {
-            // Its computer's own chat, in a list holding several computers.
-            (Some(project), _) if local && on.name.is_some() => {
-                format!("{project} @ {}", on.name.as_deref().unwrap_or(""))
-            }
-            (None, _) if local && on.name.is_some() => on.name.clone().unwrap_or_default(),
-            (Some(project), Some(_)) if local => project,
-            (Some(project), Some(_)) => format!("{project} @ {device}"),
-            (Some(project), None) => project,
-            (None, Some(_)) => device.clone(),
-            (None, None) => String::new(),
+        let folder = match project {
+            Some(project) => project,
+            None if local && on.name.is_some() => on.name.clone().unwrap_or_default(),
+            None => state
+                .device_name(&chat.device_id)
+                .map(str::to_string)
+                .unwrap_or_default(),
         };
         // The branch shows whenever the engine has stamped one —
         // main-checkout sessions included, not just worktrees.

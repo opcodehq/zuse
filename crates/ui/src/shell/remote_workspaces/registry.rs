@@ -14,9 +14,37 @@ enum SavedRoute {
 }
 
 impl Shell {
+    /// Computers added over SSH reach a loopback port this app keeps. Listen on each port a
+    /// saved link still uses before those links start connecting, once per run. An unreadable
+    /// registry keeps every route rather than forgetting ones still in use.
+    fn restore_ssh_routes(&mut self, loaded: bool, cx: &mut Context<Self>) {
+        let in_use: std::collections::HashSet<u16> = self
+            .computers
+            .saved
+            .pending
+            .iter()
+            .flat_map(|saved| saved.routes())
+            .filter_map(|recipe| match recipe {
+                SavedRecipe::Paired { link } => zuse_remote::PairedTarget::parse_link(link)
+                    .ok()
+                    .and_then(|target| zuse_ssh::tunnel_port(&target)),
+                SavedRecipe::Account { .. } => None,
+            })
+            .collect();
+        crate::ssh_routes::restore(
+            &self.boot.data_dir,
+            |port| !loaded || in_use.contains(&port),
+            cx,
+        );
+    }
+
     pub(in crate::shell) fn restore_computers(&mut self, cx: &mut Context<Self>) {
-        if self.computers.load(&self.boot.data_dir).is_err() {
+        let loaded = self.computers.load(&self.boot.data_dir).is_ok();
+        if !loaded {
             crate::toast::error(cx, "Saved computer connections could not be read.");
+        }
+        if !crate::ssh_routes::restored(cx) {
+            self.restore_ssh_routes(loaded, cx);
         }
         self.watch_account_computers(cx);
         // Carry chats saved under keys that merged into another computer.
@@ -546,6 +574,7 @@ impl Shell {
             .routes()
             .and_then(|routes| routes.account().cloned())
             .map(crate::state::RemoteTarget::Account);
+        let ssh_port = self.ssh_port(key);
         let key = key.to_owned();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -565,6 +594,10 @@ impl Shell {
                 shell.with_chat(cx, |chat, cx| chat.forget_computer(&task_key, cx));
                 shell.computers.forget(&task_key, &root);
                 shell.flush_computers(cx);
+                // Its SSH port has nothing left to carry.
+                if let Some(port) = ssh_port {
+                    crate::ssh_routes::remove(port, cx);
+                }
                 cx.notify();
             });
         });

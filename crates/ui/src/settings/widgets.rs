@@ -450,8 +450,8 @@ pub fn section_title_full(
             .child(heading)
             .children(action);
     };
-    // Two lines sharing one right edge: the trailing control on the title's
-    // line, the page action (if any) on the description's.
+    // The computer selector sits right after the title, naming whose values the
+    // page shows; the page action ends the same line, the description runs below.
     div()
         .flex()
         .flex_col()
@@ -464,17 +464,19 @@ pub fn section_title_full(
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(title_line.flex_1().min_w_0())
-                .child(div().flex_none().flex().items_center().child(trailing)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap(px(12.))
-                .child(description_line.flex_1().min_w_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(title_line.flex_none())
+                        .child(div().min_w_0().flex().items_center().child(trailing)),
+                )
                 .children(action),
         )
+        .child(description_line)
 }
 
 type TitleTrailingBuild = Rc<dyn Fn(&mut gpui::App) -> Option<AnyElement>>;

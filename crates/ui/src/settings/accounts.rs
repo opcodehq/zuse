@@ -948,6 +948,11 @@ impl AccountsPage {
         result: Result<AgentLoginStart, String>,
         cx: &mut Context<Self>,
     ) {
+        let state = self.state.clone();
+        let result = result.and_then(|start| {
+            state.read(cx).prepare_login_return(&start.url, cx)?;
+            Ok(start)
+        });
         let Some(flow) = self.login.as_mut().filter(|flow| flow.attempt == attempt) else {
             return;
         };

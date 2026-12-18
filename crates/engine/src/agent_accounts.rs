@@ -2087,7 +2087,9 @@ impl AgentAccounts {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .map_err(|e| EngineError::Other(format!("token exchange failed: {e}")))?;
+            .map_err(|e| {
+                EngineError::Other(format!("token exchange failed: {}", request_error(&e)))
+            })?;
         if !token.status().is_success() {
             let status = token.status();
             // Never echo the body: it can carry token material on odd errors,
@@ -4359,6 +4361,23 @@ fn pkce_pair() -> (String, String) {
 /// device: never a privileged port, and only the one its authorize `url`
 /// actually redirects to — a buggy or hostile peer can't make us bind (and
 /// receive local traffic on) an arbitrary loopback port.
+/// A failed request with its root cause: reqwest's own text ("error sending request for
+/// url …") hides whether it was DNS, a refused connection or an untrusted certificate.
+pub(crate) fn request_error(error: &reqwest::Error) -> String {
+    let mut root: &dyn std::error::Error = error;
+    while let Some(source) = root.source() {
+        root = source;
+    }
+    let cause = root.to_string();
+    if std::ptr::addr_eq(root, error as &dyn std::error::Error)
+        || error.to_string().contains(&cause)
+    {
+        error.to_string()
+    } else {
+        format!("{error}: {cause}")
+    }
+}
+
 pub(crate) fn tunnel_port_allowed(port: u16, url: Option<&str>) -> bool {
     port >= 1024
         && url

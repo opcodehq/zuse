@@ -33,7 +33,8 @@ pub struct PairingCard {
     origin: Entity<ComposerInput>,
     certificate: Entity<ComposerInput>,
     key: Entity<ComposerInput>,
-    destination: Entity<ComposerInput>,
+    /// The Add computer dialog: a pairing link, or a computer over SSH.
+    add_computer: Entity<super::add_computer::AddComputer>,
     error: Option<String>,
     busy: bool,
     advanced: bool,
@@ -56,6 +57,7 @@ pub struct PairingCard {
     /// Keeps requests and the tailnet list fresh while Settings is open.
     watch: Option<Task<()>>,
     _state: Subscription,
+    _add_computer: Subscription,
 }
 
 #[derive(Clone, Default)]
@@ -108,7 +110,19 @@ impl PairingCard {
         let origin = cx.new(|cx| ComposerInput::new("https://your-computer.example:27656", cx));
         let certificate = cx.new(|cx| ComposerInput::new("Certificate file path", cx));
         let key = cx.new(|cx| ComposerInput::new("Private key file path", cx));
-        let destination = cx.new(|cx| ComposerInput::new("Paste a private pairing link", cx));
+        let add_computer = cx.new(|cx| super::add_computer::AddComputer::new(state.clone(), cx));
+        let add_computer_events = cx.subscribe(
+            &add_computer,
+            |this: &mut Self, _, event: &super::add_computer::AddComputerEvent, cx| {
+                use super::add_computer::AddComputerEvent;
+                if let AddComputerEvent::Open(target) = event {
+                    cx.emit(OpenPaired(target.clone()));
+                }
+                this.dialog = None;
+                this.return_focus = None;
+                cx.notify();
+            },
+        );
         let relay_origin = cx.new(|cx| ComposerInput::new("https://relay.example.com", cx));
         let relay_credential =
             cx.new(|cx| ComposerInput::new("Private host credential file on this computer", cx));
@@ -131,7 +145,7 @@ impl PairingCard {
             origin,
             certificate,
             key,
-            destination,
+            add_computer,
             error: None,
             busy: false,
             advanced: false,
@@ -149,6 +163,7 @@ impl PairingCard {
             ask_task: None,
             watch: None,
             _state: observe,
+            _add_computer: add_computer_events,
         };
         card.refresh(cx);
         card.start_watch(cx);
@@ -476,27 +491,39 @@ impl PairingCard {
         );
         self.request(methods::CREATE_PAIRING, json!({"label":label}), cx);
     }
-    fn open_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = zuse_remote::PairedTarget::parse_link(self.destination.read(cx).text().trim());
-        match target {
-            Ok(target) => {
-                self.destination
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.dialog = None;
-                crate::open_remote_workspace(
-                    crate::state::RemoteTarget::Paired(target),
-                    window,
-                    cx,
-                );
-            }
-            Err(_) => {
-                self.error =
-                    Some("Enter a valid private pairing link from the other computer.".into())
-            }
-        }
-        cx.notify();
+}
+impl PairingCard {
+    /// Phones and computers paired to this one, for the Map view.
+    pub(super) fn machines(&self) -> Vec<super::machine_map::Machine> {
+        let mut peers: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|peer| peer.paired_at.is_some())
+            .collect();
+        peers.sort_by_key(|peer| std::cmp::Reverse(peer.paired_at));
+        peers
+            .into_iter()
+            .map(|peer| super::machine_map::Machine {
+                label: peer.label.clone(),
+                detail: peer
+                    .paired_at
+                    .and_then(|at| chrono::DateTime::from_timestamp(at as i64, 0))
+                    .map(|at| {
+                        format!(
+                            "Paired {}",
+                            at.with_timezone(&chrono::Local).format("%b %-d")
+                        )
+                    })
+                    .unwrap_or_else(|| "Paired".to_owned()),
+                about: None,
+                route: "Paired".to_owned(),
+                link: super::machine_map::Link::Standby,
+                glyph: "smartphone",
+            })
+            .collect()
     }
 }
+
 /// A computer this one was allowed to connect to; the page opens it in a window.
 pub(super) struct OpenPaired(pub zuse_remote::PairedTarget);
 impl EventEmitter<OpenPaired> for PairingCard {}
@@ -749,9 +776,15 @@ impl PairingCard {
             return;
         }
         self.return_focus = window.focused(cx);
+        let computer = matches!(dialog, Dialog::Computer);
         self.dialog = Some(dialog);
         self.error = None;
-        window.focus(&self.dialog_focus, cx);
+        if computer {
+            self.add_computer
+                .update(cx, |dialog, cx| dialog.open(window, cx));
+        } else {
+            window.focus(&self.dialog_focus, cx);
+        }
         cx.notify();
     }
     /// Shows a fresh code and watches for the device that scans it.
@@ -801,6 +834,9 @@ impl PairingCard {
                 self.invitation = None;
             }
         }
+        if matches!(self.dialog, Some(Dialog::Computer)) {
+            self.add_computer.update(cx, |dialog, cx| dialog.cancel(cx));
+        }
         self.dialog = None;
         if let Some(focus) = self.return_focus.take() {
             window.on_next_frame(move |window, cx| window.focus(&focus, cx));
@@ -812,6 +848,9 @@ impl PairingCard {
             return false;
         }
         if !self.busy {
+            if matches!(self.dialog, Some(Dialog::Computer)) {
+                self.add_computer.update(cx, |dialog, cx| dialog.cancel(cx));
+            }
             self.dialog = None;
             cx.notify();
         }
@@ -1334,12 +1373,26 @@ impl PairingCard {
 
         let pair_dialog =
             matches!(self.dialog, Some(Dialog::Pair)).then(|| self.pair_dialog(&theme, cx));
-        let dialog = pair_dialog.or_else(|| self.dialog.clone().filter(|d| !matches!(d, Dialog::Pair)).map(|dialog| {
+        let computer_dialog = matches!(self.dialog, Some(Dialog::Computer)).then(|| {
+            r::Modal(
+                div()
+                    .track_focus(&self.dialog_root)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_dialog(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.add_computer.clone())
+                    .into_any_element(),
+            )
+            .into_any_element()
+        });
+        let dialog = pair_dialog.or(computer_dialog).or_else(|| self.dialog.clone().filter(|d| matches!(d, Dialog::Network)).map(|dialog| {
             let (title, description) = match &dialog {
                 Dialog::Network if browser_running => ("Turn off browser access?", "Browsers using this address will disconnect. You can turn it on again at any time."),
                 Dialog::Network => ("Set up browser access", "Choose the address and optional HTTPS configuration browsers will use."),
-                Dialog::Computer => ("Add computer", "Paste a pairing link from the other computer to open its workspace."),
-                Dialog::Pair => unreachable!("rendered by pair_dialog"),
+                Dialog::Computer | Dialog::Pair => unreachable!("rendered by their own views"),
             };
             let mut body = r::dialog_body();
             match &dialog {
@@ -1353,7 +1406,6 @@ impl PairingCard {
                         .child(field(&theme, self.certificate.clone()))
                         .child(field(&theme, self.key.clone()));
                 }
-                Dialog::Computer => body = body.child(field(&theme, self.destination.clone())),
                 _ => {}
             }
             body = body.when_some(self.error.clone(), |v, error| v.child(widgets::error_strip(&theme, error)));
@@ -1363,8 +1415,7 @@ impl PairingCard {
                 match dialog {
                     Dialog::Network if browser_running => "Turn off",
                     Dialog::Network => "Turn on",
-                    Dialog::Computer => "Connect",
-                    Dialog::Pair => "Done",
+                    Dialog::Computer | Dialog::Pair => "Done",
                 }
             };
             let footer = r::dialog_footer()
@@ -1375,15 +1426,14 @@ impl PairingCard {
                         .track_focus(&self.dialog_focus)
                         .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
                 )
-                .child(row_button(&theme, widgets::ActionTone::Solid, "confirm-remote-dialog").aria_label(caption).child(caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, window, cx| {
+                .child(row_button(&theme, widgets::ActionTone::Solid, "confirm-remote-dialog").aria_label(caption).child(caption).when(busy, |v| v.opacity(0.5)).on_click(cx.listener(move |this, _, _, cx| {
                     if this.busy {
                         return;
                     }
                     match &dialog {
                         Dialog::Network if browser_running => this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx),
                         Dialog::Network => this.start(cx),
-                        Dialog::Computer => this.open_destination(window, cx),
-                        Dialog::Pair => {}
+                        Dialog::Computer | Dialog::Pair => {}
                     }
                 })));
             r::Modal(
