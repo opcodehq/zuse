@@ -7487,7 +7487,27 @@ impl Shell {
 
     // ---- back/forward (route history) ----
 
+    fn in_plugin_detail(&self, cx: &App) -> bool {
+        matches!(self.route, Route::Plugins)
+            && self.nav.current() == &NavEntry::Plugins
+            && settings::plugins::PluginsCard::detail_open(cx)
+    }
+
+    fn close_plugins_page(&mut self, cx: &mut Context<Self>) {
+        if self.nav.can_back() {
+            self.navigate_back(cx);
+        } else {
+            self.set_route(Route::Chat, cx);
+        }
+    }
+
     fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.route, Route::Plugins) && self.nav.current() == &NavEntry::Plugins {
+            let card = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+            if card.update(cx, |card, cx| card.close_detail(cx)) {
+                return;
+            }
+        }
         while let Some(entry) = self.nav.back() {
             if self.hidden_zapper_entry(&entry, cx) {
                 continue;
@@ -9115,7 +9135,7 @@ impl Shell {
                 "nav-back",
                 icons::ARROW_LEFT,
                 "Back",
-                self.nav.can_back(),
+                self.nav.can_back() || self.in_plugin_detail(cx),
                 theme,
                 cx.listener(|this, _, _, cx| this.navigate_back(cx)),
             ))
@@ -15967,6 +15987,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &settings::plugins::OpenPluginsPage, _, cx| {
                     this.open_plugins_page(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &settings::plugins::ClosePluginsPage, _, cx| {
+                    this.close_plugins_page(cx)
                 }),
             )
             .on_action(

@@ -48,6 +48,10 @@ pub enum PluginRequest {
         /// shared-account plugin that needs connection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace_plugin_id: Option<String>,
+        /// An existing connection to replace in-place once sign-in succeeds.
+        /// While pending (or if cancelled/failed), the existing connection stays intact.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconnect_connection_id: Option<String>,
     },
     AddServer {
         tenant_id: String,

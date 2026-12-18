@@ -16,7 +16,7 @@ export interface Confirmation {
   id: string;
 }
 /** An open setup form. Catalog keys render inline on the detail page; servers open a dialog. */
-export type SetupTarget = { kind: "catalog"; plugin: PluginDefinition; label: string } | { kind: "server" };
+export type SetupTarget = { kind: "catalog"; plugin: PluginDefinition; label: string; reconnectConnectionId?: string } | { kind: "server" };
 
 interface PluginsState {
   snapshot: PluginSnapshot | null;
@@ -331,6 +331,44 @@ export function setEnabled(connectionId: string, enabled: boolean) {
 export function disconnect(connectionId: string) {
   if (locked()) return;
   void request({ action: "disconnect", tenantId: tenant(), connectionId });
+}
+
+/** Reconnects an existing hosted connection in place; returns true if an inline API-key form was opened. */
+export function reconnect(connectionId: string): boolean {
+  if (!signedIn()) {
+    void signIn();
+    return false;
+  }
+  if (locked() || connectionId.startsWith("local-")) return false;
+  const row = plugins.snapshot?.connections.find((item) => item.id === connectionId);
+  const target = tenant();
+  if (!row || !target) return false;
+  const plugin = definition(row.pluginId);
+  const label = row.label || plugin?.name || "Plugin";
+  if (plugin?.apiKeyHeader) {
+    setPlugins(draft => {
+      Object.assign(draft, {
+        selected: plugin.id,
+        setup: { kind: "catalog", plugin, label, reconnectConnectionId: connectionId },
+      });
+    });
+    return true;
+  }
+  if (plugin) {
+    const result = connectRequest(target, plugin, label, null, connectionId);
+    if ("ok" in result) void request(result.ok);
+  } else {
+    void request({
+      action: "connect",
+      tenantId: target,
+      pluginId: row.pluginId,
+      label,
+      requestId: crypto.randomUUID(),
+      returnTo: { kind: "web" },
+      reconnectConnectionId: connectionId,
+    });
+  }
+  return false;
 }
 
 export function cancelAttempt() {
