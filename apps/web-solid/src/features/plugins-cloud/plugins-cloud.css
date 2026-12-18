@@ -194,10 +194,22 @@
 
 /* Plugin detail (crates/viewport/src/plugin_detail.rs) */
 .pc-detail { display: flex; flex-direction: column; gap: 24px; padding-bottom: 32px; font-size: var(--text-base); line-height: 20px; color: var(--text); }
-.pc-crumbs { display: flex; align-items: center; gap: 6px; height: 24px; color: var(--text); font-size: var(--text-base); min-width: 0; }
+.pc-back {
+  display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+  height: 26px; margin-left: -6px; padding: 0 10px 0 4px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+  font-size: var(--text-xs); font-weight: 500;
+}
+.pc-back:hover { background: var(--hover); color: var(--text); }
+.pc-crumbs { display: flex; align-items: center; gap: 6px; height: 28px; color: var(--text); font-size: var(--text-base); min-width: 0; }
 .pc-crumbs > span[aria-hidden] { color: color-mix(in srgb, var(--text-muted) 40%, transparent); }
-.pc-crumb { border: 0; padding: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; font-size: var(--text-base); }
-.pc-crumb:hover { color: var(--text); }
+.pc-crumb {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 28px; margin-left: -6px; padding: 0 8px 0 4px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+  font-size: var(--text-base); font-weight: 500;
+}
+.pc-crumb:hover { background: var(--hover); color: var(--text); }
 .pc-detail-head { display: flex; flex-direction: column; gap: 12px; margin-top: -8px; }
 .pc-detail-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .pc-detail-title-row { display: flex; align-items: center; gap: 12px; min-height: 28px; min-width: 0; }

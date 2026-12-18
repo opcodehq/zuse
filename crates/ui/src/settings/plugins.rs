@@ -23,7 +23,9 @@ gpui::actions!(
     zuse_plugins,
     [
         /// Show the plugin catalog page in the main area.
-        OpenPluginsPage
+        OpenPluginsPage,
+        /// Leave the plugin catalog page (back to the previous view).
+        ClosePluginsPage
     ]
 );
 
@@ -308,6 +310,131 @@ impl PluginsCard {
             }
         }));
     }
+    /// Closes an open plugin detail view, returning `true` if one was open.
+    pub(crate) fn close_detail(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.browse_selected.is_none() {
+            return false;
+        }
+        self.setup = None;
+        self.setup_events = None;
+        self.browse_selected = None;
+        self.detail_menu = Default::default();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn detail_open(cx: &App) -> bool {
+        cx.try_global::<SharedPlugins>()
+            .is_some_and(|shared| shared.0.read(cx).browse_selected.is_some())
+    }
+
+    /// Opens the inline API-key form to reconnect an existing connection in place.
+    fn open_setup_reconnect(
+        &mut self,
+        definition: zuse_protocol::plugins::PluginDefinition,
+        connection_id: String,
+        tenant: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugins.active_attempt() {
+            self.error = Some("Finish or cancel the current plugin sign-in first.".into());
+            cx.notify();
+            return;
+        }
+        if self.busy || self.account.user.is_none() {
+            return;
+        }
+        let expected = tenant.clone();
+        let epoch = self.epoch;
+        let theme = Theme::of(cx).for_settings_surface();
+        let colors = SetupColors {
+            text: theme.text,
+            muted: theme.text_muted,
+            background: zuse_viewport::palette::rgb(0x191c1a).into(),
+            border: theme.border,
+            danger: theme.danger,
+        };
+        let form = cx.new(|cx| {
+            let mut form = PluginSetup::new(
+                tenant,
+                SetupTarget::Catalog(definition),
+                zuse_protocol::plugins::PluginReturnTo::Desktop { port: 0 },
+                colors,
+                window,
+                cx,
+            );
+            form.set_connection_label(label, window, cx);
+            form.reconnect_connection_id = Some(connection_id);
+            form
+        });
+        self.setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
+            match event {
+                SetupEvent::Cancel => {
+                    this.setup = None;
+                    this.setup_events = None;
+                }
+                SetupEvent::Submit(request) => {
+                    if this.busy
+                        || this.epoch != epoch
+                        || this.account.user.is_none()
+                        || !this.plugins.manages(&expected)
+                    {
+                        return;
+                    }
+                    this.setup = None;
+                    this.setup_events = None;
+                    if let Ok(value) = serde_json::to_value(request) {
+                        this.request(methods::PLUGINS, value, cx);
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        self.setup = Some(form);
+    }
+
+    fn reconnect_connection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.plugins.row(id).cloned() else {
+            return;
+        };
+        if self.busy || zuse_protocol::plugins::is_local_server(id) {
+            return;
+        }
+        let Some(tenant) = self.plugins.row_tenant(id).map(str::to_owned) else {
+            return;
+        };
+        let definition = zuse_viewport::plugin_catalog::catalog(&self.plugins.snapshot, "", false)
+            .into_iter()
+            .find(|p| row["pluginId"] == p.id);
+        let label = row["label"]
+            .as_str()
+            .or_else(|| definition.as_ref().map(|d| d.name.as_str()))
+            .unwrap_or("Plugin")
+            .to_owned();
+        if let Some(definition) = definition.filter(|d| d.api_key_header.is_some()) {
+            self.browse_selected = Some(definition.id.clone());
+            self.open_setup_reconnect(definition, id.to_owned(), tenant, label, window, cx);
+            window.dispatch_action(Box::new(OpenPluginsPage), cx);
+            return;
+        }
+        let plugin_id = row["pluginId"].as_str().unwrap_or_default();
+        self.request(
+            methods::PLUGINS,
+            json!({
+                "action": "connect",
+                "tenantId": tenant,
+                "pluginId": plugin_id,
+                "label": label,
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "returnTo": {"kind": "desktop", "port": 0},
+                "reconnectConnectionId": id
+            }),
+            cx,
+        );
+    }
+
     fn open_setup(&mut self, target: SetupTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.open_setup_in(target, None, window, cx)
     }
@@ -1570,6 +1697,7 @@ impl PluginsCard {
                 }
             }
             Action::Toggle { id, enabled } => self.set_enabled(json!(id), enabled, cx),
+            Action::Reconnect(id) => self.reconnect_connection(&id, window, cx),
             Action::Disconnect(id) => {
                 let tenant = json!(self.plugins.row_tenant(&id));
                 self.request(
@@ -1843,6 +1971,39 @@ impl PluginsCard {
             .then(|| self.plugins.load_error.clone())
             .flatten();
         let status = self.render_status_except(&theme, inline_error.as_deref(), cx);
+        let hover = theme.glass_hover();
+        let strong = theme.text_strong;
+        let back_button = catalog_ui::activate(
+            div()
+                .id("plugins-page-back")
+                .self_start()
+                .h(px(26.))
+                .ml(px(-8.))
+                .pl(px(6.))
+                .pr(px(10.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .cursor_pointer()
+                .role(gpui::Role::Button)
+                .aria_label("Back")
+                .tab_index(0)
+                .focus_visible(|style| style.border_1().border_color(theme.accent))
+                .hover(move |style| style.bg(hover).text_color(strong))
+                .child(
+                    crate::icons::icon(crate::icons::ALT_ARROW_LEFT)
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .child("Back"),
+            |window, cx| {
+                window.dispatch_action(Box::new(ClosePluginsPage), cx);
+            },
+        );
         div()
             .id("plugins-page")
             .size_full()
@@ -1855,7 +2016,7 @@ impl PluginsCard {
                     .max_w(px(catalog_ui::PAGE_MAX_WIDTH))
                     .mx_auto()
                     .px(px(padding))
-                    .pt(px(32.))
+                    .pt(px(24.))
                     .pb(px(32.))
                     .flex()
                     .flex_col()
@@ -1868,6 +2029,7 @@ impl PluginsCard {
                             .flex_col()
                             .items_start()
                             .gap(px(16.))
+                            .child(back_button)
                             .child(catalog_ui::page_heading(
                                 &theme,
                                 tr(cx, msg::plugins::plugins_back),
@@ -2079,6 +2241,24 @@ impl PluginsCard {
                                 (action.key(), glyph, action.title(), action.danger(), Some(action))
                             })
                             .collect();
+                    let can_reconnect = !zuse_protocol::plugins::is_local_server(&remove_id)
+                        && !connect
+                        && (manageable
+                            || (workspace_row
+                                && connection.row["signIn"] == "member"
+                                && connection.row["memberConnectionId"].is_string()));
+                    if can_reconnect {
+                        entries.insert(
+                            0,
+                            (
+                                "reconnect",
+                                crate::icons::REFRESH,
+                                "Reconnect",
+                                false,
+                                None,
+                            ),
+                        );
+                    }
                     if manageable && !workspace_row {
                         entries.push((
                             "disconnect",
@@ -2131,6 +2311,7 @@ impl PluginsCard {
                                             this.detail_menu.row_menu = None;
                                             match action {
                                                 Some(action) => this.row_action(action, &row_id, window, cx),
+                                                None if key == "reconnect" => this.reconnect_connection(&row_id, window, cx),
                                                 None => this.request(
                                                     methods::PLUGINS,
                                                     json!({"action":"disconnect","tenantId":tenant,"connectionId":row_id}),

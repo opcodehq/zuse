@@ -149,10 +149,14 @@ createRoot(() => {
 /** A chat the user just created: the sidebar keeps its row centered until the user scrolls it or leaves the chat. */
 export const [revealChatId, setRevealChatId] = createSignal<string | null>(null);
 
+let previousRoute: Route | null = null;
+
 export function openChat(chatId: string | null) {
   if (hiddenZapperChat(chatId)) return;
   const owner = zapperForChat(chatId);
-  setView(draft => { draft.selectedChatId = chatId; draft.route = owner ? { kind: "zappers", zapperId: owner.id } : { kind: "chat" }; });
+  const next: Route = owner ? { kind: "zappers", zapperId: owner.id } : { kind: "chat" };
+  if (view.route.kind !== next.kind) previousRoute = { ...view.route };
+  setView(draft => { draft.selectedChatId = chatId; draft.route = next; });
 }
 export function navigate(route: Route) {
   if ((route.kind === "zappers" || route.kind === "newZapper") && !zappersEnabled()) return;
@@ -160,5 +164,11 @@ export function navigate(route: Route) {
     const owner = zapperForChat(view.selectedChatId);
     if (owner) route = { kind: "zappers", zapperId: owner.id };
   }
+  if (view.route.kind !== route.kind) previousRoute = { ...view.route };
   setView(draft => { draft["route"] = route; });
+}
+export function goBack() {
+  const target = previousRoute && previousRoute.kind !== view.route.kind ? previousRoute : { kind: "chat" as const };
+  previousRoute = null;
+  navigate(target);
 }

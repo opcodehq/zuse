@@ -102,7 +102,13 @@ export function localRequest(tenant: string, draft: { name: string; config: stri
   return { ok: { action: "addLocalServer", tenantId: tenant, requestId: newId(), name, ...parsed } };
 }
 
-export function connectRequest(tenant: string, plugin: PluginDefinition, label: string, secret: string | null): Result {
+export function connectRequest(
+  tenant: string,
+  plugin: PluginDefinition,
+  label: string,
+  secret: string | null,
+  reconnectConnectionId?: string,
+): Result {
   const name = label.trim();
   if (!name || length(name) > 60) return { error: "Enter a connection name between 1 and 60 characters." };
   let key: string | undefined;
@@ -112,6 +118,15 @@ export function connectRequest(tenant: string, plugin: PluginDefinition, label: 
     key = result.value;
   }
   return {
-    ok: { action: "connect", tenantId: tenant, pluginId: plugin.id, label: name, requestId: newId(), returnTo: RETURN_TO, ...(key ? { apiKey: key } : {}) },
+    ok: {
+      action: "connect",
+      tenantId: tenant,
+      pluginId: plugin.id,
+      label: name,
+      requestId: newId(),
+      returnTo: RETURN_TO,
+      ...(key ? { apiKey: key } : {}),
+      ...(reconnectConnectionId ? { reconnectConnectionId } : {}),
+    },
   };
 }

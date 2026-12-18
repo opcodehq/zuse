@@ -209,14 +209,14 @@ function ServerForm() {
 }
 
 /** The API-key row that replaces "Connect another account" on a keyed plugin's detail page. */
-export function InlineKey(props: { plugin: PluginDefinition; label: string }) {
+export function InlineKey(props: { plugin: PluginDefinition; label: string; reconnectConnectionId?: string }) {
   const [secret, setSecret] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const submit = (event: Event) => {
     event.preventDefault();
     const target = tenant();
     if (!target || plugins.busy) return;
-    const result = connectRequest(target, props.plugin, props.label, secret());
+    const result = connectRequest(target, props.plugin, props.label, secret(), props.reconnectConnectionId);
     if ("error" in result) return setError(result.error);
     submitSetup(result.ok);
   };
@@ -243,7 +243,7 @@ export function InlineKey(props: { plugin: PluginDefinition; label: string }) {
         Cancel
       </Button>
       <button type="submit" class="pc-action" data-primary="true" disabled={plugins.busy || !secret().trim()}>
-        <span class="pc-action-label">Connect</span>
+        <span class="pc-action-label">{props.reconnectConnectionId ? "Reconnect" : "Connect"}</span>
       </button>
       <Show when={error()}>
         {(text) => (

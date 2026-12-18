@@ -1,4 +1,5 @@
 // Settings → Plugins: connected plugins with on/off and disconnect (desktop PluginsCard::render_installed).
+import { navigate } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Button, Menu, Toggle } from "@/ui/primitives";
 import { createMemo, createSignal, For, Show } from "solid-js";
@@ -6,7 +7,7 @@ import { signedIn, signIn } from "../account";
 import { Group, Logo, SearchField, Segmented } from "../ui";
 import { catalog, subtitle } from "./catalog";
 import { PluginStatus } from "./parts";
-import { canManage, disconnect, locked, openServerSetup, plugins, setEnabled } from "./state";
+import { canManage, disconnect, locked, openServerSetup, plugins, reconnect, setEnabled } from "./state";
 
 function describe(state: string, description: string) {
   switch (state) {
@@ -96,6 +97,20 @@ export function Installed(props: { onBrowse: () => void }) {
                     <div class="pc-row-title pc-truncate">{row.label}</div>
                     <div class="pc-row-description pc-truncate">{describe(row.state, row.description)}</div>
                   </div>
+                  <Show when={!row.id.startsWith("local-")}>
+                    <button
+                      type="button"
+                      class={row.state === "needs-auth" || row.state === "error" ? "btn" : "btn pc-reveal"}
+                      data-variant={row.state === "needs-auth" || row.state === "error" ? "outline" : "ghost"}
+                      data-size="sm"
+                      disabled={locked()}
+                      onClick={() => {
+                        if (reconnect(row.id)) navigate({ kind: "plugins" });
+                      }}
+                    >
+                      Reconnect
+                    </button>
+                  </Show>
                   <button type="button" class="btn pc-reveal" data-variant="ghost" data-size="sm" disabled={locked()} onClick={() => disconnect(row.id)}>
                     Disconnect
                   </button>
