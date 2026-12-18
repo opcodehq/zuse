@@ -79,10 +79,13 @@ impl EventEmitter<AddComputerEvent> for AddComputer {}
 
 impl AddComputer {
     pub(super) fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let link = cx.new(|cx| ComposerInput::new("Paste a private pairing link", cx));
-        let host = cx.new(|cx| ComposerInput::new("Search hosts or type user@host", cx));
-        let user = cx.new(|cx| ComposerInput::new("From SSH config", cx));
-        let port = cx.new(|cx| ComposerInput::new("22", cx));
+        let link =
+            cx.new(|cx| ComposerInput::new("Paste a private pairing link", cx).with_tab_stop());
+        // Every field is a Tab stop, so the keyboard alone can fill the form.
+        let host =
+            cx.new(|cx| ComposerInput::new("Search hosts or type user@host", cx).with_tab_stop());
+        let user = cx.new(|cx| ComposerInput::new("From SSH config", cx).with_tab_stop());
+        let port = cx.new(|cx| ComposerInput::new("22", cx).with_tab_stop());
         let inputs = vec![
             cx.subscribe(&link, |this: &mut Self, _, event, cx| match event {
                 ComposerInputEvent::Edited => {
@@ -155,6 +158,7 @@ impl AddComputer {
             });
         }));
         self.set_mode(self.mode, window, cx);
+        self.sync_lock(cx);
     }
 
     /// Stop whatever is running, which also stops its `ssh`.
@@ -163,7 +167,17 @@ impl AddComputer {
         if self.working() {
             self.back_to_form();
         }
+        self.sync_lock(cx);
         cx.notify();
+    }
+
+    /// The SSH fields can't change while a computer is being set up: what they show is what
+    /// gets installed and paired.
+    fn sync_lock(&self, cx: &mut Context<Self>) {
+        let locked = self.working();
+        for input in [&self.host, &self.user, &self.port] {
+            input.update(cx, |input, _| input.read_only = locked);
+        }
     }
 
     fn working(&self) -> bool {
@@ -245,6 +259,7 @@ impl AddComputer {
         self.error = None;
         self.form_error = None;
         self.stage = Stage::Working(None);
+        self.sync_lock(cx);
         let ssh = crate::ssh_routes::ssh(cx);
         let label = self.device_label(cx);
         let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
@@ -281,6 +296,7 @@ impl AddComputer {
             Message::Finished(Ok(remote)) => self.paired(remote, cx),
             Message::Finished(Err(ConnectError { error, .. })) => self.fail(error),
         }
+        self.sync_lock(cx);
         cx.notify();
     }
 
@@ -290,7 +306,7 @@ impl AddComputer {
             return;
         };
         let opened = zuse_ssh::forward_for(target, &remote)
-            .ok_or_else(|| "the other computer sent a pairing link Zuse can't read".to_owned())
+            .ok_or_else(|| "Zuse there offers no address an SSH tunnel can carry. Update Zuse on that computer, then try again".to_owned())
             .and_then(|forward| crate::ssh_routes::add(forward, cx))
             .and_then(|port| {
                 zuse_ssh::tunnel_link(&remote, port).map_err(|error| error.to_string())

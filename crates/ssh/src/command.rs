@@ -51,9 +51,12 @@ pub enum SshError {
     #[error("{}", MISSING_SSH)]
     Missing,
     #[error(
-        "{destination} didn't accept your SSH keys. Zuse signs in with your SSH agent and keys, never a password. Check that `ssh {destination}` works in a terminal without asking for one."
+        "{destination} didn't accept your SSH keys. Zuse signs in with your SSH agent and keys, never a password. Check that `{command}` works in a terminal without asking for one."
     )]
-    Auth { destination: String },
+    Auth {
+        destination: String,
+        command: String,
+    },
     #[error(
         "SSH doesn't trust {destination} yet. Run `{command}` in a terminal, check the host key fingerprint, accept it, then try again."
     )]
@@ -318,9 +321,14 @@ pub(crate) fn classify(target: &SshTarget, stderr: &str) -> SshError {
     if text.contains("remote host identification has changed")
         || text.contains("host key for") && text.contains("has changed")
     {
+        // known_hosts files a non-22 port's key under `[host]:port`.
+        let host = match target.port.filter(|port| *port != 22) {
+            Some(port) => format!("[{}]:{port}", target.host),
+            None => target.host.clone(),
+        };
         return SshError::ChangedHostKey {
             destination,
-            host: target.host.clone(),
+            host,
             command,
         };
     }
@@ -333,6 +341,7 @@ pub(crate) fn classify(target: &SshTarget, stderr: &str) -> SshError {
     if text.contains("permission denied") || text.contains("too many authentication failures") {
         return SshError::Auth {
             destination: target.destination(),
+            command,
         };
     }
     // Signed in, but the forward behind a tunnel was refused.
@@ -382,7 +391,11 @@ fn control_dir() -> Option<PathBuf> {
             .iter()
             .map(|base| base.join(format!("zuse-ssh-{uid}")))
             .find(|dir| {
-                dir.as_os_str().len() <= MAX_CONTROL_DIR_LEN && private_dir(dir, uid).is_ok()
+                // ControlPath is parsed as ssh config, where a space ends the value.
+                let plain = !dir.to_string_lossy().contains(char::is_whitespace);
+                plain
+                    && dir.as_os_str().len() <= MAX_CONTROL_DIR_LEN
+                    && private_dir(dir, uid).is_ok()
             })
     }
     #[cfg(not(unix))]
@@ -469,6 +482,10 @@ mod tests {
     fn host_key_guidance_names_the_exact_command() {
         let message = classify(&target(), "Host key verification failed.").to_string();
         assert!(message.contains("`ssh -p 2222 me@box`"), "{message}");
+        let changed = classify(&target(), "REMOTE HOST IDENTIFICATION HAS CHANGED").to_string();
+        assert!(changed.contains("`ssh-keygen -R [box]:2222`"), "{changed}");
+        let auth = classify(&target(), "Permission denied (publickey).").to_string();
+        assert!(auth.contains("`ssh -p 2222 me@box`"), "{auth}");
     }
 
     #[test]

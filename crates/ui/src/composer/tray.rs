@@ -3114,11 +3114,22 @@ impl Composer {
         result: Result<AgentLoginStart, String>,
         cx: &mut Context<Self>,
     ) -> Option<serde_json::Value> {
-        let state = self.state.clone();
-        let result = result.and_then(|start| {
-            state.read(cx).prepare_login_return(&start.url, cx)?;
-            Ok(start)
-        });
+        // Forward an SSH computer's return port; if that fails, end the login there.
+        let target = self
+            .tray
+            .login
+            .as_ref()
+            .and_then(|login| login.target.clone());
+        let result = match result {
+            Ok(start) => match self.state.read(cx).prepare_login_return(&start.url, cx) {
+                Ok(()) => Ok(start),
+                Err(error) => {
+                    self.cancel_remote_login(&target, start.login_id, cx);
+                    Err(error)
+                }
+            },
+            Err(error) => Err(error),
+        };
         let login = self
             .tray
             .login
@@ -3240,6 +3251,33 @@ impl Composer {
         result: Result<AgentLoginPoll, String>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A page learned while polling needs its return port forwarded too.
+        let fresh_url = result
+            .as_ref()
+            .ok()
+            .and_then(|poll| poll.url.clone())
+            .filter(|url| {
+                self.tray.login.as_ref().is_some_and(|login| {
+                    login.attempt == attempt && login.url.as_ref() != Some(url)
+                })
+            });
+        if let Some(Err(error)) =
+            fresh_url.map(|url| self.state.read(cx).prepare_login_return(&url, cx))
+        {
+            if let Some((target, login_id)) = self
+                .tray
+                .login
+                .as_ref()
+                .and_then(|login| Some((login.target.clone(), login.login_id.clone()?)))
+            {
+                self.cancel_remote_login(&target, login_id, cx);
+            }
+            if let Some(login) = self.tray.login.as_mut() {
+                login.step = LoginStep::Failed(error);
+            }
+            cx.notify();
+            return true;
+        }
         let Some(login) = self
             .tray
             .login
@@ -3345,6 +3383,29 @@ impl Composer {
         }
         self.resume_after_sign_in(chat, error_id, cx);
         cx.notify();
+    }
+
+    /// End a login the engine started, best effort, leaving the tray's flow as it is.
+    fn cancel_remote_login(
+        &self,
+        target: &Option<String>,
+        login_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let params = login_params(target, serde_json::json!({ "loginId": login_id }));
+        cx.spawn(async move |_, _| {
+            if let Err(err) = engine
+                .client()
+                .call(methods::CANCEL_AGENT_LOGIN, params)
+                .await
+            {
+                tracing::debug!(error = %err, "CancelAgentLogin failed (best-effort)");
+            }
+        })
+        .detach();
     }
 
     fn cancel_tray_login(&mut self, cx: &mut Context<Self>) {

@@ -89,6 +89,10 @@ pub async fn pair(ssh: &Ssh, target: &SshTarget, label: &str) -> Result<PairedTa
     let body = format!("ZUSE_LANGUAGE=en zuse pair --json --label {label}");
     let output = ssh.run(target, &script(&body), PAIR_TIMEOUT).await?;
     if output.status != 0 {
+        // A Zuse from before `pair --json` rejects the flag: install the current one instead.
+        if rejects_json_flag(&output.stderr) {
+            return Err(RemoteError::Outdated(target.display()));
+        }
         return Err(classify(target, &output));
     }
     invitation(&output.stdout)
@@ -300,6 +304,20 @@ fn classify(target: &SshTarget, output: &RemoteOutput) -> RemoteError {
     RemoteError::Failed(last.chars().take(300).collect())
 }
 
+/// Whether the command-line parser refused `--json` (clap: "unexpected argument '--json'").
+fn rejects_json_flag(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    text.contains("--json")
+        && [
+            "unexpected argument",
+            "unrecognized",
+            "unknown option",
+            "unknown argument",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
 /// The invitation `zuse pair --json` printed: the last JSON line's `app` link, else `browser`.
 fn invitation(stdout: &str) -> Option<String> {
     stdout.lines().rev().find_map(|line| {
@@ -395,6 +413,14 @@ mod tests {
             classify(&target, &output("", "boom\n", 1)),
             RemoteError::Failed("boom".into())
         );
+    }
+
+    #[test]
+    fn an_old_zuse_without_pair_json_is_outdated() {
+        assert!(rejects_json_flag(
+            "error: unexpected argument '--json' found\n\nUsage: zuse pair [OPTIONS]"
+        ));
+        assert!(!rejects_json_flag("Error: No Zuse server is running"));
     }
 
     #[test]

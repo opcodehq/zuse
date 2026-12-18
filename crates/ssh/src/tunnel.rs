@@ -27,6 +27,9 @@ const MAX_CONNECTIONS: usize = 16;
 /// How long `ssh` gets to exit on its own once both sides are done.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 const STDERR_TAIL_BYTES: usize = 4096;
+/// How long a connection whose local side is done may wait for the other computer's first byte.
+/// Once anything arrives the reply streams for as long as it takes.
+const FIRST_REPLY: Duration = Duration::from_secs(30);
 /// The least time between two restarts of Zuse on the other computer.
 const REVIVE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -189,6 +192,8 @@ async fn carry(
         let _ = tokio::io::copy(&mut local_read, &mut stdin).await;
     };
     let reached = health.clone();
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_byte = answered.clone();
     let download = async move {
         // The first bytes back mean the other computer answered: say so right away, not when
         // the connection ends, so Settings is accurate while it is open.
@@ -196,6 +201,7 @@ async fn carry(
         let received = match stdout.read(&mut first).await {
             Ok(0) | Err(_) => 0,
             Ok(read) => {
+                first_byte.store(true, std::sync::atomic::Ordering::Relaxed);
                 update(&reached, |h| {
                     h.reached = true;
                     h.error = None;
@@ -212,20 +218,40 @@ async fn carry(
         received
     };
     tokio::pin!(upload, download);
+    // A reply that never starts must not hold one of the tunnel's few connections forever.
+    let mut stalled = false;
     let received = tokio::select! {
         received = &mut download => received,
-        () = &mut upload => download.await,
+        () = &mut upload => match tokio::time::timeout(FIRST_REPLY, &mut download).await {
+            Ok(received) => received,
+            Err(_) if answered.load(std::sync::atomic::Ordering::Relaxed) => (&mut download).await,
+            Err(_) => {
+                stalled = true;
+                0
+            }
+        },
     };
-    let status = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
-        Ok(status) => status.ok(),
-        Err(_) => {
-            let _ = child.kill().await;
-            None
+    let status = if stalled {
+        let _ = child.kill().await;
+        None
+    } else {
+        match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+            Ok(status) => status.ok(),
+            Err(_) => {
+                let _ = child.kill().await;
+                None
+            }
         }
     };
     let stderr = tail.await.unwrap_or_default();
-    let failure = (received == 0 && status.is_some_and(|status| !status.success()))
-        .then(|| classify(&forward.target, &stderr));
+    let failure = if stalled {
+        Some(crate::SshError::NotAnswering {
+            destination: forward.target.display(),
+        })
+    } else {
+        (received == 0 && status.is_some_and(|status| !status.success()))
+            .then(|| classify(&forward.target, &stderr))
+    };
     let stopped = matches!(failure, Some(crate::SshError::NotAnswering { .. }));
     update(&health, |h| {
         h.open = h.open.saturating_sub(1);

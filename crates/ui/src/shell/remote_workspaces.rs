@@ -159,16 +159,29 @@ impl Shell {
     /// The loopback port of the SSH tunnel this computer is reached through, when it was
     /// added over SSH.
     pub(crate) fn ssh_port(&self, key: &str) -> Option<u16> {
-        let computer = self.computers.remote().iter().find(|w| w.key == key)?;
-        computer
-            .recipe
-            .routes()?
+        self.ssh_ports(key).into_iter().next()
+    }
+
+    /// Every SSH tunnel port this computer is reached through: one per alias it was added
+    /// under, since computers added twice merge into one.
+    pub(crate) fn ssh_ports(&self, key: &str) -> Vec<u16> {
+        let Some(routes) = self
+            .computers
+            .remote()
+            .iter()
+            .find(|w| w.key == key)
+            .and_then(|computer| computer.recipe.routes())
+        else {
+            return Vec::new();
+        };
+        routes
             .routes
             .iter()
-            .find_map(|route| match route {
+            .filter_map(|route| match route {
                 crate::state::RouteTarget::Paired(target) => zuse_ssh::tunnel_port(target),
                 crate::state::RouteTarget::Account(_) => None,
             })
+            .collect()
     }
 
     /// How this computer is reached, in a word: SSH, Wi-Fi, Tailscale, Link or Account.

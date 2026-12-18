@@ -3515,6 +3515,9 @@ impl Pickers {
         let mut candidates = self
             .device_rows(cx)
             .into_iter()
+            // A computer without the project is offered only when picked by hand (it clones
+            // then); an automatic destination must already hold the checkout.
+            .filter(|row| !row.missing_project)
             .map(|row| {
                 let computer = self.computers.iter().find(|c| c.device_id == row.device_id);
                 Candidate {
@@ -7988,6 +7991,12 @@ mod tests {
                     .find(|row| row.device_id == "box")
                     .expect("a computer without the project is listed");
                 assert!(row.missing_project);
+                // Listed for a hand pick, never chosen automatically.
+                assert!(
+                    !p.run_on_candidates(cx)
+                        .iter()
+                        .any(|candidate| candidate.device.as_deref() == Some("box"))
+                );
                 p.pick_device_row(row, cx);
             })
             .unwrap();

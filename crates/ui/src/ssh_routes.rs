@@ -21,7 +21,15 @@ struct SshRoutes {
     ssh: Ssh,
     routes: Arc<Mutex<Routes>>,
     /// Sign-in return ports forwarded to a computer over SSH, by the port.
-    logins: Arc<Mutex<HashMap<u16, (zuse_ssh::SshTarget, Tunnel)>>>,
+    logins: Arc<Mutex<HashMap<u16, LoginForward>>>,
+}
+
+/// One sign-in's forwarded return port.
+struct LoginForward {
+    target: zuse_ssh::SshTarget,
+    /// Which [`forward_login`] call last claimed it, so only that call's timer closes it.
+    generation: u64,
+    _tunnel: Tunnel,
 }
 impl Global for SshRoutes {}
 
@@ -97,7 +105,7 @@ pub(crate) fn remove(port: u16, cx: &App) {
         target
     });
     if let (Some(target), Ok(mut logins)) = (target, global.logins.lock()) {
-        logins.retain(|_, (to, _)| *to != target);
+        logins.retain(|_, forward| forward.target != target);
     }
 }
 
@@ -135,30 +143,62 @@ pub(crate) fn forward_login(route_port: u16, url: &str, cx: &App) -> Result<(), 
         .status(route_port)
         .map(|status| status.forward.target)
         .ok_or("This computer's SSH route is missing. Remove it and add it again.")?;
-    let forward = Forward {
-        target: target.clone(),
-        host: "127.0.0.1".into(),
-        port,
-    };
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let logins = global.logins.clone();
     let mut open = logins.lock().map_err(|_| "SSH routes are unavailable.")?;
-    // An earlier sign-in's forward of the same port is finished with; free the port first.
-    open.remove(&port);
-    let tunnel = {
-        let _runtime = runtime().enter();
-        Tunnel::bind(global.ssh.clone(), forward, port).map_err(|error| {
-            format!("Couldn't open port {port} here for the sign-in to return to: {error}")
-        })?
-    };
-    open.insert(port, (target, tunnel));
+    match open.get_mut(&port) {
+        // A retry to the same computer (OpenAI sign-ins always use 1455): keep the port open.
+        Some(forward) if forward.target == target => forward.generation = generation,
+        _ => {
+            // Another computer's forward of this port is finished with: close it first. Its
+            // listener closes on the SSH runtime, so the port can take a moment to free up.
+            open.remove(&port);
+            let forward = Forward {
+                target: target.clone(),
+                host: "127.0.0.1".into(),
+                port,
+            };
+            let tunnel = bind_freed(&global.ssh, forward, port).map_err(|error| {
+                format!("Couldn't open port {port} here for the sign-in to return to: {error}")
+            })?;
+            open.insert(
+                port,
+                LoginForward {
+                    target,
+                    generation,
+                    _tunnel: tunnel,
+                },
+            );
+        }
+    }
     drop(open);
     runtime().spawn(async move {
         tokio::time::sleep(LOGIN_FORWARD_TTL).await;
-        if let Ok(mut open) = logins.lock() {
+        if let Ok(mut open) = logins.lock()
+            && open
+                .get(&port)
+                .is_some_and(|forward| forward.generation == generation)
+        {
             open.remove(&port);
         }
     });
     Ok(())
+}
+
+/// Bind `port`, giving a listener this app just closed a few moments to let go of it.
+fn bind_freed(ssh: &Ssh, forward: Forward, port: u16) -> std::io::Result<Tunnel> {
+    let _runtime = runtime().enter();
+    let mut attempt = 0;
+    loop {
+        match Tunnel::bind(ssh.clone(), forward.clone(), port) {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The `localhost` port a sign-in page sends the browser back to, from its `redirect_uri`.

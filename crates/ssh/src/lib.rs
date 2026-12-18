@@ -26,10 +26,24 @@ pub use tunnel::{Forward, Health, Tunnel};
 
 use zuse_remote::{PairedTarget, RouteKind, routes::classify_origin};
 
-/// Where the tunnel for `remote` must connect: the address its pairing link names, as the
-/// other computer sees it.
+/// Where the tunnel for `remote` must connect, as the other computer sees it: the address its
+/// pairing link names. The tunnel carries raw bytes and the link speaks plain HTTP to its end,
+/// so when that address is `https:` (a relay, or browser access) a plain-HTTP alternate is used
+/// instead, the other computer's loopback first; `None` when there is none.
 pub fn forward_for(target: SshTarget, remote: &PairedTarget) -> Option<Forward> {
-    let (host, port) = host_port(remote.origin())?;
+    let plain = |origin: &&str| origin.starts_with("http:");
+    let alternates: Vec<&str> = remote.alternates().iter().map(String::as_str).collect();
+    let origin = Some(remote.origin())
+        .filter(plain)
+        .or_else(|| {
+            alternates
+                .iter()
+                .copied()
+                .filter(plain)
+                .find(|origin| classify_origin(origin) == RouteKind::Loopback)
+        })
+        .or_else(|| alternates.iter().copied().find(plain))?;
+    let (host, port) = host_port(origin)?;
     Some(Forward { target, host, port })
 }
 
@@ -118,6 +132,24 @@ mod tests {
             ["http://192.168.1.5:27657", "http://100.64.0.2:27657"]
         );
         assert_eq!(tunnel_port(&remote), None);
+    }
+
+    #[test]
+    fn the_tunnel_never_carries_plain_http_to_a_tls_address() {
+        let target = || SshTarget::parse("box").unwrap();
+        // An HTTPS primary falls back to a plain-HTTP alternate, loopback first.
+        let remote = remote_https(&["http://10.0.0.4:27657", "http://127.0.0.1:27656"]);
+        let forward = forward_for(target(), &remote).unwrap();
+        assert_eq!((forward.host.as_str(), forward.port), ("127.0.0.1", 27656));
+        let remote = remote_https(&["http://10.0.0.4:27657"]);
+        let forward = forward_for(target(), &remote).unwrap();
+        assert_eq!((forward.host.as_str(), forward.port), ("10.0.0.4", 27657));
+        // Only HTTPS: nothing the tunnel can carry.
+        assert!(forward_for(target(), &remote_https(&[])).is_none());
+    }
+
+    fn remote_https(alternates: &[&str]) -> PairedTarget {
+        remote("https://box.example.ts.net", alternates)
     }
 
     #[test]

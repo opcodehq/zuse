@@ -31,7 +31,11 @@ impl SshTarget {
     /// and `user@[v6]:2222`. A bare IPv6 address without brackets has no port.
     pub fn parse(input: &str) -> Result<Self, TargetError> {
         let mut text = input.trim();
-        if text.len() >= 6 && text[..6].eq_ignore_ascii_case("ssh://") {
+        // `get`, not slicing: the sixth byte can sit inside a multi-byte character.
+        if text
+            .get(..6)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ssh://"))
+        {
             text = &text[6..];
         }
         let text = text.trim_end_matches('/');
@@ -159,6 +163,16 @@ mod tests {
             user: user.map(Into::into),
             port,
         }
+    }
+
+    #[test]
+    fn non_ascii_input_never_panics() {
+        // Rejected or accepted, but never a panic.
+        let _ = SshTarget::parse("aaaaaé");
+        assert_eq!(
+            SshTarget::parse("SSH://me@box").unwrap().destination(),
+            "me@box"
+        );
     }
 
     #[test]

@@ -90,7 +90,9 @@ impl PairingCard {
             this.requests.clear();
             this.tailnet_hosts = Value::Null;
             this.invitation = None;
+            // Closing the dialog must also stop an SSH setup it was running.
             this.dialog = None;
+            this.add_computer.update(cx, |dialog, cx| dialog.cancel(cx));
             this.peers.clear();
             this.status = Value::Null;
             this.relay_status = Value::Null;

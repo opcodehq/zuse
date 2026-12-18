@@ -574,7 +574,7 @@ impl Shell {
             .routes()
             .and_then(|routes| routes.account().cloned())
             .map(crate::state::RemoteTarget::Account);
-        let ssh_port = self.ssh_port(key);
+        let ssh_ports = self.ssh_ports(key);
         let key = key.to_owned();
         let task_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -594,8 +594,8 @@ impl Shell {
                 shell.with_chat(cx, |chat, cx| chat.forget_computer(&task_key, cx));
                 shell.computers.forget(&task_key, &root);
                 shell.flush_computers(cx);
-                // Its SSH port has nothing left to carry.
-                if let Some(port) = ssh_port {
+                // Its SSH ports have nothing left to carry.
+                for port in ssh_ports {
                     crate::ssh_routes::remove(port, cx);
                 }
                 cx.notify();

@@ -473,15 +473,9 @@ impl Render for DevicesPage {
             .and_then(|id| devices.iter().find(|device| device.id == id))
             .map(|device| device.name.clone())
             .unwrap_or_else(|| "This computer".to_owned());
-        // The account can list this same computer again (another Zuse install on it); the map
-        // already shows it first, reached directly, so it isn't drawn twice.
-        machines.extend(
-            self.managed
-                .read(cx)
-                .machines()
-                .into_iter()
-                .filter(|machine| machine.label != this_computer),
-        );
+        // The account's computers are listed by identity, never folded by name: two computers
+        // can share one. Its records carry no machine identity to match this one against.
+        machines.extend(self.managed.read(cx).machines());
         machines.extend(self.pairing.read(cx).machines());
         // This computer heads the map: the app always uses it, directly.
         let this_machine = super::machine_map::Machine {
