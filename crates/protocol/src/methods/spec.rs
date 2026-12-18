@@ -300,8 +300,15 @@ fn mutation(spec: Method, params: &Value) -> Method {
         Some("setChatArchived" | "forceDeleteChat") => {
             spec.route(Route::ChatHost).deadline(10 * 60)
         }
-        // A conditional config change runs where the config lives.
-        Some("setChatConfig") if params.get("expectedConfig").is_some() => spec.device(),
+        // A conditional config change runs where the config lives. A cloud
+        // computer accepts it from its own viewers: it only picks the choices
+        // shown for the next message, and every run is still admitted by the
+        // server and checked against the computer's catalog before it starts.
+        // Refusing it locked a cloud Zapper's composer (2026-12-18).
+        Some("setChatConfig") if params.get("expectedConfig").is_some() => Method {
+            guest_blocked: false,
+            ..spec.device()
+        },
         Some("renameChat" | "markChatSeen" | "changeSidebarPin") => Method {
             guest_blocked: false,
             ..spec
@@ -1340,6 +1347,10 @@ mod tests {
         for op in ["renameChat", "markChatSeen", "changeSidebarPin"] {
             assert!(!request(MUTATE, &json!({"op":op})).guest_blocked, "{op}");
         }
+        // The next message's choices, set conditionally by a viewer.
+        assert!(
+            !request(MUTATE, &json!({"op":"setChatConfig","expectedConfig":null})).guest_blocked
+        );
         for op in [
             "createChat",
             "setChatConfig",

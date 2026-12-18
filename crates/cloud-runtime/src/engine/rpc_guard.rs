@@ -90,6 +90,12 @@ mod tests {
         rpc.handle(methods::MUTATE, serde_json::json!({"op":"markChatSeen"}))
             .await
             .unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 3);
+        rpc.handle(
+            methods::MUTATE,
+            serde_json::json!({"op":"setChatConfig","expectedConfig":null}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 4);
     }
 }
