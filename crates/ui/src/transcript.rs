@@ -2560,15 +2560,6 @@ pub fn rows_for_entry(
         );
     }
 
-    // A folded turn's visuals render after its reply, outside the fold, so
-    // the summary of the work reads first; the timestamp closes the turn.
-    if compact {
-        let (rest, visuals): (Vec<Row>, Vec<Row>) = std::mem::take(&mut rows)
-            .into_iter()
-            .partition(|row| !is_trailing_visual(row));
-        rows = rest;
-        rows.extend(visuals);
-    }
     if let Some(first) = rows.first_mut() {
         first.turn_start = true;
     }
@@ -2601,12 +2592,6 @@ fn ui_block_palette(theme: &Theme) -> zuse_viewport::ui_block::UiBlockPalette {
         font_mono: theme.font_mono.clone(),
         ..zuse_viewport::ui_block::UiBlockPalette::reference(theme.appearance.is_dark())
     }
-}
-
-/// Rows a folded turn lifts below its reply.
-fn is_trailing_visual(row: &Row) -> bool {
-    row.compact_fold.is_none()
-        && matches!(row.kind, RowKind::Visual { .. } | RowKind::UiBlock { .. })
 }
 
 /// Zuse's own `show_ui` tool, however the harness names the call.
@@ -16123,6 +16108,57 @@ mod tests {
             // A seam, not a message: no timestamp or copy strip under it.
             assert!(rows.iter().all(|row| row.timestamp.is_none()));
         }
+    }
+
+    #[test]
+    fn visuals_and_ui_blocks_keep_their_position_when_a_turn_settles() {
+        let parts = vec![
+            tool_part("t1", "ls"),
+            MessagePart::UiBlock {
+                id: "ui1".into(),
+                spec: r#"root = BarChart("Sales", [{label: "A", value: 1}], "")"#.into(),
+            },
+            MessagePart::Visual {
+                id: "v1".into(),
+                path: "/tmp/chart.luau".into(),
+                title: "Chart".into(),
+            },
+            text_part("reply", "Here is the summary."),
+        ];
+        let mut parse = |_: &str, text: &str| Arc::new(parse_full(text));
+        let streaming_entry = assistant("m1", MessageStatus::Streaming, parts.clone());
+        let settled_entry = assistant("m1", MessageStatus::Complete, parts);
+
+        let visible_kinds = |rows: &[Row]| {
+            rows.iter()
+                .filter(|row| row.compact_fold.is_none())
+                .map(|row| match &row.kind {
+                    RowKind::ToolGroup { .. } => "tools",
+                    RowKind::UiBlock { .. } => "uiBlock",
+                    RowKind::Visual { .. } => "visual",
+                    RowKind::LiveMarkdown { .. } | RowKind::Markdown { .. } => "text",
+                    _ => "other",
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let live = rows_for_entry(
+            &streaming_entry,
+            false,
+            folds_turn(&streaming_entry, false),
+            &mut parse,
+        );
+        let settled = rows_for_entry(
+            &settled_entry,
+            false,
+            folds_turn(&settled_entry, false),
+            &mut parse,
+        );
+        assert_eq!(visible_kinds(&live), ["tools", "uiBlock", "visual", "text"]);
+        assert_eq!(
+            visible_kinds(&settled),
+            ["tools", "uiBlock", "visual", "text"]
+        );
     }
 
     #[test]
