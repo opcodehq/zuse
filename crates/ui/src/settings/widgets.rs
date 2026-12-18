@@ -2,12 +2,39 @@
 //! title, small section labels over filled blocks of hairline-split rows,
 //! badges and small buttons, so every page reads as the same product surface.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, Pixels, ScrollHandle, SharedString, Window, div, prelude::*, px};
 
 use crate::popover::{self, MenuScrollbarMetrics, MenuScrollbarState, ScrollRailHost};
 use crate::theme::Theme;
+
+thread_local! {
+    /// Active lowercase search terms (query tokens, matched group names, and
+    /// matched setting titles) published by the shell during Settings render so
+    /// every settings page automatically highlights matching subheadings/rows.
+    static SETTINGS_SEARCH_TERMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn set_search_highlight(terms: Vec<String>) {
+    SETTINGS_SEARCH_TERMS.with(|cell| {
+        *cell.borrow_mut() = terms;
+    });
+}
+
+fn matches_search_highlight(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    SETTINGS_SEARCH_TERMS.with(|cell| {
+        cell.borrow().iter().any(|term| {
+            !term.is_empty()
+                && (lower == *term || lower.contains(term.as_str()) || term.contains(lower.as_str()))
+        })
+    })
+}
 
 /// Width of the section column beside the settings page, published by the
 /// shell each frame so dropdowns and responsive pages measure the page pane.
@@ -737,6 +764,7 @@ pub fn group_with_action(
     description: impl Into<SharedString>,
     action: Option<AnyElement>,
 ) -> gpui::Div {
+    let title = title.into();
     let description = description.into();
     let description_empty = description.is_empty();
     let header = div()
@@ -816,13 +844,28 @@ pub fn row_tile(theme: &Theme, icon_path: &'static str) -> gpui::Div {
 /// Row title. These metrics intentionally match the Shortcuts rows, whose
 /// title/description rhythm is the reference for the other settings cards.
 pub fn row_title(theme: &Theme, title: impl Into<SharedString>) -> gpui::Div {
+    let title = title.into();
+    let highlighted = matches_search_highlight(title.as_ref());
     div()
         .min_w_0()
-        .text_size(crate::typography::ui_rems(ROW_TITLE_SIZE))
-        .line_height(crate::typography::ui_rems(16.0))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.text_strong)
-        .child(title.into())
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .min_w_0()
+                .text_size(crate::typography::ui_rems(ROW_TITLE_SIZE))
+                .line_height(crate::typography::ui_rems(16.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .when(highlighted, |el| {
+                    el.px(px(6.))
+                        .mx(px(-6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(theme.accent.opacity(0.16))
+                })
+                .child(title),
+        )
 }
 
 /// A settings row's left side: title over one muted description, using the

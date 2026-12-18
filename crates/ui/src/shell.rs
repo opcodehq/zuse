@@ -690,7 +690,7 @@ impl SettingsSection {
 
     /// The Cloud computer group requires a subscription, and Billing requires
     /// a signed-in account. Usage is always available for local agent tokens.
-    fn visible_in_nav(self, access: CloudAccess) -> bool {
+    pub(crate) fn visible_in_nav(self, access: CloudAccess) -> bool {
         self.offered_by_build()
             && (!self.needs_subscription() || access.subscribed())
             && (self != Self::Billing || access.signed_in())
@@ -2580,6 +2580,10 @@ pub struct Shell {
     settings_focus_pending: bool,
     settings_restore_pending: bool,
     settings_return_route: Route,
+    settings_search: Option<Entity<zuse_viewport::input::TextInput>>,
+    settings_search_obs: Option<Subscription>,
+    settings_search_query: String,
+    settings_search_active: usize,
     /// Route history behind the titlebar back/forward buttons (§ nav history).
     nav: NavHistory,
     pull_requests_page: Option<Entity<PullRequestsPage>>,
@@ -3462,6 +3466,10 @@ impl Shell {
             settings_focus_pending: matches!(route, Route::Settings(_)),
             settings_restore_pending: false,
             settings_return_route: Route::Chat,
+            settings_search: None,
+            settings_search_obs: None,
+            settings_search_query: String::new(),
+            settings_search_active: 0,
             nav,
             pull_requests_page: None,
             pull_request_pane: Default::default(),
@@ -7376,6 +7384,10 @@ impl Shell {
     /// first: a sync prompt, then the routed page's dialog
     /// or login flow. Returns whether one did; only then does Settings stay.
     fn dismiss_settings_escape_surface(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.settings_search_query.trim().is_empty() {
+            self.clear_settings_search(cx);
+            return true;
+        }
         let Route::Settings(section) = self.route else {
             return false;
         };
@@ -7470,6 +7482,7 @@ impl Shell {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.clear_settings_search(cx);
         self.settings_focus_pending = false;
         self.settings_restore_pending = true;
         let route = self.settings_return_route;
@@ -9738,6 +9751,35 @@ impl Shell {
             .border_color(border_color)
     }
 
+    fn clear_settings_search(&mut self, cx: &mut Context<Self>) {
+        self.settings_search_query.clear();
+        self.settings_search_active = 0;
+        settings::widgets::set_search_highlight(Vec::new());
+        if let Some(input) = &self.settings_search {
+            if !input.read(cx).value(cx).is_empty() {
+                input.update(cx, |input, cx| input.set_value(String::new(), cx));
+            }
+        }
+    }
+
+    fn open_active_settings_search_hit(&mut self, cx: &mut Context<Self>) -> bool {
+        let access = self.state.read(cx).cloud_access();
+        let hits: Vec<_> = settings::search::group_hits(settings::search::search(
+            &self.settings_search_query,
+            access,
+        ))
+        .into_iter()
+        .flat_map(|group| group.hits)
+        .collect();
+        if hits.is_empty() {
+            return false;
+        }
+        let index = self.settings_search_active.min(hits.len() - 1);
+        let section = hits[index].entry.section;
+        self.open_settings(section, cx);
+        true
+    }
+
     /// Settings takes over the window: the section list stands where the
     /// chat sidebar was, the page fills the rest. Opening a preference never
     /// adds a route-history entry or changes the selected conversation.
@@ -9756,17 +9798,81 @@ impl Shell {
             // Tab remains the explicit way to enter its navigation or content.
             window.focus(&self.settings_focus, cx);
         }
+        if self.settings_search.is_none() {
+            let input = cx.new(|cx| {
+                zuse_viewport::input::TextInput::new("Search settings…", window, cx)
+            });
+            self.settings_search_obs = Some(cx.observe(&input, |this, input, cx| {
+                let next = input.read(cx).value(cx);
+                if this.settings_search_query != next {
+                    this.settings_search_query = next;
+                    this.settings_search_active = 0;
+                    cx.notify();
+                }
+            }));
+            cx.subscribe(
+                &input,
+                |this, _, _: &zuse_viewport::input::Submitted, cx| {
+                    this.open_active_settings_search_hit(cx);
+                },
+            )
+            .detach();
+            self.settings_search = Some(input);
+        }
+        let search_input = self.settings_search.as_ref().unwrap().clone();
+        let trimmed_query = self.settings_search_query.trim().to_string();
+        let has_query = !trimmed_query.is_empty();
+        let access = self.state.read(cx).cloud_access();
+        let search_groups = if has_query {
+            settings::search::group_hits(settings::search::search(&trimmed_query, access))
+        } else {
+            Vec::new()
+        };
+        let effective_section = if has_query && !search_groups.is_empty() {
+            if search_groups.iter().any(|group| group.section == section) {
+                section
+            } else {
+                search_groups[0].section
+            }
+        } else {
+            section
+        };
+        if has_query {
+            let mut terms = Vec::new();
+            let lower = trimmed_query.to_ascii_lowercase();
+            terms.push(lower.clone());
+            for token in lower.split_whitespace().filter(|t| t.len() >= 2) {
+                terms.push(token.to_owned());
+            }
+            if let Some(group) = search_groups.iter().find(|g| g.section == effective_section) {
+                for hit in &group.hits {
+                    terms.push(hit.entry.group.to_ascii_lowercase());
+                    terms.push(hit.entry.title.to_ascii_lowercase());
+                }
+            }
+            settings::widgets::set_search_highlight(terms);
+        } else {
+            settings::widgets::set_search_highlight(Vec::new());
+        }
         let sidebar_width = if window.viewport_size().width < px(800.) {
             48.
         } else {
             208.
         };
         settings::widgets::set_sidebar_width(sidebar_width, cx);
-        let nav = self.render_settings_nav(section, &theme, window, cx);
+        let nav = self.render_settings_nav(
+            effective_section,
+            &theme,
+            search_input,
+            has_query,
+            &search_groups,
+            window,
+            cx,
+        );
         // Settings that live on a computer say which one they edit, at the
         // end of each page's title line.
         self.publish_settings_computer_picker(cx);
-        let outlet = self.settings_outlet(section, window, cx);
+        let outlet = self.settings_outlet(effective_section, window, cx);
         let back = div()
             .id("settings-back")
             .debug_selector(|| "settings-back".into())
@@ -9810,6 +9916,49 @@ impl Shell {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let mods = event.keystroke.modifiers;
+                if event.keystroke.key == "f" && (mods.platform || mods.control) && !mods.alt {
+                    if let Some(input) = &this.settings_search {
+                        input.update(cx, |input, cx| input.focus(cx));
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if !this.settings_search_query.trim().is_empty() {
+                    let access = this.state.read(cx).cloud_access();
+                    let ordered: Vec<_> = settings::search::group_hits(settings::search::search(
+                        &this.settings_search_query,
+                        access,
+                    ))
+                    .into_iter()
+                    .flat_map(|group| group.hits)
+                    .collect();
+                    let count = ordered.len();
+                    match event.keystroke.key.as_str() {
+                        "down" if count > 0 => {
+                            this.settings_search_active = (this.settings_search_active + 1) % count;
+                            let target = ordered[this.settings_search_active].entry.section;
+                            this.open_settings(target, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "up" if count > 0 => {
+                            this.settings_search_active =
+                                (this.settings_search_active + count - 1) % count;
+                            let target = ordered[this.settings_search_active].entry.section;
+                            this.open_settings(target, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "enter" if !event.is_held => {
+                            if this.open_active_settings_search_hit(cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         if !this.dismiss_settings_escape_surface(cx) {
@@ -9879,10 +10028,14 @@ impl Shell {
 
     /// Roving section tabs, grouped by spacing alone: preferences, agents and
     /// devices, then workspace data.
+    #[allow(clippy::too_many_arguments)]
     fn render_settings_nav(
         &mut self,
         section: SettingsSection,
         theme: &Theme,
+        search_input: Entity<zuse_viewport::input::TextInput>,
+        has_query: bool,
+        search_groups: &[settings::search::SearchSectionGroup],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -9915,135 +10068,302 @@ impl Shell {
             SettingsSection::Usage => icons::DASHBOARD_SPEED,
             SettingsSection::Billing => icons::TAG,
         };
-        settings::widgets::scroll_faded(
-            "settings-nav-scroll",
+        let search_box = (!compact).then(|| {
             div()
-                .id("settings-sections")
-                .role(gpui::Role::TabList)
-                .aria_label(tr(cx, msg::native::settings_sections))
-                .w_full()
-                .overflow_y_scroll()
-                .h_full()
-                .flex()
-                .flex_col()
+                .flex_none()
+                .px(px(10.))
+                .pt(px(10.))
+                .pb(px(4.))
                 .child(
                     div()
-                        .flex_none()
-                        .px(px(if compact { 6. } else { 10. }))
-                        .pt(px(12.))
-                        .pb(px(12.))
+                        .id("settings-search-bar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .w_full()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(theme.border.opacity(0.75))
+                        .bg(theme.settings_frame_bg().opacity(0.65))
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .children(
-                            SettingsSection::ALL
-                                .into_iter()
-                                .filter(|item| item.visible_in_nav(access))
-                                .flat_map(|item| {
-                                    let heading = item.heading().map(|heading| {
-                                        if compact {
-                                            div()
-                                                .mx(px(8.))
-                                                .my(px(8.))
-                                                .h(px(1.))
-                                                .bg(theme.border)
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .px(px(8.))
-                                                .pt(px(14.))
-                                                .pb(px(4.))
-                                                .text_size(crate::typography::text_xs())
-                                                .text_color(theme.text_muted)
-                                                .child(heading)
-                                                .into_any_element()
-                                        }
-                                    });
-                                    let index = SettingsSection::ALL
-                                        .iter()
-                                        .position(|s| *s == item)
-                                        .unwrap();
-                                    let selected = item == section;
-                                    let key = format!("settings-nav-{}", item.label());
-                                    let hover_key = format!("{key}-hover");
-                                    let selection_t = settings::widgets::tab_selection_t(
-                                        window,
-                                        format!("{key}-selection"),
-                                        selected,
-                                        motion::reduced_motion(cx),
-                                    );
-                                    let tab_text = motion::hover_blend(
-                                        &hover_key,
-                                        motion::mix(
-                                            theme.text_muted,
-                                            theme.text_strong,
-                                            selection_t,
-                                        ),
-                                        theme.text_strong,
-                                    );
-                                    let tab = settings::widgets::section_tab(
-                                        theme,
-                                        selected,
-                                        selection_t,
-                                        key.clone(),
-                                        hover_key,
-                                    )
-                                    .when(compact, |view| view.justify_center().px(px(6.)))
-                                    .role(gpui::Role::Tab)
-                                    .aria_label(item.label())
-                                    .aria_selected(selected)
-                                    .track_focus(
-                                        &self.settings_nav_focus[index].clone().tab_stop(selected),
-                                    )
-                                    .tab_index(0)
-                                    .tab_stop(selected)
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &gpui::KeyDownEvent, window, cx| {
-                                            let access = this.state.read(cx).cloud_access();
-                                            let items: Vec<_> = SettingsSection::ALL
-                                                .into_iter()
-                                                .filter(|s| s.visible_in_nav(access))
-                                                .collect();
-                                            let current =
-                                                items.iter().position(|s| *s == item).unwrap_or(0);
-                                            let next = match event.keystroke.key.as_str() {
-                                                "up" | "left" => {
-                                                    (current + items.len() - 1) % items.len()
-                                                }
-                                                "down" | "right" => (current + 1) % items.len(),
-                                                "home" => 0,
-                                                "end" => items.len() - 1,
-                                                _ => return,
-                                            };
-                                            let target = items[next];
-                                            this.open_settings(target, cx);
-                                            let index = SettingsSection::ALL
-                                                .iter()
-                                                .position(|s| *s == target)
-                                                .unwrap();
-                                            window.focus(&this.settings_nav_focus[index], cx);
-                                            cx.stop_propagation();
-                                        },
-                                    ))
-                                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(crate::typography::text_xs())
+                        .child(
+                            icon(icons::MAGNIFER)
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(theme.text_muted),
+                        )
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(search_input))
+                        .when(has_query, |el| {
+                            el.child(
+                                div()
+                                    .id("settings-search-clear")
+                                    .role(gpui::Role::Button)
+                                    .aria_label("Clear search")
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_settings(item, cx)
+                                    .flex_none()
+                                    .size(px(18.))
+                                    .rounded(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(theme.text_muted)
+                                    .hover(|s| s.bg(theme.glass_hover()).text_color(theme.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_settings_search(cx);
+                                        cx.notify();
                                     }))
-                                    .child(
-                                        icon(section_icon(item))
-                                            .size(px(14.0))
-                                            .text_color(tab_text),
-                                    )
-                                    .when(!compact, |view| {
-                                        view.child(SharedString::from(item.label()))
-                                    });
-                                    heading.into_iter().chain([tab.into_any_element()])
-                                }),
-                        ),
-                ),
-        )
-        .into_any_element()
+                                    .child(icon(icons::CLOSE).size(px(12.))),
+                            )
+                        }),
+                )
+        });
+
+        let nav_items: Vec<AnyElement> = if has_query && !compact {
+            if search_groups.is_empty() {
+                vec![
+                    div()
+                        .px(px(10.))
+                        .py(px(12.))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child("No matching settings")
+                        .into_any_element(),
+                ]
+            } else {
+                let total_hits: usize = search_groups.iter().map(|g| g.hits.len()).sum();
+                let active_flat = if total_hits > 0 {
+                    self.settings_search_active.min(total_hits - 1)
+                } else {
+                    0
+                };
+                let mut flat_index = 0usize;
+                let mut rows = Vec::new();
+                for group in search_groups {
+                    let item = group.section;
+                    let selected = item == section;
+                    let key = format!("settings-search-nav-{}", item.label());
+                    let hover_key = format!("{key}-hover");
+                    let selection_t = settings::widgets::tab_selection_t(
+                        window,
+                        format!("{key}-selection"),
+                        selected,
+                        motion::reduced_motion(cx),
+                    );
+                    let tab_text = motion::hover_blend(
+                        &hover_key,
+                        motion::mix(theme.text_muted, theme.text_strong, selection_t),
+                        theme.text_strong,
+                    );
+                    let first_flat = flat_index;
+                    let tab = settings::widgets::section_tab(
+                        theme,
+                        selected,
+                        selection_t,
+                        key,
+                        hover_key,
+                    )
+                    .role(gpui::Role::Tab)
+                    .aria_label(item.label())
+                    .aria_selected(selected)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_search_active = first_flat;
+                        this.open_settings(item, cx);
+                    }))
+                    .child(
+                        icon(section_icon(item))
+                            .size(px(14.0))
+                            .text_color(tab_text),
+                    )
+                    .child(SharedString::from(item.label()));
+                    rows.push(tab.into_any_element());
+
+                    let mut sub_list = div().pl(px(22.)).pb(px(4.)).flex().flex_col().gap(px(1.));
+                    for hit in &group.hits {
+                        let idx = flat_index;
+                        let is_active = idx == active_flat;
+                        let target = hit.entry.section;
+                        let hover = theme.glass_hover();
+                        let text_strong = theme.text_strong;
+                        sub_list = sub_list.child(
+                            div()
+                                .id(("settings-search-sub", idx))
+                                .min_h(px(24.))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(if is_active {
+                                    theme.text_strong
+                                } else {
+                                    theme.text_muted
+                                })
+                                .when(is_active, |el| {
+                                    el.bg(theme.glass_hover())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                })
+                                .hover(move |s| s.bg(hover).text_color(text_strong))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings_search_active = idx;
+                                    this.open_settings(target, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(SharedString::from(hit.entry.title)),
+                                ),
+                        );
+                        flat_index += 1;
+                    }
+                    rows.push(sub_list.into_any_element());
+                }
+                rows
+            }
+        } else {
+            SettingsSection::ALL
+                .into_iter()
+                .filter(|item| item.visible_in_nav(access))
+                .flat_map(|item| {
+                    let heading = item.heading().map(|heading| {
+                        if compact {
+                            div()
+                                .mx(px(8.))
+                                .my(px(8.))
+                                .h(px(1.))
+                                .bg(theme.border)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .px(px(8.))
+                                .pt(px(14.))
+                                .pb(px(4.))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(heading)
+                                .into_any_element()
+                        }
+                    });
+                    let index = SettingsSection::ALL
+                        .iter()
+                        .position(|s| *s == item)
+                        .unwrap();
+                    let selected = item == section;
+                    let key = format!("settings-nav-{}", item.label());
+                    let hover_key = format!("{key}-hover");
+                    let selection_t = settings::widgets::tab_selection_t(
+                        window,
+                        format!("{key}-selection"),
+                        selected,
+                        motion::reduced_motion(cx),
+                    );
+                    let tab_text = motion::hover_blend(
+                        &hover_key,
+                        motion::mix(theme.text_muted, theme.text_strong, selection_t),
+                        theme.text_strong,
+                    );
+                    let tab = settings::widgets::section_tab(
+                        theme,
+                        selected,
+                        selection_t,
+                        key.clone(),
+                        hover_key,
+                    )
+                    .when(compact, |view| view.justify_center().px(px(6.)))
+                    .role(gpui::Role::Tab)
+                    .aria_label(item.label())
+                    .aria_selected(selected)
+                    .track_focus(
+                        &self.settings_nav_focus[index].clone().tab_stop(selected),
+                    )
+                    .tab_index(0)
+                    .tab_stop(selected)
+                    .on_key_down(cx.listener(
+                        move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            let access = this.state.read(cx).cloud_access();
+                            let items: Vec<_> = SettingsSection::ALL
+                                .into_iter()
+                                .filter(|s| s.visible_in_nav(access))
+                                .collect();
+                            let current =
+                                items.iter().position(|s| *s == item).unwrap_or(0);
+                            let next = match event.keystroke.key.as_str() {
+                                "up" | "left" => {
+                                    (current + items.len() - 1) % items.len()
+                                }
+                                "down" | "right" => (current + 1) % items.len(),
+                                "home" => 0,
+                                "end" => items.len() - 1,
+                                _ => return,
+                            };
+                            let target = items[next];
+                            this.open_settings(target, cx);
+                            let index = SettingsSection::ALL
+                                .iter()
+                                .position(|s| *s == target)
+                                .unwrap();
+                            window.focus(&this.settings_nav_focus[index], cx);
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_settings(item, cx)
+                    }))
+                    .child(
+                        icon(section_icon(item))
+                            .size(px(14.0))
+                            .text_color(tab_text),
+                    )
+                    .when(!compact, |view| {
+                        view.child(SharedString::from(item.label()))
+                    });
+                    heading.into_iter().chain([tab.into_any_element()])
+                })
+                .collect()
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .children(search_box)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(settings::widgets::scroll_faded(
+                        "settings-nav-scroll",
+                        div()
+                            .id("settings-sections")
+                            .role(gpui::Role::TabList)
+                            .aria_label(tr(cx, msg::native::settings_sections))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(if compact { 6. } else { 10. }))
+                                    .pt(px(if compact { 12. } else { 6. }))
+                                    .pb(px(12.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .children(nav_items),
+                            ),
+                    )),
+            )
+            .into_any_element()
     }
 
     /// One session row. In the sidebar it is one line: the title, and at the
