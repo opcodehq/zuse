@@ -241,8 +241,11 @@ impl PreviewProvider {
         include: Value,
     ) -> Result<String, ApiError> {
         let base = format!("/accounts/{}/access/apps", self.provider.account);
+        // A day-long sign-in keeps viewers from bouncing through Access on every
+        // reload. Revocation does not wait for it: the machine checks the current
+        // subjects on each request and caps sockets at an hour.
         let body = json!({"name":name,"type":"self_hosted","domain":hostname,
-            "session_duration":"5m","allowed_idps":[self.identity_provider],"auto_redirect_to_identity":true,
+            "session_duration":"24h","allowed_idps":[self.identity_provider],"auto_redirect_to_identity":true,
             "app_launcher_visible":false,"http_only_cookie_attribute":true});
         let app = if let Some(existing) = self.applications(hostname).await? {
             if existing["type"] != "self_hosted" || existing["name"] != name {
