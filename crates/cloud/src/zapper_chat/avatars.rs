@@ -5,7 +5,10 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use zuse_protocol::{chat_bridges::avatar_id_ok, zappers::ZapperAvatar};
+use zuse_protocol::{
+    chat_bridges::{avatar_id_ok, picture_path_ok},
+    zappers::{Zapper, ZapperAvatar, avatar_image_ok},
+};
 
 /// Side of the rendered avatar; Slack and Discord scale icons down from here.
 pub(crate) const AVATAR_SIZE: u32 = 512;
@@ -130,5 +133,89 @@ pub(crate) async fn avatar(Path((mascot, file)): Path<(String, String)>) -> Resp
         )
             .into_response(),
         Err(error) => error.into_response(),
+    }
+}
+
+/// Where a bridge's `/pictures/` route serves `zapper`'s own picture, or
+/// `None` when it has none (the mascot stands in).
+pub(crate) fn picture_path(workspace: &str, zapper: &Zapper) -> Option<String> {
+    let image = zapper
+        .config
+        .avatar_image
+        .as_deref()
+        .filter(|image| avatar_image_ok(image))?;
+    Some(format!("{workspace}/{}/{}", zapper.id, picture_file(image)))
+        .filter(|p| picture_path_ok(p))
+}
+fn picture_file(image: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = format!("{:x}", Sha256::digest(image.as_bytes()));
+    let extension = if image.starts_with("data:image/jpeg;") {
+        "jpg"
+    } else {
+        "png"
+    };
+    format!("{}.{extension}", &hash[..16])
+}
+/// Serve the picture at `workspace/zapper/file` while it is still the
+/// Zapper's current one. Chat apps fetch it without credentials.
+pub(crate) async fn picture(
+    app: &crate::routes::AppState,
+    workspace: &str,
+    zapper: &str,
+    file: &str,
+) -> Response {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if !picture_path_ok(&format!("{workspace}/{zapper}/{file}")) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(runtime) = app.runtime.as_ref() else {
+        return unavailable().into_response();
+    };
+    let image = match runtime.zapper_picture(workspace, zapper).await {
+        Ok(Some(image)) if picture_file(&image) == file => image,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => return error.into_response(),
+    };
+    let Some((kind, data)) = image
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,"))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (Ok(kind), Ok(bytes)) = (HeaderValue::from_str(kind), STANDARD.decode(data)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            // The address names these bytes, so they never change under it.
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_picture_gets_a_new_address_the_route_accepts() {
+        let png = picture_file("data:image/png;base64,iVBORw0KGgo=");
+        let other = picture_file("data:image/png;base64,iVBORw0KGgoA");
+        let jpeg = picture_file("data:image/jpeg;base64,/9j/4AAQ");
+        assert!(png.ends_with(".png") && jpeg.ends_with(".jpg"));
+        assert_ne!(png, other);
+        for file in [png, other, jpeg] {
+            assert!(
+                picture_path_ok(&format!("workspace_1/zapper-1/{file}")),
+                "{file}"
+            );
+        }
     }
 }

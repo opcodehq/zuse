@@ -500,7 +500,7 @@ impl Discord {
         let mut joined = false;
         if link.shared {
             self.rename_roles(link, zapper).await?;
-            e.persona = Some(shared::Persona::of(zapper));
+            e.persona = Some(shared::Persona::of(&link.workspace, zapper));
         }
         if e.guild.is_some() {
             let channel = self

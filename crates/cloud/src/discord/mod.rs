@@ -119,6 +119,10 @@ impl Discord {
                 "/discord/avatars/{mascot}/{file}",
                 get(crate::zapper_chat::avatars::avatar),
             )
+            .route(
+                "/discord/pictures/{workspace}/{zapper}/{file}",
+                get(picture),
+            )
             .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(self)
     }
@@ -307,4 +311,11 @@ fn command_id(bot: &str, event: &str) -> String {
         zuse_protocol::chat_bridges::ZapperRequest::RECEIPT_PREFIX,
         &hash(&format!("{bot}:{event}"))[..40]
     )
+}
+
+async fn picture(
+    axum::extract::State(discord): axum::extract::State<Discord>,
+    axum::extract::Path((workspace, zapper, file)): axum::extract::Path<(String, String, String)>,
+) -> axum::response::Response {
+    crate::zapper_chat::avatars::picture(&discord.app, &workspace, &zapper, &file).await
 }
