@@ -113,11 +113,10 @@ impl Handoff<'_> {
         )
     }
 
-    pub(super) fn page(&self, github_login: &str, account: &str, workspace: &str) -> String {
+    pub(super) fn page(&self, github_login: &str, account: &str) -> String {
         let facts = vec![
             ("GitHub", github_login.to_owned()),
             ("Zuse", account.to_owned()),
-            ("Workspace", workspace.to_owned()),
             ("Code, if Zuse asks", display(self.code)),
         ];
         let hint = Some(

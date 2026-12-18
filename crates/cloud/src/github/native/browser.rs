@@ -90,7 +90,7 @@ pub struct SetupHint {
     pub handoff: bool,
 }
 /// The steps every GitHub connection page shows.
-pub(super) const STEPS: &[&str] = &["Sign in", "Add account", "Done"];
+pub(super) const STEPS: &[&str] = &["Sign in", "Add account", "Finish"];
 impl NativeGithub {
     pub fn browser_origin_matches(&self, origin: &str) -> bool {
         origin == self.config.origin.origin().ascii_serialization()
@@ -175,10 +175,6 @@ impl NativeGithub {
         )?;
         let user = public_user(&pending.profile)?;
         let owner: String = row.try_get("owner_id")?;
-        let workspace = match owner.strip_prefix("organization:") {
-            Some(organization) => format!("Organization {organization}"),
-            None => "Personal".into(),
-        };
         let account = account
             .map(str::to_owned)
             .unwrap_or_else(|| "Unavailable".into());
@@ -190,7 +186,7 @@ impl NativeGithub {
                 return_port: setup.return_port,
                 waiting: setup.handoff,
             };
-            return Ok(confirmation.page(&user.login, &account, &workspace));
+            return Ok(confirmation.page(&user.login, &account));
         }
         let connected: BTreeSet<i64> = sqlx::query_scalar(
             "SELECT installation_id FROM zuse_rust_github_installations WHERE owner_id=$1 AND state='active'",
@@ -294,8 +290,8 @@ impl NativeGithub {
                     "Pick the account or organization whose repositories Zuse should use."
                 },
                 &[
-                    "Click Use next to the account agents should work in.",
-                    "Not listed? Install Zuse on it. GitHub brings you back here.",
+                    "Click Use on the account agents work in.",
+                    "Not listed? Install Zuse on it below.",
                 ],
                 vec![Action::Link {
                     label: "Install on another account",
@@ -338,7 +334,7 @@ impl NativeGithub {
                 "Zuse isn't installed on any of your GitHub accounts yet.",
                 &[
                     "On GitHub, pick your account or organization.",
-                    "Choose all repositories, or only the ones agents should see.",
+                    "Choose all repositories, or just a few.",
                     "Click Install. GitHub brings you back here.",
                 ],
                 vec![Action::Link {
@@ -355,16 +351,12 @@ impl NativeGithub {
             tone: Tone::Waiting,
             title,
             description,
-            facts: vec![
-                ("GitHub", user.login.clone()),
-                ("Zuse", account),
-                ("Workspace", workspace),
-            ],
+            facts: vec![("GitHub", user.login.clone()), ("Zuse", account)],
             rows,
             empty: None,
             actions,
             hint: Some(
-                "Continue only if you started this from your own Zuse app and the Zuse account above is yours.",
+                "Continue only if you started this from your own Zuse app and that Zuse account is yours.",
             ),
         };
         Ok(zuse_browser_page::stepped_card(

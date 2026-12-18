@@ -712,20 +712,6 @@ fn card_with_head(card: &Card<'_>, head: &str, steps: Option<&Steps<'_>>) -> Str
         .any(|action| matches!(action, Action::Form { .. }));
     let facts = if card.facts.is_empty() {
         String::new()
-    } else if steps.is_some() {
-        // A quiet line under the step: who is connecting to whom.
-        let items: Vec<String> = card
-            .facts
-            .iter()
-            .map(|(label, value)| {
-                format!(
-                    "<span>{} <b title=\"{value}\">{value}</b></span>",
-                    escape(label),
-                    value = clamp(value, VALUE_MAX)
-                )
-            })
-            .collect();
-        format!("<p class=\"who\">{}</p>", items.join(""))
     } else {
         let items: String = card
             .facts
@@ -792,6 +778,9 @@ fn card_with_head(card: &Card<'_>, head: &str, steps: Option<&Steps<'_>>) -> Str
     } else {
         String::new()
     };
+    if let Some(steps) = steps {
+        return stepped_document(card, head, steps, forms, &list);
+    }
     let buttons = if card.actions.is_empty() {
         String::new()
     } else {
@@ -824,60 +813,131 @@ fn card_with_head(card: &Card<'_>, head: &str, steps: Option<&Steps<'_>>) -> Str
         .hint
         .map(|h| format!("<p class=\"hint\">{}</p>", escape(h)))
         .unwrap_or_default();
-    let (progress, guide, status) = match steps {
-        Some(steps) => {
-            let items: String = steps
-                .labels
-                .iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    let class = if steps.done || index < steps.current {
-                        "done"
-                    } else if index == steps.current {
-                        "current"
-                    } else {
-                        ""
-                    };
-                    format!(
-                        "<li class=\"{class}\"{}><span>{}</span></li>",
-                        if class == "current" && !steps.done {
-                            " aria-current=\"step\""
-                        } else {
-                            ""
-                        },
-                        escape(label)
-                    )
-                })
-                .collect();
-            let guide = if steps.guide.is_empty() {
-                String::new()
-            } else {
-                let items: String = steps
-                    .guide
-                    .iter()
-                    .map(|line| format!("<li>{}</li>", escape(line)))
-                    .collect();
-                format!("<ol class=\"guide\">{items}</ol>")
-            };
-            let status = if steps.done {
-                "Done".to_owned()
-            } else {
-                format!("Step {} of {}", steps.current + 1, steps.labels.len())
-            };
-            (format!("<ol class=\"steps\">{items}</ol>"), guide, status)
-        }
-        None => (String::new(), String::new(), card.status.to_owned()),
-    };
     let body = format!(
         "<main class=\"stage\"><section class=\"card\">\
          <p class=\"eyebrow\"><strong>Zuse</strong><span aria-hidden=\"true\">/</span>{integration}\
-         <span class=\"badge\" style=\"--tone:{tone}\">{status}</span></p>{progress}\
-         <h1>{title}</h1><p class=\"description\">{description}</p>{guide}\
-         {facts_top}{list}{buttons}{status_line}{facts_bottom}{hint}</section></main>",
+         <span class=\"badge\" style=\"--tone:{tone}\">{status}</span></p>\
+         <h1>{title}</h1><p class=\"description\">{description}</p>\
+         {facts}{list}{buttons}{status_line}{hint}</section></main>",
         integration = escape(card.integration),
-        status = escape(&status),
-        facts_top = if steps.is_none() { facts.as_str() } else { "" },
-        facts_bottom = if steps.is_some() { facts.as_str() } else { "" },
+        status = escape(card.status),
+        title = escape(card.title),
+        description = escape(card.description),
+    );
+    document_with_head(
+        card.title,
+        CARD_CSS,
+        &body,
+        forms.then_some(SUBMIT_JS),
+        head,
+    )
+}
+
+const GITHUB_MARK: &str = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z\"/></svg>";
+
+const ZUSE_MARK: &str = "<svg viewBox=\"390 386 484 484\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" transform=\"translate(0 1254) scale(0.1 -0.1)\" d=\"M5730 8469 c-88 -15 -214 -63 -292 -112 -96 -60 -175 -142 -300 -312 -57 -77 -176 -237 -264 -355 -449 -601 -700 -950 -730 -1015 -64 -136 4 -310 146 -374 65 -29 60 -30 995 24 501 28 706 38 711 32 7 -7 -35 -63 -385 -517 -147 -190 -285 -368 -307 -396 -21 -29 -100 -130 -175 -225 -296 -379 -565 -736 -588 -783 -19 -37 -25 -65 -25 -115 -1 -112 53 -197 164 -257 34 -18 73 -19 970 -19 l935 0 85 23 c163 45 337 156 434 278 23 28 98 122 167 210 69 87 247 312 395 499 148 187 340 430 426 540 87 110 204 260 261 332 58 73 115 157 127 185 34 77 38 186 11 259 -26 70 -95 142 -164 175 l-52 24 -408 0 -408 0 -37 -29 c-37 -29 -613 -452 -832 -611 -106 -77 -243 -178 -475 -350 -49 -37 -166 -123 -260 -192 -93 -68 -223 -164 -288 -212 -65 -48 -114 -79 -108 -69 34 62 1258 1240 2336 2248 268 251 580 549 598 571 10 13 30 49 45 81 23 49 27 71 27 143 0 71 -4 94 -26 141 -33 71 -87 125 -158 158 l-56 26 -1220 1 c-696 1 -1243 -2 -1275 -7z\"/></svg>";
+
+/// A step of a multi-step flow, in the site's look: the two products side
+/// by side, then one card with where the flow stands, the step and its one
+/// obvious action; who is connecting sits quietly under the card.
+fn stepped_document(
+    card: &Card<'_>,
+    head: &str,
+    steps: &Steps<'_>,
+    forms: bool,
+    list: &str,
+) -> String {
+    let total = steps.labels.len();
+    let position = if steps.done {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"step\">Step {} of {}<span>{}</span></p>",
+            steps.current + 1,
+            total,
+            escape(steps.labels.get(steps.current).copied().unwrap_or_default())
+        )
+    };
+    let mark = if card.integration.eq_ignore_ascii_case("github") {
+        GITHUB_MARK
+    } else {
+        ""
+    };
+    // Between the two marks: a check once done, a spinner while only
+    // waiting, otherwise a quiet link.
+    let link = match card.tone {
+        Tone::Success if steps.done => format!("<span class=\"join ok\">{CHECK}</span>"),
+        Tone::Failure => format!("<span class=\"join bad\">{CROSS}</span>"),
+        Tone::Waiting if card.rows.is_empty() && card.actions.is_empty() => {
+            "<span class=\"join wait\"><i></i></span>".to_owned()
+        }
+        _ => "<span class=\"join\"><b></b><b></b><b></b></span>".to_owned(),
+    };
+    let lockup = format!(
+        "<div class=\"lockup\" aria-hidden=\"true\"><span class=\"tile zuse\">{ZUSE_MARK}</span>{link}\
+         <span class=\"tile\">{mark}</span></div>"
+    );
+    let guide = if steps.guide.is_empty() {
+        String::new()
+    } else {
+        let items: String = steps
+            .guide
+            .iter()
+            .map(|line| format!("<li>{}</li>", escape(line)))
+            .collect();
+        format!("<ol class=\"guide\">{items}</ol>")
+    };
+    let actions: String = card
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            if index == 0 && card.rows.is_empty() {
+                action_html(action, "button", None)
+            } else {
+                action_html(action, "link", None)
+            }
+        })
+        .collect();
+    let actions = if actions.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"buttons\">{actions}</div>")
+    };
+    let status_line = if forms {
+        "<p data-submit-status role=\"status\" hidden></p>"
+    } else {
+        ""
+    };
+    let facts: Vec<String> = card
+        .facts
+        .iter()
+        .map(|(label, value)| {
+            format!(
+                "<span>{} <b title=\"{value}\">{value}</b></span>",
+                escape(label),
+                value = clamp(value, VALUE_MAX)
+            )
+        })
+        .collect();
+    let who = if facts.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"who\">{}</p>", facts.join(""))
+    };
+    let hint = card
+        .hint
+        .map(|h| format!("<p class=\"note\">{}</p>", escape(h)))
+        .unwrap_or_default();
+    let below = if who.is_empty() && hint.is_empty() {
+        String::new()
+    } else {
+        format!("<footer class=\"below\">{who}{hint}</footer>")
+    };
+    let body = format!(
+        "<main class=\"stage flowpage\">{lockup}<section class=\"card flow\">\
+         {position}<h1>{title}</h1><p class=\"description\">{description}</p>{guide}\
+         {list}{actions}{status_line}</section>{below}</main>",
         title = escape(card.title),
         description = escape(card.description),
     );
