@@ -39,6 +39,7 @@ Status counts come from each file's Invariants table:
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 5 | 0 | 4 | 1 (NAME-5) |
 | Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 7 | 0 | 6 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 4 | 0 | 2 | 2 (HOSTED-3, 4) |
+| Prod database connections: a restart crash-loops | [database-connections.md](database-connections.md) | 3 | 1 | 0 | 2 (DB-1, 2) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
 | **Total (excluding reconnect)** | | **164** | **89** | **38** | **37** |
 | **Total (excluding reconnect)** | | **165** | **89** | **38** | **38** |
