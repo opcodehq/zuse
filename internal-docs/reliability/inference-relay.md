@@ -58,6 +58,8 @@ Didn't:
 | INF-2 | A consumer that disconnects cancels upstream, and nothing is charged for output it did not receive. | `crates/cloud/src/inference/tests.rs` `a_dropped_consumer_stops_upstream_and_is_not_charged` | ADDED |
 | INF-3 | A consumer idle past the limit counts as gone: upstream is cancelled, the reply ends in an error, nothing is charged. | `crates/cloud/src/inference/tests.rs` `a_consumer_idle_past_the_limit_cancels_upstream` | ADDED |
 | INF-4 | The computer buffers every frame of a long reply for a consumer that is only slow. | `crates/rpc/src/cloud_inference.rs` `a_slow_consumer_finds_every_reply_frame_buffered` | ADDED |
+| INF-6 | A closed or unknown model never runs on the unlimited plan, and a plan request is never charged credits. | `crates/cloud/src/boundless/tests.rs` `closed_models_are_never_plan_covered`, `coverage_is_the_allow_list_narrowed_by_the_live_list`; `crates/cloud/src/inference/tests.rs` `plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits` | ADDED |
+| INF-7 | Only an account with a live add-on gets plan routing or Unlimited marks; a billing hold moves it back to credits. | `crates/cloud/src/boundless/tests.rs` `boundless_control_addon_lifecycle_and_outbox_sync` (Postgres, ignored without `ZUSE_CLOUD_TEST_DATABASE_URL`) | ADDED |
 | INF-5 | The gateway's inference reply send waits for the runtime socket rather than dropping a frame after a short timeout. | MISSING. Spec: in `crates/cloud/src/gateway.rs` tests, attach a runtime peer whose socket channel is full for 15 s, serve an inference reply, and assert the reply still arrives complete once the socket drains. | MISSING |
 
 ## Before you touch the inference relay, the gateway or the runtime socket, read this
@@ -68,6 +70,10 @@ Didn't:
   collect usage. Charges come only from terminal usage the consumer received.
 - A cancelled request has no authoritative usage: it reconciles and releases.
   Never convert an estimate into a charge.
+- Where a request runs (unlimited plan or credits) is decided only in
+  `Inference::route`. Never send a model to the plan upstream from anywhere
+  else, and never send a closed model there: Boundless bills those to the
+  team at list price.
 - Known trade-off: a computer that drops the stream just before the terminal
   frame gets that reply free. The admission spend limits still count the full
   estimate of a request in reconciliation until its hold expires, which bounds

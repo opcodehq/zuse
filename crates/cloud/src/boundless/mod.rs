@@ -4,6 +4,7 @@
 //! `account_id`. Both the provisioning key and minted per-user inference keys
 //! remain strictly server-side; user keys are encrypted at rest with
 //! [`crate::crypto::MasterKey`].
+pub mod coverage;
 pub mod store;
 pub mod sync;
 #[cfg(test)]
@@ -24,6 +25,8 @@ pub const DEFAULT_API_URL: &str = "https://api.inference.boundless.network";
 pub const PROVISIONING_KEY_ENV: &str = "BOUNDLESS_PROVISIONING_KEY";
 pub const API_URL_ENV: &str = "BOUNDLESS_API_URL";
 pub const INFERENCE_URL_ENV: &str = "BOUNDLESS_INFERENCE_URL";
+/// Optional team inference key (`sk-…`), only for reading the model list.
+pub const INFERENCE_KEY_ENV: &str = "BOUNDLESS_INFERENCE_KEY";
 pub const PLAN_MAP_ENV: &str = "ZUSE_BOUNDLESS_PLAN_MAP";
 
 /// Default Boundless add-on offer -> Boundless plan mapping.
@@ -397,6 +400,72 @@ impl ProvisioningBackend for BoundlessClient {
         cursor: Option<&str>,
     ) -> Result<Value, BoundlessError> {
         BoundlessClient::get_team_usage(self, from, to, group_by, limit, cursor).await
+    }
+}
+
+/// Team key mode: no provisioning key, so nothing is provisioned upstream.
+pub(crate) struct NoProvisioning;
+
+#[async_trait::async_trait]
+impl ProvisioningBackend for NoProvisioning {
+    async fn ping(&self) -> Result<PingStatus, BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn create_or_get_user(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&BTreeMap<String, String>>,
+        _: Option<&str>,
+    ) -> Result<VirtualUser, BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn delete_user(&self, _: &str, _: Option<&str>) -> Result<(), BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn set_subscription(
+        &self,
+        _: &str,
+        _: &str,
+        _: bool,
+        _: Option<&str>,
+    ) -> Result<Subscription, BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn cancel_subscription(&self, _: &str, _: Option<&str>) -> Result<(), BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn mint_key(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<&[String]>,
+        _: Option<&str>,
+    ) -> Result<MintedKey, BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn revoke_key(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn get_usage(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<UsageReport, BoundlessError> {
+        Err(BoundlessError::Disabled)
+    }
+    async fn get_team_usage(
+        &self,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<u32>,
+        _: Option<&str>,
+    ) -> Result<Value, BoundlessError> {
+        Err(BoundlessError::Disabled)
     }
 }
 

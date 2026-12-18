@@ -196,6 +196,7 @@ mod tests {
             description: None,
             reasoning_levels: vec![],
             options: vec![],
+            unlimited: false,
         }
     }
     fn catalog(id: HarnessId, models: &[&str]) -> CloudAgentModels {

@@ -38,6 +38,7 @@ pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessE
             description: Some(provider.into()),
             reasoning_levels: levels(&supported),
             options: thinking_option(&supported),
+            unlimited: false,
         });
         backlog.clear();
     }

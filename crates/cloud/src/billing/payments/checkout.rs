@@ -54,6 +54,17 @@ impl ProviderCheckout {
             ("CLOUD_MAX_4X_V1", plans::CLOUD_MAX_4X_OFFER),
             ("BOUNDLESS_MAX_V1", plans::BOUNDLESS_MAX_OFFER),
         ] {
+            // The unlimited add-on is sold only while it can be delivered.
+            if offer == plans::BOUNDLESS_MAX_OFFER
+                && [
+                    crate::boundless::PROVISIONING_KEY_ENV,
+                    crate::boundless::INFERENCE_KEY_ENV,
+                ]
+                .iter()
+                .all(|name| std::env::var(name).map_or(true, |key| key.trim().is_empty()))
+            {
+                continue;
+            }
             let value = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
                 anyhow::ensure!(

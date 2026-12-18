@@ -150,6 +150,7 @@ fn model(
         description: (!description.is_empty()).then(|| description.into()),
         reasoning_levels: ladder.to_vec(),
         options,
+        unlimited: false,
     }
 }
 
@@ -200,6 +201,7 @@ fn models_with_settings(path: &std::path::Path) -> Vec<Model> {
                 description: None,
                 reasoning_levels: FULL_LADDER.to_vec(),
                 options: vec![],
+                unlimited: false,
             });
         }
     }
@@ -280,6 +282,7 @@ pub(super) fn with_discovered_models(
             description: text("description").map(str::to_owned),
             reasoning_levels: ladder,
             options: vec![],
+            unlimited: false,
         });
     }
     if !valid {
@@ -339,6 +342,7 @@ pub fn proxy_models(listing: &serde_json::Value) -> Vec<Model> {
                 description: None,
                 reasoning_levels: vec![],
                 options: vec![],
+                unlimited: false,
             },
         });
     }

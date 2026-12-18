@@ -1,9 +1,11 @@
 //! Durable Postgres + AES-256-GCM storage for per-workspace Boundless keys
 //! and the upstream credential adapter for managed inference.
 use super::{
-    API_URL_ENV, BoundlessClient, BoundlessError, DEFAULT_API_URL, INFERENCE_URL_ENV, PLAN_MAP_ENV,
-    PROVISIONING_KEY_ENV, PingStatus, ProvisioningBackend, UsageReport, default_plan_map,
-    parse_plan_map, schema_present, validate_origin_url,
+    API_URL_ENV, BoundlessClient, BoundlessError, DEFAULT_API_URL, INFERENCE_KEY_ENV,
+    INFERENCE_URL_ENV, PLAN_MAP_ENV, PROVISIONING_KEY_ENV, PingStatus, ProvisioningBackend,
+    UsageReport,
+    coverage::{Coverage, DEFAULT_UNLIMITED_MODELS, UNLIMITED_MODELS_ENV, parse_allow_list},
+    default_plan_map, parse_plan_map, schema_present, validate_origin_url,
 };
 use crate::{crypto::MasterKey, error::ApiError};
 use sqlx::PgPool;
@@ -29,20 +31,40 @@ pub struct BoundlessControl {
     pub(crate) backend: Arc<dyn ProvisioningBackend>,
     pub(crate) plan_map: BTreeMap<String, String>,
     inference_url: String,
+    /// Which models the plans cover ([`super::coverage`]).
+    pub(crate) coverage: Coverage,
+    /// Optional team inference key (`BOUNDLESS_INFERENCE_KEY`), used only to
+    /// read the live model list. Requests never run on it.
+    team_key: Option<Zeroizing<String>>,
+    /// Whether a provisioning key is configured: per-account keys. Without
+    /// one, plan requests run on `team_key` ("team key mode").
+    provisioning: bool,
     /// Per-account in-process lock to avoid duplicate lazy provisioning races
     /// without holding Postgres transactions open across external HTTP calls.
     provision_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl BoundlessControl {
-    /// Returns `Ok(None)` when `BOUNDLESS_PROVISIONING_KEY` is unset or empty.
+    /// Returns `Ok(None)` (feature off) when neither
+    /// `BOUNDLESS_PROVISIONING_KEY` nor `BOUNDLESS_INFERENCE_KEY` is set.
+    ///
+    /// With a provisioning key, each subscribed account gets its own virtual
+    /// user and key. With only the team inference key ("team key mode"),
+    /// subscribed accounts' covered models run on the team key, stamped with
+    /// the billing owner; per-account keys take over once a provisioning key
+    /// is configured.
     pub fn from_env(pool: PgPool) -> anyhow::Result<Option<Self>> {
-        let Some(key) = std::env::var(PROVISIONING_KEY_ENV)
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-        else {
-            return Ok(None);
+        let env = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| Zeroizing::new(v.trim().to_owned()))
         };
+        let provisioning_key = env(PROVISIONING_KEY_ENV);
+        let team_key = env(INFERENCE_KEY_ENV);
+        if provisioning_key.is_none() && team_key.is_none() {
+            return Ok(None);
+        }
         let api_url = match std::env::var(API_URL_ENV) {
             Ok(raw) if !raw.trim().is_empty() => validate_origin_url(&raw, API_URL_ENV)?,
             _ => DEFAULT_API_URL.to_owned(),
@@ -51,25 +73,44 @@ impl BoundlessControl {
             Ok(url) if !url.trim().is_empty() => validate_origin_url(&url, INFERENCE_URL_ENV)?,
             _ => format!("{api_url}/v1/responses"),
         };
-        let encryption_key = std::env::var("CLOUD_DATA_ENCRYPTION_KEY").map_err(|_| {
-            anyhow::anyhow!(
-                "CLOUD_DATA_ENCRYPTION_KEY is required when {PROVISIONING_KEY_ENV} is set"
-            )
-        })?;
-        let master = MasterKey::parse(&encryption_key)
-            .map_err(|_| anyhow::anyhow!("Invalid CLOUD_DATA_ENCRYPTION_KEY"))?;
+        let master = if provisioning_key.is_some() {
+            let encryption_key = std::env::var("CLOUD_DATA_ENCRYPTION_KEY").map_err(|_| {
+                anyhow::anyhow!(
+                    "CLOUD_DATA_ENCRYPTION_KEY is required when {PROVISIONING_KEY_ENV} is set"
+                )
+            })?;
+            MasterKey::parse(&encryption_key)
+                .map_err(|_| anyhow::anyhow!("Invalid CLOUD_DATA_ENCRYPTION_KEY"))?
+        } else {
+            // Team key mode stores no per-account keys: a throwaway key.
+            let mut bytes = [0u8; 32];
+            bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            use base64::Engine as _;
+            MasterKey::parse(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+                .map_err(|_| anyhow::anyhow!("Invalid generated encryption key"))?
+        };
         let plan_map = match std::env::var(PLAN_MAP_ENV) {
             Ok(raw) if !raw.trim().is_empty() => parse_plan_map(&raw)?,
             _ => default_plan_map(),
         };
-        let client = BoundlessClient::new(api_url, key)?;
-        Ok(Some(Self::with_backend(
-            pool,
-            Arc::new(master),
-            Arc::new(client),
-            plan_map,
-            inference_url,
-        )))
+        let allowed = match std::env::var(UNLIMITED_MODELS_ENV) {
+            Ok(raw) => parse_allow_list(&raw),
+            Err(_) => parse_allow_list(DEFAULT_UNLIMITED_MODELS),
+        };
+        let coverage = Coverage::new(allowed, &inference_url)?;
+        let (backend, provisioning): (Arc<dyn ProvisioningBackend>, bool) = match provisioning_key {
+            Some(key) => (
+                Arc::new(BoundlessClient::new(api_url, key.to_string())?),
+                true,
+            ),
+            None => (Arc::new(super::NoProvisioning), false),
+        };
+        let mut control =
+            Self::with_backend(pool, Arc::new(master), backend, plan_map, inference_url)?
+                .with_coverage(coverage, team_key);
+        control.provisioning = provisioning;
+        Ok(Some(control))
     }
 
     pub fn new(
@@ -78,7 +119,7 @@ impl BoundlessControl {
         client: BoundlessClient,
         plan_map: BTreeMap<String, String>,
         inference_url: String,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         Self::with_backend(pool, master, Arc::new(client), plan_map, inference_url)
     }
 
@@ -88,15 +129,29 @@ impl BoundlessControl {
         backend: Arc<dyn ProvisioningBackend>,
         plan_map: BTreeMap<String, String>,
         inference_url: String,
-    ) -> Self {
-        Self {
+    ) -> anyhow::Result<Self> {
+        let coverage = Coverage::new(parse_allow_list(DEFAULT_UNLIMITED_MODELS), &inference_url)?;
+        Ok(Self {
             pool,
             master,
             backend,
             plan_map,
             inference_url,
+            coverage,
+            team_key: None,
+            provisioning: true,
             provision_locks: Mutex::new(HashMap::new()),
-        }
+        })
+    }
+
+    pub fn with_coverage(
+        mut self,
+        coverage: Coverage,
+        team_key: Option<Zeroizing<String>>,
+    ) -> Self {
+        self.coverage = coverage;
+        self.team_key = team_key;
+        self
     }
 
     pub fn inference_url(&self) -> &str {
@@ -115,20 +170,12 @@ impl BoundlessControl {
             .map_err(BoundlessError::into_api_error)
     }
 
-    /// Build the upstream credential adapter for managed inference, with an
-    /// optional Stage 1 team key fallback for workspaces without a Boundless add-on.
-    pub fn credentials_adapter(
-        self: &Arc<Self>,
-        team_key: Option<Zeroizing<String>>,
-    ) -> Arc<dyn crate::inference::UpstreamCredentials> {
-        Arc::new(BoundlessCredentials {
-            control: self.clone(),
-            team_key,
-        })
-    }
-
-    /// Spawn the background outbox sync worker owned by this module.
+    /// Spawn the background outbox sync worker owned by this module. Team
+    /// key mode has nothing upstream to sync.
     pub fn spawn_sync_loop(self: Arc<Self>) {
+        if !self.provisioning {
+            return;
+        }
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
@@ -485,26 +532,94 @@ impl BoundlessControl {
     }
 }
 
-/// Production upstream credential adapter backed by `BoundlessControl` with
-/// optional Stage 1 team-key fallback.
-pub struct BoundlessCredentials {
-    control: Arc<BoundlessControl>,
-    team_key: Option<Zeroizing<String>>,
-}
-
-#[async_trait::async_trait]
-impl crate::inference::UpstreamCredentials for BoundlessCredentials {
-    async fn bearer(&self, owner: &str) -> Result<Zeroizing<String>, ApiError> {
-        if let Some(key) = self.control.resolve_active_key(owner).await? {
-            return Ok(key);
+impl BoundlessControl {
+    /// Whether `owner` has a live plan on Boundless to run on now: a paid
+    /// add-on that maps to a plan, and no billing hold. Shared by the
+    /// picker's marks and by routing, so both answer the same question.
+    async fn plan_active(&self, owner: &str) -> Result<bool, ApiError> {
+        let mut conn = self.pool.acquire().await?;
+        if !schema_present(&mut conn, "zuse_boundless_accounts").await? {
+            return Ok(false);
         }
-        if let Some(team_key) = &self.team_key {
-            return Ok(team_key.clone());
+        let addon =
+            crate::billing::workspace_plan::active_boundless_addon(&mut conn, owner, now_ms())
+                .await?;
+        drop(conn);
+        if addon
+            .as_deref()
+            .and_then(|offer| self.mapped_plan(offer))
+            .is_none()
+        {
+            return Ok(false);
         }
-        Err(ApiError::forbidden("boundless_plan_not_eligible"))
+        let suspended = self
+            .load_existing(owner)
+            .await?
+            .is_some_and(|(_, _, _, status)| status == "suspended");
+        Ok(!suspended)
     }
 
-    fn default_endpoint(&self) -> &str {
-        self.control.inference_url()
+    /// Read the live model list when it is stale, with the team inference key
+    /// or else the account's own key.
+    async fn refresh_coverage(&self, account_key: Option<&str>) {
+        if let Some(key) = self.team_key.as_deref().map(String::as_str).or(account_key) {
+            self.coverage.refresh(key).await;
+        }
+    }
+}
+
+/// Routing for managed inference: a model the plans cover, for an account
+/// with a live add-on, runs on that account's Boundless key. Everything else
+/// (closed models, unknown models, no add-on, billing hold) runs on credits.
+#[async_trait::async_trait]
+impl crate::inference::PlanUpstream for BoundlessControl {
+    async fn covered(
+        &self,
+        owner: &str,
+        models: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        if !models.iter().any(|model| self.coverage.covers(model))
+            || !self.plan_active(owner).await?
+        {
+            return Ok(Default::default());
+        }
+        self.refresh_coverage(None).await;
+        Ok(models
+            .iter()
+            .filter(|model| self.coverage.covers(model))
+            .map(|model| (*model).to_owned())
+            .collect())
+    }
+
+    async fn credential(
+        &self,
+        owner: &str,
+        model: &str,
+    ) -> Result<Option<crate::inference::PlanCredential>, ApiError> {
+        // Closed and unknown models stop here, before any lookup or call.
+        if !self.coverage.covers(model) || !self.plan_active(owner).await? {
+            return Ok(None);
+        }
+        // A covered model on a live plan never falls back to credits: the
+        // picker said Unlimited, so a provisioning failure is an error.
+        let key = if self.provisioning {
+            let Some(key) = self.resolve_active_key(owner).await? else {
+                return Ok(None);
+            };
+            key
+        } else {
+            match &self.team_key {
+                Some(key) => key.clone(),
+                None => return Ok(None),
+            }
+        };
+        self.refresh_coverage(Some(key.as_str())).await;
+        if !self.coverage.covers(model) {
+            return Ok(None);
+        }
+        Ok(Some(crate::inference::PlanCredential {
+            key,
+            endpoint: self.inference_url.clone(),
+        }))
     }
 }

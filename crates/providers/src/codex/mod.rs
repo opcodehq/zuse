@@ -723,6 +723,7 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
                 description,
                 reasoning_levels,
                 options,
+                unlimited: false,
             },
             item.get("isDefault").and_then(Value::as_bool) == Some(true),
         ));

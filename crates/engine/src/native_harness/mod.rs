@@ -295,6 +295,7 @@ impl Harness for NativeHarness {
                     description: model.description,
                     reasoning_levels: model.reasoning_levels.unwrap_or_else(|| REASONING.to_vec()),
                     options: vec![],
+                    unlimited: false,
                 })
                 .collect(),
         })

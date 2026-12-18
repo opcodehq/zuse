@@ -2119,16 +2119,16 @@ async fn main() -> Result<()> {
             }
             let boundless = zuse_cloud::boundless::BoundlessControl::from_env(db.pool.clone())?
                 .map(std::sync::Arc::new);
-            let credentials = if let Some(boundless) = &boundless {
+            if let Some(boundless) = &boundless {
                 store = store.with_boundless(boundless.clone());
                 boundless.clone().spawn_sync_loop();
-                Some(boundless.credentials_adapter(zuse_cloud::inference::team_key_from_env()))
-            } else {
-                None
-            };
-            if let Some(inference) =
-                zuse_cloud::inference::Inference::from_env_with_credentials(credentials)?
-            {
+            }
+            if let Some(mut inference) = zuse_cloud::inference::Inference::from_env()? {
+                // Plan-covered models of accounts with the add-on run on the
+                // plan; every other request stays on credits.
+                if let Some(boundless) = &boundless {
+                    inference = inference.with_plan(boundless.clone());
+                }
                 store = store.with_inference(inference, db.pool.clone());
                 if let Some(runtime) = &runtime {
                     runtime.configure_managed_inference(&store)?;

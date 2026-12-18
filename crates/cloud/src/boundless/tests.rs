@@ -720,13 +720,17 @@ async fn boundless_control_addon_lifecycle_and_outbox_sync() {
 
     let master = Arc::new(MasterKey::parse(&B64.encode([99u8; 32])).unwrap());
     let fake = Arc::new(FakeProvisioning::default());
-    let control = Arc::new(BoundlessControl::with_backend(
-        pool.clone(),
-        master,
-        fake.clone(),
-        default_plan_map(),
-        format!("{DEFAULT_API_URL}/v1/responses"),
-    ));
+    let control = Arc::new(
+        BoundlessControl::with_backend(
+            pool.clone(),
+            master,
+            fake.clone(),
+            default_plan_map(),
+            format!("{DEFAULT_API_URL}/v1/responses"),
+        )
+        .unwrap(),
+    );
+    use crate::inference::PlanUpstream;
 
     let now = chrono::Utc::now().timestamp_millis();
     // Workspace with only cloud-workspace subscription gets None (falls back to Stage 1).
@@ -767,6 +771,47 @@ async fn boundless_control_addon_lifecycle_and_outbox_sync() {
     assert_eq!(key2.as_str(), "sk-fake-1");
     assert_eq!(fake.created.lock().unwrap().len(), 1);
 
+    // Routing: covered open models run on the plan key; closed and unknown
+    // models stay on credits even for a subscriber.
+    let plan = control
+        .credential("organization:acme", "qwen/qwen4-35b-a3b")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.key.as_str(), "sk-fake-1");
+    for model in [
+        "anthropic/claude-fable-5.2",
+        "openai/gpt-6-luna",
+        "some/unknown",
+    ] {
+        assert!(
+            control
+                .credential("organization:acme", model)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        control
+            .covered(
+                "organization:acme",
+                &["qwen/qwen4-35b-a3b", "anthropic/claude-fable-5.2"]
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec!["qwen/qwen4-35b-a3b"]
+    );
+    assert!(
+        control
+            .covered("organization:other", &["qwen/qwen4-35b-a3b"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     // Rotate key mints key_2 and revokes key_1.
     control.rotate_key("organization:acme").await.unwrap();
     let rotated = control
@@ -802,6 +847,15 @@ async fn boundless_control_addon_lifecycle_and_outbox_sync() {
         "boundless_account_suspended"
     );
 
+    // A billing hold moves covered models back to credits, never an error.
+    assert!(
+        control
+            .credential("organization:acme", "qwen/qwen4-35b-a3b")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // Fail-closed deletion guard refuses when Boundless is unconfigured.
     assert_eq!(
         delete_or_guard(None, &pool, "organization:acme")
@@ -820,4 +874,58 @@ async fn boundless_control_addon_lifecycle_and_outbox_sync() {
         .execute(&admin)
         .await
         .unwrap();
+}
+
+#[test]
+fn closed_models_are_never_plan_covered() {
+    use coverage::*;
+    for closed in [
+        "anthropic/claude-fable-5.2",
+        "claude-fable-5.2",
+        "openai/gpt-6-luna",
+        "gpt-6-luna",
+        "google/gemini-4-pro",
+        "x-ai/grok-5",
+    ] {
+        assert!(closed_model(closed), "{closed}");
+    }
+    for open in ["qwen/qwen4-35b-a3b", "z-ai/glm-5.3-flash", "glm-5.3-flash"] {
+        assert!(!closed_model(open), "{open}");
+    }
+    let allowed =
+        parse_allow_list(" qwen/qwen4-35b-a3b , anthropic/claude-fable-5.2,,openai/gpt-6-luna");
+    assert_eq!(
+        allowed.into_iter().collect::<Vec<_>>(),
+        vec!["qwen/qwen4-35b-a3b"]
+    );
+}
+
+#[test]
+fn coverage_is_the_allow_list_narrowed_by_the_live_list() {
+    use coverage::*;
+    let coverage = Coverage::new(
+        parse_allow_list(DEFAULT_UNLIMITED_MODELS),
+        "https://api.staging.inference.boundless.network/v1/responses",
+    )
+    .unwrap();
+    // Before any live list: the allow-list alone, never anything else.
+    assert!(coverage.covers("qwen/qwen4-35b-a3b"));
+    assert!(coverage.covers("z-ai/glm-5.3-flash"));
+    assert!(!coverage.covers("anthropic/claude-fable-5.2"));
+    assert!(!coverage.covers("boundless/e2e-private"));
+    // The staging list (closed models included) narrows, never widens.
+    let live = parse_model_list(&json!({"object":"list","data":[
+        {"id":"qwen/qwen4-35b-a3b","object":"model","owned_by":"openai"},
+        {"id":"anthropic/claude-fable-5.2","object":"model","owned_by":"openai"},
+        {"id":"openai/gpt-6-luna","object":"model","owned_by":"openai"}
+    ]}))
+    .unwrap();
+    coverage.set_live(Some(live));
+    assert!(coverage.covers("qwen/qwen4-35b-a3b"));
+    assert!(!coverage.covers("z-ai/glm-5.3-flash"));
+    assert!(!coverage.covers("anthropic/claude-fable-5.2"));
+    assert_eq!(
+        models_url("https://api.staging.inference.boundless.network/v1/responses").unwrap(),
+        "https://api.staging.inference.boundless.network/v1/models"
+    );
 }

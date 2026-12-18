@@ -3,6 +3,7 @@ mod catalog;
 mod ledger;
 mod lifecycle;
 pub(crate) mod relay;
+mod route;
 mod stream;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -19,6 +20,8 @@ pub use catalog::Model;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, VerifiedUsage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
+use route::Route;
+pub use route::{PlanCredential, PlanUpstream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -30,56 +33,24 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc};
 use zeroize::Zeroizing;
-pub const MIGRATION: &str = include_str!("../../migrations/0095_managed_inference.sql");
+/// The request table and its later columns, for tests that build it alone.
+pub const MIGRATION: &str = concat!(
+    include_str!("../../migrations/0095_managed_inference.sql"),
+    "\n",
+    include_str!("../../migrations/0112_inference_plan_requests.sql"),
+);
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
-pub const DEFAULT_ENDPOINT: &str = "https://api.experientiallabs.ai/v1/responses";
-pub const KEY_ENV: &str = "ZUSE_INFERENCE_KEY";
-pub const ENDPOINT_ENV: &str = "ZUSE_INFERENCE_ENDPOINT";
-pub const URL_ENV: &str = "ZUSE_INFERENCE_URL";
 
 struct AdmittedRequest {
     owner: String,
     id: String,
     model: Model,
-}
-
-/// Seam for resolving the upstream bearer credential for a managed inference request.
-/// Two production adapters satisfy this seam: `StaticCredentials` (Stage 1 team key)
-/// and `BoundlessCredentials` (Stage 2 per-workspace Boundless add-on with optional fallback).
-#[async_trait::async_trait]
-pub trait UpstreamCredentials: Send + Sync {
-    async fn bearer(&self, owner: &str) -> Result<Zeroizing<String>, ApiError>;
-    fn default_endpoint(&self) -> &str;
-}
-
-pub struct StaticCredentials {
-    key: Zeroizing<String>,
-    endpoint: String,
-}
-
-impl StaticCredentials {
-    pub fn new(key: String, endpoint: String) -> anyhow::Result<Self> {
-        anyhow::ensure!(!key.trim().is_empty(), "Invalid inference settings");
-        Ok(Self {
-            key: Zeroizing::new(key.trim().to_owned()),
-            endpoint,
-        })
-    }
-}
-
-#[async_trait::async_trait]
-impl UpstreamCredentials for StaticCredentials {
-    async fn bearer(&self, _owner: &str) -> Result<Zeroizing<String>, ApiError> {
-        Ok(self.key.clone())
-    }
-
-    fn default_endpoint(&self) -> &str {
-        &self.endpoint
-    }
+    /// Runs on the account's plan: verified usage is recorded, never charged.
+    plan: bool,
 }
 
 pub struct Inference {
-    credentials: Arc<dyn UpstreamCredentials>,
+    key: Zeroizing<String>,
     models: Vec<Model>,
     accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
@@ -88,42 +59,17 @@ pub struct Inference {
     /// How long the relay waits for its consumer to take the next chunk
     /// before it counts the consumer as gone ([`lifecycle::CONSUMER_IDLE`]).
     consumer_idle: Duration,
+    /// Serves the models an account's plan covers ([`route`]).
+    plan: Option<Arc<dyn PlanUpstream>>,
 }
 impl Inference {
     /// No config files or credentials are written. Missing key disables the feature.
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        Self::from_env_with_credentials(None)
-    }
-
-    /// Configure managed inference from env using an optional upstream credential
-    /// adapter, falling back to `ZUSE_INFERENCE_KEY` / `EXPLABS_API_KEY`.
-    pub fn from_env_with_credentials(
-        adapter: Option<Arc<dyn UpstreamCredentials>>,
-    ) -> anyhow::Result<Option<Self>> {
-        let credentials: Arc<dyn UpstreamCredentials> = match adapter {
-            Some(credentials) => credentials,
-            None => {
-                let Some(key) = team_key_from_env() else {
-                    return Ok(None);
-                };
-                Arc::new(StaticCredentials::new(
-                    key.to_string(),
-                    DEFAULT_ENDPOINT.to_owned(),
-                )?)
-            }
-        };
-        let endpoint = match std::env::var(ENDPOINT_ENV)
+        let Some(key) = std::env::var("EXPLABS_API_KEY")
             .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| (ENDPOINT_ENV, v))
-            .or_else(|| {
-                std::env::var(URL_ENV)
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-                    .map(|v| (URL_ENV, v))
-            }) {
-            Some((name, raw)) => crate::boundless::validate_origin_url(&raw, name)?,
-            None => credentials.default_endpoint().to_owned(),
+            .filter(|k| !k.is_empty())
+        else {
+            return Ok(None);
         };
         let raw = std::env::var("ZUSE_INFERENCE_MODELS").map_err(|_| {
             anyhow::anyhow!("ZUSE_INFERENCE_MODELS is required when inference is enabled")
@@ -142,27 +88,15 @@ impl Inference {
             Err(std::env::VarError::NotPresent) => None,
             Err(error) => return Err(error.into()),
         };
-        Self::with_credentials(credentials, models, accounts, endpoint).map(Some)
+        Self::new(key, models, accounts).map(Some)
     }
-
-    #[cfg(test)]
     pub(crate) fn new(
         key: String,
         models: Vec<Model>,
         accounts: Option<std::collections::BTreeSet<String>>,
     ) -> anyhow::Result<Self> {
-        let credentials = Arc::new(StaticCredentials::new(key, DEFAULT_ENDPOINT.into())?);
-        Self::with_credentials(credentials, models, accounts, DEFAULT_ENDPOINT.into())
-    }
-
-    pub fn with_credentials(
-        credentials: Arc<dyn UpstreamCredentials>,
-        models: Vec<Model>,
-        accounts: Option<std::collections::BTreeSet<String>>,
-        endpoint: String,
-    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            !models.is_empty() && models.len() <= 512,
+            !key.is_empty() && !models.is_empty() && models.len() <= 512,
             "Invalid inference settings"
         );
         let mut ids = std::collections::HashSet::new();
@@ -171,10 +105,10 @@ impl Inference {
             anyhow::ensure!(ids.insert(&model.id), "Duplicate inference model");
         }
         Ok(Self {
-            credentials,
+            key: Zeroizing::new(key),
             models,
             accounts,
-            endpoint,
+            endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
@@ -182,11 +116,8 @@ impl Inference {
                 .build()?,
             slots: Arc::new(Semaphore::new(32)),
             consumer_idle: lifecycle::CONSUMER_IDLE,
+            plan: None,
         })
-    }
-
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
     }
     pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
         if self
@@ -234,11 +165,16 @@ impl Inference {
         } else {
             vec![]
         };
-        let models: Vec<_> = self
+        let offered: Vec<&Model> = self
             .models
             .iter()
             .filter(|model| managed_model_allowed(&allowed, &model.id))
-            .map(Model::launch_model)
+            .collect();
+        let ids: Vec<&str> = offered.iter().map(|model| model.id.as_str()).collect();
+        let unlimited = self.unlimited(owner, &ids).await;
+        let models: Vec<_> = offered
+            .into_iter()
+            .map(|model| model.launch_model(unlimited.contains(&model.id)))
             .collect();
         Ok(
             (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
@@ -260,11 +196,15 @@ impl Inference {
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
-        if let Some(object) = body.as_object_mut() {
-            // Stamp the billing owner server-side for upstream abuse/usage attribution.
-            object.insert("user".into(), json!(&owner));
-        }
-        let bearer = self.credentials.bearer(&owner).await?;
+        let (plan, endpoint, bearer) = match self.route(&owner, &model).await? {
+            Route::Credits => (false, self.endpoint.clone(), self.key.clone()),
+            Route::Plan(credential) => {
+                // Name the billing owner upstream, so a shared team key's
+                // usage can still be told apart per account.
+                body["user"] = json!(&owner);
+                (true, credential.endpoint, credential.key)
+            }
+        };
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "inference_capacity_exceeded")
         })?;
@@ -278,11 +218,17 @@ impl Inference {
                 model: &model,
                 estimate,
                 workload,
+                plan,
             })
             .await?;
         let (sender, receiver) = mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
         let response_id = id.clone();
-        let request = AdmittedRequest { owner, id, model };
+        let request = AdmittedRequest {
+            owner,
+            id,
+            model,
+            plan,
+        };
         // Own dispatch after durable admission even if the caller disconnects. A bounded
         // deadline ends the stream; a consumer that is gone cancels it (see `run`).
         let forwarding_failed = Arc::new(AtomicBool::new(false));
@@ -290,7 +236,17 @@ impl Inference {
         tokio::spawn(async move {
             let result = tokio::time::timeout(
                 lifecycle::STREAM_DEADLINE,
-                self.run(ledger.clone(), &request, bytes, bearer, &sender, &failed),
+                self.run(
+                    ledger.clone(),
+                    &request,
+                    Upstream {
+                        endpoint: &endpoint,
+                        bearer: &bearer,
+                    },
+                    bytes,
+                    &sender,
+                    &failed,
+                ),
             )
             .await
             .unwrap_or_else(|_| Err(ApiError::unavailable("inference_stream_deadline")));
@@ -355,16 +311,21 @@ impl Inference {
         &self,
         ledger: Arc<dyn Ledger>,
         request: &AdmittedRequest,
+        upstream: Upstream<'_>,
         body: Vec<u8>,
-        bearer: Zeroizing<String>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
         forwarding_failed: &AtomicBool,
     ) -> Result<Option<VerifiedUsage>, ApiError> {
-        let AdmittedRequest { owner, id, model } = request;
+        let AdmittedRequest {
+            owner,
+            id,
+            model,
+            plan,
+        } = request;
         let response = self
             .http
-            .post(&self.endpoint)
-            .bearer_auth(bearer.as_str())
+            .post(upstream.endpoint)
+            .bearer_auth(upstream.bearer.as_str())
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
@@ -432,28 +393,25 @@ impl Inference {
         }
         // Return verified usage to settlement after the client stream closes.
         Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
-            model
-                .cost(input_tokens, output_tokens)
-                .ok()
-                .map(|charge_micros| VerifiedUsage {
-                    input_tokens,
-                    output_tokens,
-                    charge_micros,
-                })
+            // A plan request records its usage and charges nothing.
+            let cost = if *plan {
+                Ok(0)
+            } else {
+                model.cost(input_tokens, output_tokens)
+            };
+            cost.ok().map(|charge_micros| VerifiedUsage {
+                input_tokens,
+                output_tokens,
+                charge_micros,
+            })
         }))
     }
 }
 
-pub fn team_key_from_env() -> Option<Zeroizing<String>> {
-    std::env::var(KEY_ENV)
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .or_else(|| {
-            std::env::var("EXPLABS_API_KEY")
-                .ok()
-                .filter(|k| !k.trim().is_empty())
-        })
-        .map(|k| Zeroizing::new(k.trim().to_owned()))
+/// Where `run` sends one request, decided by [`Inference::route`].
+struct Upstream<'a> {
+    endpoint: &'a str,
+    bearer: &'a Zeroizing<String>,
 }
 
 #[cfg(test)]
