@@ -153,7 +153,15 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Mode",
         title: "Appearance mode & themes",
         description: "Switch between Light, Dark, and System modes, or pick and import community themes.",
-        keywords: &["theme", "dark", "light", "system", "palette", "colors", "community"],
+        keywords: &[
+            "theme",
+            "dark",
+            "light",
+            "system",
+            "palette",
+            "colors",
+            "community",
+        ],
     },
     SettingEntry {
         section: SettingsSection::Appearance,
@@ -174,7 +182,15 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Wallpaper",
         title: "New thread background & wallpaper",
         description: "Choose a wallpaper image, folder, framing, and background effect (dither, grain, vignette, scanlines).",
-        keywords: &["wallpaper", "background", "image", "dither", "grain", "vignette", "scanlines"],
+        keywords: &[
+            "wallpaper",
+            "background",
+            "image",
+            "dither",
+            "grain",
+            "vignette",
+            "scanlines",
+        ],
     },
     SettingEntry {
         section: SettingsSection::Appearance,
@@ -225,7 +241,9 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Schedule",
         title: "Bedtime lock",
         description: "Lock Zuse at night so you get to sleep; it opens again on its own in the morning.",
-        keywords: &["sleep", "night", "lock", "schedule", "hours", "nights", "passcode", "pin"],
+        keywords: &[
+            "sleep", "night", "lock", "schedule", "hours", "nights", "passcode", "pin",
+        ],
     },
     SettingEntry {
         section: SettingsSection::Bedtime,
@@ -262,7 +280,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Voice",
         title: "Voice & dictation",
         description: "Configure microphone input, speech-to-text dictation, and voice mode.",
-        keywords: &["microphone", "mic", "dictation", "speech", "audio", "transcribe"],
+        keywords: &[
+            "microphone",
+            "mic",
+            "dictation",
+            "speech",
+            "audio",
+            "transcribe",
+        ],
     },
     // ---- Shortcuts ----
     SettingEntry {
@@ -300,7 +325,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Capture",
         title: "Appshots capture",
         description: "Configure window screenshot capture, capture sound, and destination folder.",
-        keywords: &["screenshot", "capture", "screen", "image", "sound", "folder"],
+        keywords: &[
+            "screenshot",
+            "capture",
+            "screen",
+            "image",
+            "sound",
+            "folder",
+        ],
     },
     // ---- Experimental ----
     SettingEntry {
@@ -308,7 +340,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Experimental",
         title: "Zappers",
         description: "Show Zappers in the sidebar to coordinate work across multiple threads.",
-        keywords: &["beta", "labs", "flags", "experimental", "multi-thread", "coordinator"],
+        keywords: &[
+            "beta",
+            "labs",
+            "flags",
+            "experimental",
+            "multi-thread",
+            "coordinator",
+        ],
     },
     // ---- Archived ----
     SettingEntry {
@@ -332,7 +371,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Plugins & MCP",
         title: "Plugins & MCP servers",
         description: "Turn plugins and MCP servers on or off, or import servers already configured on this computer.",
-        keywords: &["mcp", "tools", "integrations", "import", "servers", "extensions"],
+        keywords: &[
+            "mcp",
+            "tools",
+            "integrations",
+            "import",
+            "servers",
+            "extensions",
+        ],
     },
     // ---- Cloud agents ----
     SettingEntry {
@@ -340,7 +386,15 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Cloud computer",
         title: "Agent accounts",
         description: "Manage the subscriptions and API keys that cloud chats run on.",
-        keywords: &["api key", "subscription", "claude", "codex", "gemini", "openai", "anthropic"],
+        keywords: &[
+            "api key",
+            "subscription",
+            "claude",
+            "codex",
+            "gemini",
+            "openai",
+            "anthropic",
+        ],
     },
     // ---- Cloud repositories ----
     SettingEntry {
@@ -356,7 +410,15 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Workspace",
         title: "Billing, plan & credits",
         description: "View your plan, balance, invoices, payment method, and monthly overage cap.",
-        keywords: &["plan", "subscription", "credits", "invoices", "payment", "overage", "cost"],
+        keywords: &[
+            "plan",
+            "subscription",
+            "credits",
+            "invoices",
+            "payment",
+            "overage",
+            "cost",
+        ],
     },
     // ---- Usage ----
     SettingEntry {
@@ -364,7 +426,15 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Workspace",
         title: "Usage & tokens",
         description: "Track model token spend, provider plan limits, and cloud computer machine minutes.",
-        keywords: &["tokens", "spend", "cost", "limits", "minutes", "quota", "analytics"],
+        keywords: &[
+            "tokens",
+            "spend",
+            "cost",
+            "limits",
+            "minutes",
+            "quota",
+            "analytics",
+        ],
     },
     // ---- Harnesses / Local agents ----
     SettingEntry {
@@ -372,7 +442,17 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "This computer",
         title: "Local agents & providers",
         description: "Verify installed coding agents, sign in to provider accounts, add custom ACP agents, and manage updates.",
-        keywords: &["providers", "harnesses", "claude", "codex", "gemini", "opencode", "acp", "cli", "accounts"],
+        keywords: &[
+            "providers",
+            "harnesses",
+            "claude",
+            "codex",
+            "gemini",
+            "opencode",
+            "acp",
+            "cli",
+            "accounts",
+        ],
     },
     // ---- Defaults ----
     SettingEntry {
@@ -387,7 +467,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Chat defaults",
         title: "Default permission mode",
         description: "Choose how new chats handle tool calls and approvals by default.",
-        keywords: &["permissions", "approval", "auto-approve", "tools", "safety", "sandbox"],
+        keywords: &[
+            "permissions",
+            "approval",
+            "auto-approve",
+            "tools",
+            "safety",
+            "sandbox",
+        ],
     },
     // ---- Devices / Remote access ----
     SettingEntry {
@@ -395,7 +482,16 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "This computer",
         title: "Remote access & paired devices",
         description: "Use this computer from your phone, a browser, or another computer over pairing or Tailscale.",
-        keywords: &["remote", "pair", "pairing", "phone", "mobile", "tailnet", "tailscale", "devices"],
+        keywords: &[
+            "remote",
+            "pair",
+            "pairing",
+            "phone",
+            "mobile",
+            "tailnet",
+            "tailscale",
+            "devices",
+        ],
     },
     // ---- Cloud ----
     SettingEntry {
@@ -411,7 +507,14 @@ pub const ENTRIES: &[SettingEntry] = &[
         group: "Cloud computer",
         title: "Cloud environments & secrets",
         description: "Configure setup commands, services, and environment secrets per repository.",
-        keywords: &["env", "secrets", "variables", "setup", "services", "scripts"],
+        keywords: &[
+            "env",
+            "secrets",
+            "variables",
+            "setup",
+            "services",
+            "scripts",
+        ],
     },
     // ---- Cloud machine ----
     SettingEntry {
@@ -494,7 +597,10 @@ fn score_entry(entry: &SettingEntry, full_query: &str, tokens: &[&str]) -> Optio
 
     for token in tokens {
         let mut token_best = 0u32;
-        if title.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(token)) {
+        if title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.starts_with(token))
+        {
             token_best = token_best.max(60);
         } else if title.contains(token) {
             token_best = token_best.max(40);
@@ -547,8 +653,14 @@ mod tests {
     #[test]
     fn matches_keywords_and_multi_word_queries() {
         let hits = search("dark mode", CloudAccess::SignedOut);
-        assert!(hits.iter().any(|h| h.entry.section == SettingsSection::Appearance));
-        assert!(hits.iter().any(|h| h.entry.section == SettingsSection::General));
+        assert!(
+            hits.iter()
+                .any(|h| h.entry.section == SettingsSection::Appearance)
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.entry.section == SettingsSection::General)
+        );
 
         let hits = search("git worktree", CloudAccess::SignedOut);
         assert_eq!(hits[0].entry.title, "Custom worktree location");
@@ -557,7 +669,11 @@ mod tests {
     #[test]
     fn respects_section_visibility() {
         let signed_out = search("billing", CloudAccess::SignedOut);
-        assert!(signed_out.iter().all(|h| h.entry.section != SettingsSection::Billing));
+        assert!(
+            signed_out
+                .iter()
+                .all(|h| h.entry.section != SettingsSection::Billing)
+        );
     }
 
     #[test]

@@ -31,7 +31,9 @@ fn matches_search_highlight(label: &str) -> bool {
     SETTINGS_SEARCH_TERMS.with(|cell| {
         cell.borrow().iter().any(|term| {
             !term.is_empty()
-                && (lower == *term || lower.contains(term.as_str()) || term.contains(lower.as_str()))
+                && (lower == *term
+                    || lower.contains(term.as_str())
+                    || term.contains(lower.as_str()))
         })
     })
 }
@@ -846,26 +848,22 @@ pub fn row_tile(theme: &Theme, icon_path: &'static str) -> gpui::Div {
 pub fn row_title(theme: &Theme, title: impl Into<SharedString>) -> gpui::Div {
     let title = title.into();
     let highlighted = matches_search_highlight(title.as_ref());
-    div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .min_w_0()
-                .text_size(crate::typography::ui_rems(ROW_TITLE_SIZE))
-                .line_height(crate::typography::ui_rems(16.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_strong)
-                .when(highlighted, |el| {
-                    el.px(px(6.))
-                        .mx(px(-6.))
-                        .py(px(1.))
-                        .rounded(px(5.))
-                        .bg(theme.accent.opacity(0.16))
-                })
-                .child(title),
-        )
+    div().min_w_0().flex().items_center().child(
+        div()
+            .min_w_0()
+            .text_size(crate::typography::ui_rems(ROW_TITLE_SIZE))
+            .line_height(crate::typography::ui_rems(16.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text_strong)
+            .when(highlighted, |el| {
+                el.px(px(6.))
+                    .mx(px(-6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(theme.accent.opacity(0.16))
+            })
+            .child(title),
+    )
 }
 
 /// A settings row's left side: title over one muted description, using the

@@ -9799,9 +9799,8 @@ impl Shell {
             window.focus(&self.settings_focus, cx);
         }
         if self.settings_search.is_none() {
-            let input = cx.new(|cx| {
-                zuse_viewport::input::TextInput::new("Search settings…", window, cx)
-            });
+            let input =
+                cx.new(|cx| zuse_viewport::input::TextInput::new("Search settings…", window, cx));
             self.settings_search_obs = Some(cx.observe(&input, |this, input, cx| {
                 let next = input.read(cx).value(cx);
                 if this.settings_search_query != next {
@@ -9844,7 +9843,10 @@ impl Shell {
             for token in lower.split_whitespace().filter(|t| t.len() >= 2) {
                 terms.push(token.to_owned());
             }
-            if let Some(group) = search_groups.iter().find(|g| g.section == effective_section) {
+            if let Some(group) = search_groups
+                .iter()
+                .find(|g| g.section == effective_section)
+            {
                 for hit in &group.hits {
                     terms.push(hit.entry.group.to_ascii_lowercase());
                     terms.push(hit.entry.title.to_ascii_lowercase());
@@ -10069,56 +10071,57 @@ impl Shell {
             SettingsSection::Billing => icons::TAG,
         };
         let search_box = (!compact).then(|| {
-            div()
-                .flex_none()
-                .px(px(10.))
-                .pt(px(10.))
-                .pb(px(4.))
-                .child(
-                    div()
-                        .id("settings-search-bar")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w_full()
-                        .h(px(28.))
-                        .px(px(8.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(theme.border.opacity(0.75))
-                        .bg(theme.settings_frame_bg().opacity(0.65))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(crate::typography::text_xs())
-                        .child(
-                            icon(icons::MAGNIFER)
-                                .size(px(13.))
+            div().flex_none().px(px(10.)).pt(px(10.)).pb(px(4.)).child(
+                div()
+                    .id("settings-search-bar")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w_full()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.75))
+                    .bg(theme.settings_frame_bg().opacity(0.65))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(crate::typography::text_xs())
+                    .child(
+                        icon(icons::MAGNIFER)
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(theme.text_muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(search_input),
+                    )
+                    .when(has_query, |el| {
+                        el.child(
+                            div()
+                                .id("settings-search-clear")
+                                .role(gpui::Role::Button)
+                                .aria_label("Clear search")
+                                .cursor_pointer()
                                 .flex_none()
-                                .text_color(theme.text_muted),
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(theme.text_muted)
+                                .hover(|s| s.bg(theme.glass_hover()).text_color(theme.text))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_settings_search(cx);
+                                    cx.notify();
+                                }))
+                                .child(icon(icons::CLOSE).size(px(12.))),
                         )
-                        .child(div().flex_1().min_w_0().overflow_hidden().child(search_input))
-                        .when(has_query, |el| {
-                            el.child(
-                                div()
-                                    .id("settings-search-clear")
-                                    .role(gpui::Role::Button)
-                                    .aria_label("Clear search")
-                                    .cursor_pointer()
-                                    .flex_none()
-                                    .size(px(18.))
-                                    .rounded(px(4.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(theme.text_muted)
-                                    .hover(|s| s.bg(theme.glass_hover()).text_color(theme.text))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.clear_settings_search(cx);
-                                        cx.notify();
-                                    }))
-                                    .child(icon(icons::CLOSE).size(px(12.))),
-                            )
-                        }),
-                )
+                    }),
+            )
         });
 
         let nav_items: Vec<AnyElement> = if has_query && !compact {
@@ -10173,11 +10176,7 @@ impl Shell {
                         this.settings_search_active = first_flat;
                         this.open_settings(item, cx);
                     }))
-                    .child(
-                        icon(section_icon(item))
-                            .size(px(14.0))
-                            .text_color(tab_text),
-                    )
+                    .child(icon(section_icon(item)).size(px(14.0)).text_color(tab_text))
                     .child(SharedString::from(item.label()));
                     rows.push(tab.into_any_element());
 
@@ -10213,11 +10212,7 @@ impl Shell {
                                     this.settings_search_active = idx;
                                     this.open_settings(target, cx);
                                 }))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(SharedString::from(hit.entry.title)),
-                                ),
+                                .child(div().truncate().child(SharedString::from(hit.entry.title))),
                         );
                         flat_index += 1;
                     }
@@ -10278,9 +10273,7 @@ impl Shell {
                     .role(gpui::Role::Tab)
                     .aria_label(item.label())
                     .aria_selected(selected)
-                    .track_focus(
-                        &self.settings_nav_focus[index].clone().tab_stop(selected),
-                    )
+                    .track_focus(&self.settings_nav_focus[index].clone().tab_stop(selected))
                     .tab_index(0)
                     .tab_stop(selected)
                     .on_key_down(cx.listener(
@@ -10290,12 +10283,9 @@ impl Shell {
                                 .into_iter()
                                 .filter(|s| s.visible_in_nav(access))
                                 .collect();
-                            let current =
-                                items.iter().position(|s| *s == item).unwrap_or(0);
+                            let current = items.iter().position(|s| *s == item).unwrap_or(0);
                             let next = match event.keystroke.key.as_str() {
-                                "up" | "left" => {
-                                    (current + items.len() - 1) % items.len()
-                                }
+                                "up" | "left" => (current + items.len() - 1) % items.len(),
                                 "down" | "right" => (current + 1) % items.len(),
                                 "home" => 0,
                                 "end" => items.len() - 1,
@@ -10313,14 +10303,8 @@ impl Shell {
                     ))
                     .focus_visible(|s| s.border_2().border_color(theme.accent))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_settings(item, cx)
-                    }))
-                    .child(
-                        icon(section_icon(item))
-                            .size(px(14.0))
-                            .text_color(tab_text),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_settings(item, cx)))
+                    .child(icon(section_icon(item)).size(px(14.0)).text_color(tab_text))
                     .when(!compact, |view| {
                         view.child(SharedString::from(item.label()))
                     });
