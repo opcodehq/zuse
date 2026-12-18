@@ -11,7 +11,8 @@ const PAD_X: f32 = 24.;
 const PAD_Y: f32 = 24.;
 /// The column headings' row, above the nodes.
 const HEADER: f32 = 28.;
-const LEFT_WIDTH: f32 = 208.;
+/// Fits "This device" and its icon snugly; the lines start at its right edge.
+const LEFT_WIDTH: f32 = 148.;
 const LEFT_HEIGHT: f32 = 48.;
 const RIGHT_WIDTH: f32 = 288.;
 const CHIP_WIDTH: f32 = 92.;
@@ -141,6 +142,7 @@ pub(super) fn machine_map(theme: &Theme, machines: Vec<Machine>) -> AnyElement {
         .px(px(14.))
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(8.))
         .rounded_full()
         .border_1()
