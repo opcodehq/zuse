@@ -281,8 +281,7 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
                 // turn) shows that absolute path. Send it as the chat's own
                 // folder: refusing it here failed every send in a cloud
                 // Zapper's chat before it left this device (2026-12-18).
-                if std::path::Path::new(&request.cwd).is_absolute()
-                    || request.cwd.starts_with('~')
+                if std::path::Path::new(&request.cwd).is_absolute() || request.cwd.starts_with('~')
                 {
                     tracing::info!(cwd = %request.cwd, "Cloud run sent in the chat's own folder");
                     request.cwd = ".".into();
