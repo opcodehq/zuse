@@ -1124,6 +1124,18 @@ pub struct UserInputAnswer {
     pub labels: Vec<String>,
 }
 
+impl UserInputAnswer {
+    /// The answers a transcript may keep: everything but private-secret
+    /// values, which never leave the secret broker.
+    pub fn for_transcript(answers: &[UserInputAnswer]) -> Vec<UserInputAnswer> {
+        answers
+            .iter()
+            .filter(|answer| !answer.question_id.starts_with("private-secret:"))
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DoneStatus {
@@ -1275,6 +1287,11 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     InputResolved {
         request_id: String,
+        /// What the user chose, so the transcript keeps the answered question
+        /// (additive: empty on auto-declines, cancels and old writers). Never
+        /// carries private-secret values.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<UserInputAnswer>,
     },
     /// A delivery was consumed successfully, including saved host replays.
     /// Retire its exact ledger entry without resetting streamed content.
@@ -1349,6 +1366,29 @@ pub enum AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_answers_never_keep_private_secrets() {
+        let answers = [
+            UserInputAnswer {
+                question_id: "private-secret:token".into(),
+                labels: vec!["sk-live".into()],
+            },
+            UserInputAnswer {
+                question_id: "env".into(),
+                labels: vec!["Staging".into()],
+            },
+        ];
+        assert_eq!(
+            UserInputAnswer::for_transcript(&answers),
+            [answers[1].clone()]
+        );
+        // Old peers' resolutions carry no answers and still read.
+        let old: AgentEvent =
+            serde_json::from_value(serde_json::json!({"type":"inputResolved","requestId":"r"}))
+                .unwrap();
+        assert!(matches!(old, AgentEvent::InputResolved { answers, .. } if answers.is_empty()));
+    }
 
     #[test]
     fn update_failure_codes_read_older_and_newer_engines() {

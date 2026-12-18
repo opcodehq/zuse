@@ -16414,6 +16414,7 @@ mod tests {
                     request_id: id.into(),
                     questions: vec![q],
                     resolved,
+                    answers: Vec::new(),
                 }],
                 created_at: 0,
                 device_id: "device".into(),

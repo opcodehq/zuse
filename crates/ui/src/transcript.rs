@@ -1341,6 +1341,10 @@ pub enum RowKind {
         /// answer as a resumed turn).
         header: SharedString,
         resolved: bool,
+        /// Each answered question with what the user chose, in question
+        /// order. Empty while pending and on rows saved without answers
+        /// (auto-declined, or written by an older engine).
+        answered: Arc<[AnsweredQuestion]>,
     },
     ErrorChip {
         message: SharedString,
@@ -2348,6 +2352,7 @@ pub fn rows_for_entry(
                         id: part_id,
                         questions,
                         resolved,
+                        answers,
                         ..
                     } => {
                         // Tool approvals have their own permission surface in the composer.
@@ -2365,13 +2370,26 @@ pub fn rows_for_entry(
                                 .unwrap_or_else(|| "Question".to_string()),
                         )
                         .into();
+                        let answered = if *resolved {
+                            answered_questions(questions, answers)
+                        } else {
+                            Vec::new()
+                        };
+                        let mut version_bytes = header.as_bytes().to_vec();
+                        for item in &answered {
+                            for field in [&item.question, &item.answer] {
+                                version_bytes.push(0);
+                                version_bytes.extend_from_slice(field.as_bytes());
+                            }
+                        }
                         rows.push(Row {
                             id: format!("{}#{}", entry.id, part_id).into(),
-                            version: fnv1a(header.as_bytes()) << 1 | *resolved as u64,
+                            version: fnv1a(&version_bytes) << 1 | *resolved as u64,
                             turn_start: false,
                             kind: RowKind::InputChip {
                                 header,
                                 resolved: *resolved,
+                                answered: Arc::from(answered),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -11161,8 +11179,16 @@ impl Transcript {
                     (*state == Compaction::Running && !cx.reduce_motion()).then(shimmer_epoch);
                 compaction_divider(&row.id, *state, shimmer_started, &theme, cx)
             }
-            RowKind::InputChip { header, resolved } => {
-                input_chip(header.clone(), *resolved, &theme)
+            RowKind::InputChip {
+                header,
+                resolved,
+                answered,
+            } => {
+                if answered.is_empty() {
+                    input_chip(header.clone(), *resolved, &theme)
+                } else {
+                    answered_card(answered, &theme)
+                }
             }
             RowKind::GeneratedImage {
                 owner,
@@ -13489,6 +13515,116 @@ fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// One question the user answered, as the transcript keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnsweredQuestion {
+    pub question: SharedString,
+    pub answer: SharedString,
+}
+
+/// Pair each saved answer with its question, in question order. Answers
+/// with no labels, or for a question the part no longer lists, are left out.
+fn answered_questions(
+    questions: &[zuse_protocol::UserInputQuestion],
+    answers: &[zuse_protocol::UserInputAnswer],
+) -> Vec<AnsweredQuestion> {
+    questions
+        .iter()
+        .filter_map(|question| {
+            let answer = answers
+                .iter()
+                .find(|answer| answer.question_id == question.id)?;
+            let labels: Vec<String> = answer
+                .labels
+                .iter()
+                .map(|label| single_line(label))
+                .filter(|label| !label.is_empty())
+                .collect();
+            if labels.is_empty() {
+                return None;
+            }
+            let text = if question.question.trim().is_empty() {
+                &question.header
+            } else {
+                &question.question
+            };
+            Some(AnsweredQuestion {
+                question: single_line(text).into(),
+                answer: labels.join(", ").into(),
+            })
+        })
+        .collect()
+}
+
+/// An answered question, kept in the transcript after the composer card
+/// closes: the same quiet container as [`input_chip`], with a check tile,
+/// each question in muted text and the chosen answer under it. No controls.
+fn answered_card(answered: &[AnsweredQuestion], theme: &Theme) -> AnyElement {
+    div()
+        .py(px(4.0))
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(crate::theme::hairline(0.08))
+                .bg(crate::theme::ink(0.045))
+                .px(px(8.0))
+                .py(px(7.0))
+                .text_size(px(12.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(20.0))
+                        .rounded(px(6.0))
+                        .bg(crate::theme::ink(0.09))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::icons::icon(crate::icons::CHECK)
+                                .size(px(12.0))
+                                .text_color(theme.text_muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .pt(px(2.0))
+                        .children(answered.iter().map(|item| {
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_color(theme.text_muted)
+                                        .child(item.question.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(item.answer.clone()),
+                                )
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
 /// A passive one-line chip marking a question the agent asked — the
 /// interactive controls live in the composer (chat-view.tsx `InputChip`):
 /// 34px row, `rounded-[10px] border-white/[0.08] bg-white/[0.045] px-2
@@ -15042,8 +15178,19 @@ fn entry_fingerprint(entry: &SessionMessageEntry, pending: bool) -> u64 {
             acc.extend_from_slice(spec.as_bytes());
             acc.push(0);
         }
-        if let MessagePart::Input { resolved, .. } = part {
+        if let MessagePart::Input {
+            resolved, answers, ..
+        } = part
+        {
             acc.push(0x10 | *resolved as u8);
+            for answer in answers {
+                acc.extend_from_slice(answer.question_id.as_bytes());
+                for label in &answer.labels {
+                    acc.push(0);
+                    acc.extend_from_slice(label.as_bytes());
+                }
+                acc.push(1);
+            }
         }
     }
     fnv1a(&acc)

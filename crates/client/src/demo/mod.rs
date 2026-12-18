@@ -362,7 +362,8 @@ impl DemoHost {
                     request_id,
                     answers,
                 } => {
-                    let _ = core.write(|doc| doc.resolve_input(&request_id));
+                    let kept = zuse_protocol::UserInputAnswer::for_transcript(&answers);
+                    let _ = core.write(|doc| doc.resolve_input(&request_id, &kept));
                     let labels: Vec<String> = answers.into_iter().flat_map(|a| a.labels).collect();
                     self.spawn_turn(
                         chat_id.to_owned(),
@@ -708,6 +709,7 @@ impl DemoHost {
                         request_id,
                         questions,
                         resolved: false,
+                        answers: Vec::new(),
                     });
                     sync(&parts, &mut written, &mut index);
                     awaiting = true;

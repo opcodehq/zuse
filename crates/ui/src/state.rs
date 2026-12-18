@@ -9298,6 +9298,7 @@ mod tests {
                                 request_id: "req1".into(),
                                 questions: vec![question],
                                 resolved: false,
+                                answers: Vec::new(),
                             },
                         ]),
                     }],

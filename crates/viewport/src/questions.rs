@@ -526,6 +526,10 @@ impl WorkspaceView {
     pub(super) fn input_card(&self, part: &Value, _cx: &mut Context<Self>) -> AnyElement {
         let questions = serde_json::from_value::<Vec<UserInputQuestion>>(part["questions"].clone())
             .unwrap_or_default();
+        let answers =
+            serde_json::from_value::<Vec<zuse_protocol::UserInputAnswer>>(part["answers"].clone())
+                .unwrap_or_default();
+        let muted: Hsla = palette::rgb(crate::shell::MUTED).into();
         column()
             .gap_2()
             .p_3()
@@ -534,11 +538,17 @@ impl WorkspaceView {
             } else {
                 "Question"
             }))
-            .children(
-                questions
+            .children(questions.iter().map(|q| {
+                let answer = answers
                     .iter()
-                    .map(|q| div().text_size(px(13.)).child(q.question.clone())),
-            )
+                    .find(|a| a.question_id == q.id)
+                    .map(|a| a.labels.join(", "))
+                    .filter(|a| !a.trim().is_empty());
+                column()
+                    .gap_1()
+                    .child(div().text_size(px(13.)).child(q.question.clone()))
+                    .children(answer.map(|a| div().text_size(px(13.)).text_color(muted).child(a)))
+            }))
             .into_any_element()
     }
 }

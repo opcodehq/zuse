@@ -73,6 +73,10 @@ struct DocPartJson {
     questions: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolved: Option<bool>,
+    /// The chosen answers of a resolved `kind: "input"` part (additive; old
+    /// readers ignore it and keep showing the question alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<String>,
     /// Fork seam (`kind: "fork"`, additive): the chat the history above was
@@ -224,11 +228,17 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             request_id,
             questions,
             resolved,
+            answers,
         } => DocPartJson {
             id: request_id.clone(),
             kind: "input".into(),
             questions: Some(serde_json::to_value(questions)?),
             resolved: Some(*resolved),
+            answers: if answers.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_value(answers)?)
+            },
             ..Default::default()
         },
         MessagePart::Error { id, message } => DocPartJson {
@@ -337,6 +347,10 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 .and_then(|q| serde_json::from_value(q).ok())
                 .unwrap_or_default(),
             resolved: p.resolved.unwrap_or(false),
+            answers: p
+                .answers
+                .and_then(|a| serde_json::from_value(a).ok())
+                .unwrap_or_default(),
         },
         "error" => MessagePart::Error {
             id: p.id,
@@ -857,7 +871,11 @@ impl SessionDoc {
     /// resolves through the entry fold; this direct write is for answers to a
     /// question whose run already died — no fold owns the entry anymore.
     /// Returns `false` when no such part exists.
-    pub fn resolve_input(&self, request_id: &str) -> Result<bool, DocError> {
+    pub fn resolve_input(
+        &self,
+        request_id: &str,
+        answers: &[zuse_protocol::UserInputAnswer],
+    ) -> Result<bool, DocError> {
         let messages = self.doc.get_list("messages");
         for i in 0..messages.len() {
             let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
@@ -886,6 +904,12 @@ impl SessionDoc {
                 );
                 if is_input && id_matches {
                     part.insert("resolved", true)?;
+                    if !answers.is_empty() {
+                        part.insert(
+                            "answers",
+                            loro_value_from_json(&serde_json::to_value(answers)?),
+                        )?;
+                    }
                     self.doc.commit();
                     return Ok(true);
                 }
@@ -1126,6 +1150,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(resolved) = doc_part.resolved {
         map.insert("resolved", resolved)?;
+    }
+    if let Some(answers) = &doc_part.answers {
+        map.insert("answers", loro_value_from_json(answers))?;
     }
     if let Some(message) = &doc_part.message {
         map.insert("message", message.as_str())?;
@@ -1596,6 +1623,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     if let Some(resolved) = doc_part.resolved {
         map.insert("resolved", resolved)?;
     }
+    if let Some(answers) = &doc_part.answers {
+        map.insert("answers", loro_value_from_json(answers))?;
+    }
     if let Some(message) = &doc_part.message {
         map.insert("message", message.as_str())?;
     }
@@ -1714,6 +1744,82 @@ mod tests {
         };
         assert_eq!(items[0].status(), zuse_protocol::TodoStatus::Completed);
         assert_eq!(items[1].status(), zuse_protocol::TodoStatus::Pending);
+    }
+
+    fn saved_answers(doc: &SessionDoc) -> Vec<(bool, Vec<zuse_protocol::UserInputAnswer>)> {
+        doc.read_entries()
+            .unwrap()
+            .into_iter()
+            .flat_map(|entry| entry.parts)
+            .filter_map(|part| match part {
+                MessagePart::Input {
+                    resolved, answers, ..
+                } => Some((resolved, answers)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An answered question keeps its answers in the doc, from the live run
+    /// (folded event) and from a dead run's answer (`resolve_input`), so a
+    /// reload or a cloud transcript still shows what the user chose.
+    #[test]
+    fn an_answered_question_keeps_its_answers_in_the_doc() {
+        let question = zuse_protocol::UserInputQuestion {
+            approval_prompt: None,
+            approval: None,
+            id: "q".into(),
+            header: "Pick".into(),
+            question: "Which one?".into(),
+            options: vec!["A".into(), "B".into()],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+        };
+        let answer = vec![zuse_protocol::UserInputAnswer {
+            question_id: "q".into(),
+            labels: vec!["B".into()],
+        }];
+        let entry = |parts| SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts,
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let mut parts = Vec::new();
+        for event in [
+            AgentEvent::InputRequested {
+                request_id: "r1".into(),
+                questions: vec![question.clone()],
+            },
+            AgentEvent::InputResolved {
+                request_id: "r1".into(),
+                answers: answer.clone(),
+            },
+        ] {
+            fold_event_into_parts(&mut parts, &event);
+        }
+        let live = SessionDoc::init("chat-1").unwrap();
+        live.push_message(&entry(parts)).unwrap();
+        assert_eq!(saved_answers(&live), [(true, answer.clone())]);
+
+        let orphan = SessionDoc::init("chat-2").unwrap();
+        let mut parts = Vec::new();
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::InputRequested {
+                request_id: "r2".into(),
+                questions: vec![question],
+            },
+        );
+        orphan.push_message(&entry(parts)).unwrap();
+        assert_eq!(saved_answers(&orphan), [(false, vec![])]);
+        assert!(orphan.resolve_input("r2", &answer).unwrap());
+        assert_eq!(saved_answers(&orphan), [(true, answer)]);
     }
 
     #[test]

@@ -2237,6 +2237,7 @@ mod tests {
                 .unwrap(),
             ],
             resolved: false,
+            answers: Vec::new(),
         }];
         let mut hey = reply("hey");
         hey.role = zuse_model::MessageRole::User;
@@ -3980,6 +3981,7 @@ mod tests {
                     prefill: None,
                     multiline: false,
                 }],
+                answers: Vec::new(),
             }],
         };
         let deliver = |entry, cx: &mut gpui::VisualTestContext| {
