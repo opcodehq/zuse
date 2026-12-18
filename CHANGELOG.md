@@ -21,6 +21,11 @@
 - Answering a question wakes a sleeping cloud computer.
 - Charts and visuals stay where they appeared when a turn finishes.
 - A cloud chat whose model list changed no longer refuses every message with "Computer lost this turn".
+- Messages in a cloud Zapper's chat send again instead of failing with "The cloud action was not confirmed".
+- Changing a cloud chat's model no longer fails with "Chat choices unavailable".
+- A message sent while a cloud computer restarts is delivered once it is back.
+- A sleeping Zapper shows its saved conversation after the app restarts.
+- A Zapper's working threads show above the composer while they run, open in the side panel, and leave when done.
 
 ## 0.28.1 - 2026-12-18
 
