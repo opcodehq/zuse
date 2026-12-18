@@ -202,6 +202,7 @@ impl Inference {
                 // Name the billing owner upstream, so a shared team key's
                 // usage can still be told apart per account.
                 body["user"] = json!(&owner);
+                body["model"] = json!(credential.model);
                 (true, credential.endpoint, credential.key)
             }
         };

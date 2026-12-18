@@ -614,12 +614,13 @@ impl crate::inference::PlanUpstream for BoundlessControl {
             }
         };
         self.refresh_coverage(Some(key.as_str())).await;
-        if !self.coverage.covers(model) {
+        let Some(upstream) = self.coverage.upstream(model) else {
             return Ok(None);
-        }
+        };
         Ok(Some(crate::inference::PlanCredential {
             key,
             endpoint: self.inference_url.clone(),
+            model: upstream,
         }))
     }
 }

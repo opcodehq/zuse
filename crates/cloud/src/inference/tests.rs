@@ -1308,6 +1308,7 @@ impl PlanUpstream for FixturePlan {
             (owner == "plan-account" && model == "fixture/model").then(|| PlanCredential {
                 key: Zeroizing::new("plan-key".into()),
                 endpoint: self.endpoint.clone(),
+                model: "maker/fixture-model".into(),
             }),
         )
     }
@@ -1315,18 +1316,21 @@ impl PlanUpstream for FixturePlan {
 
 #[tokio::test]
 async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits() {
-    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let seen = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
     let router = {
         let seen = seen.clone();
         Router::new().route(
             "/{upstream}/responses",
             post(
                 move |axum::extract::Path(upstream): axum::extract::Path<String>,
-                      headers: HeaderMap| {
+                      headers: HeaderMap,
+                      body: String| {
                     let seen = seen.clone();
                     async move {
                         let auth = headers["authorization"].to_str().unwrap().to_owned();
-                        seen.lock().unwrap().push((upstream, auth));
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        let model = body["model"].as_str().unwrap().to_owned();
+                        seen.lock().unwrap().push((upstream, auth, model));
                         (
                             StatusCode::OK,
                             [("content-type", "text/event-stream")],
@@ -1373,10 +1377,23 @@ async fn plan_covered_models_run_on_the_plan_uncharged_and_the_rest_on_credits()
     assert_eq!(
         *seen.lock().unwrap(),
         vec![
-            ("plan".into(), "Bearer plan-key".into()),
-            ("credits".into(), "Bearer fixture-key".into()),
+            // The plan gets its own id for the model.
+            (
+                "plan".into(),
+                "Bearer plan-key".into(),
+                "maker/fixture-model".into()
+            ),
+            (
+                "credits".into(),
+                "Bearer fixture-key".into(),
+                "fixture/model".into()
+            ),
             // A plan that fails never strands the turn: it runs on credits.
-            ("credits".into(), "Bearer fixture-key".into()),
+            (
+                "credits".into(),
+                "Bearer fixture-key".into(),
+                "fixture/model".into()
+            ),
         ]
     );
     assert_eq!(*ledger.plans.lock().unwrap(), vec![true, false, false]);

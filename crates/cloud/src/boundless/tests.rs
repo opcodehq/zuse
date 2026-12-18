@@ -913,6 +913,17 @@ fn coverage_is_the_allow_list_narrowed_by_the_live_list() {
     assert!(coverage.covers("z-ai/glm-5.3-flash"));
     assert!(!coverage.covers("anthropic/claude-fable-5.2"));
     assert!(!coverage.covers("boundless/e2e-private"));
+    // Our catalog names models without a maker; the plan's id is sent.
+    assert_eq!(
+        coverage.upstream("qwen4-35b-a3b").as_deref(),
+        Some("qwen/qwen4-35b-a3b")
+    );
+    assert_eq!(
+        coverage.upstream("glm-5.3-flash").as_deref(),
+        Some("z-ai/glm-5.3-flash")
+    );
+    assert_eq!(coverage.upstream("qwen4-35b-a3b-uncensored"), None);
+    assert_eq!(coverage.upstream("claude-fable-5.2"), None);
     // The staging list (closed models included) narrows, never widens.
     let live = parse_model_list(&json!({"object":"list","data":[
         {"id":"qwen/qwen4-35b-a3b","object":"model","owned_by":"openai"},
@@ -923,6 +934,8 @@ fn coverage_is_the_allow_list_narrowed_by_the_live_list() {
     coverage.set_live(Some(live));
     assert!(coverage.covers("qwen/qwen4-35b-a3b"));
     assert!(!coverage.covers("z-ai/glm-5.3-flash"));
+    assert!(!coverage.covers("glm-5.3-flash"));
+    assert!(coverage.covers("qwen4-35b-a3b"));
     assert!(!coverage.covers("anthropic/claude-fable-5.2"));
     assert_eq!(
         models_url("https://api.staging.inference.boundless.network/v1/responses").unwrap(),

@@ -83,11 +83,26 @@ impl Coverage {
 
     /// Whether the plans cover `model` as far as is known now. No I/O.
     pub fn covers(&self, model: &str) -> bool {
-        if closed_model(model) || !self.allowed.contains(model) {
-            return false;
+        self.upstream(model).is_some()
+    }
+
+    /// The Boundless id that serves our catalog's `model`, when the plans
+    /// cover it as far as is known now. Our catalog names models without a
+    /// maker (`qwen4-35b-a3b`) while Boundless names them with one
+    /// (`qwen/qwen4-35b-a3b`): an allow-listed id matches our id exactly or
+    /// by its name after the maker. No I/O.
+    pub fn upstream(&self, model: &str) -> Option<String> {
+        if closed_model(model) {
+            return None;
         }
+        let id = self.allowed.iter().find(|id| {
+            id.as_str() == model || id.rsplit_once('/').is_some_and(|(_, name)| name == model)
+        })?;
         let live = self.live.read().unwrap_or_else(|e| e.into_inner());
-        live.ids.as_ref().is_none_or(|ids| ids.contains(model))
+        live.ids
+            .as_ref()
+            .is_none_or(|ids| ids.contains(id))
+            .then(|| id.clone())
     }
 
     /// Re-read the live list with `key` when it is stale. Failures keep the

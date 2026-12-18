@@ -23,6 +23,8 @@ pub trait PlanUpstream: Send + Sync {
 pub struct PlanCredential {
     pub key: Zeroizing<String>,
     pub endpoint: String,
+    /// The plan's own id for the requested model, sent upstream in its place.
+    pub model: String,
 }
 
 pub(super) enum Route {
