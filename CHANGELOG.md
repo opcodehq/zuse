@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.28.4 - 2026-12-18
+
+### Changed
+
+- Team workspaces without a plan work on members' own computers; a plan is needed only for cloud computers.
+
+### Fixed
+
+- A new cloud Zapper shows that it is starting while its computer comes up, instead of saying it is offline.
+- An answered question stays in the chat as a small card with the question and your answer.
+- Claude messages in cloud chats send again instead of failing with "model option invalid".
+
 ## 0.28.3 - 2026-12-18
 
 ### Added
