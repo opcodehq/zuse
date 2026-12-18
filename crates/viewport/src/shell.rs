@@ -1400,44 +1400,8 @@ impl Render for WorkspaceView {
                 .child(self.transcript(cx))
                 .into_any_element();
         }
-        if self.team_card.read(cx).billing_required() && !self.settings {
-            let card = self.team_card.read(cx);
-            let name = card.current_name();
-            let can_upgrade = matches!(
-                card.selected_workspace_role(),
-                Some("owner" | "admin" | "billing")
-            );
-            let switcher =
-                crate::workspace_team::TeamCard::switcher(&self.team_card, Default::default(), cx);
-            let mut state = column()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .bg(crate::palette::rgb(BG))
-                .text_color(crate::palette::rgb(TEXT))
-                .child(div().text_size(px(22.)).child(name))
-                .child(label("This workspace needs a paid plan"));
-            if can_upgrade {
-                state = state.child(
-                    crate::cloud_settings::kit::primary_button(
-                        "workspace-plan-upgrade",
-                        "Upgrade",
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings = true;
-                        this.select_settings_section(settings_view::Section::Billing, cx);
-                    })),
-                );
-            } else {
-                state = state.child(label("Ask an owner to upgrade"));
-            }
-            return state
-                .child(label("Switch workspace"))
-                .child(switcher)
-                .into_any_element();
-        }
+        // No plan wall: a workspace without a plan still works on this
+        // computer (docs/adr/0001). Cloud actions name the plan they need.
         if let Some(onboarding) = self.render_onboarding(cx) {
             return onboarding;
         }

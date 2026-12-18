@@ -741,12 +741,10 @@ async fn admission(
         chrono::Utc::now().timestamp_millis(),
     )
     .await?;
-    // Lease observations preserve existing execution; only new admission requires payment.
-    if billing_required && !query.observation {
-        return Err(ApiError::forbidden(
-            zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED,
-        ));
-    }
+    // These capabilities run on members' own computers, which are free in
+    // every workspace (docs/adr/0001): a plan only unlocks cloud computers.
+    // `billingRequired` is reported for display, never enforced here.
+    let _ = query.observation;
     if !matches!(body.capability.as_str(), "own-machines" | "byok") {
         return Err(ApiError::bad_request("invalid_workspace_capability"));
     }
