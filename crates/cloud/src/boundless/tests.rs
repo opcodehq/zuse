@@ -260,6 +260,15 @@ async fn mock_usage(
     })))
 }
 
+async fn mock_ping(
+    State(shared): State<Arc<Mutex<MockState>>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, axum::response::Response> {
+    let state = shared.lock().unwrap();
+    check_auth(&headers, &state)?;
+    Ok(Json(json!({ "enabled": true, "cap": 25 })))
+}
+
 async fn mock_team_usage(
     State(shared): State<Arc<Mutex<MockState>>>,
     headers: HeaderMap,
@@ -277,6 +286,7 @@ async fn spawn_mock(prov_key: &str) -> (String, Arc<Mutex<MockState>>) {
         ..Default::default()
     }));
     let app = Router::new()
+        .route("/v1/provisioning/ping", get(mock_ping))
         .route(
             "/v1/provisioning/users",
             post(mock_create_user).get(mock_list_users),
@@ -313,6 +323,11 @@ async fn spawn_mock(prov_key: &str) -> (String, Arc<Mutex<MockState>>) {
 async fn provisioning_client_full_lifecycle() {
     let (origin, state) = spawn_mock("sk-prov-test").await;
     let client = BoundlessClient::new(origin, "sk-prov-test".into()).unwrap();
+
+    // 0. Ping verifies key validity, enabled flag, and cap.
+    let ping = client.ping().await.unwrap();
+    assert!(ping.enabled);
+    assert_eq!(ping.cap, Some(25));
 
     // 1. Create user with Idempotency-Key & verify idempotency on external_id.
     let u1 = client
@@ -389,7 +404,13 @@ async fn provisioning_client_full_lifecycle() {
         Some("key")
     );
     let team_usage = client
-        .get_team_usage(Some("2026-12-01"), Some("2026-12-17"))
+        .get_team_usage(
+            Some("2026-12-01"),
+            Some("2026-12-17"),
+            Some("model"),
+            Some(1000),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(team_usage["data"][0]["requests"], 42);
@@ -427,6 +448,16 @@ async fn provisioning_client_error_mapping() {
         .unwrap_err();
     assert!(matches!(err, BoundlessError::PaymentRequired));
     assert_eq!(err.into_api_error().code, "boundless_provider_unavailable");
+
+    // 403 virtual_users_disabled -> 503 boundless_provisioning_disabled.
+    state.lock().unwrap().force_response = Some((
+        StatusCode::FORBIDDEN,
+        Some(r#"{"code":"virtual_users_disabled"}"#.into()),
+        None,
+    ));
+    let err = client.ping().await.unwrap_err();
+    assert!(matches!(err, BoundlessError::Disabled));
+    assert_eq!(err.into_api_error().code, "boundless_provisioning_disabled");
 
     // 409 virtual_user_limit_reached -> 503 boundless_capacity_reached.
     state.lock().unwrap().force_response = Some((
@@ -541,6 +572,12 @@ struct FakeProvisioning {
 
 #[async_trait::async_trait]
 impl ProvisioningBackend for FakeProvisioning {
+    async fn ping(&self) -> Result<PingStatus, BoundlessError> {
+        Ok(PingStatus {
+            enabled: true,
+            cap: Some(25),
+        })
+    }
     async fn create_or_get_user(
         &self,
         external_id: &str,
@@ -654,6 +691,9 @@ impl ProvisioningBackend for FakeProvisioning {
         &self,
         _from: Option<&str>,
         _to: Option<&str>,
+        _group_by: Option<&str>,
+        _limit: Option<u32>,
+        _cursor: Option<&str>,
     ) -> Result<Value, BoundlessError> {
         Ok(json!({ "data": [] }))
     }
