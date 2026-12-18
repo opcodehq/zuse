@@ -13346,7 +13346,11 @@ impl ChatSurface {
         let zapper_coordinator = self.front_is_zapper_coordinator(cx);
         let show_composer = has_spaces || no_project || has_appshots || zapper_coordinator;
         let sleeping_without_composer = (!show_composer)
-            .then(|| crate::composer::tray::sleeping_computer_row(&self.source().client(cx), cx))
+            .then(|| {
+                let client = self.source().client(cx);
+                crate::composer::tray::saved_history_failed_row(&client, cx)
+                    .or_else(|| crate::composer::tray::sleeping_computer_row(&client, cx))
+            })
             .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(
             self.chat.bottom_stack_has_composer.get(),

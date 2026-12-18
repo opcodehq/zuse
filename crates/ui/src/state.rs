@@ -71,10 +71,9 @@ struct BootAttempt {
     /// ([`AppState::cloud_computer_changed`]): nobody asked, so a failure
     /// leaves it shown as it was, with no wake error.
     quiet: bool,
-    /// An asleep cloud computer's saved history is being read; read it
-    /// again once that read returns when `read_again`.
-    saved_read: bool,
-    read_again: bool,
+    /// What this offline cloud computer shows from its saved history
+    /// ([`AppState::read_saved_history`]).
+    saved: cloud_computer_changes::SavedHistory,
 }
 
 /// A cloud computer's connection ended because the computer is asleep or

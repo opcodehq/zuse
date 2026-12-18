@@ -3949,6 +3949,13 @@ impl Shell {
             state
         });
         AppState::bootstrap(state.clone(), boot, cx);
+        // Asleep or out of reach, its chat in front shows its saved history
+        // (one loader: `AppState::read_saved_history`), from a fresh start
+        // too, when no local copy exists.
+        cx.observe(&state, |_, state, cx| {
+            AppState::show_saved_history_if_wanted(state, cx)
+        })
+        .detach();
         let remote = crate::computers::RemoteComputer::new(
             key.clone(),
             label,
