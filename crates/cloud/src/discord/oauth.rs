@@ -71,10 +71,18 @@ fn page(card: &zuse_browser_page::Card<'_>, cookie: &str) -> Result<Response, Ap
         .map_err(|_| invalid())?,
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    // no-referrer makes browsers send `Origin: null` on the page's own form
+    // POST, which `authorize`'s origin check refuses (Slack hit the same in
+    // #1008). strict-origin still keeps the OAuth state out of referrers.
+    headers.insert("referrer-policy", HeaderValue::from_static("strict-origin"));
+    // The form's POST redirects to Discord's authorize page; form-action
+    // covers that redirect too.
     headers.insert(
         "content-security-policy",
-        HeaderValue::from_static(zuse_browser_page::content_security_policy()),
+        HeaderValue::from_str(&zuse_browser_page::content_security_policy_redirecting_to(
+            "https://discord.com",
+        ))
+        .map_err(|_| invalid())?,
     );
     Ok(response)
 }

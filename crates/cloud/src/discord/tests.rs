@@ -898,6 +898,24 @@ async fn connecting_takes_a_browser_and_a_confirmation() {
     };
     let response = f.browse(start()).await;
     assert_eq!(response.status(), StatusCode::OK);
+    // Post with the Origin a browser sends for this page's own form (Fetch: a
+    // `no-referrer` page posts `Origin: null`), and let the form's redirect
+    // reach Discord. Prod 2026-12-18: every real Connect failed with
+    // `discord_oauth_origin_mismatch` while a hand-picked Origin passed here.
+    let browser_origin = match response
+        .headers()
+        .get("referrer-policy")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("no-referrer") => "null",
+        _ => "https://cloud.test",
+    };
+    assert!(
+        response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("form-action 'self' https://discord.com")
+    );
     let cookie = response.headers()["set-cookie"].to_str().unwrap();
     let cookie = cookie.split(';').next().unwrap().to_owned();
     assert_eq!(f.browse(start()).await.status(), StatusCode::UNAUTHORIZED);
@@ -916,7 +934,7 @@ async fn connecting_takes_a_browser_and_a_confirmation() {
         let response = f.browse(authorize(origin, cookie)).await;
         assert!(response.status().is_client_error());
     }
-    let response = f.browse(authorize("https://cloud.test", &cookie)).await;
+    let response = f.browse(authorize(browser_origin, &cookie)).await;
     let to = response.headers()["location"].to_str().unwrap();
     assert!(
         to.starts_with("https://discord.com/oauth2/authorize?"),
