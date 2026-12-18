@@ -165,6 +165,29 @@ def create_macos_dmg(app, image):
     })
 
 
+def verify_macos_dmg(image, check_mounted_staple=True):
+    """Verify a signed, notarized macOS DMG and its Finder layout."""
+    subprocess.run(['hdiutil', 'verify', str(image)], check=True)
+    subprocess.run(['codesign', '--verify', '--strict', str(image)], check=True)
+    retrying()(['xcrun', 'stapler', 'validate', str(image)], check=True)
+    with tempfile.TemporaryDirectory(prefix='zuse-dmg-') as temporary:
+        mount = Path(temporary) / 'mounted'
+        mount.mkdir()
+        subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mount), str(image)], check=True)
+        try:
+            mounted_app = mount / 'Zuse.app'
+            if os.readlink(mount / 'Applications') != '/Applications':
+                raise ValueError('DMG is missing the Applications shortcut')
+            if not (mount / '.DS_Store').is_file() or not (mount / '.background.tiff').is_file():
+                raise ValueError('DMG is missing its Finder layout or background')
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(mounted_app)], check=True)
+            if check_mounted_staple:
+                retrying()(['xcrun', 'stapler', 'validate', str(mounted_app)], check=True)
+            retrying()(['spctl', '--assess', '--type', 'execute', '--verbose=2', str(mounted_app)], check=True)
+        finally:
+            subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
+
+
 def macos(package, manifest, output, sign_app=False):
     app = package / 'Zuse.app'
     if sign_app:
@@ -180,26 +203,10 @@ def macos(package, manifest, output, sign_app=False):
         archive = output / f'{package.name}.tar.gz'
         with tarfile.open(archive, 'w:gz') as bundle:
             bundle.add(package, arcname=package.name)
-    with tempfile.TemporaryDirectory(prefix='zuse-dmg-') as temporary:
-        image = output / f'{package.name}.dmg'
-        create_macos_dmg(app, image)
-        notarize(image)
-        subprocess.run(['hdiutil', 'verify', str(image)], check=True)
-        subprocess.run(['codesign', '--verify', '--strict', str(image)], check=True)
-        mount = Path(temporary) / 'mounted'
-        mount.mkdir()
-        subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mount), str(image)], check=True)
-        try:
-            mounted_app = mount / 'Zuse.app'
-            if os.readlink(mount / 'Applications') != '/Applications':
-                raise ValueError('DMG is missing the Applications shortcut')
-            if not (mount / '.DS_Store').is_file() or not (mount / '.background.tiff').is_file():
-                raise ValueError('DMG is missing its Finder layout or background')
-            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(mounted_app)], check=True)
-            retrying()(['xcrun', 'stapler', 'validate', str(mounted_app)], check=True)
-            retrying()(['spctl', '--assess', '--type', 'execute', '--verbose=2', str(mounted_app)], check=True)
-        finally:
-            subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
+    image = output / f'{package.name}.dmg'
+    create_macos_dmg(app, image)
+    notarize(image)
+    verify_macos_dmg(image, check_mounted_staple=True)
 
 
 def linux_tree(package, target):

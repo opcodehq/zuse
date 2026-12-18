@@ -107,6 +107,8 @@ jobs:
           github-token: ${{ github.token }}
       # Downloads the pinned toolkit for its licence files; runs no dependency code.
       - run: cargo fetch --locked
+      - name: Install DMG layout dependencies
+        run: python -m pip install -r dist/macos/requirements.txt
       # Tagged releases must be signed; local packaging can still be unsigned.
       - name: Load the macOS signing certificate
         env:
@@ -139,7 +141,7 @@ jobs:
           fi
           echo "ZUSE_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "ZUSE_MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - name: Package, sign and notarize
+      - name: Package, build DMG, sign and notarize
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -148,7 +150,7 @@ jobs:
           : "${APPLE_ID:?Set the APPLE_ID repository secret for notarization}"
           : "${APPLE_APP_SPECIFIC_PASSWORD:?Set the APPLE_APP_SPECIFIC_PASSWORD repository secret}"
           : "${APPLE_TEAM_ID:?Set the APPLE_TEAM_ID repository secret}"
-          python scripts/package.py --platform macos --arch ${{ inputs.arch }} --version "${{ inputs.version }}" --skip-build --output dist/release
+          python scripts/package.py --platform macos --arch ${{ inputs.arch }} --version "${{ inputs.version }}" --skip-build --dmg --output dist/release
       # Runs even when setup failed part-way, before the keychain was exported.
       - name: Remove the signing credentials
         if: always()
@@ -157,10 +159,31 @@ jobs:
           keychain="$RUNNER_TEMP/zuse-signing.keychain-db"
           if [ -e "$keychain" ]; then security delete-keychain "$keychain"; fi
       # Only after the credentials are gone.
-      - run: python scripts/verify-cli-archive.py dist/release/zuse-cli-*
+      - name: Verify signed archives and DMG
+        run: |
+          python scripts/verify-cli-archive.py dist/release/zuse-cli-*
+          python - <<'PY'
+          import hashlib, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from distribution import verify_macos_dmg
+          archive = Path('dist/release/zuse-${{ inputs.version }}-macos-${{ inputs.arch }}.tar.gz')
+          checksums = Path('dist/release/SHA256SUMS.verify')
+          with archive.open('rb') as stream:
+              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+          checksums.write_text(f'{digest}  {archive.name}\n')
+          try:
+              subprocess.run([sys.executable, 'scripts/verify-native-archive.py', str(archive), str(checksums)], check=True)
+          finally:
+              checksums.unlink(missing_ok=True)
+          verify_macos_dmg(Path('dist/release/zuse-${{ inputs.version }}-macos-${{ inputs.arch }}.dmg'),
+                           check_mounted_staple=False)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: zuse-macos-${{ inputs.arch }}
-          path: dist/release/*.tar.gz
+          path: |
+            dist/release/*.tar.gz
+            dist/release/*.dmg
           if-no-files-found: error
 

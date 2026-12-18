@@ -1,0 +1,62 @@
+name: Publish one platform
+
+# Uploads one platform's verified archives and installers to the release and
+# publishes the draft as soon as the first platform is ready. Called by
+# release.yml once both the platform's packages and the desktop release gate
+# have passed.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      prerelease:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.platform }}-${{ inputs.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/distribution.py
+            scripts/publish_distributions.py
+            scripts/install.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-${{ inputs.platform }}-${{ inputs.arch }}
+          path: dist/release
+      # macOS builds, notarizes and verifies its DMG inside sign-macos.
+      - if: inputs.platform != 'macos'
+        uses: actions/download-artifact@v4
+        with:
+          name: distribution-output-${{ inputs.platform }}-${{ inputs.arch }}
+          path: dist/release
+      - name: Add this platform to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAKE_PUBLIC: ${{ inputs.prerelease == 'true' && 'prerelease' || 'stable' }}
+        run: |
+          cp scripts/install.sh dist/release/install.sh
+          ls -l dist/release
+          python3 scripts/publish_distributions.py "$TAG" dist/release --platform "$TARGET" --cli \
+            --make-public "$MAKE_PUBLIC" --summary "$GITHUB_STEP_SUMMARY"
