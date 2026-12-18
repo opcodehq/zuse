@@ -130,7 +130,9 @@ impl<'a, 't> PgQueue<'a, 't> {
                 &serde_json::to_string(input)
                     .map_err(|_| ApiError::bad_request("cloud_task_input_invalid"))?,
             )
-            .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_command_encryption_failed",
+            ))
     }
 }
 

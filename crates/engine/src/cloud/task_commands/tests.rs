@@ -24,10 +24,9 @@ fn unresolved_machine_paths_and_unreviewed_queue_revisions_fail_closed() {
     // its absolute folder there) runs in that folder: the path never leaves
     // this device, and the send is not refused.
     for owned in ["/home/zuse/.zuse-data/zappers/z1", "/Users/test/repo", "~"] {
-        let sent = serde_json::to_value(
-            normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap(),
-        )
-        .unwrap();
+        let sent =
+            serde_json::to_value(normalize(methods::QUEUE_COMMAND, &run(owned, vec![])).unwrap())
+                .unwrap();
         assert_eq!(sent["action"]["payload"]["request"]["cwd"], ".", "{owned}");
     }
     assert!(normalize(methods::QUEUE_COMMAND, &run("../outside", vec![])).is_err());
@@ -280,7 +279,13 @@ fn queued_row_steer_is_explicit_and_only_startup_refusals_retry_briefly() {
 
 #[test]
 fn workspace_payment_refusals_explain_upgrade_and_keep_the_queue() {
-    assert!(action_failure_message("workspace_plan_required", "http 402 workspace_plan_required").contains("paid plan"));
+    assert!(
+        action_failure_message(
+            "workspace_plan_required",
+            "http 402 workspace_plan_required"
+        )
+        .contains("paid plan")
+    );
     assert!(
         refusal_message("workspace_plan_required")
             .unwrap()
@@ -321,12 +326,18 @@ fn an_unknown_failure_keeps_its_original_reason() {
         "http 503 workspace_gateway_reconnecting",
     );
     assert!(message.starts_with("The cloud action was not confirmed."));
-    assert!(message.ends_with("(http 503 workspace_gateway_reconnecting)"), "{message}");
+    assert!(
+        message.ends_with("(http 503 workspace_gateway_reconnecting)"),
+        "{message}"
+    );
     let message = action_failure_message(
         "Cloud command mode is unsupported. Reopen this computer.",
         "Cloud command mode is unsupported. Reopen this computer.",
     );
-    assert!(message.contains("Cloud command mode is unsupported"), "{message}");
+    assert!(
+        message.contains("Cloud command mode is unsupported"),
+        "{message}"
+    );
     // A sentence that already is the reason is not repeated.
     let selection = "This server cannot save the selected agent with queued messages yet.";
     assert_eq!(action_failure_message(selection, selection), selection);

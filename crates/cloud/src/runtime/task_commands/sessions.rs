@@ -91,9 +91,12 @@ impl RuntimeControl {
         let plain = self
             .master
             .open_api(&context(owner, id, sid, "session", "metadata"), cipher)
-            .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))?;
-        serde_json::from_slice::<Value>(&plain)
-            .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_session_unavailable",
+            ))?;
+        serde_json::from_slice::<Value>(&plain).map_err(ApiError::unavailable_because(
+            "cloud_task_session_unavailable",
+        ))
     }
     fn task_registered_chat(
         &self,
@@ -290,7 +293,9 @@ impl RuntimeControl {
                     &context(owner, id, session, "session", "metadata"),
                     &json!({}).to_string(),
                 )
-                .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
+                .map_err(ApiError::unavailable_because(
+                    "cloud_task_command_encryption_failed",
+                ))?;
             added += sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,metadata_ciphertext,created_at) VALUES($1,$2,$3,'active',$4,$5) ON CONFLICT DO NOTHING")
                 .bind(id)
                 .bind(session)

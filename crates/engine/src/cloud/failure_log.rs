@@ -142,8 +142,14 @@ mod tests {
         assert_eq!(throttle.admit_at("a", start), Some(0));
         assert_eq!(throttle.admit_at("a", start + Duration::from_secs(1)), None);
         assert_eq!(throttle.admit_at("a", start + Duration::from_secs(2)), None);
-        assert_eq!(throttle.admit_at("b", start + Duration::from_secs(2)), Some(0));
-        assert_eq!(throttle.admit_at("a", start + QUIET + Duration::from_secs(1)), Some(2));
+        assert_eq!(
+            throttle.admit_at("b", start + Duration::from_secs(2)),
+            Some(0)
+        );
+        assert_eq!(
+            throttle.admit_at("a", start + QUIET + Duration::from_secs(1)),
+            Some(2)
+        );
     }
 
     #[test]
@@ -155,8 +161,7 @@ mod tests {
         .into();
         assert_eq!(reason(&failure), "http 503 workspace_gateway_reconnecting");
         let bare: anyhow::Error =
-            super::super::CloudHttpFailure::from_body(reqwest::StatusCode::BAD_GATEWAY, b"")
-                .into();
+            super::super::CloudHttpFailure::from_body(reqwest::StatusCode::BAD_GATEWAY, b"").into();
         assert_eq!(reason(&bare), "http 502");
         let other = anyhow::anyhow!("disk full").context("could not save the queue");
         assert_eq!(reason(&other), "could not save the queue: disk full");

@@ -22,7 +22,6 @@ use axum::{
 const ARCHIVE_OBJECT: &str = "archive/{operation}/{object}";
 const GATEWAY: &str = "gateway";
 
-
 /// The routes a chat's messages and computer actions go through.
 fn logged(route: &str) -> bool {
     let Some(rest) = route.strip_prefix("/v1/cloud/workspaces/{id}/") else {

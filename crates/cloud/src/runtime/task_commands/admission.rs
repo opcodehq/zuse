@@ -93,7 +93,9 @@ impl RuntimeControl {
                 &context(owner, id, "", "policy", "1"),
                 &serde_json::to_string(&policy).map_err(|_| error("cloud_task_policy_invalid"))?,
             )
-            .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_command_encryption_failed",
+            ))?;
         sqlx::query("INSERT INTO zuse_rust_task_command_policies(workspace_id,owner_id,policy_revision,ciphertext,created_at,updated_at) VALUES($1,$2,1,$3,$4,$4)").bind(id).bind(owner).bind(ciphertext).bind(now).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) VALUES($1,$2,$3,'active',$4)").bind(id).bind(session).bind(required(row,"chat_id")?).bind(now).execute(&mut **tx).await?;
         Ok(())
@@ -112,9 +114,12 @@ impl RuntimeControl {
                 &context(owner, id, "", "policy", &revision.to_string()),
                 &cipher,
             )
-            .map_err(ApiError::unavailable_because("cloud_task_policy_unavailable"))?;
-        let mut policy: Policy = serde_json::from_slice(&text)
-            .map_err(ApiError::unavailable_because("cloud_task_policy_unavailable"))?;
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_policy_unavailable",
+            ))?;
+        let mut policy: Policy = serde_json::from_slice(&text).map_err(
+            ApiError::unavailable_because("cloud_task_policy_unavailable"),
+        )?;
         if row["request_config"]["agentConnectionId"].as_str() != policy.connection_id.as_deref()
             || row["request_config"]["agentConnectionOwnerId"].as_str()
                 != policy.connection_owner_id.as_deref()
@@ -168,7 +173,9 @@ impl RuntimeControl {
                 &context(owner, id, "", "policy", &revision.to_string()),
                 &serde_json::to_string(policy).map_err(|_| error("cloud_task_policy_invalid"))?,
             )
-            .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
+            .map_err(ApiError::unavailable_because(
+                "cloud_task_command_encryption_failed",
+            ))?;
         let changed = sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$3,updated_at=$4,policy_revision=$6 WHERE workspace_id=$1 AND owner_id=$2 AND policy_revision=$5")
             .bind(id).bind(owner).bind(ciphertext).bind(now).bind(previous).bind(revision)
             .execute(&mut **tx).await?;
@@ -368,7 +375,9 @@ impl RuntimeControl {
                     &context(owner, id, &request.session_id, "session", "metadata"),
                     &json!({"title":title}).to_string(),
                 )
-                .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
+                .map_err(ApiError::unavailable_because(
+                    "cloud_task_command_encryption_failed",
+                ))?;
             sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,metadata_ciphertext,created_at) VALUES($1,$2,$3,'active',$4,$5)").bind(id).bind(&request.session_id).bind(required(row,"chat_id")?).bind(metadata).bind(now).execute(&mut **tx).await?;
             sqlx::query("INSERT INTO zuse_rust_account_event_outbox(owner_id,kind,resource_id,workspace_id,payload,created_at) VALUES($1,'task-command-progress',$2,$3,'{\"commandAdmissionVersion\":2,\"sessionsChanged\":true}'::jsonb,$4)").bind(owner).bind(&request.session_id).bind(id).bind(now).execute(&mut **tx).await?;
             let acceptance = json!({"commandId":request.command_id,"durablyAdmitted":true,"sessionId":request.session_id,"threadId":row["chat_id"],"createdAt":now});
@@ -1018,12 +1027,12 @@ impl RuntimeControl {
                 .bind(id).bind(session).fetch_one(&mut **tx).await?;
             let metadata_context = context(owner, id, session, "session", "metadata");
             let mut updated = if let Some(previous) = previous {
-                let text = self
-                    .master
-                    .open_api(&metadata_context, &previous)
-                    .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))?;
-                serde_json::from_slice::<Value>(&text)
-                    .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))?
+                let text = self.master.open_api(&metadata_context, &previous).map_err(
+                    ApiError::unavailable_because("cloud_task_session_unavailable"),
+                )?;
+                serde_json::from_slice::<Value>(&text).map_err(ApiError::unavailable_because(
+                    "cloud_task_session_unavailable",
+                ))?
             } else {
                 json!({})
             };
@@ -1034,7 +1043,9 @@ impl RuntimeControl {
             let metadata = self
                 .master
                 .seal_api(&metadata_context, &updated.to_string())
-                .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
+                .map_err(ApiError::unavailable_because(
+                    "cloud_task_command_encryption_failed",
+                ))?;
             sqlx::query("UPDATE zuse_rust_task_command_sessions SET metadata_ciphertext=$3 WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).bind(metadata).execute(&mut **tx).await?;
         }
         let interrupt = if matches!(payload, SessionCommandPayload::Interrupt {}) {
@@ -1103,9 +1114,12 @@ impl RuntimeControl {
                         let text = self
                             .master
                             .open_api(&context(owner, id, session, "session", "metadata"), &cipher)
-                            .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))?;
-                        let value: Value = serde_json::from_slice(&text)
-                            .map_err(ApiError::unavailable_because("cloud_task_session_unavailable"))?;
+                            .map_err(ApiError::unavailable_because(
+                                "cloud_task_session_unavailable",
+                            ))?;
+                        let value: Value = serde_json::from_slice(&text).map_err(
+                            ApiError::unavailable_because("cloud_task_session_unavailable"),
+                        )?;
                         value["title"].as_str().map(str::to_owned)
                     } else {
                         None
@@ -1216,7 +1230,9 @@ impl RuntimeControl {
                 &context(owner, id, session, "presentation", command),
                 &presentation.to_string(),
             )
-            .map_err(ApiError::unavailable_because("cloud_command_encryption_failed"))?;
+            .map_err(ApiError::unavailable_because(
+                "cloud_command_encryption_failed",
+            ))?;
         sqlx::query("INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,fingerprint,state,presentation_ciphertext,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'queued',$6,$7,$7)").bind(id).bind(command).bind(session).bind(if run||matches!(payload,SessionCommandPayload::Steer{..}){Some(message)}else{None}).bind(&envelope.fingerprint).bind(cipher).bind(now).execute(&mut **tx).await?;
         // Server-held files stay in object storage until this command (or
         // another that binds them) reports the computer has them.
@@ -1274,9 +1290,12 @@ impl RuntimeControl {
                 id,
                 required(row, "wrapped_transcript_key")?,
             )
-            .map_err(ApiError::unavailable_because("cloud_command_key_unavailable"))?;
-        let key = CommandKey::parse(&key)
-            .map_err(ApiError::unavailable_because("cloud_command_key_unavailable"))?;
+            .map_err(ApiError::unavailable_because(
+                "cloud_command_key_unavailable",
+            ))?;
+        let key = CommandKey::parse(&key).map_err(ApiError::unavailable_because(
+            "cloud_command_key_unavailable",
+        ))?;
         let mut envelope = CommandEnvelope {
             protocol_version: zuse_protocol::cloud_commands::PROTOCOL_VERSION,
             workspace_id: id.into(),
@@ -1294,9 +1313,11 @@ impl RuntimeControl {
             actor,
             author: None,
         };
-        let (iv, ciphertext) = key
-            .encrypt(&envelope, bytes)
-            .map_err(ApiError::unavailable_because("cloud_command_encryption_failed"))?;
+        let (iv, ciphertext) =
+            key.encrypt(&envelope, bytes)
+                .map_err(ApiError::unavailable_because(
+                    "cloud_command_encryption_failed",
+                ))?;
         envelope.iv = iv;
         envelope.ciphertext = ciphertext;
         Ok(envelope)
