@@ -79,6 +79,7 @@ impl CloudTarget {
                 None => (Value::Null, frame.err.take()),
             };
             if let Some(error) = error {
+                tracing::warn!(workspace = %self.workspace, method, %error, "cloud command refused");
                 return Err(match error.strip_prefix("capability error: ") {
                     Some(code) => RpcError::Capability(code.to_owned()),
                     None => RpcError::Failed(error),
@@ -297,6 +298,7 @@ impl super::remote_connection::Source for Source {
                 self.used.store(epoch, std::sync::atomic::Ordering::Release);
                 break epoch;
             } else if let Some(message) = stop_message(&value) {
+                tracing::warn!(workspace = %self.target.workspace, state = %value["state"], reason = %value["reason"], %message, "cloud computer connection stopped");
                 *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
                 return Err(RpcError::Failed(message));
             }
@@ -379,6 +381,7 @@ async fn forward(
     let mut stream = match result {
         Ok(stream) => stream,
         Err(error) => {
+            tracing::warn!(%workspace, %method, %error, "relayed cloud call failed");
             let frame = zuse_rpc::ServerFrame {
                 id,
                 err: Some(error.to_string()),
@@ -395,6 +398,7 @@ async fn forward(
         } else if let Some(value) = frame.item.take() {
             serde_json::to_string(&value)
         } else if let Some(error) = frame.err.take() {
+            tracing::warn!(%workspace, %method, %error, "relayed cloud call answered with an error");
             serde_json::to_string(&zuse_rpc::ServerFrame {
                 id,
                 err: Some(error),

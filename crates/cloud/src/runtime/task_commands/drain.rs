@@ -114,9 +114,9 @@ impl RuntimeControl {
                 ),
                 required(item, "ciphertext")?,
             )
-            .map_err(|_| ApiError::unavailable("cloud_task_queue_unavailable"))?;
+            .map_err(ApiError::unavailable_because("cloud_task_queue_unavailable"))?;
         serde_json::from_slice(&text)
-            .map_err(|_| ApiError::unavailable("cloud_task_queue_unavailable"))
+            .map_err(ApiError::unavailable_because("cloud_task_queue_unavailable"))
     }
     /// One bounded ordinary-worker action. The cached catalog probe keeps old
     /// schemas from parsing optional-table queries without disabling ongoing

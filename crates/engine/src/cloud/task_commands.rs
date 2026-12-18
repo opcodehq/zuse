@@ -802,6 +802,16 @@ pub(super) async fn maybe_forward(
         organization.clone(),
         workspace.clone(),
     );
+    // What a failure is logged with: never the message text or files.
+    let chat = p["chatId"]
+        .as_str()
+        .or_else(|| p["request"]["chatId"].as_str())
+        .map(str::to_owned);
+    let mut command_id: Option<String> = p["request"]["commandId"]
+        .as_str()
+        .or_else(|| p["cloudCommandId"].as_str())
+        .map(str::to_owned);
+    let logged_workspace = workspace.clone();
     let run=async {
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
@@ -857,8 +867,16 @@ pub(super) async fn maybe_forward(
                             previous=page.clone();
                             return Some((json!({"id":id,"item":page}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));
                         }
-                        Err(_) if periodic=>continue,
-                        Err(_)=>return Some((json!({"id":id,"err":"Cloud queue could not be revalidated. Reopen this computer."}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read))),
+                        Err(error) if periodic=>{
+                            if let Some(repeats)=super::failure_log::admit(&format!("queue {workspace} {session}")){
+                                tracing::warn!(workspace=%workspace,chat=%session,repeats,reason=%super::failure_log::reason(&error),error=%format!("{error:#}"),"cloud queue revalidation failed");
+                            }
+                            continue
+                        },
+                        Err(error)=>{
+                            tracing::warn!(workspace=%workspace,chat=%session,reason=%super::failure_log::reason(&error),error=%format!("{error:#}"),"cloud queue could not be revalidated");
+                            return Some((json!({"id":id,"err":format!("Cloud queue could not be revalidated. Reopen this computer. ({})",super::failure_log::reason(&error))}),(api,auth,account,organization,workspace,session,feed,receiver,None,previous,next_read)));
+                        }
                     }
                 }
             }).boxed();
@@ -878,7 +896,7 @@ pub(super) async fn maybe_forward(
             let row=queue_row(before.as_ref(),&p).ok_or_else(||anyhow::anyhow!("The queue changed. Review its current row before editing."))?;
             if name!=methods::BEGIN_QUEUED_MESSAGE_EDIT {for key in["attachments","fileRefs","skillRefs","annotations","asGoal","runSelection"]{if p.get(key).is_none(){if let Some(value)=row.get(key).or_else(||row["input"].get(key)){p[key]=value.clone();}}}}
         }
-        let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{normalize(name,&p)?};
+        let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{normalize(name,&p).inspect_err(|error|tracing::warn!(workspace=%workspace,chat=?chat,method=name,error=%format!("{error:#}"),"cloud task command refused before sending"))?};
         let selected_queue = match &request.action {wire::Action::Queue{input,..}|wire::Action::Edit{input,..}=>input.run_selection.is_some(),_=>false};
         ensure!(!selected_queue || queue_selection_version==wire::QUEUE_RUN_SELECTION_VERSION,"This server cannot save the selected agent with queued messages yet. Your draft is preserved; wait for the current turn to finish, then Send.");
         // A server older than this app takes fewer files per message (eight)
@@ -887,12 +905,18 @@ pub(super) async fn maybe_forward(
         ensure!(files<=attachment_limit,"{}",zuse_protocol::cloud_assets::too_many_message(attachment_limit));
         scoped(&auth,&account,organization.as_deref())?;
         let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
+        command_id=Some(request.command_id.clone());
+        let attempt_failed=|attempt:&'static str,error:&anyhow::Error|{
+            tracing::warn!(workspace=%workspace,chat=?chat,method=name,command_id=%request.command_id,attempt,reason=%super::failure_log::reason(error),error=%format!("{error:#}"),"cloud task command not admitted");
+        };
         let mut result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        if let Err(error)=&result {attempt_failed("first",error);}
         let retry_started = tokio::time::Instant::now();
         while retry_starting_steer(&request.action, result.as_ref().err().and_then(|e| e.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_, code)| code.as_deref()), retry_started.elapsed()) {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             scoped(&auth,&account,organization.as_deref())?;
             result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+            if let Err(error)=&result {attempt_failed("steer-wait",error);}
         }
         // The exact typed body/ID is retained by this owned operation. A lost HTTP
         // response never becomes a different command or an opaque guest RPC.
@@ -903,7 +927,7 @@ pub(super) async fn maybe_forward(
         let result=match result {Ok(value)=>value,Err(original) if original.downcast_ref::<super::TaskRejection>().is_some()||original.downcast_ref::<super::unknown_outcome::UnknownOutcome>().is_some()=>return Err(original),Err(original)=>{
             scoped(&auth,&account,organization.as_deref())?;
             match api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await{
-                Ok(value)=>value,Err(_)=>return Err(original),
+                Ok(value)=>value,Err(retry)=>{attempt_failed("retry",&retry);return Err(original)},
             }
         }};
         scoped(&auth,&account,organization.as_deref())?;
@@ -921,6 +945,18 @@ pub(super) async fn maybe_forward(
             .revoke(&cleanup.1, cleanup.2.as_deref(), &cleanup.3);
     }
     run.map_err(|error| {
+        // The real cause is logged here, where it is still known; the app
+        // gets a sentence that names the same reason.
+        let reason = super::failure_log::reason(&error);
+        tracing::warn!(
+            workspace = %logged_workspace,
+            chat = ?chat,
+            method = name,
+            command_id = ?command_id,
+            reason = %reason,
+            error = %format!("{error:#}"),
+            "cloud task command failed"
+        );
         if let Some(rejection) = error.downcast_ref::<super::TaskRejection>() {
             rejection.rpc()
         } else if let Some(unknown) = error.downcast_ref::<super::unknown_outcome::UnknownOutcome>()
@@ -938,7 +974,7 @@ pub(super) async fn maybe_forward(
                 .downcast_ref::<super::CloudHttpFailure>()
                 .and_then(|super::CloudHttpFailure(_, code)| code.as_deref())
                 .unwrap_or(&description);
-            RpcError::Failed(action_failure_message(code))
+            RpcError::Failed(action_failure_message(code, &reason))
         }
     })
 }
@@ -953,9 +989,19 @@ fn retry_starting_steer(
         && elapsed < std::time::Duration::from_secs(10)
 }
 
-fn action_failure_message(error: &str) -> String {
+/// The sentence for a failed cloud action. `error` is the server's code (or
+/// the error text when it gave none); `reason` is the stable reason the
+/// sentence always ends with, so a shown or copied failure says what failed.
+fn action_failure_message(error: &str, reason: &str) -> String {
+    let with_reason = |message: &str| {
+        if reason.is_empty() || message.contains(reason) {
+            message.to_owned()
+        } else {
+            format!("{message} ({reason})")
+        }
+    };
     if error.contains(zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED) {
-        return "This workspace needs a paid plan. Open Settings → Billing to upgrade.".into();
+        return with_reason("This workspace needs a paid plan. Open Settings → Billing to upgrade.");
     }
     for (code, message) in [
         (
@@ -984,13 +1030,15 @@ fn action_failure_message(error: &str) -> String {
         ),
     ] {
         if error.contains(code) {
-            return message.into();
+            return with_reason(message);
         }
     }
     if error.contains("cannot save the selected agent") {
-        error.into()
+        with_reason(error)
     } else {
-        "The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.".into()
+        with_reason(
+            "The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.",
+        )
     }
 }
 

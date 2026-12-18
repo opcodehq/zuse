@@ -205,7 +205,7 @@ impl RuntimeControl {
             let (_, wrapped) = self
                 .master
                 .create_transcript_key(&access.owner_id, id)
-                .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
+                .map_err(ApiError::unavailable_because("cloud_transcript_key_unavailable"))?;
             sqlx::query("UPDATE api_cloud_workspaces SET wrapped_transcript_key=$2,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1")
                 .bind(id).bind(&wrapped).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
             row["wrapped_transcript_key"] = json!(wrapped);
@@ -216,7 +216,7 @@ impl RuntimeControl {
         let key = self
             .master
             .open_transcript_key(&access.owner_id, id, wrapped)
-            .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
+            .map_err(ApiError::unavailable_because("cloud_transcript_key_unavailable"))?;
         let enabled = !blocked(&row)
             && row["desired_state"] != "archived"
             && row["request_config"]["runtimeRpcProtocol"]
@@ -593,7 +593,7 @@ impl RuntimeControl {
                 }
                 leases.push(RuntimeLease {
                     command: serde_json::from_value(candidate.get("envelope"))
-                        .map_err(|_| ApiError::unavailable("cloud_mailbox_envelope_invalid"))?,
+                        .map_err(ApiError::unavailable_because("cloud_mailbox_envelope_invalid"))?,
                     workspace_sequence: candidate.get("workspace_sequence"),
                     lease_token: token,
                     lease_deadline: deadline,

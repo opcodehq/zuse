@@ -909,7 +909,14 @@ pub(crate) async fn handle_with_api(
     let forward = environment
         .client
         .forward(name, params["params"].clone())
-        .await?;
+        .await
+        .inspect_err(|error| {
+            if let Some(repeats) =
+                super::failure_log::admit(&format!("forward {workspace} {name} {error}"))
+            {
+                tracing::warn!(%workspace, method = name, repeats, %error, "cloud computer call failed");
+            }
+        })?;
     let stream = futures::stream::unfold(
         (environment, forward),
         move |(environment, mut forward)| async move {

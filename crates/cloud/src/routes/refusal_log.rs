@@ -9,7 +9,9 @@
 //! included with server errors as well: a runtime shows every failed grant as
 //! "reconnecting", so the code here is the only record of why. The gateway
 //! upgrade also logs server errors, which a desktop only sees as a closed
-//! socket.
+//! socket. Every logged route logs its server errors (at warn) as well as
+//! its refusals: a desktop shows a 5xx only as "not confirmed", so this line
+//! is the server's record of what failed.
 use crate::error::ErrorCode;
 use axum::{
     extract::{MatchedPath, Request},
@@ -18,15 +20,8 @@ use axum::{
 };
 
 const ARCHIVE_OBJECT: &str = "archive/{operation}/{object}";
-const PROVIDER_GRANT: &str = "runtime/providers/{provider}/grant";
 const GATEWAY: &str = "gateway";
 
-/// Routes whose server errors are logged too, not only refusals.
-fn logs_server_errors(route: &str) -> bool {
-    [ARCHIVE_OBJECT, PROVIDER_GRANT, GATEWAY]
-        .iter()
-        .any(|rest| route.strip_prefix("/v1/cloud/workspaces/{id}/") == Some(rest))
-}
 
 /// The routes a chat's messages and computer actions go through.
 fn logged(route: &str) -> bool {
@@ -65,10 +60,18 @@ pub(super) async fn log(request: Request, next: Next) -> Response {
         .to_owned();
     let response = next.run(request).await;
     let status = response.status();
-    if status.is_client_error() || (status.is_server_error() && logs_server_errors(&route)) {
-        let code = response.extensions().get::<ErrorCode>().map_or("", |c| c.0);
+    let code = response.extensions().get::<ErrorCode>().map_or("", |c| c.0);
+    if status.is_server_error() {
+        tracing::warn!(
+            status = status.as_u16(),
+            code,
+            workspace = %workspace,
+            route = %route,
+            "Cloud workspace request failed"
+        );
+    } else if status.is_client_error() {
         tracing::info!(
-            status = response.status().as_u16(),
+            status = status.as_u16(),
             code,
             workspace = %workspace,
             route = %route,
@@ -93,14 +96,13 @@ mod tests {
         ));
     }
     #[test]
-    fn provider_grants_and_gateway_log_server_errors() {
-        let grant = "/v1/cloud/workspaces/{id}/runtime/providers/{provider}/grant";
-        assert!(logged(grant));
-        assert!(logs_server_errors(grant));
-        assert!(logs_server_errors("/v1/cloud/workspaces/{id}/gateway"));
-        assert!(logs_server_errors(
-            "/v1/cloud/workspaces/{id}/archive/{operation}/{object}"
+    fn provider_grants_gateway_and_task_commands_are_logged() {
+        // Every logged route logs its server errors too.
+        assert!(logged(
+            "/v1/cloud/workspaces/{id}/runtime/providers/{provider}/grant"
         ));
-        assert!(!logs_server_errors("/v1/cloud/workspaces/{id}/pause"));
+        assert!(logged("/v1/cloud/workspaces/{id}/gateway"));
+        assert!(logged("/v1/cloud/workspaces/{id}/task-commands"));
+        assert!(logged("/v1/cloud/workspaces/{id}/pause"));
     }
 }

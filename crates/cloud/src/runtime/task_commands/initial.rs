@@ -162,7 +162,7 @@ impl RuntimeControl {
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
                 .seal_api(&context(owner, id, session, kind, key), &value.to_string())
-                .map_err(|_| ApiError::unavailable("cloud_task_command_encryption_failed"))
+                .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))
         };
         let policy_ciphertext = self
             .master
@@ -170,7 +170,7 @@ impl RuntimeControl {
                 &context(owner, id, "", "policy", "1"),
                 &serde_json::to_string(&policy).map_err(|_| error("cloud_task_policy_invalid"))?,
             )
-            .map_err(|_| ApiError::unavailable("cloud_task_command_encryption_failed"))?;
+            .map_err(ApiError::unavailable_because("cloud_task_command_encryption_failed"))?;
         let session_ciphertext = seal(
             "session",
             "metadata",
@@ -233,9 +233,9 @@ impl RuntimeControl {
             let key = self
                 .master
                 .open_transcript_key(owner, id, required(row, "wrapped_transcript_key")?)
-                .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
+                .map_err(ApiError::unavailable_because("cloud_command_key_unavailable"))?;
             let key = CommandKey::parse(&key)
-                .map_err(|_| ApiError::unavailable("cloud_command_key_unavailable"))?;
+                .map_err(ApiError::unavailable_because("cloud_command_key_unavailable"))?;
             let bytes = zeroize::Zeroizing::new(
                 serde_json::to_vec(&native).map_err(|_| error("cloud_task_command_invalid"))?,
             );
@@ -272,7 +272,7 @@ impl RuntimeControl {
             };
             let (iv, ciphertext) = key
                 .encrypt(&envelope, &bytes)
-                .map_err(|_| ApiError::unavailable("cloud_command_encryption_failed"))?;
+                .map_err(ApiError::unavailable_because("cloud_command_encryption_failed"))?;
             envelope.iv = iv;
             envelope.ciphertext = ciphertext;
             if !envelope.eligible() {

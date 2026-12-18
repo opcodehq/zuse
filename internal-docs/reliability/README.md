@@ -115,6 +115,37 @@ of them needs a written reason in its PR.
     first, stop patching. Write one redesign PR (one type, one resolver, old
     paths deleted) with a test that would have caught both.
 
+## Errors are logged where they happen; no catch-all messages
+
+A failure that reaches the user as "The cloud action was not confirmed" and
+nowhere else costs hours. Every failure on the cloud path keeps its cause:
+
+- **Log at the failure point.** `tracing::warn!` (or `error!`) where the error
+  is still known, with structured fields: workspace, chat or session, method or
+  op, command id, HTTP status, server error code, and the error with its chain
+  (`%format!("{error:#}")`). Never log tokens, Authorization headers, request
+  bodies, query strings, prompt text, file contents or other secrets.
+- **The desktop engine logs every cloud HTTP failure once, centrally.**
+  `CloudApi::exchange_conditional` logs each non-success answer (method, route,
+  status, code) and each transport failure (without the URL) through
+  `cloud/failure_log.rs`. Cloud RPCs log their method and full cause in
+  `failure_log::rpc_failure`; task commands log every admission attempt and
+  the final outcome in `task_commands::maybe_forward`.
+- **User-visible text keeps a stable reason.** A friendly sentence ends with
+  the reason, e.g. `… (cloud_task_unreachable)` or
+  `… (http 503 workspace_gateway_reconnecting)`; the copy button copies the
+  whole text. When no sentence fits, show the real error text, never a new
+  generic catch-all. `action_failure_message` is tested to keep the reason.
+- **The server logs every 5xx on logged routes** (`routes/refusal_log.rs`) at
+  warn, 4xx refusals at info, and `ApiError::unavailable_because(code)` logs
+  where an internal 503 came from and the kind of its cause (SQLSTATE or sqlx
+  kind, never the error text).
+- **The runtime logs refusals** (`cloud_server_command_admission_required` with
+  method and op, mailbox decode refusals and lease expiries).
+- **Rate-limit loops, don't silence them.** A loop that fails every second logs
+  the first failure and then once a minute with a repeat count
+  (`failure_log::Throttle`), or logs on change.
+
 ## Adding an entry
 
 For a new incident in a known class:

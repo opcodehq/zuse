@@ -370,10 +370,10 @@ impl RpcService for Controller {
                         if method == methods::CLOUD_ENVIRONMENT && params.get("interactiveResume").is_none() { params["interactiveResume"] = json!(false); }
                         cloud::environment::handle_with_api(&self.auth, method, params, self.api.clone()).await?
                     }
-                    methods::CLOUD_PAUSE => RpcReply::value(&cloud::environment::pause_with_api(&self.auth, params, self.api.clone()).await.map_err(cloud::rpc_error)?)?,
+                    methods::CLOUD_PAUSE => RpcReply::value(&cloud::environment::pause_with_api(&self.auth, params, self.api.clone()).await.map_err(|error| cloud::failure_log::rpc_failure(method, error))?)?,
                     _ => {
                         if method == methods::CLOUD_CREATE && params["attachmentTransfers"].as_array().is_some_and(|v| !v.is_empty()) { return Err(RpcError::BadParams("Upload attachments directly to the selected cloud computer; local file transfers are unavailable on this controller.".into())); }
-                        RpcReply::value(&self.api.handle(&self.auth, method, params).await.map_err(cloud::rpc_error)?)?
+                        RpcReply::value(&self.api.handle(&self.auth, method, params).await.map_err(|error| cloud::failure_log::rpc_failure(method, error))?)?
                     }
                 }
             }
