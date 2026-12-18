@@ -1,8 +1,5 @@
 //! One pending GitHub transaction, shared by native and browser settings.
 use super::*;
-/// The desktop app receives `zuse://github/confirm` links from the OAuth
-/// browser; the browser-hosted settings page cannot, so it keeps typing.
-const CODE_ARRIVES_BY_LINK: bool = !cfg!(target_arch = "wasm32");
 impl RepositoryPanel {
     pub(super) fn github_started(&mut self, data: Value, cx: &mut Context<Self>) {
         if let Some(id) = data["operationId"].as_str() {
@@ -267,6 +264,9 @@ impl RepositoryPanel {
         );
         cx.notify();
     }
+    /// The GitHub connection under way, one action at a time: finish in the
+    /// browser, choose an account, enter the browser's code, or try again.
+    /// Its status polls on its own, so there is nothing to refresh.
     pub(super) fn github_operation_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
         let operation = self.github_operation.as_ref()?;
         let state = operation["state"].as_str().unwrap_or("failed");
@@ -274,60 +274,45 @@ impl RepositoryPanel {
             .pending
             .values()
             .any(|p| matches!(p.kind, "github-select" | "github-confirm" | "github-cancel"));
-        let title = match state {
-            "choosing" => "Choose a GitHub installation",
-            "confirming" => "Confirm the GitHub connection",
-            "expired" => "GitHub sign-in expired",
-            "cancelled" => "GitHub sign-in cancelled",
-            "failed" => "GitHub connection needs attention",
-            _ => "Finish signing in with GitHub",
-        };
-        let description = if state == "confirming" {
-            let login = operation["user"]["login"]
-                .as_str()
-                .unwrap_or("a GitHub account");
-            if CODE_ARRIVES_BY_LINK {
+        let finished = matches!(state, "expired" | "cancelled" | "failed");
+        let login = operation["user"]["login"].as_str();
+        let (title, description) = match state {
+            "choosing" => (
+                "Choose a GitHub account",
+                "Pick the account or organization whose repositories Zuse should use.".to_owned(),
+            ),
+            "confirming" => (
+                "Enter the code from your browser",
                 format!(
-                    "Your browser signed in as {login}. Click Open Zuse there and Zuse finishes connecting. If you did not just sign in to GitHub yourself, cancel."
-                )
-            } else {
-                format!(
-                    "Your browser signed in as {login}. Enter the code shown there to connect it to this account. If you did not just sign in to GitHub yourself, cancel."
-                )
-            }
-        } else if state == "choosing" {
-            operation["user"]["login"]
-                .as_str()
-                .map(|login| {
-                    format!("Signed in as {login}. Choose where Zuse may access repositories.")
-                })
-                .unwrap_or_else(|| "Choose where Zuse may access repositories.".into())
-        } else {
-            "Complete authorization in your browser. This connection belongs to your account."
-                .into()
+                    "Your browser signed in as {}. If Zuse didn't open from there, type the code shown on that page. If you didn't just sign in to GitHub yourself, cancel.",
+                    login.unwrap_or("a GitHub account")
+                ),
+            ),
+            "expired" => (
+                "GitHub sign-in expired",
+                "Start again to connect GitHub.".to_owned(),
+            ),
+            "cancelled" => (
+                "GitHub sign-in cancelled",
+                "Start again to connect GitHub.".to_owned(),
+            ),
+            "failed" => (
+                "GitHub didn't connect",
+                "Start again to connect GitHub.".to_owned(),
+            ),
+            _ => (
+                "Finish in your browser",
+                "Sign in to GitHub and install Zuse on the account whose repositories it should use. Zuse continues here on its own."
+                    .to_owned(),
+            ),
         };
         let mut body = column().child(cs::setting_row(true, title, description, None));
         if state == "confirming" {
             let ready = !self.github_code.read(cx).value(cx).trim().is_empty();
-            // On the desktop this is a fallback: the browser hands the code
-            // over through the Zuse app link.
-            let (title, description) = if CODE_ARRIVES_BY_LINK {
-                (
-                    "Zuse didn't open?",
-                    "Enter the code shown in the browser tab instead.",
-                )
-            } else {
-                (
-                    "Confirmation code",
-                    "Shown in the browser tab where you signed in to GitHub.",
-                )
-            };
-            body = body.child(cs::setting_row_content(
-                false,
-                title,
-                description,
-                None,
+            body = body.child(
                 row()
+                    .px(px(12.))
+                    .pb(px(12.))
                     .gap(px(8.))
                     .child(
                         s::field()
@@ -336,68 +321,48 @@ impl RepositoryPanel {
                             .child(self.github_code.clone()),
                     )
                     .child(
-                        cs::button(
-                            "github-confirm-code",
-                            "Confirm",
-                            !CODE_ARRIVES_BY_LINK,
-                            busy || !ready,
-                            busy,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.github_confirm(cx))),
+                        cs::button("github-confirm-code", "Confirm", true, busy || !ready, busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.github_confirm(cx))),
+                    )
+                    .child(
+                        cs::button("github-operation-cancel", "Cancel", false, busy, false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.github_poll = None;
+                                this.github_action("github-cancel", "cancel", None, cx);
+                            })),
                     ),
-            ));
+            );
+            // Its Cancel sits beside Confirm; nothing else to offer.
+            return Some(body);
         }
-        if state == "choosing" {
-            if let Some(installations) = operation["installations"].as_array() {
-                for installation in installations {
-                    let Some(id) = installation["installationId"].as_i64() else {
-                        continue;
-                    };
-                    let login = installation["accountLogin"]
-                        .as_str()
-                        .unwrap_or("GitHub account")
-                        .to_owned();
-                    let suspended = installation["suspended"].as_bool().unwrap_or(false);
-                    body = body.child(cs::setting_row(
-                        false,
-                        login,
-                        if suspended {
-                            "Installation suspended"
-                        } else {
-                            "Use this installation with your own GitHub identity"
-                        },
-                        Some(
-                            cs::button(
-                                SharedString::from(format!("github-installation-{id}")),
-                                "Connect",
-                                false,
-                                busy || suspended,
-                                busy,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.github_action("github-select", "select", Some(id), cx)
-                            }))
-                            .into_any_element(),
-                        ),
-                    ));
-                }
-                if installations.is_empty() {
-                    body=body.child(cs::setting_row(false,"No installations yet","Install the app on your account or an organization below. If an organization needs approval, GitHub sends the request to its owners; refresh once it's approved.",None));
-                }
-            }
-            if let Some(url) = operation["installUrl"]
-                .as_str()
-                .filter(|url| url.starts_with("https://github.com/apps/"))
-            {
-                let url = url.to_owned();
+        if state == "choosing"
+            && let Some(installations) = operation["installations"].as_array()
+        {
+            for installation in installations {
+                let Some(id) = installation["installationId"].as_i64() else {
+                    continue;
+                };
+                let login = installation["accountLogin"]
+                    .as_str()
+                    .unwrap_or("GitHub account")
+                    .to_owned();
+                let suspended = installation["suspended"].as_bool().unwrap_or(false);
                 body = body.child(cs::setting_row(
                     false,
-                    "Add an installation",
-                    "Install the App or request organization approval, then refresh this list.",
+                    login,
+                    if suspended { "Suspended on GitHub" } else { "" },
                     Some(
-                        cs::button("github-install-app", "Open GitHub", false, busy, false)
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
-                            .into_any_element(),
+                        cs::button(
+                            SharedString::from(format!("github-installation-{id}")),
+                            "Use",
+                            false,
+                            busy || suspended,
+                            busy,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.github_action("github-select", "select", Some(id), cx)
+                        }))
+                        .into_any_element(),
                     ),
                 ));
             }
@@ -410,13 +375,21 @@ impl RepositoryPanel {
                 None,
             ));
         }
-        let finished = matches!(state, "expired" | "cancelled" | "failed");
+        let install = (state == "choosing")
+            .then(|| {
+                operation["installUrl"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://github.com/apps/"))
+                    .map(str::to_owned)
+            })
+            .flatten();
         let controls = row()
+            .w_full()
             .gap(px(8.))
             .when(finished, |controls| {
                 controls.child(
-                    cs::button("github-operation-retry", "Try again", true, busy, false).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    cs::button("github-operation-retry", "Start again", true, busy, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.github_poll = None;
                             this.github_operation = None;
                             this.error = None;
@@ -426,17 +399,22 @@ impl RepositoryPanel {
                                 serde_json::json!({}),
                                 cx,
                             );
-                        }),
-                    ),
+                        })),
                 )
             })
-            .child(
-                cs::button("github-operation-refresh", "Refresh", false, busy, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.github_action("github-status", "status", None, cx)
-                    }),
-                ),
-            )
+            .when_some(install, |controls, url| {
+                controls.child(
+                    cs::button(
+                        "github-install-app",
+                        "Install on another account",
+                        false,
+                        busy,
+                        false,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                )
+            })
+            .child(div().flex_1())
             .child(
                 cs::button(
                     "github-operation-cancel",

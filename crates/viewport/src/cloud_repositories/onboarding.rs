@@ -248,6 +248,18 @@ impl RepositoryPanel {
         }));
         cx.notify();
     }
+    /// Shows a GitHub connection waiting for the browser's code, as after
+    /// the browser chose an account. For review fixtures.
+    #[doc(hidden)]
+    pub fn fixture_github_confirming(&mut self, cx: &mut Context<Self>) {
+        self.github_operation = Some(json!({
+            "operationId": "00000000-0000-4000-8000-000000000000",
+            "state": "confirming",
+            "expiresAt": 4_102_444_800_000_i64,
+            "user": {"login": "octo-dev"},
+        }));
+        cx.notify();
+    }
     /// Starts connecting GitHub (installing the app) from onboarding.
     pub fn connect_github(&mut self, cx: &mut Context<Self>) {
         if !self.repository_busy() && self.can_manage() {
@@ -300,7 +312,10 @@ impl RepositoryPanel {
     /// progress shows; the step's primary button connects it.
     pub(super) fn onboarding_repositories(&mut self, cx: &mut Context<Self>) -> Div {
         let mut body = column().w_full().gap(px(12.));
-        if let Some(rows) = self.github_operation_rows(cx) {
+        // A plain wait in the browser is the primary button's to show.
+        if !self.github_waiting_in_browser()
+            && let Some(rows) = self.github_operation_rows(cx)
+        {
             body = body.child(look::card(vec![rows.into_any_element()]));
         }
         let Some(github) = self.github.as_ref().filter(|_| self.github_connected()) else {
@@ -643,9 +658,22 @@ impl RepositoryPanel {
     /// A GitHub sign-in is waiting on the browser, with nothing to choose
     /// or type here yet.
     pub fn github_waiting_in_browser(&self) -> bool {
-        self.github_operation
-            .as_ref()
-            .is_some_and(|op| op["state"] == "authorizing")
+        self.github_operation.as_ref().is_some_and(|op| {
+            matches!(
+                op["state"].as_str(),
+                Some("created" | "authorizing" | "exchanging")
+            )
+        })
+    }
+    /// The GitHub connection's card holds the next action (choose an
+    /// account, type the code, start again), so nothing else competes.
+    pub fn github_needs_input(&self) -> bool {
+        self.github_operation.as_ref().is_some_and(|op| {
+            matches!(
+                op["state"].as_str(),
+                Some("choosing" | "confirming" | "expired" | "cancelled" | "failed")
+            )
+        })
     }
     /// The GitHub sign-in page this sign-in opened, to open it again.
     pub fn github_sign_in_url(&self) -> Option<String> {

@@ -3,7 +3,7 @@
 //! account. Run under Xvfb and capture with `FIXTURE_OUT=<file.png>`.
 //!
 //! `FIXTURE_STEP` picks the step: `sign-in`, `workspace`, `local-agents`,
-//! `github`, `repositories`, `agents`, `agent-code`, `anywhere`, `plan`,
+//! `github`, `github-waiting`, `github-confirm`, `repositories`, `agents`, `agent-code`, `anywhere`, `plan`,
 //! `plan-waiting`, `plan-slow`, `plan-error`, `plan-active`,
 //! `base-computer`, `base-queued`, `base-ready`, `base-failed`,
 //! `first-task`, or a teammate's Link your GitHub: `link-github`,
@@ -77,7 +77,10 @@ fn machine(step: &str) -> Value {
 
 /// What the scripted Cloud answers for this step.
 fn cloud_reply(step: &str, method: &str) -> Result<Value, String> {
-    let connected = !matches!(step, "github" | "link-github" | "link-github-waiting");
+    let connected = !matches!(
+        step,
+        "github" | "github-waiting" | "github-confirm" | "link-github" | "link-github-waiting"
+    );
     match method {
         // A teammate's own GitHub: linked, reaching two of the workspace's
         // three repositories, or none of them.
@@ -213,7 +216,7 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
                 panel.refresh(cx);
             });
             let open = match step.as_str() {
-                "github" | "repositories" => "repositories",
+                "github" | "github-waiting" | "github-confirm" | "repositories" => "repositories",
                 "agents" | "agent-code" => "agents",
                 s if s.starts_with("plan") => "plan",
                 s if s.starts_with("base") => "base-computer",
@@ -276,8 +279,11 @@ fn build(step: String, window: &mut Window, cx: &mut Context<Fixture>) -> Fixtur
                     view.open_at(Some(open), cx);
                 }
             });
-            if step == "link-github-waiting" {
+            if step == "link-github-waiting" || step == "github-waiting" {
                 panel.update(cx, |panel, cx| panel.fixture_github_waiting(cx));
+            }
+            if step == "github-confirm" {
+                panel.update(cx, |panel, cx| panel.fixture_github_confirming(cx));
             }
             if step == "repositories" {
                 panel.update(cx, |panel, cx| {

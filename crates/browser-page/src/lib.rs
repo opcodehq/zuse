@@ -660,6 +660,19 @@ pub fn card_opening_zuse(card: &Card<'_>, link: &str) -> String {
     card_with_head(card, &refresh)
 }
 
+/// A [`card`] that reloads `href` (a same-origin path) every `seconds`,
+/// for a page waiting on something that happens elsewhere.
+pub fn card_refreshing(card: &Card<'_>, href: &str, seconds: u32) -> String {
+    if !href.starts_with('/') || href.starts_with("//") {
+        return self::card(card);
+    }
+    let refresh = format!(
+        "<meta http-equiv=\"refresh\" content=\"{seconds};url={}\">",
+        escape(href)
+    );
+    card_with_head(card, &refresh)
+}
+
 fn card_with_head(card: &Card<'_>, head: &str) -> String {
     let forms = card
         .rows

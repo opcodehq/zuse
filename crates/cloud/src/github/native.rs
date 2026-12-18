@@ -27,7 +27,7 @@ mod mentions;
 mod mentions_tests;
 mod oauth;
 pub mod organizations;
-pub use browser::{BrowserSelection, BrowserTransaction};
+pub use browser::{BrowserSelection, BrowserTransaction, SetupHint};
 pub use confirmation::AppConfirmation;
 pub use oauth::{Callback, Selection};
 #[cfg(test)]

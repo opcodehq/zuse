@@ -3766,6 +3766,9 @@ fn runtime(state: &AppState) -> Result<&RuntimeControl, ApiError> {
 #[derive(Deserialize)]
 struct GithubStateQuery {
     state: String,
+    /// Set by the waiting-for-approval page so its reloads keep waiting.
+    #[serde(default)]
+    requested: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3875,8 +3878,17 @@ async fn github_browser_page(
     headers: HeaderMap,
     Query(query): Query<GithubStateQuery>,
 ) -> Result<Response, ApiError> {
+    let github = native_github(&state)?;
+    let browser = github_browser(&headers);
+    let account = github_account_label(&state, github, &query.state, browser).await;
+    let hint = crate::github::native::SetupHint {
+        installed: None,
+        requested: query.requested.is_some(),
+    };
     Ok(github_browser_response(
-        github_page(&state, &query.state, &headers).await?,
+        github
+            .browser_page_after(&query.state, browser, account.as_deref(), hint)
+            .await?,
     ))
 }
 async fn github_browser_access(

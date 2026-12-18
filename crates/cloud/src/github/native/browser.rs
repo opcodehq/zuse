@@ -75,6 +75,15 @@ impl Choice {
 fn sort_choices(choices: &mut [Choice]) {
     choices.sort_by_key(|choice| (!choice.connected, choice.kind));
 }
+/// What GitHub's install redirect reported, so the page follows on from it.
+/// A hint only: choosing still takes the browser's own click.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetupHint {
+    /// The installation GitHub says was just created or updated.
+    pub installed: Option<i64>,
+    /// An organization owner was asked to approve the install.
+    pub requested: bool,
+}
 impl NativeGithub {
     pub fn browser_origin_matches(&self, origin: &str) -> bool {
         origin == self.config.origin.origin().ascii_serialization()
@@ -115,6 +124,19 @@ impl NativeGithub {
         state: &str,
         browser: Option<&str>,
         account: Option<&str>,
+    ) -> Result<String, ApiError> {
+        self.browser_page_after(state, browser, account, SetupHint::default())
+            .await
+    }
+    /// The browser's next step, with one obvious action: install, use the
+    /// account just installed on, choose among several, link a teammate's
+    /// own GitHub, or wait for an organization owner's approval.
+    pub async fn browser_page_after(
+        &self,
+        state: &str,
+        browser: Option<&str>,
+        account: Option<&str>,
+        setup: SetupHint,
     ) -> Result<String, ApiError> {
         let row = self.browser_row(state, browser).await?;
         let id: String = row.try_get("operation_id")?;
@@ -198,6 +220,13 @@ impl NativeGithub {
             }
         }
         sort_choices(&mut installations);
+        // Just installed: that account alone, so the next click is obvious.
+        let fresh = setup
+            .installed
+            .filter(|id| installations.iter().any(|choice| choice.id == *id));
+        if let Some(id) = fresh {
+            installations.retain(|choice| choice.id == id);
+        }
         let ids: Vec<String> = installations
             .iter()
             .map(|choice| choice.id.to_string())
@@ -217,47 +246,101 @@ impl NativeGithub {
                 },
             })
             .collect();
-        let mut actions = Vec::new();
-        if pending.browser_installation.is_none() || pending.browser_installation == Some(0) {
-            actions.push(Action::Form {
-                label: "Connect while waiting for approval",
-                action: "/v1/cloud/github/browser/identity",
-                fields: vec![("state", state.to_owned())],
-                pending: "Connecting your GitHub account…",
-            });
-        }
         let install_url = self.install_url(state);
         let refresh = format!("/v1/cloud/github/browser?state={state}");
-        actions.push(Action::Link {
-            label: "Install or request approval",
-            href: &install_url,
-            external: true,
-        });
-        actions.push(Action::Link {
-            label: "Check approval",
-            href: &refresh,
-            external: false,
-        });
-        Ok(zuse_browser_page::card(&Card {
+        let waiting = format!("{refresh}&requested=1");
+        // A teammate in a workspace that is already connected links their
+        // own GitHub; the workspace's installation is someone else's.
+        let identity_only = (pending.browser_installation.is_none()
+            || pending.browser_installation == Some(0))
+            && !connected.is_empty();
+        let fresh_title;
+        let (title, description, actions, refresh_after) = if let Some(choice) =
+            fresh.and(installations.first())
+        {
+            fresh_title = format!("Use {}", choice.login);
+            (
+                fresh_title.as_str(),
+                "Zuse is installed there. Use it for this workspace's repositories.",
+                vec![Action::Link {
+                    label: "Choose another account",
+                    href: &refresh,
+                    external: false,
+                }],
+                None,
+            )
+        } else if !installations.is_empty() {
+            (
+                "Choose a GitHub account",
+                "Pick the account or organization whose repositories Zuse should use.",
+                vec![Action::Link {
+                    label: "Install on another account",
+                    href: &install_url,
+                    external: false,
+                }],
+                None,
+            )
+        } else if identity_only {
+            (
+                "Link your GitHub",
+                "Zuse is already set up for this workspace. Link your account so cloud chats push and open pull requests as you.",
+                vec![Action::Form {
+                    label: "Link my GitHub",
+                    action: "/v1/cloud/github/browser/identity",
+                    fields: vec![("state", state.to_owned())],
+                    pending: "Linking your GitHub account…",
+                }],
+                None,
+            )
+        } else if setup.requested {
+            (
+                "Waiting for approval",
+                "GitHub asked the organization's owners to approve Zuse. Once one does, this page continues on its own.",
+                vec![Action::Link {
+                    label: "Check again",
+                    href: &waiting,
+                    external: false,
+                }],
+                Some(waiting.as_str()),
+            )
+        } else {
+            (
+                "Install Zuse on GitHub",
+                "Choose the account or organization whose repositories Zuse should use. GitHub asks which repositories to share.",
+                vec![Action::Link {
+                    label: "Install on GitHub",
+                    href: &install_url,
+                    external: false,
+                }],
+                None,
+            )
+        };
+        let card = Card {
             integration: "GitHub",
-            status: "Choose",
+            status: if refresh_after.is_some() {
+                "Waiting"
+            } else {
+                "Connect"
+            },
             tone: Tone::Waiting,
-            title: "Choose a GitHub installation",
-            description: "Pick the installation whose repositories Zuse should use.",
+            title,
+            description,
             facts: vec![
                 ("GitHub account", user.login.clone()),
                 ("Zuse account", account),
                 ("Zuse workspace", workspace),
             ],
             rows,
-            empty: Some(
-                "No installations are available. An organization administrator may need to install the App or approve its access.",
-            ),
+            empty: None,
             actions,
             hint: Some(
                 "Continue only if you started this connection from your own Zuse app and the Zuse account above is yours.",
             ),
-        }))
+        };
+        Ok(match refresh_after {
+            Some(href) => zuse_browser_page::card_refreshing(&card, href, 10),
+            None => zuse_browser_page::card(&card),
+        })
     }
     pub fn browser_failure_page(&self, state: &str, code: &str) -> String {
         let (title, hint) = match code {
@@ -281,7 +364,7 @@ impl NativeGithub {
         let retry = format!("/v1/cloud/github/browser?state={state}");
         zuse_browser_page::card(&Card {
             actions: vec![Action::Link {
-                label: "Check approval and retry",
+                label: "Try again",
                 href: &retry,
                 external: false,
             }],
