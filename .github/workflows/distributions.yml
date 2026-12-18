@@ -30,11 +30,6 @@ on:
       arch:
         type: string
         default: ''
-      # Runner for macOS Apple silicon archives and installers: the chosen
-      # Mac runner (see mac-runner.yml). Empty keeps GitHub's runners.
-      macos_os:
-        type: string
-        default: ''
 
 permissions:
   contents: write
@@ -83,7 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.targets.outputs.include) }}
-    runs-on: ${{ inputs.archive_run_id != '' && 'ubuntu-24.04-arm' || matrix.platform == 'macos' && matrix.arch == 'aarch64' && inputs.macos_os || matrix.os }}
+    runs-on: ${{ inputs.archive_run_id != '' && 'ubuntu-24.04-arm' || matrix.os }}
     defaults:
       run:
         shell: bash
@@ -94,30 +89,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          clean: ${{ runner.environment != 'self-hosted' }}
-      - if: runner.environment == 'self-hosted'
-        name: Prepare the Mac's workspace and Python
-        # Inline, not a script file: the checkout is the release tag, which
-        # may predate this workflow.
-        run: |
-          set -euo pipefail
-          git clean -ffdx -e /target/ -e /target-review/
-          # Kept build folders must not read as local changes: a release
-          # archive records `git status` and is refused when it is dirty.
-          grep -qxF /target-review/ .git/info/exclude 2>/dev/null || printf '%s\n' /target/ /target-review/ >> .git/info/exclude
-          py=$(command -v python3.12 || command -v python3.13 || command -v python3 || true)
-          if [ -z "$py" ] || ! "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-            echo "::error::Install Python 3.11 or newer on this Mac (for example: brew install python@3.12)"
-            exit 1
-          fi
-          venv="$RUNNER_TEMP/python"
-          rm -rf "$venv"
-          "$py" -m venv "$venv"
-          echo "$venv/bin" >> "$GITHUB_PATH"
-          "$venv/bin/python" --version
-      - if: runner.environment != 'self-hosted'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - if: inputs.archive_run_id != ''
@@ -205,39 +177,15 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.targets.outputs.include) }}
-    # Image creation and Apple signature tools do not execute the app. Apple
-    # silicon uses the chosen Mac runner when there is one; otherwise both DMG
-    # architectures use the available Intel signing runner pool.
-    runs-on: ${{ matrix.platform == 'macos' && (matrix.arch == 'aarch64' && inputs.macos_os || 'macos-15-intel') || matrix.os }}
+    # Image creation and Apple signature tools do not execute the app. Both
+    # DMG architectures can use the available Intel signing runner pool.
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-15-intel' || matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-        with:
-          clean: ${{ runner.environment != 'self-hosted' }}
-      - if: runner.environment == 'self-hosted'
-        name: Prepare the Mac's workspace and Python
-        # Inline, not a script file: the checkout is the release tag, which
-        # may predate this workflow.
-        run: |
-          set -euo pipefail
-          git clean -ffdx -e /target/ -e /target-review/
-          # Kept build folders must not read as local changes: a release
-          # archive records `git status` and is refused when it is dirty.
-          grep -qxF /target-review/ .git/info/exclude 2>/dev/null || printf '%s\n' /target/ /target-review/ >> .git/info/exclude
-          py=$(command -v python3.12 || command -v python3.13 || command -v python3 || true)
-          if [ -z "$py" ] || ! "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-            echo "::error::Install Python 3.11 or newer on this Mac (for example: brew install python@3.12)"
-            exit 1
-          fi
-          venv="$RUNNER_TEMP/python"
-          rm -rf "$venv"
-          "$py" -m venv "$venv"
-          echo "$venv/bin" >> "$GITHUB_PATH"
-          "$venv/bin/python" --version
-      - if: runner.environment != 'self-hosted'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v4

@@ -5,7 +5,7 @@ name: Release
 # version and has a matching `## X.Y.Z` section in CHANGELOG.md; a tag with a
 # pre-release suffix (`v0.27.0-preview.1`) publishes a pre-release.
 #
-# Each platform publishes as soon as it is ready (release-platform.yml): the
+# Each platform publishes as soon as it is ready (publish-platform.yml): the
 # first one publishes the draft prepared here, the rest join it, and a failed
 # platform holds back none of the others. The `status` job names any platform
 # that is missing; "Re-run failed jobs" adds it to the same release.
@@ -140,8 +140,8 @@ jobs:
     secrets:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
-  # Picks the runner for macOS compiles and for Apple silicon signing and
-  # installers, so it runs even when main's prebuild already compiled.
+  # Picks the runner for macOS compiles and for Apple silicon signing, DMG
+  # and notarization, so it runs even when main's prebuild already compiled.
   mac-runner:
     needs: verify
     uses: ./.github/workflows/mac-runner.yml
@@ -316,9 +316,6 @@ jobs:
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       os: ${{ needs.mac-runner.outputs.os || 'macos-latest' }}
-      # Archives and installers compile nothing, so they run on GitHub's Macs
-      # in parallel instead of queueing behind the maintainer's Mac.
-      macos_os: ''
       platform: macos
       arch: aarch64
       version: ${{ needs.verify.outputs.version }}
