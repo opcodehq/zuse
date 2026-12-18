@@ -38,8 +38,10 @@ on:
       APPLE_TEAM_ID:
         required: false
 
+# distributions.yml (called below) publishes, so it needs contents: write;
+# a caller with less makes GitHub refuse to start the release.
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 jobs:
