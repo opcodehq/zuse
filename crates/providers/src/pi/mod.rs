@@ -351,6 +351,7 @@ impl Harness for PiHarness {
             description: Some("Model configured in Pi".into()),
             reasoning_levels: vec![],
             options: vec![],
+            unlimited: false,
         }]
     }
     async fn run(

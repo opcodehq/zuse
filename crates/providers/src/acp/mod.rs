@@ -245,6 +245,7 @@ fn grok_spec() -> AcpAgentSpec {
                     ReasoningLevel::High,
                 ],
                 options: Vec::new(),
+                unlimited: false,
             }]
         },
         // No `_session/steering` extension: a steer preempts the generation
@@ -315,6 +316,7 @@ fn devin_spec() -> AcpAgentSpec {
                     description: Some("Devin's default coding model".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
+                    unlimited: false,
                 },
                 Model {
                     id: "claude-fable-5-1-high".into(),
@@ -322,6 +324,7 @@ fn devin_spec() -> AcpAgentSpec {
                     description: Some("Anthropic's frontier model through Devin".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
+                    unlimited: false,
                 },
                 Model {
                     id: "adaptive".into(),
@@ -329,6 +332,7 @@ fn devin_spec() -> AcpAgentSpec {
                     description: Some("Devin picks the model per request".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
+                    unlimited: false,
                 },
             ]
         },
@@ -439,6 +443,7 @@ fn hermes_spec() -> AcpAgentSpec {
                     description: Some("Nous Research's hybrid-reasoning flagship".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
+                    unlimited: false,
                 },
                 Model {
                     id: "hermes-4-70b".into(),
@@ -446,6 +451,7 @@ fn hermes_spec() -> AcpAgentSpec {
                     description: Some("Faster Hermes 4 — same post-training, 70B".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
+                    unlimited: false,
                 },
             ]
         },
@@ -1400,6 +1406,7 @@ fn antigravity_spec() -> AcpAgentSpec {
                     description: None,
                     reasoning_levels: vec![Low, Medium, High],
                     options: Vec::new(),
+                    unlimited: false,
                 },
                 Model {
                     id: "gemini-3.1-pro".into(),
@@ -1407,6 +1414,7 @@ fn antigravity_spec() -> AcpAgentSpec {
                     description: None,
                     reasoning_levels: vec![Low, High],
                     options: Vec::new(),
+                    unlimited: false,
                 },
             ]
         },
@@ -2436,6 +2444,7 @@ fn models_from_session(session_response: &Value, catalog: &[Model]) -> Vec<Model
                 None => ladder.clone(),
             },
             options,
+            unlimited: false,
         }
     };
 
@@ -2765,6 +2774,7 @@ impl Harness for AcpHarness {
                     description: None,
                     reasoning_levels: vec![],
                     options: vec![],
+                    unlimited: false,
                 })
                 .collect();
         }
@@ -5126,6 +5136,7 @@ fn group_effort_variants(models: Vec<Model>) -> Vec<Model> {
                 description: None,
                 reasoning_levels: group.variants.iter().map(|(level, _)| *level).collect(),
                 options: first.options.clone(),
+                unlimited: false,
             })
         })
         .collect()

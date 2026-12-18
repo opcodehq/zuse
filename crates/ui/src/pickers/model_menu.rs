@@ -411,6 +411,7 @@ impl Pickers {
                             description: None,
                             reasoning_levels: vec![],
                             options: vec![],
+                            unlimited: false,
                         },
                         selected_only: true,
                         ambiguous: false,
@@ -835,16 +836,18 @@ impl Pickers {
                                 .child(account),
                         )
                     })
-                    .when(super::is_billed_by_zuse(&row.model.id), |el| {
+                    .when_some(super::payment_badge(&row.model), |el, (badge, tip)| {
                         el.child(
                             div()
+                                .id(("model-payment", index))
                                 .flex_none()
                                 .px(px(5.))
                                 .rounded(px(4.))
                                 .bg(theme.accent.opacity(0.14))
                                 .text_size(px(10.))
                                 .text_color(theme.accent)
-                                .child("Credits"),
+                                .tip(SharedString::from(tip))
+                                .child(badge),
                         )
                     }),
             )

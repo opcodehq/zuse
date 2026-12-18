@@ -15,7 +15,8 @@ pub struct Model {
     pub reasoning: Vec<String>,
 }
 impl Model {
-    pub(super) fn launch_model(&self) -> zuse_protocol::Model {
+    /// The picker's row. `unlimited`: the account's plan covers it.
+    pub(super) fn launch_model(&self, unlimited: bool) -> zuse_protocol::Model {
         zuse_protocol::Model {
             id: format!("managed/{}", self.id),
             label: self.label.clone(),
@@ -30,6 +31,7 @@ impl Model {
                 .filter_map(|effort| serde_json::from_value(json!(effort)).ok())
                 .collect(),
             options: vec![],
+            unlimited,
         }
     }
 

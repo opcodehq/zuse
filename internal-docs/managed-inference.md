@@ -237,3 +237,62 @@ Disable new managed traffic by setting `ZUSE_INFERENCE_ACCOUNTS` to an explicitl
 deployment key and keep the service running while admitted work drains and
 pending inference records reconcile. Remove the key and stop the service only
 after reconciliation has finished.
+
+
+## Unlimited models (Boundless add-on)
+
+Accounts that buy the unlimited add-on (`boundless-max-v1`, $209/mo) run the
+open models Boundless's plans cover without spending credits. Every other
+model, and every model for every other account, stays on credits exactly as
+above.
+
+```
+request(owner, model) ── Inference::route ──┬─ covered model AND live add-on ─▶ Boundless (plan key), plan_covered=true, charge 0
+                                            └─ anything else ─────────────────▶ credits upstream (EXPLABS_API_KEY), held + charged
+```
+
+- One resolver: `Inference::route` (`crates/cloud/src/inference/route.rs`)
+  asks the `PlanUpstream` (`BoundlessControl`) for a credential. The picker's
+  "Unlimited" marks come from the same `PlanUpstream::covered`, so they use
+  the same coverage and add-on checks.
+- Coverage (`crates/cloud/src/boundless/coverage.rs`): Boundless's
+  `/v1/models` lists closed models too, with no plan-coverage field, so the
+  source of truth is the allow-list `BOUNDLESS_UNLIMITED_MODELS` (default
+  `qwen/qwen4-35b-a3b,z-ai/glm-5.3-flash`). Closed families (anthropic/,
+  openai/, google/, x-ai/, claude*, gpt*, gemini*, grok*) are dropped even if
+  listed. Once the live list has been read (team inference key, or the
+  account's key, cached 10 min), an allow-listed model missing from it is not
+  covered. Unknown models are never covered.
+- Live add-on: an `api_entitlements` row of kind `boundless-inference` that is
+  active for now (Stripe, or `provider='manual'` for comps and staging), an
+  offer mapped to a Boundless plan, and no billing hold (`suspended`).
+- Billing: plan requests keep their `zuse_inference_requests` row (fence,
+  rate limits, token counts) with `plan_covered=true`. They take no credit
+  hold, settle at 0, and are left out of the credit spend limits.
+- Failure: when the plan cannot serve a covered model right now (key cannot
+  be provisioned, Boundless's API down), that request runs on credits and the
+  server logs `Plan unavailable, running this request on credits`. A paying
+  account is never left without a reply (owner decision 2026-12-18).
+- Picker: credit models carry `unlimited: true` in the launch catalog
+  (`zuse_protocol::Model`, omitted when false). The desktop shows "Unlimited"
+  on those rows and "Credits" on the other credit models. Older desktops
+  ignore the field and keep showing Credits.
+
+Configuration (all optional; with no Boundless key set, nothing changes):
+
+- `BOUNDLESS_PROVISIONING_KEY` (`sk-prov-…`): per-account virtual users and keys.
+- `BOUNDLESS_INFERENCE_KEY` (team `sk-…`): reads the live model list. Without
+  a provisioning key it also serves subscribed accounts' covered models
+  ("team key mode", `user` set to the billing owner). Per-account keys take
+  over once a provisioning key is configured.
+- `BOUNDLESS_API_URL`: console base. The provisioning API is
+  `$BOUNDLESS_API_URL/v1/provisioning` (staging
+  `https://staging.inference.boundless.network`, prod
+  `https://api.inference.boundless.network`, the default).
+- `BOUNDLESS_INFERENCE_URL`: responses endpoint (staging
+  `https://api.staging.inference.boundless.network/v1/responses`, prod
+  `https://api.inference.boundless.network/v1/responses`).
+- `BOUNDLESS_UNLIMITED_MODELS`: comma-separated covered model ids. Each must
+  also be in `ZUSE_INFERENCE_MODELS` to be offered at all.
+- `STRIPE_PRICE_BOUNDLESS_MAX_V1`: the add-on's Stripe price. The add-on is
+  sold only while one of the Boundless keys is set.

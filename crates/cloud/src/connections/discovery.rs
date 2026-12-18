@@ -213,6 +213,7 @@ impl ConnectionControl {
                     description: m.description,
                     reasoning_levels: m.reasoning_levels.unwrap_or_default(),
                     options: vec![],
+                    unlimited: false,
                 })
                 .collect()
         } else {

@@ -44,6 +44,7 @@ pub(super) fn models(result: &Value) -> Vec<Model> {
                     .map(str::to_owned),
                 reasoning_levels: levels(&row["variants"]),
                 options: vec![],
+                unlimited: false,
             },
         ));
     }

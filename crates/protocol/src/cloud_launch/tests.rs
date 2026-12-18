@@ -9,6 +9,7 @@ fn model(id: &str) -> Model {
         description: None,
         reasoning_levels: vec![Medium, High],
         options: vec![],
+        unlimited: false,
     }
 }
 fn connected(agent: HarnessId, id: &str, models: &[&str]) -> Offer {
@@ -396,4 +397,28 @@ fn each_billed_turn_names_its_runtime_capability() {
             "{billing:?}"
         );
     }
+}
+
+#[test]
+fn the_unlimited_mark_is_additive_for_older_peers() {
+    // An older peer's model (no mark) reads as not unlimited, and a model
+    // without the mark is written exactly as before.
+    let old: Model = serde_json::from_value(serde_json::json!({
+        "id": "managed/qwen/qwen4-35b-a3b",
+        "label": "Qwen",
+        "reasoningLevels": [],
+    }))
+    .unwrap();
+    assert!(!old.unlimited);
+    assert!(
+        serde_json::to_value(&old)
+            .unwrap()
+            .get("unlimited")
+            .is_none()
+    );
+    let marked = Model {
+        unlimited: true,
+        ..old
+    };
+    assert_eq!(serde_json::to_value(&marked).unwrap()["unlimited"], true);
 }
