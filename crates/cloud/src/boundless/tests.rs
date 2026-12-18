@@ -716,6 +716,16 @@ async fn boundless_control_addon_lifecycle_and_outbox_sync() {
         .append_pair("options", &format!("-csearch_path={schema}"));
     let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
     crate::inference::tests::subscription_fixture(&pool).await;
+    // The real table's columns the add-on reads and writes beyond the
+    // fixture's (appended, so the fixture's positional inserts still fit).
+    sqlx::raw_sql(
+        "ALTER TABLE api_entitlements ADD COLUMN entitlement_id text,
+         ADD COLUMN created_at bigint NOT NULL DEFAULT 0,
+         ADD COLUMN updated_at bigint NOT NULL DEFAULT 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::raw_sql(MIGRATION).execute(&pool).await.unwrap();
 
     let master = Arc::new(MasterKey::parse(&B64.encode([99u8; 32])).unwrap());

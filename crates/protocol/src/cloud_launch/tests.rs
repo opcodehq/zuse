@@ -410,7 +410,12 @@ fn the_unlimited_mark_is_additive_for_older_peers() {
     }))
     .unwrap();
     assert!(!old.unlimited);
-    assert!(serde_json::to_value(&old).unwrap().get("unlimited").is_none());
+    assert!(
+        serde_json::to_value(&old)
+            .unwrap()
+            .get("unlimited")
+            .is_none()
+    );
     let marked = Model {
         unlimited: true,
         ..old

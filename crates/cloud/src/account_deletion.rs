@@ -209,6 +209,11 @@ const KEPT: &[&str] = &[
     "zuse_brokeboy_workspace_agreements",
     "zuse_brokeboy_model_requests",
     "zuse_rust_project_cache_resources",
+    // The unlimited add-on's Boundless user: account deletion deletes it
+    // upstream first (`cancel_subscription`), clears its key and keeps the
+    // row as a `deleted` tombstone; the sync jobs are that deletion's outbox.
+    "zuse_boundless_accounts",
+    "zuse_boundless_sync_jobs",
     // Which organization a legacy personal space moved into: billing follows
     // it, and the operator reverse reads it.
     "zuse_personal_workspace_migrations",
