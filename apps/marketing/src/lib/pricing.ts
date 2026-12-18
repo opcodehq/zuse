@@ -52,6 +52,7 @@ export const PRICING_PLANS: PricingPlan[] = [
 			"Standard 4 vCPU / 16 GB or Large 8 vCPU / 32 GB",
 			"Pay as you go after the allowance, at the same rate",
 			"$25 default monthly cap you control",
+			"One-on-one setup call with our team",
 		],
 		download: false,
 		offer: {
@@ -73,6 +74,7 @@ export const PRICING_PLANS: PricingPlan[] = [
 			"Standard 4 vCPU / 16 GB or Large 8 vCPU / 32 GB",
 			"Pay as you go after the allowance, at the same rate",
 			"$25 default monthly cap you control",
+			"One-on-one setup call with our team",
 		],
 		download: false,
 		offer: {

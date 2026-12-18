@@ -22,6 +22,7 @@ import {
   offerMachines,
   planTitle,
   renewLine,
+  SETUP_CALL_URL,
   tierOf,
   trialCopy,
   trialLine,
@@ -139,6 +140,17 @@ export function Hosting() {
             </Show>
           }
         />
+        <Show when={subscribed() === true}>
+          <Row
+            title="1-on-1 setup call"
+            description="Included with your subscription. Walk through repositories, agents, and team setup with us."
+            action={
+              <Action onClick={() => openExternal(SETUP_CALL_URL)}>
+                Book a call
+              </Action>
+            }
+          />
+        </Show>
       </Group>
       <Show when={subscribed() === false}>
         <Plans />
@@ -223,6 +235,7 @@ function PlanCard(props: { offer: PlanOffer; current: boolean; action: JSX.Eleme
         <li>{offerAllowance(props.offer)}</li>
         <li>{offerMachines(props.offer)}</li>
         <li>{props.offer.payAsYouGo ? "Then pay as you go at the same rate, up to a cap you set" : "vCPU-hours reset each month"}</li>
+        <li>One-on-one setup call with our team</li>
       </ul>
       <div class="pc-plan-card-action">{props.action}</div>
     </div>

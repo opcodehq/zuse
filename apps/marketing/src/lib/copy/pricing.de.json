@@ -32,7 +32,8 @@
 				"160 vCPU-Stunden pro Monat (Standard 40 Std. oder Large 20 Std.)",
 				"Standard 4 vCPU / 16 GB oder Large 8 vCPU / 32 GB",
 				"Danach nutzungsbasiert zum selben Preis",
-				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
+				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar",
+				"Persönlicher 1-zu-1-Einrichtungstermin mit unserem Team"
 			],
 			"cta": "Für 1 $ starten",
 			"note": "Abo nach dem Download in der App abschließen",
@@ -47,7 +48,8 @@
 				"{hours} vCPU-Stunden pro Monat (Standard {standard} Std. oder Large {large} Std.)",
 				"Standard 4 vCPU / 16 GB oder Large 8 vCPU / 32 GB",
 				"Danach nutzungsbasiert zum selben Preis",
-				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
+				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar",
+				"Persönlicher 1-zu-1-Einrichtungstermin mit unserem Team"
 			],
 			"cta": "Cloud Max holen",
 			"note": "Abo nach dem Download in der App abschließen",
@@ -106,6 +108,13 @@
 		],
 		[
 			"Nutzungsbasiert",
+			"—",
+			"Ja",
+			"Ja",
+			"Ja"
+		],
+		[
+			"1-zu-1-Einrichtungstermin",
 			"—",
 			"Ja",
 			"Ja",

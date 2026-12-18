@@ -5,6 +5,7 @@ import type { BillingUsageItem, CloudCapabilities, PlanCatalog, PlanId, PlanOffe
 /** Machine minutes the default 4 vCPU / 16 GB machine uses per awake minute. */
 export const DEFAULT_RATE = 4;
 export const ENTERPRISE_CONTACT_FALLBACK = "mailto:swaraj@zuse.sh?subject=Zuse%20Enterprise";
+export const SETUP_CALL_URL = "https://cal.com/swaraj/15min";
 
 /** Published terms when the server sends no catalog. The trial is never offered without the server saying so. */
 export const FALLBACK_CATALOG: PlanCatalog = {
@@ -181,5 +182,6 @@ export function offerFeatures(offer: Pick<PlanOffer, "includedMachineMinutes" | 
     offer.maxVcpus > 4 ? offerMachines(offer) : "Standard 4 vCPU / 16 GB computers",
     ...(offer.payAsYouGo ? ["Pay as you go after, up to your cap"] : []),
     "Asleep computers use nothing",
+    "One-on-one setup call with our team",
   ];
 }

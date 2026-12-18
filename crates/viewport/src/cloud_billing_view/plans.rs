@@ -479,6 +479,7 @@ pub fn plan_features(offer: &PlanOffer) -> Vec<String> {
         lines.push("Pay as you go after, up to your cap".into());
     }
     lines.push("Asleep computers use nothing".into());
+    lines.push("One-on-one setup call with our team".into());
     lines
 }
 /// The icon beside a feature line.
@@ -487,6 +488,8 @@ fn feature_glyph(line: &str) -> &'static str {
         "clock-circle"
     } else if line.starts_with("Asleep") || line.ends_with("asleep") {
         "moon"
+    } else if line.contains("setup call") {
+        "calendar"
     } else if line.contains("vCPU") || line.contains("computers") {
         "monitor"
     } else if line.starts_with("Pay as you go") {
@@ -902,6 +905,8 @@ pub fn plans_row<T: 'static>(
                         "Pay as you go, capped".into()
                     } else if line.starts_with("Asleep") {
                         "Free while asleep".into()
+                    } else if line.contains("setup call") {
+                        "1-on-1 setup call".into()
                     } else {
                         line.replace("Computers up to", "Up to")
                     }

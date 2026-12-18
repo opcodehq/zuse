@@ -592,6 +592,9 @@ pub mod plans {
     /// Used when no enterprise contact is configured. Placeholder until the
     /// owner provides a booking link (`ZUSE_ENTERPRISE_CONTACT_URL`).
     pub const ENTERPRISE_CONTACT_FALLBACK: &str = "mailto:swaraj@zuse.sh?subject=Zuse%20Enterprise";
+    /// Default booking link for the 1-on-1 setup call included with every paid
+    /// Cloud subscription. Can be overridden on the server with `ZUSE_SETUP_CALL_URL`.
+    pub const SETUP_CALL_URL: &str = "https://cal.com/swaraj/15min";
     pub fn catalog(
         trial_available: bool,
         available: &dyn Fn(&str) -> bool,
