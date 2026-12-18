@@ -268,7 +268,21 @@ impl RemoteComputerSource {
             });
             let task_chat = chat.clone();
             let task = cx.spawn(async move |this, cx| {
-                let result = engine.client().call(methods::QUEUE_MESSAGE, params).await;
+                // A cloud computer's queue is the server's: the message goes
+                // again under its own id while the computer's runtime
+                // restarts or the server deploys (see `cloud_delivery`).
+                let result = match engine.cloud_target() {
+                    Some(target) => {
+                        crate::cloud_delivery::send(
+                            &target,
+                            cx.background_executor(),
+                            methods::QUEUE_MESSAGE,
+                            params,
+                        )
+                        .await
+                    }
+                    None => engine.client().call(methods::QUEUE_MESSAGE, params).await,
+                };
                 this.update(cx, |this, cx| {
                     this.sending.remove(&task_chat);
                     // Cancelled, edited or sent another way meanwhile.

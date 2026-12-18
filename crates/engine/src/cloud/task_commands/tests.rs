@@ -299,3 +299,76 @@ fn queued_steer_refusals_explain_the_next_action() {
         assert!(!message.contains("not confirmed"));
     }
 }
+
+/// What `QueueCommand` on a cloud computer returns when the server answers
+/// task-commands with `status` and `code`.
+async fn queue_command_answered_with(
+    status: u16,
+    code: Option<&'static str>,
+) -> zuse_rpc::RpcError {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = attempts.clone();
+    let app=Router::new().route("/v1/cloud/workspaces/workspace-a",get(||async{Json(json!({"workspaceId":"workspace-a","state":"ready","commandDeliveryMode":"server-admitted-v2","commandAdmissionVersion":2}))})).route("/v1/cloud/workspaces/workspace-a/task-commands",post(move||{let counted=counted.clone();async move{
+        counted.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        let body=code.map_or(json!({}),|code|json!({"error":code}));
+        (axum::http::StatusCode::from_u16(status).unwrap(),Json(body))
+    }}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut config = crate::auth::AuthConfig::new(&origin, root.path());
+    config.workos_client_id = None;
+    let auth = Auth::new(config);
+    let account = auth.user_id().unwrap();
+    let api = Arc::new(CloudApi::new(&origin).unwrap());
+    let error = match maybe_forward(
+        api,
+        auth,
+        account,
+        None,
+        "workspace-a".into(),
+        methods::QUEUE_COMMAND,
+        run(".", vec![]),
+        17,
+    )
+    .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("a refused command must not read as admitted"),
+    };
+    server.abort();
+    assert!(attempts.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    error
+}
+
+/// A deploy's 502/503, or a server error, admitted nothing: the app hears
+/// "not reached" and sends the same command id again (`cloud_delivery`), while
+/// a refusal with its own code stays final.
+#[tokio::test]
+async fn a_command_the_server_never_answered_is_reported_as_not_admitted() {
+    let unreachable =
+        zuse_rpc::RpcError::Capability(zuse_protocol::cloud_task_commands::TASK_UNREACHABLE.into());
+    for (status, code) in [
+        (502, None),
+        (503, None),
+        (503, Some("computer_updates_busy")),
+        (500, None),
+    ] {
+        assert_eq!(
+            queue_command_answered_with(status, code).await.to_string(),
+            unreachable.to_string(),
+            "{status} {code:?}"
+        );
+    }
+    assert!(!matches!(
+        queue_command_answered_with(409, Some("cloud_task_session_not_registered")).await,
+        zuse_rpc::RpcError::Capability(code) if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
+    ));
+}

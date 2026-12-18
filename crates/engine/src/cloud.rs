@@ -74,20 +74,30 @@ impl std::error::Error for CloudUnreachable {}
 /// with its own code, so it waits for the connection and is sent again under
 /// its same command id instead of reading as refused.
 fn task_command_unreachable(error: anyhow::Error) -> anyhow::Error {
-    // A proxy in front of the service answering 502/503/504 without the
-    // service's own error code is the same: the request never got to it.
-    let gateway =
-        error
-            .downcast_ref::<CloudHttpFailure>()
-            .is_some_and(|CloudHttpFailure(status, code)| {
-                code.is_none() && matches!(status.as_u16(), 502..=504)
-            });
-    if gateway || error.downcast_ref::<CloudUnreachable>().is_some() {
+    if task_command_not_admitted(&error) {
         zuse_rpc::RpcError::Capability(zuse_protocol::cloud_task_commands::TASK_UNREACHABLE.into())
             .into()
     } else {
         error
     }
+}
+/// Whether a failed task-command request left nothing newly admitted, so the
+/// same request (same command id) may be sent again. Admission is one
+/// transaction and idempotent by command id: a replay of an admitted command
+/// returns its stored acceptance, never a second message.
+///
+/// - not reached at all (no connection, dropped or timed-out request);
+/// - a server error, or a proxy's 502/503/504 during a deploy;
+/// - a request timeout or rate limit.
+///
+/// A refusal with its own 4xx code is final and is never retried.
+pub(crate) fn task_command_not_admitted(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CloudUnreachable>().is_some()
+        || error
+            .downcast_ref::<CloudHttpFailure>()
+            .is_some_and(|CloudHttpFailure(status, _)| {
+                status.is_server_error() || matches!(status.as_u16(), 408 | 429)
+            })
 }
 /// Only a structured refusal from the account API confirms loss of access.
 fn scope_refused(status: u16, code: Option<&str>) -> bool {
